@@ -1576,7 +1576,8 @@ export function createVoiceConversationController(
   const isAnswerOwed = (): boolean => {
     const attempt = current;
     return !!attempt && (attempt.untoldResults.size > 0 || [...attempt.responseInputs].some(([id, input]) =>
-      input.personTurnSeq !== undefined && !input.hasToolCalls && id !== attempt.outputResponseId && !isStopped(attempt, id)));
+      input.personTurnSeq !== undefined && input.followUp?.isUntold() !== false
+      && !input.hasToolCalls && id !== attempt.outputResponseId && !isStopped(attempt, id)));
   };
 
   const takeBackOpenReply = (): boolean => {

@@ -1,4 +1,8 @@
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createSessionPendingHttpBoundary } from '@/dev/testkit/harness/sessionPendingHttpBoundary';
+import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createXaiVoiceRuntimeEnvironment, XaiVoiceWebSocket as FakeWebSocket, XAI_VOICE_HISTORY_SESSION_ID as XAI_HISTORY_SESSION_ID, type XaiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/xaiVoiceRuntime';
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -446,28 +450,49 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
   });
 
   /** Presses Start in a Session a colleague shared with edit access; `owned` makes it the person's own, not loaded yet. */
-  async function startInListedSession(owned = false) {
+  async function startInListedSession(owned = false, queuedScenario?: string) {
     await environment.installSettings(true);
-    const serverId = getActiveServerSnapshot().serverId;
-    const address = { serverId, sessionId: 'colleague-session' };
+    const { serverId, serverUrl } = getActiveServerSnapshot();
+    const address = { serverId, sessionId: queuedScenario ? `first-session-${queuedScenario}` : 'colleague-session' };
     // The Home gives the owner part, with computer, folder and choices, to the Session's owner only.
-    const listed = createSessionFixture({ id: address.sessionId, serverId, active: true, presence: 'online', encryptionMode: 'plain',
+    const listed = createSessionFixture({ id: address.sessionId, serverId, active: !queuedScenario, presence: 'online', encryptionMode: 'plain',
       metadataLayoutVersion: 1, metadata: { path: '', host: '', summary: { text: 'Fix the login page', updatedAt: 1 } }, ownerMetadataView: null,
       ...(owned ? {} : { accessLevel: 'edit' as const, canApprovePermissions: false }) });
-    storage.getState().applySessions([...Object.values(storage.getState().sessions), listed]);
+    const second = { ...listed, id: `second-session-${queuedScenario}` };
+    const pending = queuedScenario ? [listed, second].map(({ id }) => createSessionPendingHttpBoundary(id)) : [];
+    storage.getState().applySessions([...Object.values(storage.getState().sessions), listed, ...(queuedScenario ? [second] : [])]);
     const messages: Array<{ path: string; body: string }> = [];
     answerHome = (path, init) => {
+      if (queuedScenario && (path === '/v1/features' || path === '/v1/features/authenticated')) {
+        return Response.json(createRootLayoutFeaturesResponse({
+          features: { voice: { enabled: true, happierVoice: { enabled: true } } }, capabilities: {
+          session: { ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 } },
+        } }));
+      }
+      for (const boundary of pending) {
+        const response = boundary.handle(new URL(path, serverUrl), init);
+        if (response) return response;
+      }
       if (init?.method === 'POST' && /\/sessions\/[^/]+\//.test(path)) messages.push({ path, body: String(init.body) });
       const record = createPlainSessionByIdResponseFixture(owned ? listed : { ...listed, ownerMetadataView: listed.metadata });
+      if (queuedScenario && path === `/v2/sessions/${second.id}`) {
+        return Response.json(createPlainSessionByIdResponseFixture({ ...second, ownerMetadataView: second.metadata }));
+      }
       if (path === '/v2/sessions') return Response.json({ sessions: [record.session], hasNext: false, nextCursor: null });
       return path === `/v2/sessions/${address.sessionId}` ? Response.json(record) : null;
     };
+    if (queuedScenario) {
+      const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+      expect(await getServerFeaturesSnapshot({ serverId, force: true })).toMatchObject({
+        status: 'ready', features: { capabilities: { session: { pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 } } } },
+      });
+    }
     const composed = await environment.createRuntime();
     const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
     const lifecycle = createVoiceSessionLifecycleController();
     lifecycle.setConfiguredProviderId(environment.xaiEntry().providerId);
     await lifecycle.toggle(address);
-    return { address, composed, lifecycle, messages, async dispose() {
+    return { address, secondSessionId: second.id, composed, lifecycle, messages, pending, async dispose() {
       await lifecycle.dispose();
       await composed.dispose();
     } };
@@ -503,8 +528,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       const { address } = call;
       const { localId: _first, ...sent } = await useTool('sendSessionMessage', { message: 'Add a test' });
       expect(storage.getState().sessionPending[address.sessionId]?.messages).toEqual([expect.objectContaining({ text: 'Add a test' })]);
-      // The App said itself how that ended and asked for no reply, so the next send needs the person's next words.
-      // Two sends asked for in one breath but made in two steps are not covered here: the second is still lost.
+      // The person cuts off the App's sentence, then asks for another send.
       await waitForTestEvent(FakeWebSocket.subscribe, () => expect(socket.sent.map(value => JSON.parse(value)))
         .toContainEqual(expect.objectContaining({ item: expect.objectContaining({ type: 'force_message' }) })));
       for (const [type, status] of [['response.created', 'in_progress'], ['response.done', 'cancelled']]) {
@@ -520,6 +544,80 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(await useTool('listSessions', {})).toMatchObject({ ok: true, sessions: [{ sessionId: address.sessionId, address: { serverId: address.serverId }, title: 'Fix the login page' }] });
       expect(await useTool('openSession', { sessionId: address.sessionId })).toMatchObject({ ok: true, status: 'opened', address });
       expect(call.messages.map(message => message.path)).toEqual(Array(2).fill(`/v2/sessions/${XAI_HISTORY_SESSION_ID}/messages`));
+    } finally { await call.dispose(); }
+  });
+
+  it.each(['two sends', 'one send', 'interrupted'] as const)('handles %s after saying a send was queued', async (scenario) => {
+    const call = await startInListedSession(false, scenario.replaceAll(' ', '-'));
+    try {
+      const socket = FakeWebSocket.instances[0]!;
+      const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', { data: JSON.stringify(event) });
+      const sent = () => socket.sent.map(value => JSON.parse(value));
+      const requestCount = () => sent().filter(event => event.type === 'response.create').length;
+      const readouts = () => sent().filter(event => event.item?.type === 'force_message').map(event => event.item);
+      const toolResult = (id: string) => {
+        const output = sent().find(event => event.item?.call_id === id)?.item.output;
+        return output === undefined ? undefined : JSON.parse(output);
+      };
+      const useSend = (id: string, sessionId: string, message: string) => {
+        emit({ type: 'response.created', event_id: `${id}-created`, response: { id, status: 'in_progress' } });
+        emit({ type: 'response.function_call_arguments.done', event_id: `${id}-arguments`, response_id: id,
+          call_id: id, name: 'sendSessionMessage', arguments: JSON.stringify({ sessionId, message }) });
+        emit({ type: 'response.done', event_id: `${id}-done`, response: { id, status: 'completed' } });
+      };
+      emit({ type: 'input_audio_buffer.committed', event_id: 'committed', item_id: 'person' });
+      emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'heard', item_id: 'person',
+        transcript: scenario === 'one send' ? 'Tell the first session to add a test.'
+          : 'Tell the first session to add a test, and then tell the second session to update the changelog.' });
+      useSend('first', call.address.sessionId, 'Add a test');
+      await vi.waitFor(() => expect(readouts()).toHaveLength(1));
+      const { id: itemId, content: [{ text }] } = readouts()[0];
+      const { t } = await import('@/text');
+      expect(toolResult('first')).toMatchObject({ ok: true, status: 'held' });
+      expect(text).toBe(t('session.pendingActivation.queued.title'));
+      const before = requestCount();
+      const captureContext = environment.audioContexts.find(context => context.processor.onaudioprocess !== null)!;
+      emit({ type: 'response.created', event_id: 'summary-created', response: { id: 'summary', status: 'in_progress' } });
+      emit({ type: 'response.output_audio.delta', event_id: 'summary-audio', response_id: 'summary', item_id: itemId, delta: 'AQACAA==' });
+      emit({ type: 'response.output_audio_transcript.done', event_id: 'summary-text', response_id: 'summary', item_id: itemId, transcript: text });
+      await vi.waitFor(() => expect(captureContext.sources).toHaveLength(1));
+      const [playback] = captureContext.sources;
+      if (scenario === 'interrupted') {
+        emit({ type: 'input_audio_buffer.speech_started', event_id: 'speech-started', item_id: 'new-person' });
+        emit({ type: 'response.done', event_id: 'summary-done', response: { id: 'summary', status: 'cancelled' } });
+        emit({ type: 'input_audio_buffer.speech_stopped', event_id: 'speech-stopped', item_id: 'new-person' });
+        emit({ type: 'input_audio_buffer.committed', event_id: 'new-commit', item_id: 'new-person' });
+        emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'new-words', item_id: 'new-person',
+          transcript: 'Leave the second session alone. Tell the first one to add a screenshot.' });
+        useSend('new-send', call.address.sessionId, 'Add a screenshot');
+        await vi.waitFor(() => expect(toolResult('new-send')).toMatchObject({ ok: true, status: 'held' }));
+        expect(requestCount()).toBe(before);
+        expect(call.pending.map(boundary => boundary.enqueued.size)).toEqual([2, 0]);
+        return;
+      }
+      emit({ type: 'response.done', event_id: 'summary-done', response: { id: 'summary', status: 'completed' } });
+      expect(requestCount()).toBe(before);
+      expect(playback?.onended).toBeTypeOf('function');
+      playback?.onended?.();
+      await vi.waitFor(() => expect(requestCount()).toBe(before + 1));
+      if (scenario === 'one send') {
+        const controller = call.composed.getController();
+        emit({ type: 'response.created', event_id: 'no-more-work-created', response: { id: 'no-more-work', status: 'in_progress' } });
+        await vi.waitFor(() => expect(controller.isTurnQuiet(false, 'no-more-work') && !controller.isTurnQuiet()).toBe(true));
+        expect(controller.isAnswerOwed()).toBe(false);
+        emit({ type: 'response.done', event_id: 'no-more-work-done', response: { id: 'no-more-work', status: 'failed' } });
+        await vi.waitFor(() => expect(controller.isTurnQuiet()).toBe(true));
+        expect(readouts()).toHaveLength(1);
+        expect(call.pending.map(boundary => boundary.enqueued.size)).toEqual([1, 0]);
+        return;
+      }
+      // The socket only makes a second tool call once the App actually requests the follow-up.
+      useSend('second', call.secondSessionId, 'Update the changelog');
+      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(toolResult('second')).toMatchObject({ ok: true, status: 'held' }));
+      expect(storage.getState().sessionPending[call.address.sessionId]?.messages.map(({ text }) => text)).toEqual(['Add a test']);
+      expect(storage.getState().sessionPending[call.secondSessionId]?.messages.map(({ text }) => text)).toEqual(['Update the changelog']);
+      expect(call.pending.map(boundary => boundary.enqueued.size)).toEqual([1, 1]);
+      expect(call.messages.filter(message => message.path !== `/v2/sessions/${XAI_HISTORY_SESSION_ID}/messages`)).toEqual([]);
     } finally { await call.dispose(); }
   });
 

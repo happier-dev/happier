@@ -22,15 +22,15 @@ import {
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import { decodeVoiceToolInput, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
-import { isMessageNotDelivered, readGitReport, resolveSpokenActionOutcome } from '@/voice/context/spokenActionOutcome';
+import { readActionReadoutDisposition, resolveSpokenActionOutcome } from '@/voice/context/spokenActionOutcome';
 import { isCurrentUiContextActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
-import type { SpokenActionTurnOrigin } from './executeSpokenAction';
 import type { VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import type { VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import {
   createRealtimeToolBarrier,
   RealtimeToolExecutionError,
+  type RealtimeToolContinuation,
 } from './realtimeToolBarrier';
 
 type VoiceToolHandlers = Readonly<Record<string, VoiceToolHandler>>;
@@ -45,7 +45,7 @@ type VoiceHandlerBarrierDeps = Readonly<{
     results: readonly VoiceRealtimeToolDelivery[],
     signal: AbortSignal,
   ) => Promise<void>;
-  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number, hostText?: string) => Promise<void>;
+  continueResponse: RealtimeToolContinuation;
 }>;
 
 type DefaultRealtimeToolBarrierDeps = Readonly<{
@@ -68,7 +68,7 @@ type DefaultRealtimeToolBarrierDeps = Readonly<{
     results: readonly VoiceRealtimeToolDelivery[],
     signal: AbortSignal,
   ) => Promise<void>;
-  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number, hostText?: string) => Promise<void>;
+  continueResponse: RealtimeToolContinuation;
 }>;
 
 function parseHandlerResult(serialized: string): unknown {
@@ -120,7 +120,7 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
       // The projection only copies valid JSON and removes fields.
       return compactVoiceToolResultForProvider(actionId, output, wrapped) as typeof output;
     },
-    shouldSpeakSuccessSummary: (output) => isMessageNotDelivered(output) || readGitReport(output)?.worked === true,
+    readSuccessReadoutDisposition: readActionReadoutDisposition,
     doesToolSpeakItsOwnAnswer: (output, call) => {
       const outcome = resolveSpokenActionOutcome({ t: call.toolName, args: call.arguments, result: output });
       return outcome !== null && typeof outcome !== 'string' && outcome.kind === 'delegated_reply';

@@ -83,15 +83,19 @@ export function resolveOpenRequestOutcome(result: unknown): string | null {
   return [ask.voiceApprovalQuestion, browserForm && summarizeReviewedForm(browserForm), t('voiceSurface.approvalAnswerRequired')].filter(Boolean).join(' ');
 }
 
-/** The send worked as a call, yet no Agent has the message: it waits, was turned away, or nobody knows. Also behind a yes. */
-export function isMessageNotDelivered(result: unknown): boolean {
+/** A completed Git Action or a single queued send can be read out before the request continues. */
+export function readActionReadoutDisposition(result: unknown): 'told' | 'end' | undefined {
   const envelope = record(result);
-  if (envelope?.ok !== true) return false;
+  if (envelope?.ok !== true) return;
   const { body } = readOwnerOutput(envelope);
   const sent = SessionMessageSendActionResultV1Schema.safeParse(record(body.execution)?.result ?? body);
-  if (!sent.success) return false;
-  if ('kind' in sent.data) return sent.data.results.some(({ result }) => !result.ok || isWaitingOrRefused(result.result.status));
-  return isWaitingOrRefused(sent.data.status);
+  if (!sent.success) return readGitReport(result)?.worked === true ? 'told' : undefined;
+  if ('kind' in sent.data) {
+    if (sent.data.results.some(({ result }) => !result.ok || isWaitingOrRefused(result.result.status))) return 'end';
+    return;
+  }
+  if (sent.data.status === 'held') return 'told';
+  if (isWaitingOrRefused(sent.data.status)) return 'end';
 }
 const isWaitingOrRefused = (status: string) => status === 'held' || status === 'rejected' || status === 'outcomeUnknown';
 

@@ -110,30 +110,34 @@ describe('default realtime tool barrier integration', () => {
 
   const fact = { localId: 'message-1', code: 'session_input_target_unavailable' };
   it.each([
-    { told: 'a message that waits', result: { ok: true, status: 'held', ...fact }, says: 'Message queued' },
-    { told: 'a message that waits, sent by name', toolName: 'action_execute', result: { ok: true, result: { status: 'held', ...fact } }, says: 'Message queued' },
+    { told: 'a message that waits', result: { ok: true, status: 'held', ...fact }, says: 'Message queued', continuesAfterReadout: true },
+    { told: 'a message that waits, sent by name', toolName: 'action_execute', result: { ok: true, result: { status: 'held', ...fact } }, says: 'Message queued', continuesAfterReadout: true },
     { told: 'a message that waits after a yes', toolName: 'action_execute', actionId: 'approval.request.decide',
-      result: { ok: true, result: { status: 'executed', artifactId: 'request-1', execution: { ok: true, result: { status: 'held', ...fact } } } }, says: 'Message queued' },
+      result: { ok: true, result: { status: 'executed', artifactId: 'request-1', execution: { ok: true, result: { status: 'held', ...fact } } } },
+      says: 'Message queued', continuesAfterReadout: true },
     { told: 'a discard that kept a newer file, after a yes', toolName: 'action_execute', actionId: 'approval.request.decide',
       result: { ok: true, result: { status: 'executed', artifactId: 'request-1', execution: { ok: true, result: { success: true, entries: [],
         outcome: { v: 1, kind: 'succeeded', nextActions: [], message: '1 file changed after it was listed and was kept.' } } } } },
-      says: 'Done. 1 file changed after it was listed and was kept.' },
+      says: 'Done. 1 file changed after it was listed and was kept.', continuesAfterReadout: true },
     { told: 'a discard with nothing more to say', toolName: 'action_execute', actionId: 'approval.request.decide',
       result: { ok: true, result: { status: 'executed', artifactId: 'request-1', execution: { ok: true, result: { success: true, entries: [],
         outcome: { v: 1, kind: 'succeeded', nextActions: [] } } } } }, says: undefined },
     { told: 'a message that was sent', result: { ok: true, status: 'accepted', localId: 'message-1' }, says: undefined },
     { told: 'a call the model can correct', result: { ok: false, errorCode: 'invalid_parameters' }, says: undefined },
-  ])('says in its own words what the model may not call sent: $told', async ({ toolName = 'sendSessionMessage', actionId = 'session.message.send', result, says }) => {
-    const words: (string | undefined)[] = [];
+  ])('reports the Action outcome and settles its readout: $told', async ({ toolName = 'sendSessionMessage', actionId = 'session.message.send', result, says, continuesAfterReadout }) => {
+    const readouts: unknown[] = [];
     const barrier = createRealtimeToolBarrierForVoiceHandlers({
       handlers: { [toolName]: async () => JSON.stringify(result) },
       readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }),
-      submitResults: async () => {}, continueResponse: async (_id, _signal, _origin, _turn, hostText) => { words.push(hostText); },
+      submitResults: async () => {},
+      continueResponse: async (_id, _signal, _origin, _turn, hostText, continueAfterReadout) => {
+        readouts.push({ hostText, continueAfterReadout });
+      },
     });
     const input = actionId === 'session.message.send' ? { sessionId: 'session-1', message: 'Check the van' } : { artifactId: 'request-1', decision: 'approve' };
     try {
       await barrier.run({ responseId: 'response-1', calls: [call({ toolName, arguments: toolName === 'action_execute' ? { actionId, input } : input })] });
-      expect(words).toEqual([says]);
+      expect(readouts).toEqual([{ hostText: says, continueAfterReadout: continuesAfterReadout }]);
     } finally { barrier.dispose(); }
   });
 

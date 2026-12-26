@@ -61,6 +61,11 @@ function publicBarrierResult(value: RetainedBarrierResult): RealtimeToolBarrierR
   return Object.freeze({ status: value.status, results: Object.freeze(value.results.map(({ result }) => result)) });
 }
 
+export type RealtimeToolContinuation = (
+  responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number,
+  hostText?: string, continueAfterReadout?: true,
+) => Promise<void>;
+
 type RealtimeToolBarrierDeps = Readonly<{
   validateCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolValidation;
   classifyCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolEffectClass;
@@ -72,15 +77,14 @@ type RealtimeToolBarrierDeps = Readonly<{
   redactResult: (value: unknown, call: VoiceRealtimeToolCallV1) => unknown;
   projectOutputForProvider?: (output: VoiceRealtimeToolResultV1['output'], call: VoiceRealtimeToolCallV1) => VoiceRealtimeToolResultV1['output'];
   summarizeResult?: (redactedValue: unknown, call: VoiceRealtimeToolCallV1) => string | null;
-  shouldSpeakSuccessSummary?: (output: unknown) => boolean;
+  readSuccessReadoutDisposition?: (output: unknown) => 'told' | 'end' | undefined;
   doesToolSpeakItsOwnAnswer?: (output: unknown, call: VoiceRealtimeToolCallV1) => boolean;
   submitResults: (
     responseId: string,
     results: readonly VoiceRealtimeToolDelivery[],
     signal: AbortSignal,
   ) => Promise<void>;
-  /** `hostText` is what the person has to hear now, in these words, instead of a reply the model writes. */
-  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number, hostText?: string) => Promise<void>;
+  continueResponse: RealtimeToolContinuation;
 }>;
 
 type ResponseRecord = {
@@ -117,16 +121,23 @@ function sortCalls(calls: readonly VoiceRealtimeToolCallV1[]): VoiceRealtimeTool
 }
 
 /**
- * While the person's own answer or the page's controls are missing, nothing has happened, and a message that waits was not
- * sent: the model may not say otherwise, so the host does. It also says what a finished Git Action left undone.
+ * A result that needs the person's input or reports a refusal or uncertainty ends the turn.
+ * A finished or queued result can be read out before the model takes up any remaining work.
  */
 function readHostText(
   results: readonly RetainedToolResult[],
-  shouldSpeakSuccessSummary: RealtimeToolBarrierDeps['shouldSpeakSuccessSummary'],
-): string | undefined {
-  return results.find(({ result, awaitingApproval }) => result.summary && (awaitingApproval
-    || result.status === 'success' && shouldSpeakSuccessSummary?.(result.output)
-    || result.status !== 'success' && PERSON_NEEDED_CODES.has(result.errorCode)))?.result.summary;
+  readSuccessReadoutDisposition: RealtimeToolBarrierDeps['readSuccessReadoutDisposition'],
+): [text?: string, continueAfterReadout?: true] {
+  let toldText: string | undefined;
+  for (const { result, awaitingApproval } of results) {
+    if (!result.summary) continue;
+    if (awaitingApproval || (result.status !== 'success' && PERSON_NEEDED_CODES.has(result.errorCode))) return [result.summary];
+    if (result.status !== 'success') continue;
+    const disposition = readSuccessReadoutDisposition?.(result.output);
+    if (disposition === 'end') return [result.summary];
+    if (disposition === 'told') toldText ??= result.summary;
+  }
+  return toldText ? [toldText, true] : [undefined];
 }
 
 function effectFingerprint(call: VoiceRealtimeToolCallV1): string {
@@ -278,7 +289,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       if (!record.stopSignal?.aborted && !answered) {
         await raceWithAbort(
           () => deps.continueResponse(responseId, signal, record.turnOrigin, record.personTurnSeq,
-            readHostText(redactedResults, deps.shouldSpeakSuccessSummary)),
+            ...readHostText(redactedResults, deps.readSuccessReadoutDisposition)),
           signal,
         );
       }
