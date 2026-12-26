@@ -259,6 +259,12 @@ export function projectTranscriptBodySemanticContent(value: unknown): Transcript
     return null;
   }
 
+  if (contentType === 'event') {
+    const data = asRecord(content.data);
+    const text = data?.type === 'message' ? readNonEmptyString(data.message) : null;
+    return { semanticRole: 'event', kind: contentType, ...(text ? { text } : {}) };
+  }
+
   if (contentType === 'output') return projectOutputContent(content);
 
   if (contentType === 'acp' || contentType === 'codex') {

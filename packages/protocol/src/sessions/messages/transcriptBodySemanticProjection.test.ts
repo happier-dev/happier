@@ -3,6 +3,20 @@ import { describe, expect, it } from 'vitest';
 import * as protocol from '../../index.js';
 
 describe('projectTranscriptBodySearchableText', () => {
+  it('keeps a stored Session notice readable as an event', () => {
+    expect(protocol.projectTranscriptBodySemanticContent({
+      role: 'agent',
+      content: {
+        id: 'bc413dcd-00bf-4767-b79f-d5ffd5156059',
+        type: 'event',
+        data: { type: 'message', message: 'Notice: CM-NOTICE-VERIFY-1 Grüß dich' },
+      },
+    })).toMatchObject({
+      semanticRole: 'event',
+      text: 'Notice: CM-NOTICE-VERIFY-1 Grüß dich',
+    });
+  });
+
   it('reads a permission row as an event, not as another use of its tool', () => {
     expect(protocol.projectTranscriptBodySemanticContent({ role: 'agent', content: { type: 'acp', agentId: 'claude', data: {
       type: 'tool-call', callId: 'write-1', id: 'row-1', name: 'Write', input: { file_path: 'a.txt' }, permission: { id: 'write-1', status: 'pending' },
