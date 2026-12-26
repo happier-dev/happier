@@ -1,7 +1,7 @@
 import type { TranscriptAccountActor, UserTextMessage } from '@happier-dev/session-core/messages';
 import { normalizeVoiceAgentTurnTranscriptText } from '@happier-dev/agents';
 import { readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
-import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import { readSessionReactionWakeMetaV1, type SessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { readSessionHostOnboardingPresentationV1 } from '@happier-dev/protocol/sessions/creation/hostOnboardingPresentationV1';
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';

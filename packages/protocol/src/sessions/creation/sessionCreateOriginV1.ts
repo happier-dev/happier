@@ -5,11 +5,12 @@ import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.
 import { ExecutionRunIdSchema, SessionIdSchema } from '../idsV1.js';
 import { SessionDiscussionParticipantV1Schema } from './sessionDiscussionParticipantV1.js';
 import { DiscussionModelParticipantLaunchV1Schema } from '../../discussions/modelParticipantLaunch.js';
+import { SessionWorkDepthV1Schema } from './sessionWorkDepthV1.js';
+
+export { SessionWorkDepthV1Schema } from './sessionWorkDepthV1.js';
 
 export const SessionOriginKindV1Schema = lazyZodSchema(() => z.enum(['none', 'session', 'execution_run', 'run_step', 'discussion']));
 export type SessionOriginKindV1 = z.infer<typeof SessionOriginKindV1Schema>;
-// Session and SessionTurn persist this fact in a signed 32-bit Prisma Int.
-export const SessionWorkDepthV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(2_147_483_647)));
 
 /** Authenticated host create facts, never public Action caller authority. */
 const SessionCreateOriginFieldsBaseV1Schema = lazyZodSchema(() => z.strictObject({

@@ -1,7 +1,7 @@
 import {
     readSessionMessageProvenance,
     type ContentProvenanceV1,
-} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+} from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 
 /** A plugin input identifies external content only when admission retained both external provenance facts. */
 export function readExternalSessionInputProvenance(meta: unknown): Readonly<{

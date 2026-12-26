@@ -4,11 +4,10 @@ import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.
 import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { AgentPermissionIntentV1Schema } from '../../runtime/permissionIntentV1.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
-import { preservedBoundedNfcString } from '../../strings/preservedBoundedNfcString.js';
+import { SourceRefSchema, SourceRevisionOrEpochSchema } from './sessionInputSourceIdentityV1.js';
 import { ReviewVerificationScopeV1Schema } from '../../reviews/reviewRoundBindingV1.js';
 
-export const SourceRefSchema = preservedBoundedNfcString(256, 'Source references');
-export const SourceRevisionOrEpochSchema = preservedBoundedNfcString(128, 'Source revisions');
+export { SourceRefSchema, SourceRevisionOrEpochSchema } from './sessionInputSourceIdentityV1.js';
 
 export const SessionPermissionSourceAuthorityV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('mediatedExternal'),

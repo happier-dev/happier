@@ -20,6 +20,11 @@ const publicationCases = [
     source: 'export * from ENTRY;',
   },
   {
+    name: 'transcript message provenance',
+    entry: resolve(import.meta.dirname, './messages/sessionMessageProvenanceV1.ts'),
+    source: 'export { readSessionMessageProvenance } from ENTRY;',
+  },
+  {
     name: 'General Sessions',
     entry: resolve(import.meta.dirname, './general.ts'),
     source: 'export * from ENTRY;',

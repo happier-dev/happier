@@ -34,10 +34,9 @@ export type {
   SessionInputAdmissionRejectionCodeV1,
   SessionInputAdmissionResultV1,
   SessionInputEnqueueResultV1,
-  SessionMessageProvenanceV1,
 } from './messages/sessionInputAdmission.js';
+export { SessionMessageProvenanceV1Schema, type SessionMessageProvenanceV1 } from './messages/sessionMessageProvenanceV1.js';
 export {
-  SessionMessageProvenanceV1Schema,
   assertSessionInputAdmissionReceiptForRequestV1,
   hasSessionInputContentV1,
   settleSessionInputRequestV1,

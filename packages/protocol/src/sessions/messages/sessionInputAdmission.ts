@@ -22,7 +22,6 @@ import {
 import type { ActionSurfaces } from '../../actions/metadata.js';
 import { createRequesterAccountKeyProofV1, RequesterAccountKeyProofV1Schema, type AccountProofKeysV1 } from '../../crypto/accountKeyProofV1.js';
 import { encodeBase64 } from '../../crypto/base64.js';
-import { readConversationTurnOriginV1FromMessageMeta } from '../../messages/structured/conversationTurnOriginV1.js';
 import { SubagentLaunchV1Schema } from '../../messages/structured/subagentLaunchV1.js';
 import { SubagentCommandV1Schema } from '../../messages/structured/subagentCommandV1.js';
 import { ParticipantRecipientRoutingIdentityV1Schema, ParticipantRecipientV1Schema } from '../../messages/structured/participantMessageV1.js';
@@ -58,6 +57,48 @@ import {
 } from './sessionInputAuthoringV1.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from './sessionInputAdmissionRejectionV1.js';
 import { SessionInputForgeEvidenceV1Schema } from './sessionInputForgeEvidenceV1.js';
+import {
+  BoundedAutomationIdSchema,
+  BoundedAutomationRunIdSchema,
+  ContentProvenanceV1Schema,
+  DisplayNameSnapshotSchema,
+  ExternalActorV1Schema,
+  SESSION_MESSAGE_PROVENANCE_META_KEY,
+  SessionInputAccountIdSchema,
+  SessionMessageProvenanceSchema,
+  SessionMessageProvenanceV1Schema,
+  SessionMessageProvenanceV2Schema,
+  SessionRoleUserProducerKindV1Schema,
+  WorkflowStepOrdinalV1Schema,
+  readSessionMessageProvenance,
+  requireCoPresentExternalProvenance,
+  type SessionMessageProvenance,
+  type SessionMessageProvenanceV1,
+  type SessionMessageProvenanceV2,
+  type SessionRoleUserProducerKindV1,
+} from './sessionMessageProvenanceV1.js';
+export {
+  SESSION_MESSAGE_PROVENANCE_META_KEY,
+  BoundedAutomationRunIdSchema,
+  PLUGIN_INVOCATION_SURFACES_V1,
+  PluginInvocationSurfaceV1Schema,
+  type PluginInvocationSurfaceV1,
+  ExternalActorV1Schema,
+  type ExternalActorV1,
+  ContentProvenanceV1Schema,
+  type ContentProvenanceV1,
+  SessionMessageProvenanceV1Schema,
+  type SessionMessageProvenanceV1,
+  SessionMessageProvenanceV2Schema,
+  type SessionMessageProvenanceV2,
+  SessionMessageProvenanceSchema,
+  type SessionMessageProvenance,
+  SESSION_ROLE_USER_PRODUCER_KINDS_V1,
+  SessionRoleUserProducerKindV1Schema,
+  type SessionRoleUserProducerKindV1,
+  readSessionMessageProvenanceV1,
+  readSessionMessageProvenance,
+} from './sessionMessageProvenanceV1.js';
 export {
   SESSION_INPUT_ADMISSION_REJECTION_CODES_V1,
   SessionInputAdmissionRejectionCodeV1Schema,
@@ -71,7 +112,6 @@ export {
 } from './sessionInputAuthoringV1.js';
 export type { PluginSessionInputAttachmentV1 } from './sessionInputAuthoringV1.js';
 
-export const SESSION_MESSAGE_PROVENANCE_META_KEY = 'happierProvenanceV1' as const;
 export type { SessionInputResultV1, SessionInputUsageV1, SessionInputResultGetResultV1 } from './sessionInputResultV1.js';
 export { SessionInputRefusalDispositionV1Schema } from './sessionInputResultV1.js';
 export type { SessionInputRefusalDispositionV1 } from './sessionInputResultV1.js';
@@ -79,7 +119,6 @@ export const SESSION_INPUT_REQUEST_META_KEY = 'happierInputRequestV1' as const;
 export const SESSION_INPUT_AUTHORITY_META_KEY = 'happierInputAuthorityV1' as const;
 
 const UTF8_ENCODER = new TextEncoder();
-const MAX_PROVENANCE_BYTES = 4 * 1024;
 const PLUGIN_SESSION_INPUT_LOCAL_ID_DOMAIN_V1 = 'happier.session-input.local-id.v1';
 const WORKFLOW_SESSION_INPUT_LOCAL_ID_DOMAIN_V2 = 'happier.workflow-session-input.local-id.v2';
 
@@ -145,46 +184,6 @@ function projectStagedMediaRequestEqualityEnvelope(envelope: unknown): Record<st
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-const DisplayNameSnapshotSchema = lazyZodSchema(() => z.string().check(z.refine((value) => value === value.normalize('NFC'), 'Display-name snapshots must be NFC-normalized'), z.refine((value) => Array.from(value).length <= 128, 'Display-name snapshots must contain at most 128 Unicode code points')));
-
-const BoundedAutomationIdSchema = preservedBoundedNfcString(191, 'Automation ids');
-export const BoundedAutomationRunIdSchema = preservedBoundedNfcString(191, 'Automation run ids');
-
-export const PLUGIN_INVOCATION_SURFACES_V1 = [
-  'cli',
-  'mcp',
-  'agent',
-  'ui',
-  'background',
-] as const;
-
-export const PluginInvocationSurfaceV1Schema = lazyZodSchema(() => z.enum(PLUGIN_INVOCATION_SURFACES_V1));
-export type PluginInvocationSurfaceV1 = z.infer<typeof PluginInvocationSurfaceV1Schema>;
-
-export const ExternalActorV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.enum(['human', 'bot']),
-  displayNameSnapshot: z.optional(DisplayNameSnapshotSchema),
-}));
-export type ExternalActorV1 = z.infer<typeof ExternalActorV1Schema>;
-
-export const ContentProvenanceV1Schema = lazyZodSchema(() => z.enum(['original', 'forwarded', 'viaBot']));
-export type ContentProvenanceV1 = z.infer<typeof ContentProvenanceV1Schema>;
-
-function requireCoPresentExternalProvenance(
-  value: Readonly<{
-    externalActor?: unknown;
-    contentProvenance?: unknown;
-  }>,
-  context: z.core.$RefinementCtx,
-): void {
-  if ((value.externalActor === undefined) === (value.contentProvenance === undefined)) return;
-  context.addIssue({
-    code: 'custom',
-    path: value.externalActor === undefined ? ['externalActor'] : ['contentProvenance'],
-    message: 'External actor and content provenance must be supplied together',
-  });
 }
 
 export const PluginSessionInputIdempotencyKeyV1Schema = preservedBoundedNfcString(
@@ -299,116 +298,6 @@ export function derivePluginSessionInputLocalIdV1(params: Readonly<{
   if (localId === null) throw new Error('Derived plugin Session input local id is invalid');
   return localId;
 }
-
-const HappierAppProvenanceSchema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  kind: z.literal('happierApp'),
-  actor: z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('owner') }),
-    z.strictObject({ kind: z.literal('sharedCollaborator') }),
-    /** Host-stamped question answerer; no grant or relationship is inferred. */
-    z.strictObject({ kind: z.literal('person'), accountId: AccountIdSchema }),
-  ]),
-}));
-
-const PluginSessionProvenanceSchema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  kind: z.literal('pluginSession'),
-  pluginId: asProtocolZod(PluginIdSchema),
-  contributionLocalId: asProtocolZod(PluginContributionLocalIdSchema),
-  surface: z.union([PluginInvocationSurfaceV1Schema, z.literal('unspecified')]),
-  sourceRef: zMini.optional(SourceRefSchema),
-  sourceRevisionOrEpoch: zMini.optional(SourceRevisionOrEpochSchema),
-  displayNameSnapshot: z.optional(DisplayNameSnapshotSchema),
-  externalActor: z.optional(ExternalActorV1Schema),
-  contentProvenance: z.optional(ContentProvenanceV1Schema),
-}).check(z.superRefine((value, context) => {
-  if ((value.sourceRef === undefined) !== (value.sourceRevisionOrEpoch === undefined)) {
-    context.addIssue({
-      code: 'custom',
-      path: ['sourceRef'],
-      message: 'Plugin Session provenance requires sourceRef and sourceRevisionOrEpoch together',
-    });
-  }
-  requireCoPresentExternalProvenance(value, context);
-})));
-
-const MessageProvenanceUnionSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  HappierAppProvenanceSchema,
-  z.strictObject({ v: z.literal(1), kind: z.literal('cli') }),
-  z.strictObject({ v: z.literal(1), kind: z.literal('voice') }),
-  z.strictObject({
-    v: z.literal(1),
-    kind: z.literal('happierSession'),
-    sourceSessionId: asProtocolZod(SessionIdSchema),
-    via: z.enum(['action', 'mcp']),
-    callerDepth: zMini.optional(SessionWorkDepthV1Schema),
-  }),
-  PluginSessionProvenanceSchema,
-  z.strictObject({
-    v: z.literal(1),
-    kind: z.literal('automation'),
-    automationId: BoundedAutomationIdSchema,
-    runId: BoundedAutomationRunIdSchema,
-  }),
-  z.strictObject({
-    v: z.literal(1),
-    kind: z.literal('host'),
-    producer: SessionRoleUserProducerKindV1Schema,
-  }),
-]));
-
-export const SessionMessageProvenanceV1Schema = lazyZodSchema(() => MessageProvenanceUnionSchema.check(z.superRefine((value, context) => {
-  if (UTF8_ENCODER.encode(JSON.stringify(value)).byteLength > MAX_PROVENANCE_BYTES) {
-    context.addIssue({
-      code: 'custom',
-      message: 'Session message provenance exceeds its encoded 4 KiB limit',
-    });
-  }
-})));
-export type SessionMessageProvenanceV1 = z.infer<typeof SessionMessageProvenanceV1Schema>;
-
-/**
- * The step's visible number, stamped by the host that runs it from `workflowBlockOrdinalV1` (the same
- * owner the step's heading, map node and Session title read). A transcript shows it as written; it
- * never recomputes a number it has no definition for.
- */
-const WorkflowStepOrdinalV1Schema = z.string().check(z.regex(/^[1-9][0-9]*$/u));
-
-export const SessionMessageProvenanceV2Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({
-    v: z.literal(2), kind: z.literal('workflow_invocation'),
-    runId: BoundedAutomationRunIdSchema,
-    invocationRecordId: WorkflowInvocationRecordIdSchema,
-    workDepth: zMini.optional(SessionWorkDepthV1Schema),
-    stepOrdinal: z.optional(WorkflowStepOrdinalV1Schema),
-  }),
-]).check(z.superRefine((value, context) => {
-  if (UTF8_ENCODER.encode(JSON.stringify(value)).byteLength > MAX_PROVENANCE_BYTES) {
-    context.addIssue({ code: 'custom', message: 'Session message provenance exceeds its encoded 4 KiB limit' });
-  }
-})));
-export type SessionMessageProvenanceV2 = z.infer<typeof SessionMessageProvenanceV2Schema>;
-export const SessionMessageProvenanceSchema = lazyZodSchema(() => z.union([SessionMessageProvenanceV1Schema, SessionMessageProvenanceV2Schema]));
-export type SessionMessageProvenance = z.infer<typeof SessionMessageProvenanceSchema>;
-
-export const SESSION_ROLE_USER_PRODUCER_KINDS_V1 = [
-  'happierApp',
-  'cli',
-  'sessionAction',
-  'happierMcp',
-  'pluginSession',
-  'automation',
-  'voiceInput',
-  'externalSessionHistory',
-  'runtimeTranscript',
-  'executionRunVoice',
-  'agentRuntimeFirstInput',
-  'hostOnboarding',
-] as const;
-
-export const SessionRoleUserProducerKindV1Schema = lazyZodSchema(() => z.enum(SESSION_ROLE_USER_PRODUCER_KINDS_V1));
-export type SessionRoleUserProducerKindV1 = z.infer<typeof SessionRoleUserProducerKindV1Schema>;
 
 export const SESSION_ROLE_USER_PRODUCER_ADMISSION_MODES_V1 = Object.freeze({
   happierApp: 'pendingInput',
@@ -1012,12 +901,10 @@ export function settleSessionInputRequestV2(params: Readonly<{
   });
 }
 
-const AccountIdSchema = preservedBoundedNfcString(191, 'Account ids');
-
 /** Server-stamped input placement, not author-supplied execution authority. */
 export const SessionInputMachineTargetV1Schema = lazyZodSchema(() => z.strictObject({
   homeId: z.string().check(z.minLength(1)),
-  accountId: AccountIdSchema,
+  accountId: SessionInputAccountIdSchema,
   sessionId: asProtocolZod(SessionIdSchema),
   machineId: z.string().check(z.minLength(1)),
   installationId: z.string().check(z.trim(), z.minLength(1)),
@@ -1127,7 +1014,7 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
     ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
     ...SESSION_FOLLOW_INPUT_RECEIPT_FIELDS_V1,
     callerInputConstraints: zMini.optional(CallerInputConstraintsV1Schema),
-    actorAccountId: AccountIdSchema,
+    actorAccountId: SessionInputAccountIdSchema,
     sessionRelationship: z.enum(['owner', 'sharedEditor', 'sharedAdmin']),
     /** Home authenticated a present person for this Pending input. */
     verifiedPresentUser: z.optional(z.literal(true)),
@@ -1144,7 +1031,7 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
     callerInputConstraints: zMini.optional(CallerInputConstraintsV1Schema),
     /** Home authenticated a present person for the original signed input. */
     verifiedPresentUser: z.optional(z.literal(true)),
-    actorAccountId: z.optional(AccountIdSchema),
+    actorAccountId: z.optional(SessionInputAccountIdSchema),
     sessionRelationship: z.optional(z.enum(['owner', 'nonOwner'])),
     admittedTarget: z.optional(SessionInputMachineTargetV1Schema),
   }),
@@ -1452,35 +1339,6 @@ export function readSessionInputAuthority(meta: unknown, mode: 'input' | 'stored
   const record = readMetaRecord(meta);
   if (!record || Object.hasOwn(record, SESSION_INPUT_REQUEST_META_KEY)) return null;
   const parsed = (mode === 'stored' ? createStoredReadSchema(SessionInputAuthoritySchema) : SessionInputAuthoritySchema).safeParse(record[SESSION_INPUT_AUTHORITY_META_KEY]);
-  return parsed.success ? parsed.data : null;
-}
-
-export function readSessionMessageProvenanceV1(meta: unknown, mode: 'input' | 'stored' = 'input'): SessionMessageProvenanceV1 | null {
-  const record = readMetaRecord(meta);
-  if (!record) return null;
-
-  if (Object.hasOwn(record, SESSION_MESSAGE_PROVENANCE_META_KEY)) {
-    const parsed = (mode === 'stored' ? createStoredReadSchema(SessionMessageProvenanceV1Schema) : SessionMessageProvenanceV1Schema).safeParse(record[SESSION_MESSAGE_PROVENANCE_META_KEY]);
-    return parsed.success ? parsed.data : null;
-  }
-
-  const predecessorOrigin = readConversationTurnOriginV1FromMessageMeta(record, mode);
-  if (!predecessorOrigin?.source) return null;
-  const projected = SessionMessageProvenanceV1Schema.safeParse({
-    v: 1,
-    kind: 'pluginSession',
-    pluginId: predecessorOrigin.source.pluginId,
-    contributionLocalId: predecessorOrigin.source.contributionId,
-    surface: 'unspecified',
-  });
-  return projected.success ? projected.data : null;
-}
-
-export function readSessionMessageProvenance(meta: unknown, mode: 'input' | 'stored' = 'input'): SessionMessageProvenance | null {
-  const record = readMetaRecord(meta);
-  if (!record) return null;
-  if (!Object.hasOwn(record, SESSION_MESSAGE_PROVENANCE_META_KEY)) return readSessionMessageProvenanceV1(meta, mode);
-  const parsed = (mode === 'stored' ? createStoredReadSchema(SessionMessageProvenanceSchema) : SessionMessageProvenanceSchema).safeParse(record[SESSION_MESSAGE_PROVENANCE_META_KEY]);
   return parsed.success ? parsed.data : null;
 }
 

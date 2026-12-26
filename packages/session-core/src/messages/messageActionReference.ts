@@ -2,7 +2,7 @@ import { normalizeRawMessage } from '../raw/index.js';
 import { readUnsupportedContentMeta } from './unsupportedContentMeta.js';
 import { MESSAGE_ACTION_VISIBLE_TEXT_MAX_UTF8_BYTES, MessageActionDurableResolutionV1Schema, MessageActionReferenceV1Schema, projectMessageActionProvenanceCategoryV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
-import { readSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import type { MessageActionDurableResolutionV1, MessageActionReferenceV1, MessageActionResolutionV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import type { SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 

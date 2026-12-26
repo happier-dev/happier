@@ -6,7 +6,7 @@ import {
 } from '@happier-dev/protocol/actions/themeActionFamily';
 import { withoutClientActionInput } from '@happier-dev/protocol/actions/clientActionInput';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import {
     isRecord, readHappierActionCallId, readHappierActionCallInput, readHappierActionToolResultCandidates,
 } from '@/components/sessions/transcript/references/happierActionToolResult';

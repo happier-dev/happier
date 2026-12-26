@@ -2,7 +2,7 @@ import * as React from 'react';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import type { Message } from "@happier-dev/session-core/messages";
 import { storage, useActiveServerAccountScope, useForkedTranscriptSnapshot } from '@/sync/domains/state/storage';
-import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import { refreshWorkflowRunSummaries } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
 import { buildForkAwareMessageDescriptors } from '@/components/sessions/transcript/forkContext/buildForkAwareMessageDescriptors';
