@@ -35,6 +35,19 @@ describe('machine terminal approval presentation', () => {
     expect(buildApprovalPreviewSummary(getActionSpec('machines.terminal.open'), open)).toBe('Open a terminal in “hello-world”.');
   });
 
+  it.each([
+    ['machines.terminal.open', '/work/project', 'Open a terminal in “project” and run'],
+    ['machines.terminal.open', undefined, 'Open a terminal and run'],
+    ['machines.terminal.restart', '/work/project', 'Restart the terminal in “project” and run'],
+    ['machines.terminal.restart', undefined, 'Restart the terminal and run'],
+  ] as const)('names the exact shell command for %s in %s', (actionId, cwd, prefix) => {
+    const command = '  printf "first\nsecond"\npwd  ';
+    const summary = buildApprovalPreviewSummary(getActionSpec(actionId), {
+      ...open, cwd, launch: { kind: 'shell_command', command },
+    });
+    expect(summary).toBe(`${prefix} “${command}”.${actionId === 'machines.terminal.restart' ? ' Anything running in it stops.' : ''}`);
+  });
+
   it('keeps the raw Terminal key out of Details and names the Machine', () => {
     const { rows } = describeApprovalActionFields({ actionId: 'machines.terminal.open', actionArgs: open });
     const key = rows.find((row) => row.path === 'terminalKey');

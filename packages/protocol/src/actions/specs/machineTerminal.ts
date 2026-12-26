@@ -70,11 +70,15 @@ export function readPackageScriptApprovalName(preview: unknown): string | undefi
  */
 function describeMachineTerminalApprovalSummary(actionId: MachineTerminalActionId, input: unknown, context?: ApprovalPresentationContext): string | null {
   const folder = terminalFolderName(input, context);
-  // A package-script launch is part of what the person approves: name the script that runs.
-  const packageScript = readRecord(readRecord(input).launch).kind === 'package_script';
+  const launch = readRecord(readRecord(input).launch);
+  const command = launch.kind === 'shell_command' && typeof launch.command === 'string' ? launch.command : undefined;
+  const packageScript = launch.kind === 'package_script';
   const script = packageScript ? context?.packageScript : undefined;
   switch (actionId) {
     case 'machines.terminal.open':
+      if (command !== undefined) return folder
+        ? phrase(context, 'Open a terminal in “{folder}” and run “{command}”.', { folder, command })
+        : phrase(context, 'Open a terminal and run “{command}”.', { command });
       if (folder && script) return phrase(context, 'Open a terminal in “{folder}” and run the package script “{script}”.', { folder, script });
       if (folder && packageScript) return phrase(context, 'Open a terminal in “{folder}” and run a package script.', { folder });
       if (folder) return phrase(context, 'Open a terminal in “{folder}”.', { folder });
@@ -84,7 +88,10 @@ function describeMachineTerminalApprovalSummary(actionId: MachineTerminalActionI
         : phrase(context, 'Open a terminal.');
     case 'machines.terminal.restart': {
       let summary: string;
-      if (folder && script) summary = phrase(context, 'Restart the terminal in “{folder}” and run the package script “{script}”.', { folder, script });
+      if (command !== undefined) summary = folder
+        ? phrase(context, 'Restart the terminal in “{folder}” and run “{command}”.', { folder, command })
+        : phrase(context, 'Restart the terminal and run “{command}”.', { command });
+      else if (folder && script) summary = phrase(context, 'Restart the terminal in “{folder}” and run the package script “{script}”.', { folder, script });
       else if (folder && packageScript) summary = phrase(context, 'Restart the terminal in “{folder}” and run a package script.', { folder });
       else if (folder) summary = phrase(context, 'Restart the terminal in “{folder}”.', { folder });
       else if (script) summary = phrase(context, 'Restart the terminal and run the package script “{script}”.', { script });
