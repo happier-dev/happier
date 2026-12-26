@@ -26,7 +26,7 @@ it.each(['attach', 'audience', 'recipient_refused'] as const)('prepares the prop
   const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: key, recipientPublicKey: ownerPublic, randomBytes }));
   const projectSourcePatch = { owner: { kind: 'team' as const, teamId: 'team' }, audience: [] };
   const attachment = { purpose: 'setup' as const, ref: { kind: 'doc' as const, artifactId: 'setup' }, contentRevision: { headerVersion: 1, bodyVersion: 1 } };
-  const source = ProjectSourceV1Schema.parse({ id: 'source', revision: 1, name: 'App', audience: [], createdByAccountId: 'owner', attachments: [attachment] });
+  const source = ProjectSourceV1Schema.parse({ id: 'source', revision: 1, name: 'App', audience: [], owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', attachments: [attachment] });
   const setup = ProjectSharedSetupV1Schema.parse({ kind: 'project_setup.v1', manifest: { version: 1 } });
   const ownerToken = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
   const effects: string[] = [];

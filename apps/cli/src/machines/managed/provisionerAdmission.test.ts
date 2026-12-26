@@ -13,6 +13,7 @@ import { prepareCliManagedProvisionerAdmission } from './provisionerAdmission';
 import { ManagedGetOutputV1Schema, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { GuestCliIdentityV1Schema } from '@happier-dev/protocol/features';
+import { resolveCliApprovalDecisionPlacement } from '@/session/actions/approvals/decisionPlacement';
 import { executeManagedMachinePolicyAction } from '@/daemon/startup/managedMachinePolicyAction';
 
 afterEach(() => vi.restoreAllMocks());
@@ -152,10 +153,14 @@ it('admits an accepted-input Start without feeding the opened E2EE Machine to th
   try {
     const artifactId = await published.promise;
     expect(stored).toMatchObject({ deciderRequirement: 'person' });
-    await createActionExecutor(approvalDeps).execute('approval.request.decide',
+    // The controller's daemon runs Machine work itself, so it decides the Ask here instead of forwarding it.
+    const decided = await createActionExecutor({ ...approvalDeps, admitOpenApprovalDecision: ({ request }) =>
+      resolveCliApprovalDecisionPlacement({ request, hostsMachineExecution: true, hasClientPort: false }).kind === 'local'
+        ? { kind: 'local' } : null }).execute('approval.request.decide',
       { artifactId, decision: 'approve' },
       { surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home',
         actionCaller: { kind: 'host' } });
+    expect(decided).toMatchObject({ ok: true });
     await expect(pending).resolves.toBe(machine);
     expect(runApproved).toHaveBeenCalledOnce();
   } finally {
