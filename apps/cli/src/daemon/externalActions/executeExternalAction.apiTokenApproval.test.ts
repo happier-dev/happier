@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import { API_TOKEN_FULL_GRANT_V1, AutomationV3RunMutationResponseSchema } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, AutomationDefinitionDetailSchema, AutomationV3RunMutationResponseSchema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions';
@@ -26,6 +26,9 @@ describe('installed API-token approval HTTP custody', () => {
       producedSessionId: null, executionDispatchState: null, executionAttempt: 0, replyHandoffState: 'none',
       replyHandoffAttempt: 0, replyHandoffDueAt: null, createdAt: 1, updatedAt: 1,
     } });
+    const savedWorkflow = AutomationDefinitionDetailSchema.parse({ id: 'automation-1', name: 'Morning check', description: null, enabled: true,
+      targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+      observationOnly: { kind: 'observationOnly', templateVersion: 1 }, assignments: [], triggers: [] });
     // Naming the Action answers its approval question; the token's own Ask first still asks.
     const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['workflow.trigger.run_now'] }, automationIds: ['automation-1'],
       actionPolicy: { 'workflow.trigger.run_now': { approvalRequiredSurfaces: ['api' as const, 'mcp' as const] } } };
@@ -74,6 +77,15 @@ describe('installed API-token approval HTTP custody', () => {
         approvalReads.push({ ...args[1]?.headers } as Record<string, string>);
       }
       return originalGet(...args);
+    });
+    const originalRequest = vi.mocked(axios.request).getMockImplementation();
+    if (!originalRequest) throw new Error('Missing Home HTTP boundary');
+    vi.mocked(axios.request).mockImplementation(async request => {
+      // A start looks up the saved Workflow for a cloud computer's permission; this one runs on the person's own.
+      if (request.method === 'GET' && new URL(String(request.url)).pathname === '/v3/automations/automation-1') {
+        return { status: 200, data: savedWorkflow };
+      }
+      return originalRequest(request);
     });
     vi.mocked(axios.post).mockImplementation(async (...args) => {
       const path = new URL(String(args[0])).pathname;
