@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { Duplex } from 'node:stream';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -58,11 +58,15 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         execFileSync('sh', ['-c', `mkdir -p "${root}" && cd "${root}" && git init -q && git config user.email t@t && git config user.name t && printf 'needle in a haystack\\n' > a.txt && git add a.txt && git commit -qm init && printf 'changed needle\\n' > a.txt`]);
         await symlink('/etc/hostname', join(root, 'escape'));
         await writeFile(join(directory, 'outside.txt'), 'outside');
+        const targetBin = join(directory, 'bin');
+        await mkdir(targetBin);
+        // The target tool boundary implements the flags used by this fixture.
+        await writeFile(join(targetBin, 'rg'), '#!/bin/sh\n[ "$1" = --no-heading ] || exit 2\nshift\nexec grep -RH "$@"\n', { mode: 0o755 });
         target = {
             id: 'local-test-target', holderPath: holderExecutable!, socketDirectory: directory,
             exec: command => new Promise((resolve, reject) => {
                 const child = spawn('sh', ['-c', command], { stdio: ['ignore', 'pipe', 'pipe'],
-                    env: { ...process.env, HAPPIER_TEST_SCM_LOCATION: 'target' } });
+                    env: { ...process.env, PATH: [targetBin, process.env.PATH].join(delimiter), HAPPIER_TEST_SCM_LOCATION: 'target' } });
                 let stdout = '';
                 child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
                 child.once('error', reject);
@@ -100,6 +104,7 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
 
         const search = await source.toolLaunch({ tool: 'ripgrep', args: ['--no-heading', '-F', 'needle'], paths: ['.'] });
         const found = await collect(source.spawn({ command: search.command, args: search.args, cwd: root }));
+        expect(found.code).toBe(0);
         expect(found.stdout).toContain('a.txt:changed needle');
 
         await expect(source.readFile(join(root, 'a.txt'))).resolves.toEqual(Buffer.from('changed needle\n'));

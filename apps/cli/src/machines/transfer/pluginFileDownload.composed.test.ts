@@ -213,7 +213,7 @@ describe('admitted plugin file download', () => {
     try {
       const request = await fixture.invoke('action.invoke', { action: { pluginId: GITHUB_MANIFEST.id, localId },
         input: { repository, repositoryId: '42', releaseId: '7', assetId: '71', destination: { destinationId: 'release-receiver' } } },
-      'release-download', false, 'bob', 'agent');
+      'release-download', 'bob', 'agent');
       expect(request, JSON.stringify({ request, diagnostics: fixture.readActionPhaseDiagnostics() }))
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       expect(github.requests).toHaveLength(0);
