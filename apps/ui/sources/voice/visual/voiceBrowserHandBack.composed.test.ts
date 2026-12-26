@@ -25,13 +25,14 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { loadBrowserAutomationMachineForTests } from '@/dev/testkit/harness/browserDaemonRuntime';
-import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { answerExternalActionAccountForHome, createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import type { HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { BrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import { createReviewedFormPage } from '../../../../cli/src/daemon/browser/automation/adapters/reviewedForm.testkit';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openAiVoiceRuntime';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { createDeferred } from '@/dev/testkit';
 import { VoiceBrowserWorkCard } from '@/components/voice/presence/VoiceBrowserWorkCard';
 import '@/sync/syncEngine';
 import { storage } from '@/sync/domains/state/storage';
@@ -143,6 +144,100 @@ async function checkBrowserHold(
 }
 
 describe('shared Browser work in a Hosted call', () => {
+    it('sends the replacement Browser watch report to Hosted Voice even when its confirmation reply fails', async () => {
+        const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { serverUrl } = environment.accountConnection.home;
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the signed-in Home');
+        const { serverId, accountId } = accountLifetime.scope;
+        const features = FeaturesResponseSchema.parse({ features: {
+            voice: { enabled: true, happierVoice: { enabled: true } },
+            browser: { enabled: true, viewTargets: { enabled: true }, internal: { enabled: true },
+                sidecar: { enabled: true }, automation: { enabled: true } },
+        } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const page = await createReviewedFormPage();
+        const machine = await loadBrowserAutomationMachineForTests(page.adapter);
+        const machineId = 'browser-machine';
+        const actionId = 'browser.automation.waitFor';
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId: 'srv_hosted_voice_fixture',
+            accountId, machineId, tokenEpoch: 0, actionId, requesterInvocation: 'none',
+            async execute(input, { signal }) {
+                const { payload } = BrowserAutomationActionRequestV1Schema.parse(input);
+                if (payload.locator === '#crates' && typeof payload.condition === 'object'
+                    && payload.condition?.kind === 'text_changed' && payload.condition.since === undefined) {
+                    entered.resolve();
+                    await release.promise;
+                }
+                return machine.routes.dispatch(actionId, input, { surface: 'ui', authority: 'present_user',
+                    defaultSessionId: null, ...(signal ? { signal } : {}) });
+            },
+        });
+        const fallback = voiceRequest.getMockImplementation()!;
+        voiceRequest.mockImplementation(async (path, init) => {
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            return await boundary.handle(new URL(path, serverUrl), init) ?? await fallback(path, init);
+        });
+        document.body.insertAdjacentHTML('beforeend', '<output id="boxes">12 boxes</output><output id="crates">5 crates</output>');
+        const boxes = document.querySelector('#boxes')!;
+        const crates = document.querySelector('#crates')!;
+        try {
+            await withCall(async call => {
+                const feature = await getRegisteredVoiceVisualFeature();
+                const row = { key: 'draft', browserSessionId: page.browserSessionId, viewId: page.viewId,
+                    navigationGeneration: page.readGeneration(), url: 'https://mail.example.test/', title: 'Mail', platform: 'web' as const };
+                const picker = feature?.mountVoiceBrowserPicker({ machineId, accountLifetime, processingDestination: 'Happier Voice',
+                    listViews: () => [row], readView: () => row }, new AbortController().signal);
+                expect(picker?.disclose({ key: row.key, access: 'see' })?.share()).toBe(true);
+                const watch = (locator: string, subject: string) => call.askFor(`Tell me when the ${subject} change`, 'startVoiceWatch',
+                    { target: { kind: 'browser', locator, mode: 'continuous' } });
+                const confirm = (id: string) => { call.beginReply(id); call.endReply(id); };
+                expect(await watch('#boxes', 'boxes')).toMatchObject({ status: 'completed' });
+                confirm('boxes_confirmed');
+                boxes.textContent = '23 boxes';
+                const firstReport = t('voicePresence.browser.textChanged', { text: '23 boxes' });
+                await vi.waitFor(() => expect(call.forcedWords()).toEqual([firstReport]));
+                await call.playForcedWords();
+                const outputs = () => call.sent().filter(event => event.item?.type === 'function_call_output').length;
+                const answered = outputs();
+                const replacement = watch('#crates', 'crates').then(result => {
+                    call.beginReply('crates_confirmed');
+                    call.emit({ type: 'response.done', response: { id: 'crates_confirmed', status: 'failed', output: [] } });
+                    boxes.textContent = '24 boxes';
+                    crates.textContent = '8 crates';
+                    return result;
+                });
+                void replacement.catch(() => {});
+                try {
+                    await Promise.race([entered.promise, replacement.then(result => {
+                        throw new Error(`The tool answered before the Machine received its first read: ${JSON.stringify(result)}`);
+                    })]);
+                    await settleHostedVoiceEvents();
+                    expect(outputs()).toBe(answered);
+                } finally {
+                    release.resolve();
+                }
+                expect(await replacement).toMatchObject({ status: 'completed' });
+                const replyFailure = t('settingsVoice.local.machineErrors.voice_response_incomplete');
+                await vi.waitFor(() => expect(call.forcedWords()).toEqual([firstReport, replyFailure]));
+                await call.playForcedWords();
+                await vi.waitFor(() => expect(call.forcedWords()).toEqual([
+                    firstReport, replyFailure, t('voicePresence.browser.textChanged', { text: '8 crates' }),
+                ]));
+                await call.playForcedWords();
+            }, true);
+        } finally {
+            boxes.remove();
+            crates.remove();
+            machine.service.dispose();
+            page.dispose();
+        }
+    });
+
     it.each([
         { source: 'Send tap during the question', alreadyHeld: false, answerWhileHeld: false, tapOnly: false, edited: false },
         { source: 'Browser toolbar', alreadyHeld: false, answerWhileHeld: true, tapOnly: false, edited: true },

@@ -109,7 +109,7 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         readSpoken(): boolean;
         start(selection: VoiceVisualSelection, input: VoiceBrowserAutomationOperandsV1, requestId: string,
             execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>): void;
-        startShared(locator: string, continuing: boolean): string | null;
+        startShared(locator: string, continuing: boolean): Promise<string | null>;
     }>;
     runWatch: Readonly<{
         read(runKey?: string): VoiceRunWatchState | null;
@@ -557,14 +557,18 @@ export async function registerVoiceVisualFeature(
     }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceBrowser.watch.cleanup' }));
     function startBrowserWatch(selection: VoiceVisualSelection,
         input: Readonly<{ payload: VoiceBrowserAutomationOperandsV1['payload']; timeoutMs?: number }>, requestId: string,
-        execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>, textWatch?: Readonly<{ continuing: boolean }>) {
-        if (attempt.signal.aborted) return;
+        execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>,
+        textWatch?: Readonly<{ continuing: boolean; armed(code: string | null): void }>) {
+        if (attempt.signal.aborted) {
+            textWatch?.armed('tool_cancelled');
+            return;
+        }
         browserReports = {};
         watchedBrowser = selection;
         const dispatch = bindMountedBrowserTools(selection, execute);
         let baseline: { text: string; revision: number } | undefined;
         let nextRequestId: string | undefined = requestId;
-        const wait = async (signal: AbortSignal): Promise<VoiceVisualBrowserCondition> => {
+        const wait = async (signal: AbortSignal, onBaseline?: () => void): Promise<VoiceVisualBrowserCondition> => {
             while (!signal.aborted) {
                 const operands = textWatch ? {
                     ...input,
@@ -588,13 +592,36 @@ export async function registerVoiceVisualFeature(
                 if (typeof text !== 'string' || typeof revision !== 'number') {
                     return { status: 'unavailable', code: 'browser_condition_unavailable', cause: result };
                 }
-                const changed = baseline !== undefined && baseline.text !== text;
+                const previous = baseline;
                 baseline = { text, revision };
-                if (changed) return { status: 'changed', text, continuing: textWatch.continuing };
+                if (!previous) onBaseline?.();
+                else if (previous.text !== text) return { status: 'changed', text, continuing: textWatch.continuing };
             }
             return { status: 'unavailable', code: 'browser_condition_unavailable' };
         };
-        browserWatch.start(registered.createBrowserWatchSource(selection, (_held, signal) => wait(signal), textWatch?.continuing));
+        let armingStarted = false;
+        browserWatch.start(registered.createBrowserWatchSource(selection, async (_held, signal) => {
+            if (!textWatch || baseline) return wait(signal);
+            armingStarted = true;
+            const finishArming = (code: string | null) => {
+                signal.removeEventListener('abort', cancelArming);
+                textWatch.armed(code);
+            };
+            const cancelArming = () => finishArming(
+                selection.signal.aborted && typeof selection.signal.reason === 'string' ? selection.signal.reason : 'tool_cancelled',
+            );
+            signal.addEventListener('abort', cancelArming, { once: true });
+            try {
+                // Acknowledging before this read would absorb a subsequent edit into the baseline.
+                const result = await wait(signal, () => finishArming(null));
+                if (result.status === 'unavailable') finishArming(result.code);
+                return result;
+            } catch (error) {
+                finishArming('browser_condition_unavailable');
+                throw error;
+            }
+        }, textWatch?.continuing));
+        if (!armingStarted) textWatch?.armed('tool_cancelled');
     }
     const regionWatchListeners = new Set<() => void>();
     let watchedRegion: {
@@ -921,11 +948,11 @@ export async function registerVoiceVisualFeature(
                 return () => { browserWatchListeners.delete(listener); };
             },
             start: startBrowserWatch,
-            startShared(locator, continuing) {
+            async startShared(locator, continuing) {
                 const selection = registered.readVoiceVisualSelection(attempt.attemptId);
                 if (!selection || selection.signal.aborted) return 'voice_watch_share_required';
-                startBrowserWatch(selection, { payload: { locator } }, randomUUID(), executeBrowserControl, { continuing });
-                return null;
+                return new Promise(resolve => startBrowserWatch(selection, { payload: { locator } }, randomUUID(),
+                    executeBrowserControl, { continuing, armed: resolve }));
             },
         },
         regionWatch: {
