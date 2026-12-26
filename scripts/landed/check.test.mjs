@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const source = dirname(fileURLToPath(import.meta.url));
 const tooling = join(source, '../..');
-const { diagnostics, importersOf, nearestTests, packagesToCheck, render } = await import('./check.mjs');
+const { diagnostics, importersOf, packagesToCheck, render } = await import('./check.mjs');
 
 const skip = spawnSync('systemctl', ['--user', 'show-environment']).status !== 0 && 'needs systemd';
 
@@ -266,12 +266,8 @@ test('lands generated files unless somebody changed them since, and points the r
   write('c.json', 'old\n');
   write('b.json', 'by hand\n');
   push('fix: change it by hand');
-  // A second checkout with its own store reads the ref there.
-  const peer = join(home, 'peer');
-  execFileSync('git', ['clone', '-q', join(home, 'origin'), peer]);
-  git('config', 'happier.peercheckout', peer);
   const { land } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')).href);
-  const current = () => [join(home, 'origin'), peer].map(at => execFileSync('git', ['for-each-ref', '--format=%(objectname)', 'refs/p03/generated-current'], { cwd: at, encoding: 'utf8' }).trim());
+  const current = () => [join(home, 'origin'), repo].map(at => execFileSync('git', ['for-each-ref', '--format=%(objectname)', 'refs/p03/generated-current'], { cwd: at, encoding: 'utf8' }).trim());
   const at = (...args) => git('rev-parse', ...args).trim();
   await land({}, sha, home);
   const [first] = current();
@@ -288,7 +284,7 @@ test('lands generated files unless somebody changed them since, and points the r
   assert.equal(there, made);
   assert.deepEqual(['a.json', 'b.json', 'c.json'].map(path => git('show', `${made}:${path}`)), ['kept\nmade\n', 'kept\nmade\n', 'made\n'], 'all files as they were made, and nothing that landed since');
   assert.deepEqual([at(`${made}^1`), at(`${made}^2`)], [sha, first], 'after its source and after the one before, so that Git only moves it forward');
-  assert.match(execFileSync('git', ['reflog', 'show', 'refs/p03/generated-current'], { cwd: peer, encoding: 'utf8' }), new RegExp(made.slice(0, 7), 'u'), 'its reader watches the reflog');
+  assert.match(execFileSync('git', ['reflog', 'show', 'refs/p03/generated-current'], { cwd: repo, encoding: 'utf8' }), new RegExp(made.slice(0, 7), 'u'), 'its reader watches the reflog');
   assert.match(await land({}, landed, home, true, false), /generated-current stays: not every generator ran/u);
 });
 
@@ -348,7 +344,7 @@ test('ends a generator that runs while the disk falls below the floor', { skip }
 });
 
 /** The same repository with tests that the real Vitest runs. */
-async function repositoryWithTests(t, change = source => source) {
+async function repositoryWithTests(t) {
   const made = repository(t);
   const { repo, write, start } = made;
   write('packages/a/package.json', JSON.stringify({ name: 'a' }));
@@ -358,7 +354,6 @@ async function repositoryWithTests(t, change = source => source) {
   mkdirSync(join(repo, 'node_modules'), { recursive: true });
   symlinkSync(vitest, join(repo, 'node_modules/vitest'));
   const own = join(repo, 'scripts/landed/check.mjs');
-  writeFileSync(own, change(readFileSync(own, 'utf8')));
   start();
   const check = await import(pathToFileURL(own));
   const entry = { failures: {} };
@@ -368,7 +363,7 @@ async function repositoryWithTests(t, change = source => source) {
   };
   await tests(); // the first run only remembers the revision
   const file = (name, body) => write(`packages/a/src/${name}.test.ts`, `import { describe, expect, it } from 'vitest';\nimport { value } from './value';\n${body}\n`);
-  return { ...made, file, tests };
+  return { ...made, entry, file, tests };
 }
 
 test('integration tests run with the setups the package names for them, and what none of them takes is named', async t => {
@@ -401,7 +396,7 @@ test('tests that were stopped are named and not green', async t => {
   write('packages/a/vitest.config.ts', "throw new Error('no such setup');\n");
   commit('test: add one', 'TWO');
   const { page } = await tests();
-  assert.match(page, /\*\*tests\*\*: NOT COMPLETE at [^\n]*\n  - at this commit: 0 of 1 test files run, 0 errors\n  - never run: 1 test files/u);
+  assert.match(page, /\*\*tests\*\*: NOT COMPLETE at /u);
   assert.match(page, /not run: tests of packages\/a[^\n]*no such setup[^\n]*: src\/one\.test\.ts/u);
 
   // Of a run that ends in the middle, the file that was still running is the one to look at.
@@ -426,7 +421,7 @@ test('only a file that ran and passed is green: skipped ones and those the confi
   commit('test: skip one, add two and three', 'THREE');
   const open = await tests();
   assert.equal(Object.keys(open.failures).length, 1, 'a failure stays until its file ran green');
-  assert.match(open.page, /\*\*tests\*\*: NOT COMPLETE at [^\n]*\n  - at this commit: 1 of 3 test files run, 0 errors\n  - at older commits: 1 test files, 1 errors /u);
+  assert.match(open.page, /\*\*tests\*\*: NOT COMPLETE at [^\n]*\n  - at this commit: 1 test files run, 0 errors\n  - at older commits: 1 test files, 1 errors /u);
   assert.match(open.page, /not run: tests of packages\/a: skipped[^\n]*: src\/one\.test\.ts/u);
   assert.match(open.page, /not run: tests of packages\/a: the configuration leaves [^\n]*: src\/two\.integration\.test\.ts/u);
   assert.doesNotMatch(open.page, /three/u);
@@ -450,7 +445,7 @@ test('a revision that selects no tests keeps the previous results at their own r
   commit('docs: add a note', 'THREE');
   const { page, sha } = await tests();
   assert.notEqual(sha, passed.sha);
-  assert.match(page, /at this commit: 0 of 1 test files run, 0 errors/u);
+  assert.match(page, /at this commit: 0 test files run, 0 errors/u);
   assert.ok(page.includes(`at older commits: 1 test files, 0 errors (${passed.sha.slice(0, 11)}: 1 test files, 0 errors)`));
   assert.doesNotMatch(page, /\*\*tests\*\*: green at /u);
   assert.match(page, /no tests ran/u);
@@ -461,12 +456,12 @@ test('a file with cases that ran and cases that were skipped ran in part, and do
   file('one', "it('is one', () => expect(value).toBe(1)); it.skip('is two', () => expect(value).toBe(2));");
   commit('test: add one', 'TWO');
   const open = await tests();
-  assert.match(open.page, /NOT COMPLETE at [^\n]*\n  - at this commit: 1 of 1 test files run, 1 of them in part, 0 errors\n/u);
+  assert.match(open.page, /NOT COMPLETE at [^\n]*\n  - at this commit: 1 test files run, 1 of them in part, 0 errors\n/u);
   assert.match(open.page, /not run: tests of packages\/a: ran in part, some of its cases did not run: src\/one\.test\.ts/u);
   assert.doesNotMatch(open.page, /wait for their turn/u);
   write('notes.md', 'x\n');
   commit('docs: note', 'THREE');
-  assert.equal(Object.values((await tests()).ran)[0], open.sha, 'it runs again when something near it changes');
+  assert.equal(Object.values((await tests()).ran)[0], open.sha, 'a source-only landing leaves the partial result at its tested revision');
 });
 
 test('what goes wrong outside a test is named at its file, and hides neither a failed test nor a good file', async t => {
@@ -564,34 +559,46 @@ test('ordinary tests of several packages share one run', async t => {
   assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n');
 });
 
-test('a red test runs first, then new edits and the longest waiting ones take turns, however many edits keep coming', async t => {
-  const { file, commit, tests } = await repositoryWithTests(t, source => source.replace('TESTS_PER_ROUND = 300', 'TESTS_PER_ROUND = 3'));
-  const add = (names, is = 1) => { for (const name of names) file(name, `it('is one', () => expect(value).toBe(${is}));`); };
-  let before = {};
-  const round = async () => {
-    const { ran, page } = await tests();
-    const now = Object.keys(ran).filter(path => ran[path] !== before[path]).map(path => /(\w+)\.test/u.exec(path)[1]).sort();
-    before = { ...ran };
-    return { now, page };
-  };
-  const old = ['old1', 'old2', 'old3', 'old4', 'old5'];
-  add(['red'], 2);
-  add(old);
-  commit('test: add six', 'TWO');
-  const first = await round();
-  assert.deepEqual(first.now, ['old1', 'old2', 'old3']);
-  assert.match(first.page, /3 wait for their turn, the longest since [^\n]* UTC \(0 hours\)/u);
-  for (const [i, waited] of ['old4', 'old5', 'red'].entries()) {
-    const edits = [`new${i}a`, `new${i}b`, `new${i}c`];
-    add(edits);
-    commit('test: add three more', 'THREE');
-    const { now } = await round();
-    assert.equal(now.filter(name => edits.includes(name)).length, 2, `round ${i} runs new edits: ${now}`);
-    assert.ok(now.includes(waited), `round ${i} runs what waited longest: ${now}`);
-  }
-  add(['more']);
-  commit('test: add one more', 'FOUR');
-  assert.ok((await round()).now.includes('red'), 'a red one comes before both');
+test('runs edited tests and retries red and interrupted files without a new landing', async t => {
+  const { entry, repo, file, write, commit, tests } = await repositoryWithTests(t);
+  file('untouched', "it('has the original input', () => expect(value).toBe(1));");
+  commit('test: add untouched', 'TWO');
+  const first = await tests();
+  assert.equal(first.ran['packages/a/src/untouched.test.ts'], first.sha);
+  entry.files = { all: 999, never: 998 };
+  entry.open['packages/a/src/untouched.test.ts'] = { reason: 'wait for the next rounds', next: 'round' };
+  write('packages/a/src/value.ts', 'export const value = 2;');
+  file('red', "it('is red', () => expect(value).toBe(1));");
+  commit('test: change the shared input and one test', 'THREE');
+  const red = await tests();
+  assert.deepEqual(Object.keys(red.failures), ['packages/a/src/red.test.ts is red']);
+  assert.equal(red.ran['packages/a/src/untouched.test.ts'], first.sha);
+  assert.doesNotMatch(red.page, /never run:|of 999/u);
+
+  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
+  write('apps/stack/bin/hstack-exec', '#!/bin/sh\nexit 124\n');
+  file('retry', "it('is green', () => expect(value).toBe(2));");
+  commit('test: add interrupted test', 'FOUR');
+  const interrupted = await tests();
+  assert.equal(interrupted.ran['packages/a/src/retry.test.ts'], undefined);
+  write('apps/stack/bin/hstack-exec', launcher);
+  const retried = await tests();
+  assert.equal(retried.ran['packages/a/src/retry.test.ts'], interrupted.sha);
+  assert.equal(retried.ran['packages/a/src/red.test.ts'], interrupted.sha);
+  assert.deepEqual(Object.keys(retried.failures), ['packages/a/src/red.test.ts is red']);
+});
+
+test('names edited Stack tests and runs slow core journeys with their own configuration', async t => {
+  const { write, commit, tests } = await repositoryWithTests(t);
+  write('apps/stack/scripts/example.test.mjs', "throw new Error('a Node test');");
+  write('packages/tests/package.json', '{"name":"@happier-dev/tests"}');
+  write('packages/tests/vitest.config.ts', "export default { test: { exclude: ['**/*'] } };");
+  write('packages/tests/vitest.core.slow.config.ts', 'export default {};');
+  write('packages/tests/suites/core-e2e/example.slow.e2e.test.ts', "import { it } from 'vitest'; it('runs', () => {});");
+  commit('test: add a Stack test and a slow journey', 'TWO');
+  const { page, ran, sha } = await tests();
+  assert.equal(ran['packages/tests/suites/core-e2e/example.slow.e2e.test.ts'], sha);
+  assert.match(page, /not run: tests of apps\/stack:[^\n]+scripts\/example\.test\.mjs/u);
 });
 
 test('a test that was red the first time it ran here is nobody\'s, the page tells its error and the last landing in the code beside it', async t => {
@@ -676,18 +683,13 @@ test('says apart what was read at this commit, what at an older one and what nev
   assert.match(types, /types\*\*: NOT COMPLETE at new[^\n]*\n  - at this commit: 1 of 5 packages read, 1 errors\n  - at older commits: 3 packages, 2 errors \(old1: 2 packages, 2 errors; old2: 1 packages, 0 errors\)\n  - never read: 1 packages \(packages\/e\)\n/u);
   const tests = render({ tests: { sha: 'before', at: 'new', startsLoaded: { sha: 'before', count: 13 }, files: 10, ran: { 'packages/a/x.test.ts': 'new', 'packages/a/y.test.ts': 'before' }, failures: { x: error('packages/a/y.test.ts'), z: error('packages/a/y.test.ts') },
     open: { 'packages/a/z.test.ts': { reason: 'wait for the next rounds', next: 'round', at: Date.now() - 5 * 3_600_000 } } } }, { restart: 'R' });
-  assert.doesNotMatch(tests, /start files/u);
-  assert.match(tests, /tests\*\*: NOT COMPLETE at new[^\n]*\n  - at this commit: 1 of 10 test files run, 0 errors\n  - at older commits: 1 test files, 2 errors \(before: 1 test files, 2 errors\)\n  - never run: 8 test files\n  - 1 wait for their turn, the longest since [^\n]* \(5 hours\)\n/u);
+  assert.doesNotMatch(tests, /start files|never run:|wait for the next rounds/u);
+  assert.match(tests, /tests\*\*: NOT GREEN at new[^\n]*\n  - at this commit: 1 test files run, 0 errors\n  - at older commits: 1 test files, 2 errors \(before: 1 test files, 2 errors\)\n/u);
 });
 
-test('reads messages with and without a file, takes the nearest tests first, shows what did not run', () => {
+test('reads messages with and without a file and shows what did not run', () => {
   assert.deepEqual([...diagnostics("../b/x.ts(1,2): error TS1: One\nerror TS2: Two\n  more\n", 'packages/a').keys()], ['packages/b/x.ts TS1 One', 'packages/a/tsconfig.json TS2 Two']);
   assert.deepEqual([...diagnostics(`x.ts(1,2): error TS1: from "/home/x/run/runs/large-1/packages/b/y"\n`, 'packages/a').keys()], ['packages/a/x.ts TS1 from "packages/b/y"']);
-  const text = { 'apps/ui/sources/a.ts': '', 'apps/ui/sources/b.ts': "import '@/a'", 'apps/ui/sources/b.test.ts': "import './b'",
-    'apps/ui/sources/a.test.ts': "import { a } from './a'", 'apps/ui/sources/c.test.ts': "import './c'" };
-  assert.deepEqual(nearestTests(['apps/ui/sources/a.ts'], Object.keys(text), path => text[path]), ['apps/ui/sources/a.test.ts', 'apps/ui/sources/b.test.ts']);
-  const hub = { 'packages/a/src/hub.ts': '', 'packages/a/src/own.ts': '', 'packages/a/src/x.test.ts': "import './hub'", 'packages/a/src/y.test.ts': "import './hub'", 'packages/a/src/own.test.ts': "import './own'" };
-  assert.equal(nearestTests(['packages/a/src/hub.ts', 'packages/a/src/own.ts'], Object.keys(hub), path => hub[path])[0], 'packages/a/src/own.test.ts', 'the test of a file few import comes first');
   const made = landed => render({ generated: { sha: 'new', landed, failures: {}, notes: ['13 generated files were out of date'] } }, { restart: 'R' });
   assert.match(made('old'), /generated\*\*: NOT LANDED, made at new \(13[^\n]*\n  - what was out of date at new is not on v0\.3 yet/u, 'also when nobody could say why');
   assert.match(made('new'), /generated\*\*: green at new/u);

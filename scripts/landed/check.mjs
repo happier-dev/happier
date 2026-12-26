@@ -44,7 +44,6 @@ const APPS = ['apps/server', 'apps/ui', 'apps/cli'];
 export const LARGE = [APPS, ['packages/tests']]; // each group has a loop of its own
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
-const TESTS_PER_ROUND = 300; // the others are only counted
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
 
@@ -180,6 +179,8 @@ export function diagnostics(output, folder) {
 
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 const TEST = /\.(?:test|spec)\.[cm]?tsx?$/u;
+const legacyTestWait = ({ reason }) => reason === 'wait for the next rounds';
+const STACK_TEST = /^apps\/stack\/.*\.test\.mjs$/u;
 const TEXT = /\.(?:md|txt|css|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|mp[34]|wav)$/u;
 const EVERY = 120; // minutes between two readings of each of the large ones
 const FIRST = ['apps/cli', 'apps/server', 'packages/protocol', 'apps/ui'];
@@ -296,17 +297,6 @@ export function importersOf(files, read) {
   return importers;
 }
 
-/** Test files from nearest to farthest: a changed test, then tests that import a changed file, then through one more file, ...
- *  A file that few import comes before one that a thousand tests import: its tests are about it. */
-export function nearestTests(changed, files, read) {
-  const importers = importersOf(files, read);
-  const readers = file => TEST.test(file) ? -1 : importers.get(file)?.length ?? 0;
-  const seen = new Set([...changed].sort((a, b) => readers(a) - readers(b)));
-  for (const file of seen) for (const next of importers.get(file) ?? []) seen.add(next); // a Set visits what is added on the way
-  const known = new Set(files);
-  return [...seen].filter(file => TEST.test(file) && known.has(file));
-}
-
 /** The lines with imports of all files of a revision, without a checkout. */
 function importLines(sha) {
   const texts = new Map();
@@ -397,42 +387,43 @@ async function entryLoads({ entry, sha, tell, read }) {
   tell({ events: compare(entry, { failures, keep: (_, key) => !seen.has(key) }, sha, 'tests', read) });
 }
 
-/** Runs the tests near the last changes, group by group, each as a developer would run named files on a worker. */
+/** Runs edited test files, with another attempt for red or interrupted files. */
 export async function tests({ entry, sha, tell }) {
-  const waiting = next => Object.entries(entry.open ?? {}).filter(([, one]) => next.includes(one.next)).map(([file]) => file);
-  if (entry.sha === sha && !waiting(['round']).length) return;
-  // No run of everything: a test is due when something near it changes.
+  // Older state recorded all test files, including files the follower never selected.
+  if ('files' in entry) { delete entry.files; delete entry.notes; }
+  for (const [file, gap] of Object.entries(entry.open ?? {})) {
+    if (legacyTestWait(gap)) delete entry.open[file];
+  }
+  const retry = Object.entries(entry.open ?? {}).filter(([, { next }]) => next === 'round' || next === 'revision').map(([file]) => file);
+  const failed = Object.entries(entry.failures).flatMap(([key, { file }]) => !key.startsWith('start file ') && TEST.test(file) ? [file] : []);
+  if (entry.sha === sha && !retry.length && !failed.length) return;
   if (!entry.sha) {
     Object.assign(entry, { sha, notRun: ['tests: not run yet, they start with the next change'] });
     return tell();
   }
   const started = Date.now();
   const listed = revision => lines(git('ls-tree', '-r', '--name-only', revision, 'apps', 'packages')).filter(path => SOURCE.test(path));
-  const files = listed(sha);
-  const known = new Set(files);
-  const read = importLines(sha);
+  const known = new Set(listed(sha));
+  let imports;
+  const read = file => (imports ??= importLines(sha))(file);
   if (entry.sha !== sha && known.has(ENTRY_LOADS)) {
     tell({ now: ['the start files'] });
     await entryLoads({ entry, sha, tell, read });
   }
-  const changed = lines(git('diff', '--name-only', entry.sha, sha));
-  const near = nearestTests(changed, files, read);
-  const failed = entry.sha === sha ? [] : Object.values(entry.failures).map(failure => failure.file).filter(file => TEST.test(file));
-  // Those near new changes, edited ones first, and those that wait longest take turns, so that neither holds up the other.
-  const longest = waiting(entry.sha === sha ? ['round'] : ['round', 'revision']);
-  const turns = Array.from({ length: Math.max(near.length, longest.length) }, (_, i) => [near[i], longest[i]]).flat();
-  const due = [...new Set([...failed, ...turns])].filter(file => known.has(file));
-  const chosen = due.slice(0, TESTS_PER_ROUND);
+  const changed = lines(git('diff', '--no-renames', '--name-only', entry.sha, sha)).filter(file => TEST.test(file) || STACK_TEST.test(file));
+  const due = [...new Set([...retry, ...changed, ...failed])].filter(file => known.has(file));
   const open = entry.open = Object.fromEntries(Object.entries(entry.open ?? {}).filter(([file]) => known.has(file)));
-  const leave = (group, reason, next) => { for (const file of group) open[file] = { reason, next, at: open[file]?.at ?? Date.now() }; };
-  Object.assign(entry, { at: sha, notes: [], notRun: entry.sha === sha ? entry.notRun ?? [] : [], files: files.filter(file => TEST.test(file)).length, ran: Object.fromEntries(Object.entries(entry.ran ?? {}).filter(([file]) => known.has(file))) });
+  const leave = (group, reason, next) => { for (const file of group) open[file] = { reason, next }; };
+  const chosen = due.filter(file => !STACK_TEST.test(file));
+  leave(due.filter(file => STACK_TEST.test(file)), 'requires the Node test runner', 'change');
+  Object.assign(entry, { at: sha, notes: [], notRun: [], ran: Object.fromEntries(Object.entries(entry.ran ?? {}).filter(([file]) => known.has(file))) });
+  const keep = (failure, key) => key.startsWith('start file ') || known.has(failure.file);
+  const removed = compare(entry, { failures: new Map(), keep }, sha, 'tests', read);
+  if (removed.length) tell({ events: removed });
   if (!chosen.length) entry.notRun.push('tests: no tests ran at this commit');
-  // Through enough files nearly every test is reached. Those far away are a number, a list of them would never get shorter.
-  const later = due.slice(TESTS_PER_ROUND);
-  leave(later.filter(file => failed.includes(file) || changed.includes(file) || open[file] && open[file].next !== 'part'), 'wait for the next rounds', 'round');
   // A failure is somebody's only when the same file ran before, or did not exist.
-  const before = new Set(listed(entry.sha));
-  const from = file => entry.ran?.[file] ?? (before.has(file) ? null : entry.sha);
+  let before;
+  const from = file => entry.ran[file] ?? ((before ??= new Set(listed(entry.sha))).has(file) ? null : entry.sha);
   const ran = new Set();
   // The usual setup leaves integration tests out. A package names the setups for them, one after the other, in its own script.
   const named = new Map();
@@ -440,12 +431,12 @@ export async function tests({ entry, sha, tell }) {
     if (!named.has(folder)) named.set(folder, [...(known.has(`${folder}/vitest.config.ts`) && JSON.parse(git('show', `${sha}:${folder}/package.json`)).scripts?.['test:integration:local'] || '').matchAll(/(?:-c|--config)[ =](\S+)/gu)].map(([, setup]) => setup));
     return named.get(folder);
   };
-  const kindOf = file => /^apps\/server\/.*\.dbcontract\./u.test(file) ? 'database' : file.includes('.integration.') && setupsOf(packageOf(file)).length ? 'integration' : file.includes('.slow.e2e.') ? 'slow' : 'usual';
+  const kindOf = file => /^apps\/server\/.*\.dbcontract\./u.test(file) ? 'database' : file.includes('.integration.') && setupsOf(packageOf(file)).length ? 'integration' : /^packages\/tests\/suites\/core-e2e\/.*\.slow\.e2e\.test\.ts$/u.test(file) ? 'slow' : 'usual';
   const groups = [...Map.groupBy(chosen, file => `${packageOf(file)} ${kindOf(file)}`).values()].flatMap(all => {
     const folder = packageOf(all[0]);
     const kind = kindOf(all[0]);
-    const setups = kind === 'integration' ? setupsOf(folder) : [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
-    const size = kind === 'usual' ? TESTS_AT_ONCE : INTEGRATION_AT_ONCE;
+    const setups = kind === 'integration' ? setupsOf(folder) : kind === 'slow' ? ['vitest.core.slow.config.ts'] : [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
+    const size = kind === 'usual' ? TESTS_AT_ONCE : kind === 'slow' ? 1 : INTEGRATION_AT_ONCE;
     return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => ({ folder, kind, setups, setup: 0, group: all.slice(i * size, (i + 1) * size) }));
   });
   const command = ({ folder, group, setups, setup }) => `sh -c ${quote(RUN_TESTS)} sh --config ${setups[setup]} --maxWorkers=2 --passWithNoTests ${group.map(file => quote(posix.relative(folder, file))).join(' ')}`;
@@ -456,8 +447,8 @@ export async function tests({ entry, sha, tell }) {
     const failures = new Map();
     if (!report) {
       const ended = Map.groupBy(group, file => output.includes(` ${posix.relative(folder, file)} `));
-      leave(ended.get(false) ?? [], reason, 'revision');
-      leave(ended.get(true) ?? [], `finished, but their run did not: ${reason}`, 'revision');
+      leave(ended.get(false) ?? [], reason, 'round');
+      leave(ended.get(true) ?? [], `finished, but their run did not: ${reason}`, 'round');
     }
     else {
       const suites = report.testResults;
@@ -467,11 +458,11 @@ export async function tests({ entry, sha, tell }) {
       if (unassigned.length) entry.notRun.push(`tests of ${folder}: ${unassigned.map(({ text }) => cause(text)).join(' | ')}`);
       const healthy = code === 0 || suites.some(suite => suite.status === 'failed') || strays.length > 0;
       // What failed did fail. Nothing else is known, not even that an earlier failure is gone.
-      const lost = code === 137 ? `a part of the run was killed: ${reason}` : healthy ? '' : `no test failed, but the run did: ${reason}`;
+      const lost = code === 137 ? `a part of the run was killed: ${reason}` : code === 124 ? reason : healthy ? '' : `no test failed, but the run did: ${reason}`;
       for (const file of group) {
         const suite = suites.find(({ name }) => name.endsWith(`/${file}`));
         const red = (suite?.assertionResults ?? []).filter(({ status }) => status === 'failed');
-        if (lost) leave([file], lost, 'revision');
+        if (lost) leave([file], lost, 'round');
         if (lost && !red.length) continue;
         if (!suite) { leftOut.push(file); continue; }
         for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed'].includes(status)) skipped.add(`${file} ${fullName}`);
@@ -490,7 +481,7 @@ export async function tests({ entry, sha, tell }) {
     }
     if (leftOut.length && setups[setup + 1]) groups.push({ folder, kind, setups, setup: setup + 1, group: leftOut });
     leave(leftOut, 'the configuration leaves it out', 'change');
-    const events = compare(entry, { failures, keep: (failure, key) => key.startsWith('start file ') || known.has(failure.file) && (!seen.has(failure.file) || skipped.has(key)) }, sha, 'tests', read);
+    const events = compare(entry, { failures, keep: ({ file }, key) => !seen.has(file) || skipped.has(key) || key.startsWith('start file ') }, sha, 'tests', read);
     for (const file of seen) { ran.add(file); entry.ran[file] = sha; }
     tell({ events, now: [] });
   };
@@ -505,9 +496,9 @@ export async function tests({ entry, sha, tell }) {
     tell({ now: [one.folder] });
     finish(one, await (one.kind === 'database'
       ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: 45, options: '--required-tools=docker' })
-      : launch(sha, one.folder, command(one), { minutes: one.kind === 'slow' ? 15 : 45 })));
+      : launch(sha, one.folder, command(one), { minutes: 45 })));
   }
-  Object.assign(entry, { sha, notes: [`${ran.size} test files near the last changes`, ...later.length ? [`${later.filter(file => !open[file]).length} farther away not run`] : [], `${Math.round((Date.now() - started) / 1000)} s with waiting for a worker`] });
+  Object.assign(entry, { sha, notes: [`${ran.size} test files ran`, `${Math.round((Date.now() - started) / 1000)} s with waiting for a worker`] });
   tell();
 }
 
@@ -635,23 +626,19 @@ function took({ seconds, waited, prepared, projects = [], worker }) {
 function apart(name, entry, newest) {
   const [what, done] = name === 'types' ? ['packages', 'read'] : ['test files', 'run'];
   const readAt = name === 'types' ? new Map(Object.entries(entry.packages ?? {}).filter(([, one]) => one.sha).map(([folder, one]) => [folder, one.sha])) : new Map(Object.entries(entry.ran ?? {}));
-  const all = name === 'types' ? Object.keys(entry.packages ?? {}).length : entry.files;
+  const all = Object.keys(entry.packages ?? {}).length;
   const errors = Map.groupBy(Object.entries(entry.failures), ([key, { folder, file }]) => key.startsWith('start file ') ? 'start' : readAt.get(name === 'types' ? folder : file));
   const wrong = sha => errors.get(sha)?.length ?? 0;
   const starts = wrong('start') ? [`start files that do not load: ${wrong('start')}`] : entry.startsLoaded?.sha === newest ? [`all ${entry.startsLoaded.count} start files load`] : [];
-  if (!all) return starts;
+  if (!readAt.size && !all) return starts;
   const older = [...Map.groupBy([...readAt.values()].filter(sha => sha !== newest), sha => sha)].map(([sha, { length }]) => [sha, length]).sort((a, b) => b[1] - a[1]);
   const sum = i => older.reduce((total, one) => total + (i ? one[1] : wrong(one[0])), 0);
-  const never = all - readAt.size;
-  const unread = name === 'types' ? Object.keys(entry.packages).filter(folder => !readAt.has(folder)) : [];
-  const turns = Object.values(entry.open ?? {}).filter(({ next }) => next === 'round');
+  const unread = Object.keys(entry.packages ?? {}).filter(folder => !readAt.has(folder));
   const inPart = Object.entries(entry.open ?? {}).filter(([file, { next }]) => next === 'part' && readAt.get(file) === newest).length;
-  const since = Math.min(...turns.map(({ at }) => at ?? Date.now()));
   return [
-    `at this commit: ${[...readAt.values()].filter(sha => sha === newest).length} of ${all} ${what} ${done}${inPart ? `, ${inPart} of them in part` : ''}, ${wrong(newest)} errors`,
+    `at this commit: ${[...readAt.values()].filter(sha => sha === newest).length}${all ? ` of ${all}` : ''} ${what} ${done}${inPart ? `, ${inPart} of them in part` : ''}, ${wrong(newest)} errors`,
     ...older.length ? [`at older commits: ${sum(1)} ${what}, ${sum(0)} errors (${older.map(([sha, number]) => `${sha.slice(0, 11)}: ${number} ${what}, ${wrong(sha)} errors`).join('; ')})`] : [],
-    ...never ? [`never ${done}: ${never} ${what}${unread.length ? ` (${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ', ...' : ''})` : ''}${wrong(undefined) ? `, ${wrong(undefined)} errors seen before a check of them ended` : ''}`] : [],
-    ...turns.length ? [`${turns.length} wait for their turn, the longest since ${clock(since)} (${Math.floor((Date.now() - since) / 3_600_000)} hours)`] : [],
+    ...unread.length ? [`never read: ${unread.length} packages (${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ', ...' : ''})${wrong(undefined) ? `, ${wrong(undefined)} errors seen before a check of them ended` : ''}`] : [],
     ...starts,
   ];
 }
@@ -659,6 +646,7 @@ function apart(name, entry, newest) {
 /** What people read: the state of each step, what is new, and older failures as numbers per folder. */
 export function render(state, { running = {}, landing, note, restart }) {
   const out = ['# What has landed on v0.3: generated files, types, tests', '', ...state.still ? [`**Generated files: ${standsStill(state.still)}`.replace(', ', '**, '), ''] : [], ...note ? [note, ''] : []];
+  out.push('The follower runs edited or added test files and retries red or interrupted ones. It says nothing about the other tests: whole runs of every package are on GitHub, workflow "CI — Tests" (.github/workflows/tests.yml).', '');
   const active = Object.entries(running).map(([name, { since, now }]) => `${name}${now?.size ? ` of ${[...now].map(([folder, start]) => `${folder} since ${clock(start)}`).join(', ')}` : ` since ${clock(since)}`}`);
   if (active.length) out.push(`Running now: ${active.join('; ')}. Everything below is what was finished before.`, '');
   const gaps = [];
@@ -667,9 +655,10 @@ export function render(state, { running = {}, landing, note, restart }) {
     const own = [...entry?.stopped ? [`${name}: ${entry.stopped}`] : [], ...entry?.starts ? [entry.starts] : [], ...entry?.notRun ?? []];
     gaps.push(own);
     if (!entry?.sha) { out.push(`- **${name}**: not run yet`); continue; }
-    for (const [group, files] of Map.groupBy(Object.entries(entry.open ?? {}), ([file, { reason }]) => `tests of ${packageOf(file)}: ${reason}`)) {
+    const open = Object.entries(entry.open ?? {}).filter(([, gap]) => !legacyTestWait(gap));
+    for (const [group, files] of Map.groupBy(open, ([file, { reason }]) => `tests of ${packageOf(file)}: ${reason}`)) {
       const names = files.map(([file]) => posix.relative(packageOf(file), file));
-      own.push(`${group}: ${names.slice(0, 10).join(', ')}${names.length > 10 ? ` and ${names.length - 10} more in LANDED-tests-not-run.txt` : ''}`);
+      own.push(`${group}: ${names.join(', ')}`);
     }
     const packages = Object.entries(entry.packages ?? {});
     const waiting = packages.filter(([, one]) => one.sha !== entry.sha && !(one.tried === entry.sha && one.reason));
@@ -680,7 +669,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     const parts = apart(name, entry, newest);
     // A round's files count only once the follower has seen them arrive.
     const missing = name === 'generated' && entry.landed !== entry.sha && (entry.notLanded ?? `what was out of date at ${entry.sha.slice(0, 11)} is not on v0.3 yet, the next complete round makes it again`);
-    out.push(`- **${name}**: ${missing ? 'NOT LANDED, ' : ''}${own.length ? 'NOT COMPLETE' : count ? parts.length ? 'NOT GREEN' : `${count} failures` : missing ? 'made' : 'green'} at ${newest.slice(0, 11)}${name === 'types' ? `, which is ${entry.source ?? 'a commit of v0.3'} with its generated files: what landed after that is not in here` : ''}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
+    out.push(`- **${name}**: ${missing ? 'NOT LANDED, ' : ''}${own.length ? 'NOT COMPLETE' : count ? parts.length ? 'NOT GREEN' : `${count} failures` : missing ? 'made' : 'green'} at ${newest.slice(0, 11)}${name === 'types' ? `, which is ${entry.source ?? 'a commit of v0.3'} with its generated files: what landed after that is not in here` : ''}${entry.notes?.length && !(name === 'tests' && 'files' in entry) ? ` (${entry.notes.join(', ')})` : ''}`);
     out.push(...parts.map(part => `  - ${part}`));
     // Nothing else looks at these files, so what is wrong with them stays here until it is repaired.
     if (name === 'generated') out.push(...[missing, ...Object.values(entry.failures).map(({ text }) => text)].filter(Boolean).map(text => `  - ${text.slice(0, 1500)}`));
@@ -757,7 +746,6 @@ async function follow(folder) {
   const publish = () => {
     write('landed-state.json', JSON.stringify(state));
     for (const name of steps) write(`LANDED-${name}.txt`, Object.values(state[name]?.failures ?? {}).filter(failure => !borrowed(state[name], failure)).sort((a, b) => inTests(a) - inTests(b)).map(failure => `${row(failure)}\n`).join(''));
-    write('LANDED-tests-not-run.txt', Object.entries(state.tests?.open ?? {}).map(([file, { reason }]) => `${file}${MARK}${reason}\n`).join(''));
     write('LANDED.md', render(state, { running, landing, note: get('Note'), restart }));
   };
   const heard = (name, { now, events, notes = {} }) => {
@@ -836,12 +824,11 @@ async function follow(folder) {
 }
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 
-/** Points CURRENT, on origin and in the store where repo-dev reads it, at a source with the generated files made from it.
+/** Points CURRENT, on origin and in this checkout where repo-dev reads it, at a source with the generated files made from it.
  *  The landed commit is no such thing: others land source while the files are made. So this makes a commit of its own. The one
  *  before is its second parent, and without force Git only moves the ref forward. */
 async function moveCurrent(patches, sha, folder, complete) {
   if (!complete) return `; ${CURRENT} stays: not every generator ran`;
-  const store = git('config', '--default', root, '--get', 'happier.peercheckout').trim();
   const patch = join(folder, 'generated.all.patch');
   writeFileSync(patch, Object.values(patches).join(''));
   const run = await sh(`set -e
@@ -853,7 +840,7 @@ async function moveCurrent(patches, sha, folder, complete) {
     fi
     made=$(printf 'chore(generated): %s with its generated files\n\nLane: LANDED-CHECK\n' ${sha.slice(0, 11)} | git commit-tree "$tree" -p ${sha} \${before:+-p "$before"})
     git push -q --no-follow-tags origin "$made:${CURRENT}"
-    git -C ${quote(store)} -c core.logAllRefUpdates=always fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance origin ${CURRENT}:${CURRENT}
+    git -c core.logAllRefUpdates=always fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance origin ${CURRENT}:${CURRENT}
     echo "$made"`, { env: { GIT_INDEX_FILE: join(folder, 'generated.index') } });
   return run.code === 0 ? `; ${CURRENT} is at ${run.output.trim().slice(-40, -29)}, made of ${sha.slice(0, 11)}` : `; ${CURRENT} stays: ${(run.output.trim() || run.reason).replace(/\s*\n\s*/gu, ' | ').slice(0, 600)}`;
 }

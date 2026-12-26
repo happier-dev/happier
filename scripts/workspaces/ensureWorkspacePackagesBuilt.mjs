@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { mkdtempSync, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { cp, link, lstat, mkdir, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -14,7 +14,7 @@ import { isDirectoryTreeOlderThan } from '../../apps/stack/scripts/utils/fs/dire
 import { buildIntoTempThenReplace } from '../../apps/stack/scripts/utils/fs/atomic_dir_swap.mjs';
 import { readCachedFileDigestSync } from '../../apps/stack/scripts/utils/fs/cached_file_digest.mjs';
 import { readSourceRuntimeDependencyIdentity } from '../../apps/stack/scripts/build/source_author_inputs.mjs';
-import { collectExternalRuntimeDependencies } from '../../packages/cli-common/workspaceRuntimeDependencies.mjs';
+import { collectExternalRuntimeDependencies, resolveRuntimeDependencyRoots } from '../../packages/cli-common/workspaceRuntimeDependencies.mjs';
 import { writeJsonAtomic } from '../../apps/stack/scripts/utils/fs/json.mjs';
 import { readWorkspaceBuildInputs } from '../../apps/stack/scripts/utils/fs/workspaceBuildInputs.mjs';
 export { readWorkspaceBuildInputs } from '../../apps/stack/scripts/utils/fs/workspaceBuildInputs.mjs';
@@ -837,14 +837,15 @@ export function readWorkspacePackageInputFingerprint({
   // paths, so a relocated copy (snapshot, mirror, worktree) of the same bytes is current.
   const frameRoot = coerceHappyMonorepoRootFromPath(identityRepoDir && identitySourceRepoDir
     ? identityRepoDir : identitySourceRepoDir ?? packageDir);
-  const publication = env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR;
+  const physicalSource = installedDependencyRepoDir ?? identitySourceRepoDir;
+  const borrowed = physicalSource && resolveRuntimeDependencyRoots({ physicalApprovedRoot: physicalSource, env: {} }).dependencyRootDir;
+  const mounts = [borrowed && existsSync(borrowed) && realpathSync(borrowed), env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR].filter(Boolean);
   const frameIdentity = path => {
     if (!frameRoot) return path;
     // Routed validation mounts the selected installation outside the checkout.
     // Preserve its module layout and contents, not its lockfile-specific root.
-    const mountedPath = publication
-      ? remapPathToDirectory(path, { sourceDir: publication, destinationDir: frameRoot })
-      : path;
+    const mountedPath = mounts.map(sourceDir => remapPathToDirectory(path, { sourceDir, destinationDir: frameRoot }))
+      .find(mapped => mapped !== path) ?? path;
     const relativePath = relative(frameRoot, dependencyGenerationIdentityPath(frameRoot, mountedPath));
     return relativePath && relativePath !== '..' && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath)
       ? `repo:${relativePath.split(sep).join('/')}` : path;

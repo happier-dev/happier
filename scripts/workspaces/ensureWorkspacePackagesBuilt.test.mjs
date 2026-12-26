@@ -3800,19 +3800,19 @@ test('package output identity survives a byte-identical dependency generation sw
   // lockfile edit changes its publication directory, even for identical tools.
   const installs = mkdtempSync(join(tmpdir(), 'workspace-borrowed-installs-'));
   t.after(() => rmSync(installs, { recursive: true, force: true }));
-  const borrowed = publication => {
-    const inputParts = {};
-    const fingerprint = select(publication, {
-      env: { HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: publication.dir }, inputParts,
-    });
-    return { fingerprint, inputParts };
-  };
   const left = install('a'.repeat(64), installs);
   const right = install('b'.repeat(64), installs);
+  const installed = join(root, 'node_modules/.installed');
+  mkdirSync(dirname(installed), { recursive: true });
+  const borrowed = publication => {
+    if (existsSync(installed)) rmSync(installed);
+    symlinkSync(publication.dir, installed, process.platform === 'win32' ? 'junction' : 'dir');
+    return select(publication, { env: {} });
+  };
   const expected = borrowed(left);
   assert.deepEqual(borrowed(right), expected, 'relocating the borrowed install preserves compiler and runtime inputs');
   writeFileSync(join(right.external, 'index.js'), 'export const value = 2;');
-  assert.notEqual(borrowed(right).fingerprint, expected.fingerprint, 'runtime bytes still invalidate the receipt');
+  assert.notEqual(borrowed(right), expected, 'runtime bytes still invalidate the receipt');
 });
 
 test('package input fingerprint changes with the selected compiler bytes', async (t) => {
