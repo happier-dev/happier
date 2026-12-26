@@ -11534,7 +11534,6 @@
     "tools/plugins/withAndroidRootBackToBackground.test.ts",
     "tools/plugins/withAppIcons.test.ts",
     "tools/plugins/withIosPodDeploymentTargetFloor.test.ts",
-    "tools/plugins/withIosSceneLifecycle.test.ts",
     "vitest.artifact-cache.config.ts",
     "vitest.config.ts",
     "vitest.fin-run-controls-sensitivity.config.ts",
