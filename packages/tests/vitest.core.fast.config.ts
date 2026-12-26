@@ -18,6 +18,8 @@ export default mergeConfig(createUiProductionHooksVitestConfig(), defineConfig({
       'suites/core-e2e/**/*.test.ts',
       'suites/runtime-unification/**/*.test.ts',
       'src/testkit/**/*.{test,spec}.ts',
+      'src/testkit/liveQa/databaseWorkbenchFindingReceipt.test.mjs',
+      'src/testkit/tls/strictHomeGateway.test.mjs',
     ],
     globalSetup: ['src/testkit/vitest/globalSetup.coreFast.ts'],
     exclude: [`suites/core-e2e/**/*${CORE_E2E_SLOW_TEST_SUFFIX}`, ...resolveVitestFeatureTestExcludeGlobs()],
