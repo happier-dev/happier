@@ -41,7 +41,7 @@ import { createProviderBrokerRouteGrantSigningInputV2, GITHUB_BROKER_WATCHER_V1,
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema,
   ProviderContributionV1Schema, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
-import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { startDaemonProviderBrokerRuntimeWithCustody } from './startDaemonProviderBrokerRuntimeWithCustody';
 import { PROVIDER_BROKER_PRIVATE_CLOSE_PATH, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH,
   PROVIDER_BROKER_MODEL_ID_HEADER, PROVIDER_BROKER_ENDPOINT_PATH_HEADER } from './providerBrokerPrivateProtocol';
@@ -64,7 +64,7 @@ import {
 } from '@happier-dev/protocol/teams';
 
 import type { ManagedProviderEndpointHttpAccess } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
-import { projectCurrentConnectedAccountSourceCatalogs, readConnectedAccountModelCatalog } from '@/providers/modelManagement/connectedAccountCatalog';
+import { projectConnectedAccountCatalog, projectCurrentConnectedAccountSourceCatalogs, readConnectedAccountModelCatalog } from '@/providers/modelManagement/connectedAccountCatalog';
 import type { ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResult } from '@/providers/modelManagement/sourceCatalog';
 import { projectProviderModelSourceStateV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { logger } from '@/ui/logger';
@@ -86,7 +86,10 @@ import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedSer
 import { createPurposeTargetResolver } from '@/daemon/connectedServices/purposeBindings/resolveTarget';
 import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { createTeamCredentialBrokerWatcherRead } from './teamCredentialBrokerWatcherRead';
-import { createTeamCredentialShareAdmission } from './teamCredentialShareAdmission';
+import { createTeamCredentialShareAdmission, pickSharedPoolAccount, type TeamCredentialShareAdmission } from './teamCredentialShareAdmission';
+import { projectTeamCredentialCatalogModels } from '../../../../server/sources/app/teams/credentials/catalogModels';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectTeamCredentialShareSourceV1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import {
   createTeamCredentialBrokerSourceOwner,
@@ -149,7 +152,7 @@ const connectedPoolSource = {
 };
 
 type PoolFixture = Readonly<{ active: string; incarnation?: string; borrowed?: string; strategy?: 'priority' | 'manual';
-  members: Readonly<Record<string, Readonly<{ status?: 'connected' | 'needs_reauth'; usedUp?: boolean }>>> }>;
+  members: Readonly<Record<string, Readonly<{ status?: 'connected' | 'needs_reauth'; usedUp?: boolean; enabled?: boolean }>>> }>;
 
 const tokenAuthentication = PluginConnectedAccountAuthenticationV2Schema.parse({ defaultModeId: 'token', modes: [{
   id: 'token', kind: 'manual', outcomeReconciliation: 'none',
@@ -171,7 +174,7 @@ const resolvePoolFixture = (readPool: () => PoolFixture, leaveSignedOutAccount?:
       activeConnectedAccountId: pool.borrowed ? null : pool.active, activeTeamCredentialMemberKey: pool.borrowed, generation: 1,
       runtimeStateRevision: 0, state: {}, createdAt: 0, updatedAt: 0,
       members: Object.entries(pool.members).map(([connectedAccountId, member], priority) => ({ v: 1, connectedAccountId, priority,
-        enabled: true, state: member.usedUp ? { quotaExhaustedUntilMs: Date.now() + 3_600_000 } : {}, createdAt: 0, updatedAt: 0 })) });
+        enabled: member.enabled ?? true, state: member.usedUp ? { quotaExhaustedUntilMs: Date.now() + 3_600_000 } : {}, createdAt: 0, updatedAt: 0 })) });
   },
 });
 
@@ -2672,6 +2675,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     options: Readonly<{
       resourceRevision?: () => number;
       sourceRevision?: () => string;
+      application?: SignedProviderBrokerModelRouteGrantV1['payload']['application'];
       /** The resource's current request policy, as the Home serves it now. */
       requestPolicy?: () => TeamCredentialResourceSummaryV1['requestPolicy'];
       providerRequest?: ManagedProviderEndpointHttpAccess['request'];
@@ -2680,7 +2684,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       sourceCustodyUnavailable?: boolean;
       /** `after` names the pool's own account that is used until the pool moves on to the borrowed one. */
       borrowed?: Readonly<{ memberKey: string; endpointUrl: string; after?: string }>;
-      shareAdmission?: ReturnType<typeof recordedShareAdmission>;
+      shareAdmission?: TeamCredentialShareAdmission;
       catalogError?: ProviderErrorV1;
       sourceError?: ProviderErrorV1;
       sourceCatalogError?: ProviderErrorV1;
@@ -2753,21 +2757,24 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         assertTargetAccountMaterializable: unused,
       }).resolveBindingIntentSelection
       : vi.fn(async ({ purpose, target }) => {
-      const account = options.pool && target.kind === 'group'
-        ? { service: options.pool.source.target.service, accountId: options.pool.currentMember() }
-        : target.kind === 'account' ? target.account : source.target.account;
+      const account = target.kind === 'account' ? target.account : source.target.account;
       return {
         binding: { purpose, target },
         resolved: { displayName: 'Account 1', account },
         isCurrent: async () => true,
       };
     });
-    const readBrokerSelection: ReturnType<typeof resolvePoolFixture>['readBrokerSelection'] = async (target, signal) =>
-      borrowed?.after && options.pool?.currentMember() === borrowed.after
-        ? await resolvePoolFixture(() => ({ active: borrowed.after!, members: { [borrowed.after!]: {} } })).readBrokerSelection(target, signal)
-        : { borrowedMemberKey: borrowed!.memberKey };
-    const poolSelection = options.poolAccounts ? { readBrokerSelection: resolvePoolFixture(options.poolAccounts, options.leaveSignedOutAccount).readBrokerSelection }
-      : borrowed ? { readBrokerSelection } : {};
+    const pool = options.pool;
+    const poolResolver = options.poolAccounts ? resolvePoolFixture(options.poolAccounts, options.leaveSignedOutAccount)
+      : pool ? resolvePoolFixture(() => {
+        const active = pool.currentMember();
+        return { active, incarnation: pool.source.poolIncarnation, members: { [active]: {} } };
+      }) : undefined;
+    const readBrokerSelection: ReturnType<typeof resolvePoolFixture>['readBrokerSelection'] = async (...request) => {
+      if (borrowed && (!borrowed.after || pool?.currentMember() !== borrowed.after)) return { borrowedMemberKey: borrowed.memberKey };
+      return await poolResolver?.readBrokerSelection(...request) ?? null;
+    };
+    const poolSelection = !options.sourceError && (poolResolver || borrowed) ? { readBrokerSelection } : {};
     const shareAdmission = options.shareAdmission ?? plainShareAdmission();
     const runtime = await startDaemonProviderBrokerRuntime({
       shareAdmission, machineId: 'broker-machine',
@@ -2819,7 +2826,8 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     closeTasks.push(runtime.close);
     const admitStream = startBrokerAdmission(runtime, 150, borrowed || options.sourceRevision
       ? { v: 1, kind: 'provider_broker', authority: signedAuthority({ ...authority.payload,
-        ...(borrowed ? { connectedPool: true } : {}), sourceRevision: options.sourceRevision?.() ?? authority.payload.sourceRevision }) }
+        ...(borrowed ? { connectedPool: true } : {}), sourceRevision: options.sourceRevision?.() ?? authority.payload.sourceRevision,
+        application: options.application ?? authority.payload.application }) }
       : undefined);
     const readEndpoint = async () => await rawRequestThroughApplicationTarget({
       ...await admitStream(), method: 'GET', path: PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH,
@@ -3141,6 +3149,86 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       expect(observed.length).toBeGreaterThan(1);
       expect(new Set(observed)).toEqual(new Set(observesSecond ? ['first', 'second'] : ['first']));
       expect(active).toBe(finalActive);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('projects the Team model from a usable alternate account for a %s owner', async mode => {
+      let secondEnabled = true;
+      const readPool = () => ({ active: 'first', members: { first: {}, 'added-later': {}, second: { enabled: secondEnabled } } });
+      const resolver = resolvePoolFixture(readPool);
+      const unused = (): never => { throw new Error('Unexpected credential effect'); };
+      const bindingOwner = createConnectedAccountPurposeBindingOwner({
+        store: { read: unused, update: unused, subscribe: () => ({ dispose() {} }) },
+        resolveTarget: resolver, selectTarget: unused, materializeAccount: unused,
+        projectTargetAccounts: unused, assertTargetAccountMaterializable: unused,
+      });
+      const shareAdmission = mode === 'plain' ? plainShareAdmission() : recordedShareAdmission([
+        shareEntry({ teamId: 'team-1', resourceId: 'resource-1', source: connectedPoolSource, poolAccountIds: ['first', 'second'] }),
+      ]);
+      const application = { ...authority.payload.application,
+        agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }) };
+      const observed: string[] = [];
+      const registry = createBrokerProviderRegistry();
+      const observeModels = async ({ account }: { account: typeof source.target.account }) => {
+        observed.push(account.accountId);
+        return { source: 'dynamic' as const, stale: false,
+          models: account.accountId === 'first' ? [{ id: 'active-only', name: 'Active only' }]
+            : account.accountId === 'added-later' ? [{ id: 'private-model', name: 'Private model' }] : [gpt5] };
+      };
+      const readOffer = (brokerModelId: string) => projectTeamCredentialCatalogModels({
+        // The Home's Machine transport hands its real request to the custodian.
+        forwardRpcForUser: async ({ params }) => {
+          const request = DaemonProviderModelProjectionRequestV1Schema.parse(params);
+          if (!request.connectedPoolShare) throw new Error('Missing pool share');
+          const { teamId, resourceId, modelId, sourceRevision } = request.connectedPoolShare;
+          const share = await shareAdmission.admit({ teamId, resourceId, source: connectedPoolSource, route: 'brokered' });
+          const projected = await projectConnectedAccountCatalog({ request, registry, observeModels,
+            readBrokerSelection: resolver.readBrokerSelection, resolveSelection: bindingOwner.resolveBindingIntentSelection,
+            pickPoolAccount: pickSharedPoolAccount(share, { modelId, sourceRevision }), poolModel: { modelId, sourceRevision } });
+          return { ok: true, result: projected.error ? { status: 'error', error: projected.error }
+            : { status: 'success', agentTargetKey: application.agentTargetKey, groups: projected.groups } };
+        },
+      }, {
+        ok: true, brokerModel: { resourceId: 'resource-1', modelId: brokerModelId }, page: { nextCursor: null, resources: [TeamCredentialResourceCatalogEntryV1Schema.parse({
+          id: 'resource-1', teamId: 'team-1', resourceRevision: 7, displayName: null,
+          readiness: { kind: 'available' }, mayBroker: true, mayReceiveDirect: false, recoveryAction: null,
+          directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
+          sourcePresentation: { kind: 'connected_service', service: connectedPoolSource.target.service },
+        })] }, brokerReadinessRequests: [], unavailableNativeResourceIds: new Set(), projectionRequests: [{
+          resourceId: 'resource-1', teamId: 'team-1', resourceRevision: 7, custodianAccountId: 'custodian',
+          brokerMachineId: 'broker-machine', brokerPoolId: null, source: connectedPoolSource,
+          allowedModelIds: null, deliveryMode: 'brokered', directMaterialReferences: [],
+        }], brokerReadiness: { presenceByAccount: new Map(), poolSnapshots: new Map(), unavailable: new Map() },
+      }, application);
+      const offer = (await readOffer('gpt-5')).resources[0]!.providerModels[0]!;
+      expect(offer).toMatchObject({ selection: { modelId: 'gpt-5' }, availability: 'available' });
+      expect(observed).toEqual(mode === 'plain' ? ['first', 'added-later', 'second'] : ['first', 'second']);
+      observed.length = 0;
+      const admitted: string[] = [];
+      const target = await startTarget(async request => {
+        admitted.push(request.sourceMemberKey);
+        return { ok: true, resourceId: 'resource-1', brokerMachineId: 'broker-machine', source: connectedPoolSource,
+          operation: request.authority.payload.consumer, usageEventId: 'usage-1', quotaVisible: true };
+      }, { poolAccounts: readPool, sourceRevision: () => offer.sourceRevision, application: offer.application, shareAdmission, readCatalog: async request => {
+        const catalog = await readConnectedAccountModelCatalog({ ...request, registry, observeModels,
+          request: { machineId: 'broker-machine', connectedAccountTarget: connectedPoolSource.target, application,
+            agentTargetKey: application.agentTargetKey },
+          resolveSelection: bindingOwner.resolveBindingIntentSelection, readBrokerSelection: resolver.readBrokerSelection });
+        return catalog.error ? { status: 'error', error: catalog.error }
+          : projectCurrentConnectedAccountSourceCatalogs(catalog.groups, Boolean(request?.pickPoolAccount));
+      } });
+      expect(await target.infer()).toContain('200 OK');
+      expect(admitted).toEqual([memberKey('second')]);
+      expect((await resolver(connectedPoolSource.target, new AbortController().signal))?.account.accountId).toBe('first');
+
+      if (mode === 'e2ee') {
+        observed.length = 0;
+        expect((await readOffer('private-model')).resources[0]).toMatchObject({ providerModels: [],
+          deliveryUnavailableReason: 'provider_model_not_found' });
+        expect(observed).toEqual(['first', 'second']);
+      }
+      secondEnabled = false;
+      expect(await target.infer()).not.toContain('200 OK');
+      expect(admitted).toEqual([memberKey('second')]);
     });
 
     it.each(['priority', 'manual'] as const)('serves a shared account while the pool (%s) uses one added later', async strategy => {

@@ -33,6 +33,7 @@ export async function acquireBrokerSourceOperation(input: Readonly<{
   operationClaim: ManagedProviderExplicitStartCustodyRequest['operationClaim'];
   purposeBindings: ManagedProviderExplicitStartCustodyRequest['purposeBindings'];
   memberPools?: ManagedProviderExplicitStartCustodyRequest['memberPools'];
+  bindingSelections?: ManagedProviderExplicitStartCustodyRequest['bindingSelections'];
   sourceEnvelopeTransport?: ResolvedProviderManagedRuntimeDeclarationV1['sourceEnvelopeTransport'];
   modelCatalogs?: ManagedProviderExplicitStartCustodyRequest['modelCatalogs'];
   /** Source authority at this opening's admission boundary. */
@@ -111,6 +112,7 @@ export async function acquireBrokerSourceOperation(input: Readonly<{
       },
       purposeBindings: input.purposeBindings,
       ...(input.memberPools ? { memberPools: input.memberPools } : {}),
+      ...(input.bindingSelections ? { bindingSelections: input.bindingSelections } : {}),
       ...(modelCatalogs?.length ? { modelCatalogs } : {}),
       isAuthorizationCurrent,
       revalidateAuthorization,

@@ -32,6 +32,7 @@ export type ConnectedAccountPurposeTargetObservation = Readonly<{
 }>;
 
 export type ConnectedAccountPurposeResolvedTarget = Readonly<{
+  modelId?: string;
   displayName: string;
   account: QualifiedConnectedAccountRef;
   group?: Readonly<{ groupId: string; generation: number }>;
@@ -259,11 +260,14 @@ export function createConnectedAccountPurposePort<TMaterial>(source: ConnectedAc
   });
 }
 
-/** Selects a usable account for one read-only pool use. Null means no account was selected. */
-export type PickPoolAccount = (
-  pool: Readonly<{ group: QualifiedConnectedAccountGroupV4; accounts: readonly QualifiedConnectedAccountProfileV4[] }>,
+/** Picks for one read-only pool use. Accounts include the signed-out active account for a typed refusal. */
+export type PickPoolAccount = ((
+  pool: Readonly<{ group: QualifiedConnectedAccountGroupV4; accounts: readonly QualifiedConnectedAccountProfileV4[]; signal: AbortSignal }>,
   accepts?: (profile: QualifiedConnectedAccountProfileV4) => Promise<boolean>,
-) => QualifiedConnectedAccountRef | null | Promise<QualifiedConnectedAccountRef | null>;
+) => QualifiedConnectedAccountRef | null | Promise<QualifiedConnectedAccountRef | null>) & Readonly<{
+  ownedOnly?: boolean;
+  modelId?: string;
+}>;
 
 /** Read committed Pool membership; confirmed health rotation belongs to the switch coordinator. */
 export function createPurposeTargetResolver(input: ConnectedAccountPurposeTargetSource) {
@@ -298,20 +302,24 @@ export function createPurposeTargetResolver(input: ConnectedAccountPurposeTarget
       isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.enabled !== false
         && sameQualifiedConnectedAccountRef({ service: group.ref.service, accountId: member.connectedAccountId }, accountInUse))
       ? accountInUse : null;
-    if (group?.activeTeamCredentialMemberKey && !pickPoolAccount && !runningAccount) {
+    if (group?.activeTeamCredentialMemberKey && !pickPoolAccount?.ownedOnly && !runningAccount) {
       return { borrowedMemberKey: group.activeTeamCredentialMemberKey };
     }
     const accounts = await input.listAccounts(service.service, signal, observationOnly);
     signal.throwIfAborted();
-    const keptAccount = group && pickPoolAccount ? await pickPoolAccount({ group, accounts: accounts.filter(profile =>
-      isQualifiedConnectedAccountProfileUsableV4({ profile, authentication: service.authentication, now: Date.now() })) }) : runningAccount;
+    const activeRef = group?.activeConnectedAccountId && group.members.some(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+      && member.enabled !== false && member.connectedAccountId === group.activeConnectedAccountId)
+      ? { service: group.ref.service, accountId: group.activeConnectedAccountId } : null;
+    const activeProfile = activeRef ? accounts.find(profile => sameQualifiedConnectedAccountRef(profile.ref, activeRef)) : undefined;
+    const keptAccount = group && pickPoolAccount && !runningAccount ? await pickPoolAccount({
+      group, signal,
+      accounts: accounts.filter(profile => isQualifiedConnectedAccountProfileUsableV4({ profile, authentication: service.authentication, now: Date.now() })
+        || (profile === activeProfile && isConnectedServiceCredentialHealthStatusReconnectRequired(profile.status))),
+    }) : runningAccount;
     signal.throwIfAborted();
     if (group && pickPoolAccount && !keptAccount) return null;
-    const selectedRef = target.kind === 'account' ? target.account : keptAccount ? keptAccount
-      : group?.activeConnectedAccountId && group.members.some(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member)
-          && member.enabled !== false && member.connectedAccountId === group.activeConnectedAccountId)
-        ? { service: target.service, accountId: group.activeConnectedAccountId } : null;
-    const selected = selectedRef ? accounts.find(profile => sameQualifiedConnectedAccountRef(profile.ref, selectedRef)) : undefined;
+    const selectedRef = target.kind === 'account' ? target.account : keptAccount;
+    const selected = selectedRef ? accounts.find(profile => sameQualifiedConnectedAccountRef(profile.ref, selectedRef)) : activeProfile;
     if (selected && isConnectedServiceCredentialHealthStatusReconnectRequired(selected.status)) {
       throw new ConnectedAccountSourceReconnectRequiredError(selected.ref, selected.credentialRevision,
         readConnectedAccountPurposeProfileLabel(selected) ?? undefined);
@@ -327,6 +335,7 @@ export function createPurposeTargetResolver(input: ConnectedAccountPurposeTarget
         : readConnectedAccountPurposeProfileLabel(profile) ?? profile.ref.accountId,
       account: Object.freeze({ service: Object.freeze({ ...profile.ref.service }), accountId: profile.ref.accountId }),
       ...(group ? { group: Object.freeze({ groupId: group.ref.groupId, generation: group.generation }) } : {}),
+      ...(pickPoolAccount?.modelId ? { modelId: pickPoolAccount.modelId } : {}),
       observation: Object.freeze({ authentication: service.authentication, ...(group ? { group } : {}), profiles: Object.freeze(group
         ? accounts.filter(candidate => memberIds!.has(candidate.ref.accountId)
           && candidate.ref.service.pluginId === service.service.pluginId && candidate.ref.service.localId === service.service.localId)

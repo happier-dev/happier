@@ -206,11 +206,13 @@ async function applySwitch(
         serviceId: input.resolved.account.service,
         groupId: input.resolved.group.groupId,
         observedProfileId: input.resolved.account.accountId,
+        ...(input.resolved.modelId ? { modelId: input.resolved.modelId } : {}),
         expectedFailureSource: {
             profileId: input.resolved.account.accountId,
             credentialRevision:
                 input.resolved.credentialRevision,
             groupGeneration: input.resolved.group.generation,
+            ...(input.failure.class === 'quota' && input.resolved.modelSelectedAlternate ? { memberOnly: true } : {}),
         },
         reason: decision.reason,
         ...(classification.retryAfterMs == null

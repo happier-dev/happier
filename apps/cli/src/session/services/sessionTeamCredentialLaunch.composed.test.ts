@@ -517,6 +517,24 @@ describe('Session Team launch composition', () => {
     })).rejects.toMatchObject({ code: 'resource_forbidden', phase: 'resource_catalog' });
   });
 
+  it.each([true, false])('asks Home for the chosen model on a shared broker offer (known Team: %s)', async knownTeam => {
+    const row = resource.providerModels[0]!;
+    const activeRow = { ...row, selection: { ...row.selection, modelId: 'standin-active' },
+      descriptor: { ...row.descriptor, id: 'standin-active' } };
+    const result = await normalizeSessionTeamCredentialLaunch({
+      options: { ...options, connectedServices: undefined, teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' },
+        resourceId: resource.id, ...(knownTeam ? { teamId: resource.teamId } : {}), expectedResourceRevision: 7, deliveryMode: 'brokered' }] },
+      agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope, homeDomainAction: async request => {
+        const model = knownTeam ? TeamCredentialResourceReadInputV1Schema.parse(request.input).brokerModelId
+          : TeamCredentialResourceDiscoverInputV1Schema.parse(request.input).brokerModel?.modelId;
+        return { resources: [{ ...resource, providerModels: model === row.selection.modelId ? [row] : [activeRow] }],
+          nextCursor: null, ...(knownTeam ? {} : { failures: [] }) };
+      } }),
+    });
+    expect(result.teamModelRow).toEqual(row);
+  });
+
   it('normalizes service-only Team intent and the effective model before strict binding admission', async () => {
     const result = await normalizeSessionTeamCredentialLaunch({ options, agentId: 'codex', agentTargetKey: target,
       contributions: readCurrentContributionRegistry(), applications, readCatalog: async () => [resource] });

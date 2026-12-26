@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { convertBackendTargetRefV2ToV1, ProviderContributionV1Schema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import { ConnectedServiceBindingsV2Schema, convertBackendTargetRefV2ToV1, ProviderContributionV1Schema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -49,24 +49,25 @@ const purpose = { consumer: provider, purpose: 'upstream' };
 const revisions: Readonly<Record<string, string>> = {
   first: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
   second: 'csr_bbbbbbbbbbbbbbbbbbbbbb',
+  third: 'csr_cccccccccccccccccccccc',
 };
 const homeToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.fixture`;
 const spentCredit = JSON.stringify({ error: { code: 402, message: 'Insufficient credits',
   metadata: { limit_source: 'openrouter_credits', remedy_hint: 'Add credits' } } });
 
-/** The Home's saved pool of two Accounts. Only this persistence is substituted. */
-function createSavedPool() {
+/** The Home's saved pool. Only this persistence is substituted. */
+function createSavedPool(accountIds: readonly string[], firstMemberState: object = {}) {
   let active = 'first';
   let borrowed = false;
   let generation = 1;
   let stateRevision = 1;
-  const memberStates = new Map<string, unknown>();
+  const memberStates = new Map<string, unknown>([['first', firstMemberState]]);
   const turnedOff = new Set<string>();
   const readGroup = async () => QualifiedConnectedAccountGroupV4Schema.parse({
     v: 1, ref: { service, groupId: 'source-pool' }, incarnation: 'pool-incarnation', displayName: 'Pool',
     policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true },
     activeConnectedAccountId: borrowed ? null : active, ...(borrowed ? { activeTeamCredentialMemberKey: 'team-member' } : {}), generation, runtimeStateRevision: stateRevision, state: {}, createdAt: 1, updatedAt: 1,
-    members: [...['first', 'second'].map(connectedAccountId => ({ connectedAccountId })),
+    members: [...accountIds.map(connectedAccountId => ({ connectedAccountId })),
       { memberKey: 'team-member', teamCredential: { teamId: 'team', resourceId: 'team-account' } },
     ].map((member, priority) => ({ v: 1, ...member, priority, enabled: !('connectedAccountId' in member && turnedOff.has(member.connectedAccountId)), state: 'connectedAccountId' in member ? memberStates.get(member.connectedAccountId) ?? {} : {}, createdAt: 1, updatedAt: 1 })),
   });
@@ -77,7 +78,7 @@ function createSavedPool() {
     makeOwnActive: () => { borrowed = false; generation += 1; },
     turnOff: (accountId: string) => { turnedOff.add(accountId); generation += 1; },
     listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service,
-      accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual',
+      accounts: accountIds.map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual',
         revisionSemantics: 'revisioned', credentialRevision: revisions[accountId], configurationReady: true,
         configurationRevision: null, scopes: [] })) }),
     updateRuntimeState: async ({ patch }: Readonly<{ patch: Readonly<{ runtimeState: Readonly<{
@@ -98,15 +99,16 @@ function createSavedPool() {
 const unused = async (): Promise<never> => { throw new Error('Unrelated Account operation'); };
 
 /** The pool owner's Machine: real purpose, request-auth and switch owners around one vendor. */
-async function openPoolHost(homeDir: string) {
+async function openPoolHost(homeDir: string, alternateModel = false, promoteBeforeRecording = false) {
   const vendorKeys: (string | undefined)[] = [];
-  const spent = new Set(['Bearer key-first']);
+  const spent = new Set([alternateModel ? 'Bearer key-second' : 'Bearer key-first']);
   const vendor = (authorization: string | undefined) => {
     vendorKeys.push(authorization);
     return spent.has(authorization!)
       ? { status: 402, body: spentCredit } : { status: 200, body: 'answered' };
   };
-  const pool = createSavedPool();
+  const pool = createSavedPool(alternateModel ? ['first', 'second', 'third'] : ['first', 'second'],
+    alternateModel ? { modelUnavailableUntilMsByModelId: { example: Date.now() + 60_000 } } : {});
   const owner = createConnectedAccountPurposeBindingOwner({
     store: { read: async () => ({ v: 1, bindings: [] }), update: unused, subscribe: () => ({ dispose() {} }) },
     selectTarget: unused, projectTargetAccounts: unused, assertTargetAccountMaterializable: unused,
@@ -120,17 +122,25 @@ async function openPoolHost(homeDir: string) {
       return { kind: 'httpHeaders' as const, headers: { authorization: `Bearer key-${request.account.accountId}` } };
     },
   });
-  const switching = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({ token: homeToken, nowMs: () => 1_000,
+  const switching = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({ token: homeToken, nowMs: Date.now,
     api: pool, applyGeneration: async () => ({ ok: true }) });
+  const quotaGroups: Array<string | undefined> = [];
   const requestAuth = createConnectedAccountRequestAuthService({
     // The Session belongs to the Machine's own Account.
     ...createDaemonQualifiedRequestAuthCallbacks({ withSessionAccountContext: async (_sessionId, operation) => await operation(null),
       assertSessionAccountCurrent: async () => {} }),
     refreshAfterAuthFailure: unused,
     reportQuotaFailure: async ({ resolved, failure, signal }) => {
+      quotaGroups.push(resolved.group?.groupId);
       await applyConnectedAccountRequestAuthRecovery({ resolved, failure, signal, refreshCredential: unused,
         recordTemporaryRetry: async () => ({ status: 'recorded' }),
-        switchAfterClassifiedFailure: input => switching.switchAfterClassifiedFailure(input) });
+        switchAfterClassifiedFailure: async input => {
+          if (promoteBeforeRecording) {
+            // The refusal was validated against B's request while A was still active.
+            await pool.setActiveAccount({ mutation: { connectedAccountId: 'second', expectedGeneration: resolved.group!.generation } });
+          }
+          return await switching.switchAfterClassifiedFailure(input);
+        } });
       return { status: 'current_unchanged' };
     },
   });
@@ -165,11 +175,12 @@ async function openPoolHost(homeDir: string) {
   if (!address || typeof address === 'string') throw new Error('Expected a TCP gateway');
   const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
     physicalGateway: true, sourceEnvelopeTransport: 'cpx-v1', upstreamUrl: `http://127.0.0.1:${address.port}/responses`,
-    connectedAccountModels: [{ id: 'example', name: 'Example' }], resumableConversation: true,
+    ...(alternateModel ? { observedAccountCatalog: true as const }
+      : { connectedAccountModels: [{ id: 'example', name: 'Example' }] }), resumableConversation: true,
     agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
       requesterIdentity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'home', hostAccountAgent: {
         accountId: 'owner', custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation' } }) } });
-  return { vendorKeys, vendor, spent, pool, owner, requestAuth, fixture, finishLongAnswer: () => finishLongAnswer(),
+  return { vendorKeys, vendor, spent, pool, owner, requestAuth, fixture, quotaGroups, finishLongAnswer: () => finishLongAnswer(),
     accountAuthority: { readCredentials: async () => ({ token: homeToken, encryption: null }), connectedAccountsOwner: owner,
       operationAuthority: fixture.gateway!.operationAuthority.forPurposeBindingOwner(owner) },
     async close() {
@@ -180,13 +191,18 @@ async function openPoolHost(homeDir: string) {
 }
 
 it.each([
-  { gateway: 'managed', kind: 'session' },
-  { gateway: 'managed', kind: 'execution_run' },
-  { gateway: 'direct', kind: 'session' },
-  { gateway: 'direct', kind: 'execution_run' },
-] as const)('moves a pool picked as the model source to its second Account once the first one\'s credit is spent ($gateway, $kind)', async ({ gateway: route, kind }) => {
+  { gateway: 'managed', kind: 'session', alternate: false },
+  { gateway: 'managed', kind: 'execution_run', alternate: false },
+  { gateway: 'direct', kind: 'session', alternate: false },
+  { gateway: 'direct', kind: 'execution_run', alternate: false },
+  { gateway: 'managed', kind: 'session', alternate: true },
+  { gateway: 'direct', kind: 'session', alternate: true },
+  { gateway: 'direct', kind: 'session', alternate: true, promoteBeforeRecording: true },
+] as const)('moves to another pool account when the model source runs out of credit ($gateway, $kind, alternate=$alternate, late=$promoteBeforeRecording)', async scenario => {
   await withConfiguredDaemonTestHome({ prefix: 'pool-model-source-' }, async ({ homeDir }) => {
-    const { vendorKeys, vendor, spent, pool, owner, requestAuth, fixture, accountAuthority, close } = await openPoolHost(homeDir);
+    const { gateway: route, kind, alternate } = scenario;
+    const promoteBeforeRecording = 'promoteBeforeRecording' in scenario;
+    const { vendorKeys, vendor, spent, pool, owner, requestAuth, fixture, accountAuthority, quotaGroups, close } = await openPoolHost(homeDir, alternate, promoteBeforeRecording);
     let lease = fixture.lease;
     if (route === 'direct') {
       const contributes = lease.registry.contributes;
@@ -201,6 +217,20 @@ it.each([
         })) } } };
     }
     try {
+      const catalog = alternate ? createRuntimeProviderModelManagementServices({
+        machineId: fixture.machineId, acquireRuntimeLease: async () => lease, featureGate: { isEnabled: () => true },
+        getAccountSettingsSnapshot: () => fixture.snapshot,
+        resolveManagedPurposeBindingIntentSelection: owner.resolveBindingIntentSelection,
+        modelSettingsMutation: unused,
+        invokeConnectedAccountNativeModels: async ({ params }) => {
+          const bindings = ConnectedServiceBindingsV2Schema.parse((params as { connectedServices: unknown }).connectedServices);
+          const selection = bindings.bindingsByServiceId['acme.shared-registry/accounts'];
+          if (selection?.source !== 'connected' || !('profileId' in selection)) throw new Error('Expected an account probe');
+          const id = selection.profileId === 'first' ? 'different-model' : 'example';
+          return { ok: true, result: { agentId: fixture.agentId, source: 'dynamic', supportsFreeform: false,
+            availableModels: [{ id, name: id }] } };
+        },
+      }) : undefined;
       const launch = () => prepareProviderLaunch({
         selection: { v: 2, updatedAt: 1, ref: { source: 'connected_account', purpose, endpointTemplateId: 'api',
           agentTargetKey: fixture.agentTargetKey, modelId: 'example' } },
@@ -211,6 +241,7 @@ it.each([
         featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }), createAuthorizationAttempt: unused,
         managedPurposeContext: { lease, happyHomeDir: homeDir, purposeBindings: owner, connectedAccountRequestAuth: requestAuth,
           resolveManagedPurposeBindingIntentSelection: owner.resolveBindingIntentSelection,
+          ...(catalog ? { readModelProjection: (request, signal) => catalog.projectModels(request, signal) } : {}),
           accountAuthority,
           resolveProviderAddresses: async () => ['1.1.1.1'],
           providerConnectionHttpTransport: createProviderConnectionHttpTransport({ openHttp: async request => {
@@ -233,10 +264,23 @@ it.each([
         const refused = await send();
         expect(refused.status).toBe(402);
         expect(await refused.text()).toBe(spentCredit);
+        expect(quotaGroups).toEqual(['source-pool']);
+        if (promoteBeforeRecording) {
+          expect(vendorKeys).toEqual(['Bearer key-second']);
+          expect(await pool.readGroup()).toMatchObject({ activeConnectedAccountId: 'second', generation: 2 });
+          return;
+        }
         const next = await send();
-        expect(vendorKeys).toEqual(['Bearer key-first', 'Bearer key-second']);
+        expect(vendorKeys).toEqual(alternate ? ['Bearer key-second', 'Bearer key-third'] : ['Bearer key-first', 'Bearer key-second']);
         expect(next.status).toBe(200);
         expect(await next.text()).toBe('answered');
+        if (alternate) {
+          const group = await pool.readGroup();
+          expect(group).toMatchObject({ activeConnectedAccountId: 'first', generation: 1 });
+          expect(group.members).toContainEqual(expect.objectContaining({ connectedAccountId: 'second',
+            state: expect.objectContaining({ lastFailureProviderLimitId: 'openrouter_credits' }) }));
+          return;
+        }
         expect(await running.revalidateBeforeCommit()).toEqual({ ok: true });
 
         // A launch can't use the borrowed Account here, so this one keeps the Account it had.

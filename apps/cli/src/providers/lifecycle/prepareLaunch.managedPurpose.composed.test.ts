@@ -4,6 +4,9 @@ import { once } from 'node:events';
 import { createConnectedAccountPurposeMaterializer } from '@happier-dev/cli-common/connectedAccounts';
 import { createConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
 import { createDaemonQualifiedRequestAuthCallbacks } from '@/daemon/connectedServices/requestAuth/createDaemonQualifiedRequestAuthCallbacks';
+import { PluginConnectedAccountAuthenticationV2Schema } from '@happier-dev/protocol';
+import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { createPurposeTargetResolver } from '@/daemon/connectedServices/purposeBindings/resolveTarget';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { createAccountSettingsConnectedAccountSecrets, createQualifiedConnectedAccountDaemonPersistence } from '@/daemon/connectedServices/qualifiedConnectedAccountDaemonPersistence';
@@ -54,6 +57,89 @@ const selectSource = (agentTargetKey: string, modelId: string) => ({ v: 2 as con
   source: 'connected_account' as const, purpose, endpointTemplateId: 'api', agentTargetKey, modelId,
 } });
 describe('Provider-managed Connected Account purpose launch', () => {
+  it('launches a pool Session on the account whose native catalog offers the chosen model', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'purpose-pool-model-' }, async ({ homeDir }) => {
+      const accountIds = ['first', 'second'];
+      const target = { kind: 'group' as const, service, groupId: 'source-pool' };
+      const resolveTarget = createPurposeTargetResolver({
+        available: true,
+        resolveService: async service => ({ service, authentication: PluginConnectedAccountAuthenticationV2Schema.parse({
+          defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
+            fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }] }],
+        }) }),
+        listAccounts: async service => accountIds.map(accountId => QualifiedConnectedAccountProfileV4Schema.parse({
+          ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+          credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null,
+          kind: 'token', expiresAt: null, scopes: [],
+        })),
+        readGroup: async () => QualifiedConnectedAccountGroupV4Schema.parse({
+          v: 1, ref: { service, groupId: target.groupId }, incarnation: 'fixture-pool', displayName: 'Pool', policy: { v: 2, strategy: 'priority' },
+          activeConnectedAccountId: 'first', generation: 1, runtimeStateRevision: 0, state: {}, createdAt: 0, updatedAt: 0,
+          members: accountIds.map((connectedAccountId, priority) => ({
+            v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 0, updatedAt: 0,
+          })),
+        }),
+      });
+      expect(await resolveTarget(target, new AbortController().signal)).toMatchObject({ account: { accountId: 'first' } });
+      const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+        physicalGateway: true, sourceEnvelopeTransport: 'cpx-v1', observedAccountCatalog: true, resolveAccountTarget: resolveTarget });
+      try {
+        const observed: string[] = [];
+        const resolveSelection = fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection;
+        const catalogs = createRuntimeProviderModelManagementServices({
+          machineId: fixture.machineId, acquireRuntimeLease: async () => fixture.lease,
+          featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => fixture.snapshot,
+          resolveManagedPurposeBindingIntentSelection: resolveSelection,
+          modelSettingsMutation: async (): Promise<never> => { throw new Error('Unexpected catalog mutation'); },
+          invokeConnectedAccountNativeModels: async request => {
+            const bindings = ConnectedServiceBindingsV2Schema.parse(
+              typeof request.params === 'object' && request.params !== null && 'connectedServices' in request.params ? request.params.connectedServices : null);
+            const binding = bindings.bindingsByServiceId['acme.shared-registry/accounts'];
+            if (binding?.source !== 'connected' || !('profileId' in binding)) throw new Error('Expected an exact Account probe');
+            observed.push(binding.profileId);
+            const id = binding.profileId === 'first' ? 'model-a' : 'model-b';
+            return { ok: true, result: { agentId: fixture.agentId, source: 'dynamic', supportsFreeform: false,
+              availableModels: [{ id, name: id }] } };
+          },
+        });
+        const connectedServices = { v: 2 as const, bindingsByServiceId: {
+          'acme.shared-registry/accounts': { source: 'connected' as const, selection: 'group' as const, groupId: target.groupId },
+        } };
+        const unexpected = async (): Promise<never> => { throw new Error('Unexpected saved connection acquisition'); };
+        const launch = (modelId: string) => prepareProviderLaunch({
+          selection: selectSource(fixture.agentTargetKey, modelId),
+          backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
+          machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, connectedServices,
+          featureEnabled: true, resolvePrerequisites: unexpected, createAuthorizationAttempt: unexpected,
+          managedPurposeContext: { lease: fixture.lease, happyHomeDir: homeDir,
+            resolveManagedPurposeBindingIntentSelection: resolveSelection,
+            readModelProjection: (request, signal) => catalogs.projectModels(request, signal) },
+        });
+        const prepared = await launch('model-b');
+        if (!prepared.ok) throw new Error(JSON.stringify({ error: prepared.error, observed }));
+        expect(prepared).toMatchObject({ ok: true, kind: 'managedPurpose', connectedServices });
+        if (prepared.kind !== 'managedPurpose') throw new Error('Expected a managed pool launch');
+        expect(observed.slice(0, 2)).toEqual(['first', 'second']);
+        const materialized = await prepared.materialize({ kind: 'session', sessionId: 'pool-session' });
+        expect(materialized).toMatchObject({ ok: true, providerBinding: {
+          source: { kind: 'connected_account', account: { service, accountId: 'second' } }, model: { id: 'model-b' },
+        } });
+        if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
+        try {
+          const endpoint = materialized.environmentOverlay.find(entry => entry.name === 'RUN_PROVIDER_URL')!.value!;
+          const token = materialized.environmentOverlay.find(entry => entry.name === 'RUN_PROVIDER_TOKEN')!.value!;
+          const response = await fetch(endpoint + '/responses', { method: 'POST', headers: {
+            authorization: 'Bearer ' + token, 'content-type': 'application/json',
+          }, body: JSON.stringify({ model: 'model-b', input: 'pool source request' }) });
+          expect(await response.text()).toBe('ok');
+        } finally { await materialized.cleanup(); }
+        expect(await resolveTarget(target, new AbortController().signal)).toMatchObject({ account: { accountId: 'first' } });
+        expect(await launch('missing')).toMatchObject({ ok: false, error: {
+          code: 'provider_model_not_found', failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE,
+        } });
+      } finally { await fixture.cleanup(); }
+    });
+  });
   it('reopens terminal Qwen with the settings of the same connected account', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'purpose-qwen-reopen-' }, async ({ homeDir }) => {
       const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,

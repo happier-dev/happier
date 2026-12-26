@@ -29,8 +29,9 @@ export async function readCredentialEntitlement(
         }
     }
     const current = await projectTeamCredentialCatalogBrokerReadiness(app, catalog);
+    const brokerModel = brokerModelId && input.resourceId ? { resourceId: input.resourceId, modelId: brokerModelId } : undefined;
     const page = input.application && current.projectionRequests.length > 0
-        ? await projectTeamCredentialCatalogModels(app, current, input.application)
+        ? await projectTeamCredentialCatalogModels(app, { ...current, brokerModel }, input.application)
         : current.page;
     return { ok: true, page } as const;
 }
@@ -41,19 +42,20 @@ export async function discoverCredentialEntitlements(
     actorAccountId: string,
     authentication: TeamOperationAuthenticationContext,
 ) {
+    const { brokerModel, ...selection } = input;
     const catalog = await inReadSnapshot(tx => readTeamCredentialDiscoveryInTx(tx, {
-        ...input,
+        ...selection,
         actorAccountId,
         authentication,
     }));
     if (!catalog.ok) return catalog;
     const current = await projectTeamCredentialCatalogBrokerReadiness(app, catalog);
     if (input.applications) {
-        const applicationPages = await projectTeamCredentialCatalogApplications(app, current, input.applications);
+        const applicationPages = await projectTeamCredentialCatalogApplications(app, { ...current, brokerModel }, input.applications);
         return { ok: true, page: { ...current.page, failures: catalog.page.failures, applicationPages } } as const;
     }
     const page = input.application && current.projectionRequests.length > 0
-        ? await projectTeamCredentialCatalogModels(app, current, input.application)
+        ? await projectTeamCredentialCatalogModels(app, { ...current, brokerModel }, input.application)
         : current.page;
     return { ok: true, page: { ...page, failures: catalog.page.failures } } as const;
 }

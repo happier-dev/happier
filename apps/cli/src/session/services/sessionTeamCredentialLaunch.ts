@@ -41,7 +41,7 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   contributions: AgentSpawnPurposeContributions & Pick<ResolvedContributionRegistry, 'providersByContributionKey'>;
   applications: readonly ProviderBrokerApplicationBindingV1[];
   readCatalog(scope: Pick<Parameters<typeof readSessionTeamCredentialResourceCatalog>[0],
-    'teamIds' | 'resourceId' | 'resourceIds' | 'applications'>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]>;
+    'teamIds' | 'resourceId' | 'resourceIds' | 'applications' | 'brokerModel'>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]>;
   /** Opens the shared connection's private name for its recipient; null when it cannot be read here. */
   readConnectionName?(resource: TeamCredentialResourceCatalogEntryV1): Promise<string | null>;
 }>): Promise<NormalizedSessionTeamCredentialLaunch> {
@@ -134,9 +134,32 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     ...managedSources.map(({ selection }) => selection.resourceId),
     ...(explicitModelBinding?.resourceId ? [explicitModelBinding.resourceId] : []),
   ])];
+  const consumer = declarations?.purposes[0]?.consumer;
+  const relevanceApplications = consumer ? projectAgentProviderBrokerApplications({
+    registry,
+    agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: consumer }),
+    acceptedProtocols: [...new Set([...registry.providersByContributionKey.values()]
+      .flatMap(provider => provider.definition.endpointTemplates.map(endpoint => endpoint.protocol)))],
+  }) : [];
+  // Direct purpose material follows the Agent's native credential preflight.
+  // Broker application support does not turn a Direct selection into a model source.
+  const modelSourceResources = new Set(selectedPurposes.flatMap(({ scope, selection }) => (
+    selection.deliveryMode === 'brokered'
+    && relevanceApplications.some(application => (
+      scope.serviceRefs.some(service => resolveManagedProviderBrokerPurpose({
+        registry, application, service,
+      }) !== null)
+    )) ? [selection.resourceId] : []
+  )));
+  for (const { selection } of managedSources) modelSourceResources.add(selection.resourceId);
+  const brokerModelResourceId = explicitModelBinding
+    ? explicitModelBinding.resourceId !== null && explicitModelBinding.deliveryMode === 'brokered' ? explicitModelBinding.resourceId : null
+    : fresh && modelSourceResources.size === 1 ? modelSourceResources.values().next().value : undefined;
   const resources = await input.readCatalog({
     ...(exactResource.resourceId ? exactResource : { resourceIds }),
     applications: catalogApplications,
+    ...(brokerModelResourceId && model && model.providerConnectionId == null
+      ? { brokerModel: { resourceId: brokerModelResourceId, modelId: model.modelId } } : {}),
   }).catch(error => {
     if (error instanceof SessionTeamCredentialBindingRejectedError) throw error;
     throw projectTeamCredentialLaunchFailure(error, 'resource_catalog', 'provider_catalog_unavailable');
@@ -178,24 +201,6 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   if (explicitModelBinding?.resourceId === null || model?.providerConnectionId != null) {
     return { options: normalizedOptions, teamModelRow: null };
   }
-  const consumer = declarations?.purposes[0]?.consumer;
-  const relevanceApplications = consumer ? projectAgentProviderBrokerApplications({
-    registry,
-    agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: consumer }),
-    acceptedProtocols: [...new Set([...registry.providersByContributionKey.values()]
-      .flatMap(provider => provider.definition.endpointTemplates.map(endpoint => endpoint.protocol)))],
-  }) : [];
-  // Direct purpose material follows the Agent's native credential preflight.
-  // Broker application support does not turn a Direct selection into a model source.
-  const modelSourceResources = new Set(selectedPurposes.flatMap(({ scope, selection }) => (
-    selection.deliveryMode === 'brokered'
-    && relevanceApplications.some(application => (
-      scope.serviceRefs.some(service => resolveManagedProviderBrokerPurpose({
-        registry, application, service,
-      }) !== null)
-    )) ? [selection.resourceId] : []
-  )));
-  for (const { selection } of managedSources) modelSourceResources.add(selection.resourceId);
   if (input.applications.length === 0 && (explicitModelBinding?.resourceId || modelSourceResources.size > 0)) {
     throw new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent', 'agent_requirements');
   }

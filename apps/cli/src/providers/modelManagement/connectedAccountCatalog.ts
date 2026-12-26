@@ -28,6 +28,7 @@ import { projectCurrentProviderSourceModelCatalogs, type ProviderSourceModelCata
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import { createProviderErrorV1, providerErrorFromRpcFailure, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderOperationAbandonedError } from '@/providers/operationLifetime';
+import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from '@happier-dev/protocol/providers/refusalTextV1';
 
 export type ResolveManagedProviderPurposeBindingIntentSelection = ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection'];
 export type ReadConnectedPoolBrokerSelection = ReturnType<typeof createPurposeTargetResolver>['readBrokerSelection'];
@@ -96,7 +97,7 @@ function readConnectedAccountCatalogDeclarations(input: ConnectedAccountCatalogD
 export async function readConnectedAccountCatalogSources(input: ConnectedAccountCatalogDeclarationQuery & Readonly<{
   resolveSelection: ResolveManagedProviderPurposeBindingIntentSelection;
   pickPoolAccount?: PickPoolAccount;
-  acceptsPoolAccount?: (source: CatalogObservationSource) => Promise<boolean>;
+  acceptsPoolAccount?: (source: CatalogObservationSource, signal: AbortSignal) => Promise<boolean>;
   signal?: AbortSignal;
 }>) {
   const signal = input.signal ?? new AbortController().signal;
@@ -105,8 +106,8 @@ export async function readConnectedAccountCatalogSources(input: ConnectedAccount
     const purpose = { consumer: provider.identity, purpose: family.purpose };
     const { pickPoolAccount, acceptsPoolAccount } = input;
     const selection = await input.resolveSelection({ purpose, target: input.target, serviceRefs: [family.service], signal,
-      pickPoolAccount: pickPoolAccount && acceptsPoolAccount ? pool => pickPoolAccount(pool, async profile => {
-        signal.throwIfAborted();
+      pickPoolAccount: pickPoolAccount && acceptsPoolAccount ? Object.assign<PickPoolAccount, PickPoolAccount>(pool => pickPoolAccount(pool, async profile => {
+        pool.signal.throwIfAborted();
         if (readConnectedServiceCredentialKindRefusal(profile.kind, family.credentialKinds, 'provider')) return false;
         const { group } = pool;
         const resolved = { account: profile.ref, displayName: group.displayName ?? group.ref.groupId,
@@ -114,10 +115,10 @@ export async function readConnectedAccountCatalogSources(input: ConnectedAccount
         for (const endpoint of endpoints) {
           if (await acceptsPoolAccount({ provider, family, endpoint, requestAuthUses,
             selection: { resolved, binding: { purpose, target: input.target } },
-          })) return true;
+          }, pool.signal)) return true;
         }
         return false;
-      }) : pickPoolAccount,
+      }), pickPoolAccount) : pickPoolAccount,
     }).catch(error => {
       if (readTeamCredentialShareProviderError(error)) throw error;
       return preserveConnectedAccountSourceHealthFailure(error);
@@ -221,14 +222,14 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
     provider: input.provider, purpose: input.purpose,
   };
   const readBrokerSelection = input.readBrokerSelection;
-  const readPool = !input.pickPoolAccount && target.kind === 'group' && input.request.application && readBrokerSelection
+  const readPool = !input.pickPoolAccount?.ownedOnly && target.kind === 'group' && input.request.application && readBrokerSelection
     ? () => readBrokerSelection(target, signal) : undefined;
   const active = await readPool?.();
   // A borrowed slot can advertise only the pool's declared application. The
   // worker's later R1 open decides its entitlement and actual model support.
   const borrowed = active && 'borrowedMemberKey' in active ? active : null;
   let poolTeamModels: Awaited<ReturnType<ReadPoolTeamModels>> | undefined;
-  const projectSource = async (source: CatalogObservationSource | BorrowedConnectedAccountCatalogSource): Promise<Omit<ConnectedAccountSourceGroup, 'source'> | { error: ProviderErrorV1 } | null> => {
+  const projectSource = async (source: CatalogObservationSource | BorrowedConnectedAccountCatalogSource, signal: AbortSignal): Promise<Omit<ConnectedAccountSourceGroup, 'source'> | { error: ProviderErrorV1 } | null> => {
     const { provider, endpoint, family, selection } = source;
     const protocol = endpoint.protocol;
     const application = projectApplicationEndpoint({
@@ -335,23 +336,47 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
     source.provider.identity, source.family.purpose, source.endpoint.id, source.selection.resolved.account,
     source.selection.resolved.group,
   ]);
-  const acceptsPoolAccount = poolModel && input.pickPoolAccount ? async (source: CatalogObservationSource) => {
+  let poolCatalogError: ProviderErrorV1 | undefined;
+  let checkedPoolCatalog = false;
+  const acceptsPoolAccount = poolModel && input.pickPoolAccount ? async (source: CatalogObservationSource, signal: AbortSignal) => {
     const key = candidateKey(source);
     let result = candidateProjections.get(key);
     if (!result) {
-      result = projectSource(source);
+      result = projectSource(source, signal);
       candidateProjections.set(key, result);
     }
     // One account's unreadable list leaves the pool's other accounts to choose from.
-    const group = await result.catch(error => { if (signal.aborted) throw error; return null; });
-    if (!group || 'error' in group || !group.sourceRevision) return false;
-    if (poolModel.sourceRevision && group.sourceRevision !== poolModel.sourceRevision) return false;
-    return projectCurrentProviderSourceModelCatalogs([{ ...group, sourceRevision: group.sourceRevision }]).catalogs.some(catalog =>
-      poolModel.modelId === undefined || catalog.rows.some(row => row.descriptor.id === poolModel.modelId));
+    const group = await result.catch(error => {
+      if (signal.aborted) throw error;
+      return { error: providerErrorFromRpcFailure(error, { connectedAccountTarget: target }) };
+    });
+    if (!group) return false;
+    if ('error' in group) {
+      poolCatalogError ??= group.error;
+      return false;
+    }
+    if (!group.sourceRevision || (poolModel.sourceRevision && group.sourceRevision !== poolModel.sourceRevision)) return false;
+    const matches = (id: string, aliases?: readonly string[]) =>
+      poolModel.modelId === undefined || id === poolModel.modelId || aliases?.includes(poolModel.modelId);
+    if (input.request.includeDirectMaterialization) {
+      checkedPoolCatalog ||= group.catalogObserved === true || source.family.staticModels !== undefined;
+      return group.rows.some(row => matches(row.descriptor.id, row.descriptor.aliases));
+    }
+    const current = projectCurrentProviderSourceModelCatalogs([{ ...group, sourceRevision: group.sourceRevision }]);
+    const usable = group.catalogObserved === true && !group.rows.some(row => row.catalog.stale);
+    checkedPoolCatalog ||= usable;
+    if (!usable && current.catalogs.length === 0) poolCatalogError ??= createProviderErrorV1('provider_catalog_unavailable');
+    return current.catalogs.some(catalog => catalog.rows.some(row => matches(row.descriptor.id)));
   } : undefined;
   const ownSources = borrowed ? []
     : await readConnectedAccountCatalogSources({ ...declarations, resolveSelection: input.resolveSelection,
       pickPoolAccount: input.pickPoolAccount, acceptsPoolAccount, signal });
+  if (!borrowed && !ownSources.length && poolModel?.modelId) {
+    const error = poolCatalogError ?? (checkedPoolCatalog ? createProviderErrorV1('provider_model_not_found', {
+      failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE,
+    }) : undefined);
+    if (error) return { groups, error, isCurrent: async () => false };
+  }
   // The person's own list: with a shared account active, the pool offers what that share offers.
   poolTeamModels = !input.pickPoolAccount && !borrowed && !ownSources.length && target.kind === 'group'
     ? await input.readPoolTeamModels?.(target, signal) : null;
@@ -362,7 +387,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
   for (const source of sources) {
     const selection = source.selection;
     const result = await (selection ? candidateProjections.get(candidateKey({ ...source, selection })) : undefined)
-      ?? await projectSource(source);
+      ?? await projectSource(source, signal);
     if (!result) continue;
     if (selection && !selections.has(selection)) {
       if (signal.aborted || !await selection.isCurrent(signal)) continue;

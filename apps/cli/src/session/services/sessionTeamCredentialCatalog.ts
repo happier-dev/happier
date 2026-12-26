@@ -1,7 +1,7 @@
 import type { ActionExecutorDeps, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
 import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourcePageV1Schema,
-  type TeamCredentialResourcePageV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+  type TeamCredentialResourceDiscoverInputV1, type TeamCredentialResourcePageV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { mergeTeamCredentialCatalogResourcesV1 } from '@happier-dev/protocol/teams/credentials/teamCredentialModelCatalogV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -151,11 +151,10 @@ type CatalogInput = Readonly<{
   teamIds?: readonly string[];
   resourceId?: string;
   resourceIds?: readonly string[];
-  brokerModelId?: string;
   applications: readonly ProviderBrokerApplicationBindingV1[];
   executionMachineId?: string;
   signal?: AbortSignal;
-}>;
+}> & Pick<TeamCredentialResourceDiscoverInputV1, 'brokerModel'>;
 
 async function readSelectedSessionTeamCredentialResources(input: CatalogInput, resourceIds: readonly string[]) {
   const pages: TeamCredentialResourceCatalogEntryV1[][] = [];
@@ -168,6 +167,7 @@ async function readSelectedSessionTeamCredentialResources(input: CatalogInput, r
         teamIds: input.teamIds ?? [], resourceIds,
         ...(input.applications.length === 1 ? { application: input.applications[0] }
           : input.applications.length > 1 ? { applications: input.applications } : {}),
+        ...(input.brokerModel && input.applications.length ? { brokerModel: input.brokerModel } : {}),
         ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
         ...(cursor ? { cursor } : {}),
       },
@@ -201,7 +201,7 @@ async function readSelectedSessionTeamCredentialResources(input: CatalogInput, r
 /** One canonical recipient lookup, with legacy application reads for older Homes and explicit model filters. */
 export async function readSessionTeamCredentialResourceCatalog(input: CatalogInput): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
   const exactOffer = input.teamIds?.length === 1 && input.applications.length > 0 ? input.resourceId : undefined;
-  const exactBatchId = input.applications.length > 1 && !input.brokerModelId ? exactOffer : undefined;
+  const exactBatchId = input.applications.length > 1 && !input.brokerModel ? exactOffer : undefined;
   const resourceIds = input.resourceIds?.length ? [...new Set(input.resourceIds)] : exactBatchId ? [exactBatchId] : undefined;
   const selected = resourceIds ? await readSelectedSessionTeamCredentialResources(input, resourceIds) : null;
   const resources = selected ?? await readSessionTeamCredentialApplicationPages(input);
@@ -218,12 +218,13 @@ export async function readSessionTeamCredentialResourceCatalog(input: CatalogInp
 async function readSessionTeamCredentialApplicationPages(input: CatalogInput): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
   const teamIds = input.teamIds ?? await readSessionMemberTeamIds(input);
   const exactId = input.resourceId ?? (input.resourceIds?.length === 1 ? input.resourceIds[0] : undefined);
+  const brokerModel = input.brokerModel?.resourceId === exactId ? input.brokerModel : undefined;
   const applications = input.applications.length > 0 ? input.applications : [undefined];
   const readApplication = (application: ProviderBrokerApplicationBindingV1 | undefined) =>
     readSpawnConnectedServicesTeamResources({
       homeDomainAction: input.homeDomainAction, teamIds, ...(application ? { application } : {}),
       ...(exactId ? { resourceId: exactId } : {}),
-      ...(input.brokerModelId && application ? { brokerModelId: input.brokerModelId } : {}),
+      ...(brokerModel && application ? { brokerModelId: brokerModel.modelId } : {}),
       ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     });

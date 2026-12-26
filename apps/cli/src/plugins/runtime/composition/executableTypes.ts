@@ -349,6 +349,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
         identity: PluginContributionRef;
         purposeBindings: QualifiedConnectedAccountPurposeBindingsV1;
         memberPools?: QualifiedConnectedAccountPurposeBindingsV1['bindings'];
+        bindingSelections?: readonly import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner').ConnectedAccountPurposeBindingIntentSelection[];
         operationClaim?: ManagedProviderRuntimeOperationClaim;
         modelCatalogs?: import('../invocation/services/managedServicesAdapter').ManagedProviderRuntimeInvocationBinding['modelCatalogs'];
         sharedGateway?: SharedManagedProviderGatewayBinding;

@@ -20,6 +20,7 @@ import { readProviderBrokerGenerationRouteV1 } from '@/providers/broker/requestP
 import type { resolveProviderAddresses } from '@/providers/registry/dnsEvidence';
 import { readLeasedAgentProviderBindingAdapter, prepareLeasedAgentProviderBinding, materializeLeasedAgentProviderBinding, readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
+import { pickConnectedPoolAccount } from '@/daemon/connectedServices/accountGroups/selection/pickConnectedPoolAccount';
 import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from '@happier-dev/protocol/providers/refusalTextV1';
 import { readConnectedAccountModelCatalog, readProviderConnectedAccountSessionBindings, type ResolveManagedProviderPurposeBindingIntentSelection } from '@/providers/modelManagement/connectedAccountCatalog';
 import { resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
@@ -154,14 +155,16 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   for (const candidate of candidates) {
     const { provider, binding } = candidate;
     if (binding.target.kind !== 'account' && binding.target.kind !== 'group') return refuse('provider_authorization_changed');
+    const modelId = connectedRef.modelId;
+    const pickPoolAccount = binding.target.kind === 'group' ? pickConnectedPoolAccount({ modelId }) : undefined;
     const catalog = await readConnectedAccountModelCatalog({ registry, provider, purpose: binding.purpose.purpose,
       endpointTemplateId: connectedRef.endpointTemplateId,
       request: { machineId, agentTargetKey, connectedAccountTarget: binding.target, mode: 'management',
         includeDirectMaterialization: true, sourceCatalog: true },
       resolveSelection: input.resolveManagedPurposeBindingIntentSelection, readModelProjection: input.readModelProjection,
+      ...(pickPoolAccount ? { pickPoolAccount, poolModel: { modelId } } : {}),
       observeModels: provider.definition.managedRuntime && !suppliedModel ? undefined : observeModels, signal });
     if (catalog.error) { catalogError ??= catalog.error; continue; }
-    const modelId = connectedRef.modelId;
     for (const group of catalog.groups) {
       const { selection } = group.source;
       if (selection === null) continue;
@@ -192,6 +195,8 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
     : { ok: false, error: createProviderErrorV1('provider_model_not_found', { machineId,
         ...(everySourceListed && !modelListed ? { failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE } : {}) }) };
   const { candidate, provider, group, row, selection, catalog, transport, compatibility } = chosen;
+  const { binding } = selection;
+  const bindingSelections = binding.target.kind === 'group' ? [selection] : undefined;
   if (input.restartCredentialAdmission) {
     const { purposeBindings } = input;
     if (!purposeBindings) return refuse('provider_endpoint_unavailable');
@@ -205,7 +210,8 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
     const credentialLease = purposeBindings.activatePurposeBindings({
       subject: { kind: 'managed_provider_operation', operationId, pluginId: provider.identity.pluginId,
         providerLocalId: provider.identity.localId, isCurrent: () => !admissionSignal.aborted },
-      purposes: [purpose], bindings: [selection.binding], bindingSelections: [selection],
+      purposes: [purpose], bindings: [binding],
+      bindingSelections: [selection],
     });
     try {
       const subject = scopeConnectedAccountPurposeBindingLease({ lease: credentialLease,
@@ -231,8 +237,6 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   const withSource = async <T>(scope: ManagedPurposeScope,
     prepare: (source: Source, endpointUrl: string, resources: ProviderLaunchResourceScope) => T | Promise<T>,
   ): Promise<T | ManagedPurposeRefusal> => {
-    // A pool stays the binding's target, so each request asks for its current member.
-    const { binding } = selection;
     const { purpose } = binding;
     const resources = createProviderLaunchResourceScope();
     try {
@@ -250,7 +254,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
           resolveBindingIntent: async () => binding, signal });
         const acquired = await acquireBrokerSourceOperation({ custody, identity: provider.identity,
           contributionKey: buildQualifiedPluginContributionKey(provider.identity), endpointTemplateId: carrierEndpointTemplateId,
-          operationClaim: { kind: 'providerBroker', operation: scope }, purposeBindings,
+          operationClaim: { kind: 'providerBroker', operation: scope }, purposeBindings, bindingSelections,
           modelCatalogs: projectManagedConnectedAccountModelCatalogs([
             { purpose, sourceRevision: group.sourceRevision, catalogObserved: group.catalogObserved, rows: group.rows },
           ]),
@@ -269,7 +273,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
           subject: { kind: 'operation', operationId: scope.kind === 'session' ? scope.sessionId : scope.executionRunId,
             consumer: provider.identity, ...(scope.kind === 'session' ? { sessionId: scope.sessionId } : {}),
             isCurrent: () => !signal.aborted },
-          purposes: [purpose], bindings: [binding],
+          purposes: [purpose], bindings: [binding], bindingSelections,
         });
         resources.register(() => lease.dispose());
         const opened = await openConnectedAccountProviderTransport({

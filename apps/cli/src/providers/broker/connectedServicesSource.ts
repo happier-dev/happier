@@ -91,6 +91,8 @@ async function resolveConnectedServicesBrokerSelection(
     }
     const selection = await resolveBindingIntentSelection({ purpose, target, serviceRefs: [family.service], signal: request.signal,
       pickPoolAccount: request.pickPoolAccount });
+    if (target.kind === 'group' && request.source.kind === 'connected_pool'
+      && selection?.resolved.observation?.group?.incarnation !== request.source.poolIncarnation) return null;
     return selection ? { ...endpointProjection, selection } : null;
   }).catch(preserveBrokerSourceHealthFailure);
   if (!chosen || 'borrowedMemberKey' in chosen) return chosen;

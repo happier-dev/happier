@@ -315,6 +315,8 @@ export type ConnectedServiceAuthGroupExpectedFailureSource = Readonly<{
     profileId: string;
     credentialRevision: ConnectedServiceCredentialRevisionV1;
     groupGeneration: number;
+    /** The request selected this member independently of the pool's active slot. */
+    memberOnly?: true;
     /** Health-triggered rotation expires if the persisted credential recovers. */
     credentialHealthStatus?: 'needs_reauth';
     /** Supplements the exact account source with its retained runner/lease currentness. */
@@ -1050,8 +1052,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         if (!expected) return true;
         if (expected.isCurrent && !expected.isCurrent()) return false;
         const expectedProfileId = normalizeProfileId(expected.profileId);
-        return expectedProfileId !== null
-            && (expected.credentialHealthStatus === undefined
+        if (expectedProfileId === null) return false;
+        return (expected.credentialHealthStatus === undefined
                 || state.memberStatesByProfileId.get(expectedProfileId)?.credentialHealthStatus === expected.credentialHealthStatus)
             && normalizeProfileId(state.activeProfileId)
                 === expectedProfileId
@@ -1707,6 +1709,13 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
 
     async switchAfterClassifiedFailure(input: ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity>): Promise<ConnectedServiceAuthGroupSwitchResult> {
         const { requestedSwitch, ...request } = input;
+        const expected = request.expectedFailureSource;
+        if (expected?.memberOnly) {
+            const loaded = await this.deps.loadState(request);
+            if (loaded.generation !== expected.groupGeneration) return { status: 'stale_context', generation: loaded.generation };
+            await this.deps.recordObservedFailureState?.({ ...request, loaded });
+            return { status: 'switch_reason_disabled', generation: loaded.generation };
+        }
         if (!requestedSwitch) return await this.switchSelection(request, 'classified_failure');
         // The pool is read again several times during one move; each read answers for the request.
         return await new ConnectedServiceAuthGroupSwitchCoordinator<TServiceIdentity>({ ...this.deps,

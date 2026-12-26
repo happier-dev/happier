@@ -109,8 +109,7 @@ export function createDaemonQualifiedRequestAuthCallbacks<T extends RequestAuthA
                     signal.throwIfAborted();
                     phase = 'requester';
                     if (!subject.isCurrent() || !resolved) return null;
-                    return Object.freeze({ account: resolved.account, credentialRevision: resolved.credentialRevision,
-                        ...(resolved.group ? { group: resolved.group } : {}) });
+                    return resolved;
                 });
             } catch (error) {
                 signal.throwIfAborted();

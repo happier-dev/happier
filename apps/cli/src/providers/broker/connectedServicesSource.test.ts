@@ -1,8 +1,9 @@
-import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { PluginConnectedAccountAuthenticationV2Schema, PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { plainShare } from './teamCredentialShareAdmission.testkit';
 import { describe, expect, it, vi } from 'vitest';
-import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountProfileV4Schema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { projectProviderModelSourceStateV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 
@@ -57,25 +58,25 @@ function request(signal = new AbortController().signal) {
   };
 }
 
-function bindingOwner(account: QualifiedConnectedAccountRef, pool?: Readonly<{
-  group: { groupId: string; generation: number };
-  isCurrent(): boolean;
-}>, observation?: ConnectedAccountPurposeResolvedTarget['observation']) {
+function bindingOwner(account: QualifiedConnectedAccountRef, observation?: ConnectedAccountPurposeResolvedTarget['observation']) {
   const unusedBoundary = (): never => { throw new Error('Unexpected effect boundary'); };
   return createConnectedAccountPurposeBindingOwner({
     store: { read: async () => ({ v: 1, bindings: [] }), update: unusedBoundary, subscribe: () => ({ dispose() {} }) },
     selectTarget: unusedBoundary,
-    resolveTarget: async () => pool?.isCurrent() === false ? null : ({
-      displayName: 'Account 1', account, ...(pool ? { group: pool.group } : {}), ...(observation ? { observation } : {}),
-    }),
+    resolveTarget: observation?.group ? createPurposeTargetResolver({
+      available: true,
+      resolveService: async service => ({ service, authentication: observation.authentication }),
+      listAccounts: async () => observation.profiles,
+      readGroup: async () => observation.group ?? null,
+    }) : async () => ({ displayName: 'Account 1', account, ...(observation ? { observation } : {}) }),
     materializeAccount: unusedBoundary,
     projectTargetAccounts: unusedBoundary,
     assertTargetAccountMaterializable: unusedBoundary,
   });
 }
 
-function bindingSelectionResolver(account: QualifiedConnectedAccountRef = source.target.account, pool?: Parameters<typeof bindingOwner>[1]) {
-  return vi.fn(bindingOwner(account, pool).resolveBindingIntentSelection);
+function bindingSelectionResolver(account: QualifiedConnectedAccountRef = source.target.account) {
+  return vi.fn(bindingOwner(account).resolveBindingIntentSelection);
 }
 
 describe('Connected Services Team credential broker source', () => {
@@ -94,7 +95,7 @@ describe('Connected Services Team credential broker source', () => {
     })) });
     const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(
       VERCEL_MACHINE.contributes.connectedAccountDescriptors!.find(entry => entry.id === account.service.localId));
-    const purposeBindings = bindingOwner(account, undefined, {
+    const purposeBindings = bindingOwner(account, {
       authentication: descriptor.authentication,
       profiles: [{ ref: account, kind: 'oauth', status: 'connected', authenticationModeId: 'oauth',
         revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuv',
@@ -392,8 +393,20 @@ describe('Connected Services Team credential broker source', () => {
       revalidateRetainedClaims: vi.fn(async () => 0),
       retireAll: vi.fn(async () => 0),
     });
-    const resolveBindingIntentSelection = bindingSelectionResolver(selectedAccount, {
-      group: { groupId: 'pool-1', generation: 4 }, isCurrent: () => true,
+    const { resolveBindingIntentSelection } = bindingOwner(selectedAccount, {
+      authentication: PluginConnectedAccountAuthenticationV2Schema.parse({ defaultModeId: 'token', modes: [{
+        id: 'token', kind: 'manual', outcomeReconciliation: 'none',
+        fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' } }],
+      }] }),
+      profiles: [QualifiedConnectedAccountProfileV4Schema.parse({ ref: selectedAccount, status: 'connected', kind: 'token',
+        authenticationModeId: 'token', revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+        configurationReady: true, configurationRevision: null, expiresAt: null, scopes: [] })],
+      group: QualifiedConnectedAccountGroupV4Schema.parse({ v: 1,
+        ref: { service: poolSource.target.service, groupId: poolSource.target.groupId }, incarnation: poolSource.poolIncarnation,
+        displayName: 'Pool', policy: { v: 2, strategy: 'priority' }, activeConnectedAccountId: selectedAccount.accountId,
+        generation: 4, runtimeStateRevision: 0, state: {}, createdAt: 0, updatedAt: 0,
+        members: [{ v: 1, connectedAccountId: selectedAccount.accountId, priority: 0, enabled: true, state: {}, createdAt: 0, updatedAt: 0 }],
+      }),
     });
     const open = createConnectedServicesBrokerSourceOpen({
       withRegistry: async (read) => await read(createBrokerProviderRegistry()),
@@ -401,7 +414,7 @@ describe('Connected Services Team credential broker source', () => {
       custody,
     });
 
-    const opened = await open({ ...request(), source: poolSource, application: {
+    const opened = await open({ ...request(), source: poolSource, share: plainShare(poolSource), application: {
       ...request().application, endpointTemplateId: 'cliproxyapi-anthropic', protocol: 'anthropic',
     } });
     if ('unavailable' in opened) throw new Error('Expected current Pool source');

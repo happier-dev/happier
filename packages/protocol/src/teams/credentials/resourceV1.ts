@@ -395,11 +395,14 @@ export const TeamCredentialResourceDiscoverInputV1Schema = lazyZodSchema(() => z
   application: z.optional(ProviderBrokerApplicationBindingV1Schema),
   /** Each application receives its own projection of the same admitted candidate window. */
   applications: z.optional(z.array(ProviderBrokerApplicationBindingV1Schema).check(z.minLength(1))),
+  /** Current offer for the selected brokered model on one of the named resources. */
+  brokerModel: z.optional(z.strictObject({ resourceId: z.string().check(z.minLength(1)), modelId: ProviderModelIdSchema })),
   cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
   limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
 }).check(z.refine(input => !input.application || !input.applications, {
   message: 'Select either a single application or an application set',
-})));
+}), z.refine(input => !input.brokerModel || Boolean(input.resourceIds?.includes(input.brokerModel.resourceId)
+  && (input.application || input.applications)))));
 export type TeamCredentialResourceDiscoverInputV1 = z.infer<typeof TeamCredentialResourceDiscoverInputV1Schema>;
 
 export const TeamCredentialResourceListFilterV1Schema = lazyZodSchema(() => z.enum([

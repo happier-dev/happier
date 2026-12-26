@@ -7,8 +7,7 @@ import type { TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credenti
 import type { TeamCredentialSourceBindingV1, TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ApiMachineClient } from '@/api/apiMachine';
-import { selectConnectedServiceAuthGroupCandidate } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
-import { buildQualifiedConnectedAccountAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/buildConnectedServiceAuthGroupSwitchState';
+import { pickConnectedPoolAccount } from '@/daemon/connectedServices/accountGroups/selection/pickConnectedPoolAccount';
 import { providerBrokerRetainedCurrentnessAffected } from './brokerRetainedCurrentnessInvalidation';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
 
@@ -43,34 +42,20 @@ export type TeamCredentialShareRequest<T extends TeamCredentialSourceBindingV1 =
  * first, without moving the pool. The accounts that already refused this request are left out.
  */
 export function pickSharedPoolAccount(share: AdmittedTeamCredentialSource, use: Readonly<{
-  modelId?: string; refusedMemberKeys?: ReadonlySet<string> }> = {}): PickPoolAccount | undefined {
+  modelId?: string; sourceRevision?: string; retainedMemberKey?: string; refusedMemberKeys?: ReadonlySet<string> }> = {}): PickPoolAccount | undefined {
   const resourceId = share.poolShareResourceId;
-  if (!resourceId) return undefined;
-  return async ({ group, accounts }, accepts) => {
-    const { service } = group.ref;
-    const state = buildQualifiedConnectedAccountAuthGroupSwitchState({ group, profiles: accounts });
-    const usable = new Map(accounts.map(account => [account.ref.accountId, account]));
-    const shared = state.members.filter(({ profileId, enabled }) => enabled && usable.has(profileId)
-      && share.names({ service, accountId: profileId }));
-    if (!shared.length) throw new TeamCredentialShareRefusedError(resourceId, 'source_not_shared');
-    let members = shared.filter(({ profileId }) => !use.refusedMemberKeys?.has(computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account', service, connectedAccountId: profileId })));
-    let next = members.find(member => member.profileId === group.activeConnectedAccountId);
-    while (members.length > 0) {
-      next ??= selectConnectedServiceAuthGroupCandidate({
-        modelId: use.modelId, nowMs: Date.now(), activeProfileId: null,
-        // A pool set by hand has no rule for who comes next, so its own order decides.
-        policy: state.policy.strategy === 'manual' ? { ...state.policy, strategy: 'priority' } : state.policy,
-        members,
-        memberStatesByProfileId: state.memberStatesByProfileId,
-      }).selected ?? undefined;
-      if (!next) break;
-      const profile = usable.get(next.profileId)!;
-      if (!accepts || await accepts(profile)) return profile.ref;
-      members = members.filter(member => member.profileId !== profile.ref.accountId);
-      next = undefined;
-    }
-    return null;
-  };
+  if (share.binding.kind !== 'connected_pool' || (!resourceId && !use.modelId && !use.sourceRevision && !use.retainedMemberKey)) return undefined;
+  const { refusedMemberKeys } = use;
+  const memberKey = ({ service, accountId }: QualifiedConnectedAccountRef) =>
+    computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account', service, connectedAccountId: accountId });
+  return pickConnectedPoolAccount({
+    modelId: use.modelId,
+    ownedOnly: Boolean(resourceId || use.retainedMemberKey),
+    admitsAccount: share.names,
+    retainsAccount: use.retainedMemberKey ? account => memberKey(account) === use.retainedMemberKey : undefined,
+    excludesAccount: refusedMemberKeys ? account => refusedMemberKeys.has(memberKey(account)) : undefined,
+    onNoAdmittedAccount: resourceId ? () => { throw new TeamCredentialShareRefusedError(resourceId, 'source_not_shared'); } : undefined,
+  });
 }
 
 /** The sharer has to share again; `resourceId` is the existing share to update. */

@@ -72,7 +72,8 @@ export async function readPoolActiveTeamCredential(input: PoolChoice & Readonly<
         }
         for (const candidate of shared) {
             const [resource] = await readSessionTeamCredentialResourceCatalog({ homeDomainAction, applications,
-                teamIds: [candidate.teamId], resourceId: candidate.resourceId, brokerModelId: ref.modelId, ...(signal ? { signal } : {}),
+                teamIds: [candidate.teamId], resourceId: candidate.resourceId,
+                brokerModel: { resourceId: candidate.resourceId, modelId: ref.modelId }, ...(signal ? { signal } : {}),
             }).catch(error => { if (error instanceof SessionTeamCredentialBindingRejectedError) return []; throw error; });
             if (resource?.providerModels.some(model => model.selection.modelId === ref.modelId)) return candidate;
         }

@@ -42,7 +42,7 @@ export async function readSessionTeamCredentialProviderModels(input: Readonly<{
   const resources = await readSessionTeamCredentialResourceCatalog({
     homeDomainAction: input.homeDomainAction, applications, teamIds: [input.teamId], resourceId: input.resourceId, signal: input.signal,
     ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
-    ...(input.brokerModelId ? { brokerModelId: input.brokerModelId } : {}),
+    ...(input.brokerModelId ? { brokerModel: { resourceId: input.resourceId, modelId: input.brokerModelId } } : {}),
   });
   const resource = resources.find(candidate => candidate.id === input.resourceId);
   if (resource) {

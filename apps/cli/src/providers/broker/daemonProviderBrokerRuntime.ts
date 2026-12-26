@@ -497,11 +497,13 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
       // L10/11 BROKER-05): the member it attributes the request to is read
       // without starting or joining managed custody, so a refused request
       // materializes nothing.
-      const selectedMember = request.admittedSource ?? await runProviderBrokerApplicationPhase('source_select', request.requestId, () =>
+      const retainedPoolMember = request.selectedSource.kind === 'connected_pool' ? request.admittedSource : undefined;
+      const selectedMember = (retainedPoolMember ? undefined : request.admittedSource) ?? await runProviderBrokerApplicationPhase('source_select', request.requestId, () =>
         input.sourceOwner.selectSourceMember({
           source: request.selectedSource,
           application: request.authority.payload.application,
           pickPoolAccount: pickSharedPoolAccount(share, { modelId: request.refusedSourceMemberKeys ? request.requestFacts.modelId : undefined,
+            retainedMemberKey: retainedPoolMember?.sourceMemberKey,
             refusedMemberKeys: request.refusedSourceMemberKeys }),
           signal: request.request.signal ?? new AbortController().signal,
         })).catch(preserveBrokerSourceHealthFailure);

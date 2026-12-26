@@ -30,7 +30,7 @@ export async function resolveTeamCredentialBrokerRequestPolicy(input: Readonly<{
     expectedResourceRevision: observation.resourceRevision, source: observation.source,
     application: input.authority.application, refreshPolicy: 'current_only',
     readSourceModelCatalogs: input.readSourceModelCatalogs, signal: input.signal,
-    pickPoolAccount: pickSharedPoolAccount(share, input.poolRetry),
+    pickPoolAccount: pickSharedPoolAccount(share, input.poolRetry ?? { sourceRevision: input.authority.sourceRevision }),
     poolModel: input.poolRetry ? { modelId: input.poolRetry.modelId } : { sourceRevision: input.authority.sourceRevision },
   }).catch(preserveBrokerSourceHealthFailure);
   if (!read) return null;

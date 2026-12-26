@@ -106,6 +106,9 @@ export type ConnectedAccountRequestAuthPurposeUse = Readonly<{
 export type ConnectedAccountRequestAuthResolvedBinding = Readonly<{
     account: QualifiedConnectedAccountRef;
     credentialRevision: string;
+    modelId?: string;
+    /** A model pick that did not select the pool's active account. */
+    modelSelectedAlternate?: true;
     /** Keeps an adapter-issued lease out of the qualified materialization/recovery path. */
     legacyServiceKeyedCompatibility?: true;
     group?: Readonly<{
@@ -427,7 +430,10 @@ function readBindingBeforePoolMoved(
     return group && group.groupId === current.group?.groupId
         && serviceKey(account.service) === serviceKey(current.account.service)
         && !sameQualifiedConnectedAccountRef(account, current.account)
-        ? { ...current, account, credentialRevision, group } : null;
+        ? { ...current, account, credentialRevision, group,
+            // A reconstructed model request cannot speak for the pool's active account.
+            ...(current.modelId ? { modelSelectedAlternate: true as const } : {}) }
+        : null;
 }
 
 function isExpired(value: CachedHeadersMaterial, nowMs: number): boolean {

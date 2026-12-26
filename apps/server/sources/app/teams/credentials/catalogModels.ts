@@ -1,5 +1,5 @@
 import { z } from 'zod/mini';
-import { TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceEntitledPageV1Schema, type TeamCredentialResourceDiscoverInputV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { admitTeamCredentialSourceModelRowsV1, type TeamCredentialSourceModelProjectionFailureV1 } from '@happier-dev/protocol/rpc/providers';
 import { isSharedConnectionRefusalCodeV1 } from '@happier-dev/protocol/providers/sharedConnectionRefusalV1';
 import { isTeamCredentialShareProjectionRefusalV1 } from '@happier-dev/protocol/rpc/providers';
@@ -8,6 +8,7 @@ import type { Fastify } from '@/app/api/types';
 import { readTeamCredentialBrokerPoolCandidateMachineIds } from './brokerPlacementResolver';
 import type { TeamCredentialCatalogReadinessProjection } from './brokerReadiness';
 import {
+    isTeamCredentialModelAllowed,
     projectAdmittedTeamCredentialProviderModels,
     projectTeamCredentialSourceCatalogQuery,
     selectPoolBackedTeamCredentialProviderModels,
@@ -16,6 +17,7 @@ import {
 import { readManagedNativeCredentialQualification } from '@/app/machines/managed/credentialDeliveryAdmission';
 
 type CatalogApplication = NonNullable<z.infer<typeof TeamCredentialResourceReadInputV1Schema>['application']>;
+type CatalogProjection = TeamCredentialCatalogReadinessProjection & Pick<TeamCredentialResourceDiscoverInputV1, 'brokerModel'>;
 type NativeQualificationByMachine = Map<string, ReturnType<typeof readManagedNativeCredentialQualification>>;
 
 /** What one catalog request reads once and shares between its applications. */
@@ -41,7 +43,7 @@ function createSharedCatalogReads(applications: readonly CatalogApplication[]): 
 
 export async function projectTeamCredentialCatalogApplications(
     app: Pick<Fastify, 'forwardRpcForUser'>,
-    result: TeamCredentialCatalogReadinessProjection,
+    result: CatalogProjection,
     applications: readonly CatalogApplication[],
 ) {
     const reads = createSharedCatalogReads(applications);
@@ -63,17 +65,20 @@ export async function projectTeamCredentialCatalogApplications(
 
 export async function projectTeamCredentialCatalogModels(
     app: Pick<Fastify, 'forwardRpcForUser'>,
-    result: TeamCredentialCatalogReadinessProjection,
+    result: CatalogProjection,
     application: CatalogApplication,
     reads: SharedCatalogReads = createSharedCatalogReads([application]),
 ) {
     const resourcesById = new Map(result.page.resources.map(resource => [resource.id, resource] as const));
     const { presenceByAccount, poolSnapshots } = result.brokerReadiness;
-    type ProjectionFailureReason = TeamCredentialSourceModelProjectionFailureV1['reason'] | 'catalog_empty' | ConnectionKeyFailure;
+    type ProjectionFailureReason = TeamCredentialSourceModelProjectionFailureV1['reason'] | 'catalog_empty' | 'provider_model_not_found' | ConnectionKeyFailure;
     const projectionFailuresByResourceId = new Map<string, ProjectionFailureReason[]>();
     await Promise.all(result.projectionRequests.map(async projectionRequest => {
         const resource = resourcesById.get(projectionRequest.resourceId);
         if (!resource) return;
+        const modelId = projectionRequest.deliveryMode === 'brokered' && result.brokerModel?.resourceId === resource.id
+            ? result.brokerModel.modelId : undefined;
+        if (modelId && !isTeamCredentialModelAllowed(projectionRequest.allowedModelIds, modelId)) return;
         if (projectionRequest.deliveryMode === 'vendor-native') {
             const target = projectionRequest.nativeTarget;
             if (!target) {
@@ -118,7 +123,7 @@ export async function projectTeamCredentialCatalogModels(
             && projectionRequest.deliveryMode !== 'vendor-native'
             && reads.multiApplicationAgents.has(application.agentTargetKey);
         const sourceQuery = projectTeamCredentialSourceCatalogQuery(projectionRequest.source,
-            projectionRequest.deliveryMode === 'brokered' ? projectionRequest : undefined);
+            projectionRequest.deliveryMode === 'brokered' ? { ...projectionRequest, modelId } : undefined);
         const readProjection = async (machineId: string) => {
             const rpcKey = JSON.stringify([projectionRequest.custodianAccountId, machineId,
                 projectionRequest.source, askOnceForAgent ? application.agentTargetKey : application,
@@ -137,7 +142,7 @@ export async function projectTeamCredentialCatalogModels(
                         ...(projectionRequest.deliveryMode === 'vendor-native'
                             ? { nativeSource: { resourceId: projectionRequest.resourceId,
                                 expectedResourceRevision: projectionRequest.resourceRevision }, refreshPolicy: 'current_only' as const } : {}),
-                        ...(poolSnapshot?.ok ? { refreshPolicy: 'current_only' as const } : {}),
+                        ...(poolSnapshot?.ok && !sourceQuery.connectedPoolShare?.modelId ? { refreshPolicy: 'current_only' as const } : {}),
                         ...(projectionRequest.deliveryMode === 'direct' ? { includeDirectMaterialization: true as const } : {}),
                         ...sourceQuery,
                     },
@@ -152,7 +157,7 @@ export async function projectTeamCredentialCatalogModels(
                 resourceRevision: projectionRequest.resourceRevision,
                 agentTargetKey: application.agentTargetKey,
                 application,
-                allowedModelIds: projectionRequest.allowedModelIds,
+                allowedModelIds: modelId ? [modelId] : projectionRequest.allowedModelIds,
                 source: projectionRequest.source,
                 deliveryMode: projectionRequest.deliveryMode,
                 directMaterialReferences: projectionRequest.directMaterialReferences,
@@ -160,7 +165,10 @@ export async function projectTeamCredentialCatalogModels(
             return {
                 machineId,
                 models: [...projection.models],
-                failure: projection.status === 'unavailable' ? readConnectionKeyFailure(projection) ?? projection.reason : null,
+                failure: projection.status === 'unavailable'
+                    ? modelId && projection.error?.code === 'provider_model_not_found' ? 'provider_model_not_found' as const
+                        : readConnectionKeyFailure(projection) ?? projection.reason
+                    : null,
                 sourcePresentation: projection.status === 'success' ? projection.sourcePresentation ?? null : null,
             };
         };
@@ -241,6 +249,12 @@ export async function projectTeamCredentialCatalogModels(
             const brokerReasons = reasons.filter(reason => reason !== 'connected_service_credential_reconnect_required' && !isSharedConnectionRefusalCodeV1(reason)
                 && !isTeamCredentialShareProjectionRefusalV1(reason));
             const reason = brokerReasons.every(candidate => candidate === brokerReasons[0]) ? brokerReasons[0]! : 'projection_unavailable';
+            if (reason === 'provider_model_not_found') {
+                resource.readiness = { kind: 'broker_unavailable', reason: 'catalog_empty' };
+                resource.deliveryUnavailableReason = reason;
+                resource.recoveryAction = 'choose_another_resource';
+                continue;
+            }
             // The computer answered; what it could not open is the connection's key, and that is the cause to name.
             if (reason === 'provider_secret_unavailable' || reason === 'provider_secret_missing') {
                 resource.readiness = { kind: 'broker_unavailable', reason: 'projection_unavailable' };

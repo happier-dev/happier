@@ -92,6 +92,7 @@ export { readConnectedAccountPurposeProfileLabel, type ConnectedAccountPurposeRe
 export type ConnectedAccountPurposeBindingIntentSelection = Readonly<{
   binding: QualifiedConnectedAccountPurposeBindingV1;
   resolved: ConnectedAccountPurposeResolvedTarget;
+  pickPoolAccount?: PickPoolAccount;
   isCurrent(signal?: AbortSignal): Promise<boolean>;
 }>;
 
@@ -1336,12 +1337,13 @@ export function createConnectedAccountPurposeBindingOwner(
       const subject = input.exactPurposeBindingSubjectId
         ? purposeBindingsBySubjectId.get(input.exactPurposeBindingSubjectId) : undefined;
       const retainedSelection = sessionBinding.retainedSelection ?? subject?.bindingSelectionByPurposeKey.get(qualifiedPurposeKey(purpose));
+      const pickPoolAccount = target.kind === 'group' ? retainedSelection?.pickPoolAccount : undefined;
       // Exact credential acquisition still reads the selected Account at the material owner.
       if (input.useAdmittedExactAccount && subject?.finiteOperation && target.kind === 'account' && retainedSelection) {
         return { target, resolved: retainedSelection.resolved, directMaterialOrigin: null };
       }
       const resolved = await runConnectedAccountBindingStage('target_resolution', () => dependencies.resolveTarget(target, input.signal, input.observationOnly,
-        subject?.accountInUseByPurposeKey.get(qualifiedPurposeKey(purpose))));
+        subject?.accountInUseByPurposeKey.get(qualifiedPurposeKey(purpose)), pickPoolAccount));
       input.signal.throwIfAborted();
       if (!resolved) {
         // An unavailable admitted target is still selected. Native open must surface
@@ -1350,7 +1352,7 @@ export function createConnectedAccountPurposeBindingOwner(
         return unavailableBinding(input, 'target_unavailable');
       }
       assertResolvedTargetMatchesIntent(target, resolved);
-      if (retainedSelection && !sameResolvedTarget({ target, resolved }, {
+      if (retainedSelection && !pickPoolAccount && !sameResolvedTarget({ target, resolved }, {
         target: retainedSelection.binding.target, resolved: retainedSelection.resolved,
       })) return unavailableBinding(input, 'target_unavailable');
       return { target, resolved, directMaterialOrigin: null,
@@ -1819,6 +1821,8 @@ export function createConnectedAccountPurposeBindingOwner(
     ) {
       return null;
     }
+    const selected = after.current.resolved;
+    const pool = selected.observation?.group;
     const resolved: ConnectedAccountRequestAuthResolvedBinding = Object.freeze({
       account: Object.freeze({
         service: Object.freeze({ ...after.current.resolved.account.service }),
@@ -1826,6 +1830,10 @@ export function createConnectedAccountPurposeBindingOwner(
       }),
       credentialRevision: revision.data,
       ...(after.group ? { group: after.group } : {}),
+      ...(selected.modelId ? { modelId: selected.modelId } : {}),
+      ...(selected.modelId && pool && selected.account.accountId !== pool.activeConnectedAccountId
+        ? { modelSelectedAlternate: true as const }
+        : {}),
     });
     if (after.group) purposeBindingsBySubjectId.get(subjectId)?.accountInUseByPurposeKey.set(qualifiedPurposeKey(binding.purpose), resolved.account);
     return { resolved, selection: after.current };
@@ -1940,6 +1948,7 @@ export function createConnectedAccountPurposeBindingOwner(
     return Object.freeze({
       binding,
       resolved,
+      ...(input.pickPoolAccount ? { pickPoolAccount: input.pickPoolAccount } : {}),
       async isCurrent(signal: AbortSignal = input.signal) {
         if (signal.aborted) return false;
         const current = await dependencies.resolveTarget(target, signal, undefined, undefined, input.pickPoolAccount);

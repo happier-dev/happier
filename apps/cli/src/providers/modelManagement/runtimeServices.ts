@@ -870,7 +870,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             ? pickSharedPoolAccount(await shareAdmission.admit({
               teamId: share.teamId, resourceId: share.resourceId, route: 'brokered',
               source: { v: 1, kind: 'connected_pool', target: shareTarget, poolIncarnation: share.poolIncarnation },
-            }), { modelId: share.modelId }) : undefined;
+            }), share) : undefined;
           const readCatalogCustodian = input.readConnectedAccountCatalogCustodianMachineId;
           const catalogCustodianMachineId = !accountContext && sources.length > 0 && readCatalogCustodian
             ? await awaitAbortableWithinProviderOperation(async signal => readCatalogCustodian(signal), operationLifetime)
@@ -886,7 +886,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               sessionPurpose: source.sessionPurpose, purpose: source.catalogPurpose ?? source.sessionPurpose?.purpose,
               ...(adapter ? { support: adapter.support, adapterVersion: adapter.adapter.adapterVersion } : {}),
               resolveSelection, signal: operationLifetime.signal, observeModels, pickPoolAccount,
-              ...(share?.modelId ? { poolModel: { modelId: share.modelId, sourceRevision: share.sourceRevision } } : {}),
+              ...(share && (share.modelId || share.sourceRevision) ? { poolModel: { modelId: share.modelId, sourceRevision: share.sourceRevision } } : {}),
               ...(!accountContext && sourceProjection && !request.includeDirectMaterialization
                 ? { readBrokerSelection: input.readConnectedPoolBrokerSelection } : {}),
               ...(source.sessionPurpose && ownsComputer && input.readPoolTeamModels ? { readPoolTeamModels: (target, signal) =>
@@ -1721,7 +1721,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     // Readiness describes the share over whichever routes it has; each use admits its own route.
     const share = await admitShareForSourceRead(request, null);
     if (typeof share === 'string') return { status: 'unavailable', reason: share };
-    const pickPoolAccount = pickSharedPoolAccount(share, 'modelId' in request ? { modelId: request.modelId } : undefined);
+    const pickPoolAccount = pickSharedPoolAccount(share, 'modelId' in request ? { modelId: request.modelId, sourceRevision: request.sourceRevision } : undefined);
     const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
     // Saved Provider eligibility consumes one current catalog observation.
     // Connected sources retain their purpose owner's independent currentness.

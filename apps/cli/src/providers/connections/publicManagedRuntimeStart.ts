@@ -45,6 +45,7 @@ export type ManagedProviderExplicitStartCustodyRequest =
     signal: AbortSignal;
     /** The pools the exact Accounts in `purposeBindings` were chosen from. */
     memberPools?: ManagedProviderExplicitStartCustodyRequest['purposeBindings']['bindings'];
+    bindingSelections?: readonly import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner').ConnectedAccountPurposeBindingIntentSelection[];
     modelCatalogs?: import('@/plugins/runtime/invocation/services/managedServicesAdapter').ManagedProviderRuntimeInvocationBinding['modelCatalogs'];
   }>;
 
@@ -110,6 +111,7 @@ function createManagedProviderExplicitStartOperation(input: Readonly<{
   accountAuthority?: ManagedProviderInvocationAccountAuthority | null;
   operationClaim?: ManagedProviderExplicitStartCustodyRequest['operationClaim'];
   memberPools?: ManagedProviderExplicitStartCustodyRequest['memberPools'];
+  bindingSelections?: ManagedProviderExplicitStartCustodyRequest['bindingSelections'];
   modelCatalogs?: ManagedProviderExplicitStartCustodyRequest['modelCatalogs'];
   retirementGroup?: ManagedProviderExplicitStartCustodyRequest['retirementGroup'];
   revalidateRetainedCurrentness?: ManagedProviderExplicitStartCustodyRequest['revalidateRetainedCurrentness'];
@@ -215,6 +217,7 @@ function createManagedProviderExplicitStartOperation(input: Readonly<{
               identity: request.identity,
               purposeBindings: request.purposeBindings,
               ...(input.memberPools ? { memberPools: input.memberPools } : {}),
+              ...(input.bindingSelections ? { bindingSelections: input.bindingSelections } : {}),
               ...(input.modelCatalogs ? { modelCatalogs: input.modelCatalogs } : {}),
               operationClaim: input.operationClaim ?? {
                 kind: 'explicitStart',
@@ -390,6 +393,7 @@ export function createManagedProviderExplicitStartCustody(input: Readonly<{
         ...input,
         operationClaim: request.operationClaim,
         ...(request.memberPools ? { memberPools: request.memberPools } : {}),
+        ...(request.bindingSelections ? { bindingSelections: request.bindingSelections } : {}),
         ...(request.modelCatalogs ? { modelCatalogs: request.modelCatalogs } : {}),
         ...(request.retirementGroup ? { retirementGroup: request.retirementGroup } : {}),
         ...(request.revalidateRetainedCurrentness

@@ -6705,6 +6705,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             identity: PluginContributionRef;
             purposeBindings: QualifiedConnectedAccountPurposeBindingsV1;
             memberPools?: QualifiedConnectedAccountPurposeBindingsV1['bindings'];
+            bindingSelections?: readonly import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner').ConnectedAccountPurposeBindingIntentSelection[];
             modelCatalogs?: import('./invocation/services/managedServicesAdapter').ManagedProviderRuntimeInvocationBinding['modelCatalogs'];
             operationClaim?: Exclude<ManagedProviderRuntimeOperationClaim, { kind: 'sessionDemand' }>
                 | Pick<Extract<ManagedProviderRuntimeOperationClaim, { kind: 'sessionDemand' }>, 'kind' | 'sessionId' | 'runtimeBindingBasis'>;
@@ -6968,6 +6969,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         purposes,
                         purposeBindings,
                         ...(input.memberPools ? { memberPools: input.memberPools } : {}),
+                        ...(input.bindingSelections ? { bindingSelections: input.bindingSelections } : {}),
                         requestAuthUses: qualifiedRequestAuthUses,
                         isCurrent: readsInvocationCurrent,
                     });
@@ -7134,6 +7136,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             identity: PluginContributionRef;
             purposeBindings: QualifiedConnectedAccountPurposeBindingsV1;
             memberPools?: QualifiedConnectedAccountPurposeBindingsV1['bindings'];
+            bindingSelections?: readonly import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner').ConnectedAccountPurposeBindingIntentSelection[];
             modelCatalogs?: import('./invocation/services/managedServicesAdapter').ManagedProviderRuntimeInvocationBinding['modelCatalogs'];
             operationClaim?: ManagedProviderRuntimeOperationClaim;
             sharedGateway?: SharedManagedProviderGatewayBinding;
