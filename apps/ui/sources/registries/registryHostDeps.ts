@@ -233,7 +233,8 @@ const readLatestInApp: NonNullable<Parameters<typeof checkRegistryAppUpdatesV1>[
 /** Compose the protocol registry owner with the captured Account's existing row CAS and Machine transport. */
 async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: PromptLibraryStackActionPortV1,
     context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean; retrySourceIds?: readonly string[];
-        githubSkillAction?: true; debounceRegistryQuery?: true }>) {
+        githubSkillAction?: true; debounceRegistryQuery?: true;
+        onReadSources?: Parameters<NonNullable<ActionExecutorDeps['registryActionExecute']>>[0]['onReadSources'] }>) {
     const { runtimeFetch } = await import('@/utils/system/runtimeFetch');
     const memo = memoFor(account);
     // The person's own Saved Secret, opened in the App.
@@ -257,8 +258,10 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         if (read.status !== 'ready' || read.record.key !== 'registry-sources') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
         const homeCommunitySource = await readHomeCommunitySource(account.serverId, readSignal);
         assertAccountStillCurrent(); readSignal?.throwIfAborted();
-        return listAppRegistrySources({ record: read.record.value, homeCommunitySource, pluginSources: projectPluginRegistrySources(
+        const sources = listAppRegistrySources({ record: read.record.value, homeCommunitySource, pluginSources: projectPluginRegistrySources(
             readCurrentAppShellPluginUiProjection({ scope: account, declarationsOnly: true })) });
+        options?.onReadSources?.(sources, homeCommunitySource);
+        return sources;
     };
     const carriersForSource = (source?: RegistrySourceDescriptorV1 | null, plainRead?: true) => registryCarriersForSource(account, source,
         { plainRead, retry: source !== undefined && source !== null && options?.retrySourceIds?.includes(source.id),
@@ -623,7 +626,7 @@ export async function createUiRegistryHostV1(account: LazyActionAccountContext, 
 
 export function createUiRegistryActionExecuteV1(account: LazyActionAccountContext,
     port: PromptLibraryStackActionPortV1, debounceRegistryQuery?: true): NonNullable<ActionExecutorDeps['registryActionExecute']> {
-    return async ({ actionId, input, context }) => {
+    return async ({ actionId, input, context, onReadSources }) => {
         const list = actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1
             ? REGISTRY_ACTION_INPUT_SCHEMAS_V1[REGISTRY_ITEMS_LIST_ACTION_ID_V1].parse(input) : undefined;
         const item = actionId === REGISTRY_ITEMS_READ_ACTION_ID_V1
@@ -635,7 +638,7 @@ export function createUiRegistryActionExecuteV1(account: LazyActionAccountContex
         const retrySourceIds = listRefresh ? list.sourceIds : itemRefresh && item ? [item.sourceId] : undefined;
         return (await composeUiRegistryHostV1(account, port, context, {
             explicitRefresh: itemRefresh || actionId === 'registries.updates.check' || listRefresh,
-            retrySourceIds, debounceRegistryQuery,
+            retrySourceIds, debounceRegistryQuery, onReadSources,
         })).executeAdmitted(actionId, admitted);
     };
 }

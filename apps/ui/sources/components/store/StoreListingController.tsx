@@ -339,7 +339,9 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                                 ? await adoption.adoptStoreAssetPack(source, lifetime)
                                 : null;
                 if (!itemId) return null;
-                adoption.recordStoreUse(reportScope, source);
+                if (payload.kind === 'workflow' || payload.kind === 'designTemplate' || payload.kind === 'designSystem') {
+                    adoption.recordStoreUse(reportScope, source);
+                }
                 if (payload.kind === 'botTemplate' && lifetime.isCurrent()) {
                     openRoute(buildBotTemplateRecipientRoute({ kind: 'registry', registryItem: source }, lifetime.scope.serverId));
                 }

@@ -2025,7 +2025,11 @@ export type ActionExecutorDeps = Readonly<{
   /** Host platform UUID randomness. */
   randomUUID?: () => string;
   registryActionExecute?: (args: Readonly<{actionId:import('../../registries/registryActionsV1.js').RegistryActionIdV1;
-    input:unknown;context:ActionExecutorContext}>) => Promise<unknown>;
+    input:unknown;context:ActionExecutorContext;
+    onReadSources?: (
+      sources: readonly import('../../registries/registrySourcesV1.js').RegistrySourceDescriptorV1[],
+      home: import('../../registries/registrySourcesV1.js').RegistryRemoteSourceDescriptorV1 | null,
+    ) => void}>) => Promise<unknown>;
   /**
    * Admitted target descriptors projected through the same catalog used by Where it runs, each with the connected
    * service its declaration needs; the catalog Action sets availability from the Account's connected accounts.

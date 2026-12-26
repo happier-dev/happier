@@ -121,11 +121,11 @@ export function createCliPromptsActionDeps(
     catch { signal?.throwIfAborted(); return null; }
   };
   return {
-    registryActionExecute: async ({actionId,input,context}) => {
+    registryActionExecute: async ({actionId,input,context,onReadSources}) => {
       if(!params.credentials) throw new Error('account_credentials_unavailable');
       const [{ createCliRegistryHostV1 }, { createCliRegistryUpdateCheck }] = await Promise.all([import("@/registries/createCliRegistryHost"), import("@/registries/updates/createCliRegistryUpdateCheck")]);
       return createCliRegistryHostV1({credentials:params.credentials,
-        port:approvalsStore?.promptLibraryStore.organization,signal:context.signal,operationContext:params.savedSecretOperationContext,
+        port:approvalsStore?.promptLibraryStore.organization,signal:context.signal,operationContext:params.savedSecretOperationContext,onReadSources,
         updates: filter => createCliRegistryUpdateCheck({ credentials: params.credentials!, serverId: params.serverId,
           serverHttpBaseUrl: params.serverHttpBaseUrl, signal: context.signal, operationContext: params.savedSecretOperationContext,
           readEnvironment: environmentId => readRegistryAppEnvironment(environmentId, context) }).checkNow(filter),

@@ -13,7 +13,7 @@ import { findActionSpec, isWorkflowStepActionSpecV1 } from '@happier-dev/protoco
 import { requestsNotificationChannelOptionsV1 } from '@happier-dev/protocol/actions/notificationChannelOptions';
 import { isWidgetSessionBoardRootActionIdV1, WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, isLiveAgentInventoryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { COMMUNITY_INDEX_ACTION_IDS_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, isLiveAgentInventoryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
@@ -46,6 +46,7 @@ import { isDiscussionRecipientPreparationActionId } from '@/app/discussions/disc
 import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
 import { isExecutionRunStartRpcPurpose } from '@happier-dev/protocol/actions/actionSpecs';
+import { CommunityIndexSlugParamsV1Schema } from '@happier-dev/protocol/registries/communityIndexV1';
 import { bindHomeDomainActionHttpRequestV1, homeDomainActionHttpWireInputSchemaV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { TEAM_GROUP_CREATE_ACTION_ID_V1, isTeamGroupUpdateActionIdV1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
@@ -5677,10 +5678,16 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (root === STORE_ADOPT_ACTION_ID_V1) {
         // The bound executor opens the pinned listing. The Artifact route owns the scoped write.
         // Its optional search hint is not part of the signed create purpose.
-        if (verified.effectActionId !== ARTIFACT_CREATE_ACTION_ID_V1
-            || !verified.signedChildPurpose.sibling.declaredEffect || !verified.boundMachineSigned) return false;
+        if (!verified.signedChildPurpose.sibling.declaredEffect || !verified.boundMachineSigned) return false;
         if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
-        return isOrdinaryArtifactCreateHttpPurpose(proof);
+        if (verified.effectActionId === COMMUNITY_INDEX_ACTION_IDS_V1.use) {
+            const slug = CommunityIndexSlugParamsV1Schema.safeParse(proof.routeInput);
+            if (!slug.success) return false;
+            const request = bindHomeDomainActionHttpRequestV1(verified.effectActionId, slug.data);
+            return request.path === proof.path && request.method === proof.method.toUpperCase()
+                && sameManagedInput(request.body, proof.body);
+        }
+        return verified.effectActionId === ARTIFACT_CREATE_ACTION_ID_V1 && isOrdinaryArtifactCreateHttpPurpose(proof);
     }
     const crewPurpose = await readCrewHttpPurpose(verified, proof);
     if (crewPurpose !== null) return crewPurpose;

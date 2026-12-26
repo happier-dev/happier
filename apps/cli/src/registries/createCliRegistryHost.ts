@@ -10,7 +10,7 @@ function loadRegistriesModule(): Promise<RegistriesModule> {
   registriesModulePromise ??= import('@happier-dev/protocol/registries');
   return registriesModulePromise;
 }
-import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { readPromptLibraryCatalogRecordV1,updatePromptLibraryRegistrySourcesV1,type PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { createCliPromptLibraryStore } from '@/settings/prompts/promptLibraryStore';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -47,8 +47,10 @@ async function readHomeCommunitySource(serverHttpBaseUrl: string, signal?: Abort
   return (await loadRegistriesModule()).createHomeCommunitySourceV1({ indexUrl, title: profile?.name ?? new URL(indexUrl).host });
 }
 
+type OnReadRegistrySources = Parameters<NonNullable<ActionExecutorDeps['registryActionExecute']>>[0]['onReadSources'];
+
 /** One Account snapshot source projection, shared by daemon fetch and later marketplace exact review. */
-export async function readCliRegistrySourcesV1(input:Readonly<{credentials?:StoredCredentials;serverHttpBaseUrl?:string;port?:PromptLibraryStackActionPortV1;signal?:AbortSignal;pluginRuntime?:PluginReloadController}>={}):Promise<readonly RegistrySourceDescriptorV1[]> {
+export async function readCliRegistrySourcesV1(input:Readonly<{credentials?:StoredCredentials;serverHttpBaseUrl?:string;port?:PromptLibraryStackActionPortV1;signal?:AbortSignal;pluginRuntime?:PluginReloadController;onReadSources?:OnReadRegistrySources}>={}):Promise<readonly RegistrySourceDescriptorV1[]> {
   input.signal?.throwIfAborted();
   const [{ createHappierCommunitySourceV1, createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1, RegistryFetchErrorV1 }, snapshot] = await Promise.all([
     loadRegistriesModule(),
@@ -88,14 +90,17 @@ export async function readCliRegistrySourcesV1(input:Readonly<{credentials?:Stor
         pluginSources.set(source.id,source);
       }
     }
-    return listRegistrySourcesV1({ record: read.record.value, pluginSources: [...pluginSources.values()],
+    const sources = listRegistrySourcesV1({ record: read.record.value, pluginSources: [...pluginSources.values()],
       communitySource: createHappierCommunitySourceV1(resolveBuildAccountServiceUrl(configuration.buildDefaultProfile)),
       homeCommunitySource,
       organizationCatalog: getOrganizationPolicyPluginCatalog(configuration.organizationPolicy),
     });
+    input.onReadSources?.(sources, homeCommunitySource);
+    return sources;
   } finally { await lease?.release(); }
 }
 export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCredentials;port?:PromptLibraryStackActionPortV1;signal?:AbortSignal;
+  onReadSources?: OnReadRegistrySources;
   /** Runner commitments supply their admitted read-only source inventory. */
   readSources?:()=>Promise<readonly RegistrySourceDescriptorV1[]>;
   pluginRuntime?:PluginReloadController;
@@ -135,7 +140,7 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
     port={serverId:'',assertCurrent:store.assertCurrent,readCatalog:store.readCatalog,writeRecord:store.writeRecord};
     return port;
   };
-  const readSourcesOnce=input.readSources??(async()=>readCliRegistrySourcesV1({credentials,serverHttpBaseUrl:operation?.serverHttpBaseUrl??resolveServerHttpBaseUrl(),port:await resolvePort(),signal:input.signal,pluginRuntime:input.pluginRuntime}));
+  const readSourcesOnce=input.readSources??(async()=>readCliRegistrySourcesV1({credentials,serverHttpBaseUrl:operation?.serverHttpBaseUrl??resolveServerHttpBaseUrl(),port:await resolvePort(),signal:input.signal,pluginRuntime:input.pluginRuntime,onReadSources:input.onReadSources}));
   let cachedSources: Promise<readonly RegistrySourceDescriptorV1[]> | undefined;
   const readSources = input.cacheOperationReads
     ? () => {

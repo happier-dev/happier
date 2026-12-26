@@ -101,7 +101,7 @@ it('D7 draws curated app marks from one source listing without acquiring app pay
 
 async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'plugin' | 'app' | 'starter' | 'agent' | 'asset' | 'workflow' | 'botTemplate' | 'crew',
     handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>, sourceServerUrl?: string,
-    alsoKinds: readonly RegistryKindV1[] = []) {
+    alsoKinds: readonly RegistryKindV1[] = [], offersCommunity = kind === 'workflow' || kind === 'botTemplate' || kind === 'crew') {
     const serverUrl = `https://store-parity-${suffix}.test`;
     const sourceUrl = `${sourceServerUrl ?? serverUrl}${kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' || kind === 'crew' ? '/v1/community-index' : ''}/catalog.json`;
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
@@ -124,7 +124,7 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
         features: { ...baseFeatures.features, workflows: { enabled: true }, communityIndex: { enabled: true } },
     };
     const fixture = await createPlainArtifactHomeFixture(serverUrl, { accountId: 'alice', currentAccount: true, handleExternalRequest,
-        ...(kind === 'workflow' || kind === 'botTemplate' || kind === 'crew' ? { serverFeatures } : {}),
+        ...(offersCommunity ? { serverFeatures } : {}),
         handleRequest: async (path, init) => {
             const catalogResponse = await catalog.handle(path, init);
             if (catalogResponse) return catalogResponse;
@@ -799,6 +799,40 @@ it('keeps bundled Workflow updates on the root instead of replacing an opened me
     expect(check).toBeNull();
     const saved = await getWorkflowDefinition({ definitionId: member.definitionId, accountLifetime: recipient });
     expect(saved.definition).toEqual(member.definition);
+});
+
+it('records a Store copy only after the Action saves it to the requesting Home', async () => {
+    const { answer, serve, sourceId, fixture } = await setup('asset-adoption-owner', 'asset', undefined, undefined, [], true);
+    const source = { sourceId, itemId: 'hello', version: '2' };
+    const acceptedWrites: { path: string; storedCopies: number }[] = [];
+    let canSave = false;
+    serve(async (path, init) => {
+        if (path === '/v1/artifacts' && init?.method === 'POST' && !canSave) {
+            return Response.json({ error: 'storage_quota_exceeded' }, { status: 413 });
+        }
+        if (path === '/v1/community-index/listings/hello/use' && init?.method === 'POST') {
+            acceptedWrites.push({ path, storedCopies: fixture.boundary.list().length });
+            return Response.json({ recorded: true });
+        }
+        return null;
+    });
+    answer('/v1/community-index/listings/hello/versions/2', { body: { fetchedAt: 1,
+        summary: { ...source, kind: 'asset', title: 'Hello',
+            assetPackMetadata: { itemType: 'sticker', itemCount: 1 } },
+        payload: { kind: 'asset', itemType: 'sticker', version: '2', items: [{ id: 'wave', label: 'Wave',
+            mediaType: 'image/png',
+            contentBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=' }] },
+    } });
+    const { STORE_ADOPT_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    const take = () => scopedHomeActionExecutor({ serverId: fixture.home.id, accountId: 'alice' })(
+        STORE_ADOPT_ACTION_ID_V1, { kind: 'asset', source }, { surface: 'ui', authority: 'present_user' });
+    expect(await take()).toMatchObject({ ok: false });
+    expect(acceptedWrites).toEqual([]);
+
+    canSave = true;
+    expect(await take()).toMatchObject({ ok: true });
+    expect(acceptedWrites).toEqual([{ path: '/v1/community-index/listings/hello/use', storedCopies: 1 }]);
 });
 
 it('shows every picture of only the selected asset pack version on the shared listing', async () => {

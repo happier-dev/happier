@@ -263,6 +263,10 @@ describe('registry native GitHub credentials after Machine admission', () => {
           expect(authorization).toBe(`Bearer ${credentials.token}`);
           return Response.json({ features: {}, capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } });
         }
+        if (copiesBoard && target.href === `${home}/v1/features`) {
+          return Response.json({ features: { communityIndex: { enabled: true } },
+            capabilities: { server: { canonicalServerUrl: catalogOrigin } } });
+        }
         if (target.origin === home) return homeFetch(url, options);
         if (copiesBoard && target.origin === catalogOrigin) {
           return homeFetch(new URL(`${target.pathname}${target.search}`, home), options);
@@ -512,6 +516,14 @@ describe('registry native GitHub credentials after Machine admission', () => {
           expect(ArtifactHttpReadV1Schema.parse(reader.json())).toMatchObject({ id: receipt.artifactId, ownerAccountId: requester.id });
           const custodian = await homeApp.inject({ method: 'GET', url, headers: { authorization: `Bearer ${custodianCredentials.token}` } });
           expect(custodian.statusCode).toBe(404);
+          const catalog = await homeApp.inject({ url: COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1 });
+          expect(catalog.statusCode).toBe(200);
+          expect(catalog.json().items).toContainEqual({ summary: expect.objectContaining({
+            itemId: pin.itemId, adoption: { uses: 1, likes: 0, followers: 0 },
+          }) });
+          expect(await db.communityIndexUse.findMany({
+            where: { listing: { slug: pin.itemId } }, select: { accountId: true },
+          })).toEqual([{ accountId: requester.id }]);
           expect(forgeAuthorization).toEqual([]);
           expect(native).not.toHaveBeenCalled();
           return;
