@@ -8,6 +8,7 @@ import {
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import {
   createDeploymentEnvironmentHeaderV1,
+  createDeploymentReceiptHeaderV1,
 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
@@ -1849,6 +1850,101 @@ describe('Environment → Settings: checks, backups, previews', () => {
       await waitForHomeGovernance(() => expect(reads).toBeGreaterThan(beforeFocus));
       await waitForHomeGovernance(assertRead);
     } finally { await screen.unmount(); controller.retire(); account.dispose(); await homes.reset(); }
+  });
+
+  it.each(['finite', 'live'] as const)('refreshes open Environment health on attempt settlement (%s)', async mode => {
+    const { installHostResourceWatchSocket } = await import('./resourceWatchSocket.testFixture');
+    const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    const { t } = await import('@/text');
+    await homes.reset();
+    const serverId = await homes.addHome({ name: 'Deployment health', serverUrl: 'https://deployment-health.test',
+      serverIdentityId: 'srv_deployment_health', accountId: 'account-owner', currentAccount: true });
+    homes.answer(serverId, 'POST /v3/automations/query', { select: input => ({
+      body: typeof input === 'object' && input !== null && 'savedHealthWatchers' in input
+        ? { savedHealthWatchers: [], nextCursor: null } : { automations: [], nextCursor: null } }) });
+    const base = createDeploymentEnvironmentDetailV1();
+    const environmentId = base.environment.id;
+    const machineId = base.environment.controllerMachineId;
+    const installationId = 'installation-a';
+    const targetLink = createDeploymentTargetLinkHeaderV1({ environmentId, activeDeploymentId: 'deployment-a',
+      machines: [machineId], members: [{ machineId, installationId, state: 'active' }] });
+    const detail = createDeploymentEnvironmentDetailV1({
+      environment: { ...base.environment, serverId, runtimeTargetLinkId: targetLink.id }, targetLinks: [{ targetLink }],
+    });
+    const serving = createDeploymentReceiptDetailV1();
+    const attempt = createDeploymentReceiptHeaderV1({ id: 'next-attempt', requestedAtMs: 2000, startedAtMs: 2001,
+      state: 'running', settledAtMs: undefined });
+    let newest = serving.deployment;
+    const reply = (healthy: boolean) => {
+      const bytes = Buffer.from(JSON.stringify({ kind: 'snapshot', services: [{
+        serviceId: 'app/web', name: 'Web', authority: 'project', lifecyclePurpose: 'deployment',
+        generation: 'generation', state: healthy ? 'healthy' : 'stopping', environmentId,
+        capabilities: { start: true, stop: true, restart: true, logs: true, accounting: false },
+        health: { status: healthy ? 'up' : 'down', freshness: 'current', observedAtMs: 100 },
+        deployment: { deploymentId: 'deployment-a', installationId, service: { kind: 'deployment',
+          machineId, environmentId, environmentInstanceId: 'app', composeService: 'web', serviceId: 'app/web' } },
+      }] }));
+      return { bytesBase64: bytes.toString('base64'), digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex') };
+    };
+    let snapshot = reply(false);
+    let reads = 0;
+    const actionId = 'machines.services.list';
+    await answerExternalActionAccountForHome(homes, serverId, {
+      machineId, installationId, actionId, tokenEpoch: 0, requesterInvocation: 'optional',
+      execute(input, { resourceContinuation }) {
+        expect(input).toMatchObject({ environmentId });
+        if (resourceContinuation?.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
+          throw new Error('Expected the Environment Services Resource read');
+        }
+        reads += 1;
+        return { ok: true, resource: resourceContinuation.params.resource, contentType: 'application/json', ...snapshot };
+      },
+    });
+    const watchOpened = vi.fn();
+    installHostResourceWatchSocket({ actionId, digest: () => snapshot.digest,
+      ...(mode === 'live' ? { onOpen: watchOpened } : { openFailure: 'admission_unavailable' }) });
+    const account = await captureLazyActionAccountContext(serverId);
+    const { observeEnvironmentHealth, observeEnvironmentCollectionHealth } = createDeploymentReadTransport(account.accountLifetime);
+    const { screen, controller } = await renderTab('overview', detail, {
+      observeEnvironmentHealth, observeEnvironmentCollectionHealth,
+      listEnvironments: async () => ({ ok: true, value: {
+        items: [{ environment: detail.environment, title: 'Staging', runtimeTargetLink: targetLink }], nextCursor: null,
+      } }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [newest], nextCursor: null } }),
+      readReceipt: async (_scope, _environmentId, deploymentId) => ({ ok: true,
+        value: deploymentId === attempt.id ? { ...serving, deployment: newest } : serving }),
+    }, { lifetime: account.accountLifetime, serverId });
+    const collection = controller.acquireCollection({}, shown);
+    const health = () => screen.findByTestId('project-deployments.environment.facts.health');
+    const run = () => screen.findByTestId('project-deployments.environment.run');
+    const rowHealth = () => collection.getSnapshot().value?.items[0]?.healthAggregate?.status;
+    const publishAttempt = async (next: typeof newest) => {
+      newest = next;
+      await act(async () => controller.invalidate({ environmentId, deploymentId: next.id }));
+    };
+    try {
+      await waitForHomeGovernance(() => {
+        expect(rowHealth()).toBe('down');
+        expect(screen.getTextContent(health()!)).toContain(t('projects.deployments.healthDown'));
+      });
+      if (mode === 'live') await waitForHomeGovernance(() => expect(watchOpened).toHaveBeenCalled());
+      const initialReads = reads;
+      await publishAttempt(attempt);
+      await waitForHomeGovernance(() => expect(run()).not.toBeNull());
+      expect(reads).toBe(initialReads);
+      snapshot = reply(true);
+      await publishAttempt({ ...attempt, revision: attempt.revision + 1, state: 'succeeded', settledAtMs: 2002 });
+      await waitForHomeGovernance(() => expect(run()).toBeNull());
+      if (mode === 'finite') {
+        await waitForHomeGovernance(() => expect(reads).toBe(initialReads + 1));
+        await waitForHomeGovernance(() => {
+          expect(screen.getTextContent(health()!)).toContain(t('projects.deployments.healthUp'));
+          expect(rowHealth()).toBe('up');
+        });
+      }
+      expect(reads - initialReads).toBe(mode === 'finite' ? 1 : 0);
+    } finally { collection.release(); await screen.unmount(); controller.retire(); account.dispose(); await homes.reset(); }
   });
 
   it('leaves an app on a platform without a failed service health read, or a Retry that cannot help', async () => {

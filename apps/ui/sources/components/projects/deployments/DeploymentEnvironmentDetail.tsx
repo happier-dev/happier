@@ -2,6 +2,7 @@ import { readDeploymentMoveEligibility, showDeploymentMoveSheet } from './Deploy
 import * as React from 'react';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { isDeploymentRollbackSourceEligibleV1, resolveDeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { deploymentTargetLinkRequiresTeardownV1, isCurrentManagedDataLinkV1, isDeploymentReadDemandActiveV1, readOpenedDeploymentHistoryReceiptFactsV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
 import { useDeploymentReferenceFacts } from './useDeploymentReferenceFacts';
@@ -78,6 +79,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { DeploymentServiceHealthNotice } from './DeploymentServiceHealthNotice';
+import { environmentHealthObservationKey, refreshRetainedEnvironmentChecks } from './observeEnvironmentHealth';
 import { readDeploymentNativeServiceRoster } from './databasePresentation';
 import { DeploymentSecretBindingsNotice } from './DeploymentSecretBindingsNotice';
 import type { DeploymentCiInput } from './DeploymentCiToken';
@@ -238,6 +240,7 @@ type EnvironmentTab = DeploymentEnvironmentTabV1;
 const noEnvironmentName = () => null;
 const RECENT_COUNT = 5;
 const OVERVIEW_HISTORY_LIMIT = 25;
+const IN_PROGRESS_STATES = deploymentInProgressStates();
 /** The newest log lines the deploy card's band holds (lab siaR3 Q8). */
 const RUN_LOG_LINES = 6;
 const NO_RUN_STEPS: readonly DeploymentStepV1[] = [];
@@ -412,15 +415,32 @@ export const DeploymentEnvironmentDetail = React.memo(
     // and the facts keep showing which one did not start (lab siaR3 q8c, DESIGN-ACCEPT-OWNED-1202 §1 b). The next try
     // keeps them in place while it runs, from its own receipt, so the page does not drop them and bring them back.
     const newestAttempt = history.result.items[0] ?? null;
-    const failedFirstId = overview && activeId === null && (newestAttempt?.state === 'failed'
-      || newestAttempt?.state === 'running' || newestAttempt?.state === 'queued') ? newestAttempt.id : null;
+    const newestAttemptId = newestAttempt?.id;
+    const pendingAttemptId = newestAttempt && IN_PROGRESS_STATES.includes(newestAttempt.state) ? newestAttempt.id : null;
+    const pendingHealthAttempt = React.useRef<{ controller: typeof props.controller; environmentId: string; id: string } | null>(null);
+    const { controller, environmentId: openedEnvironmentId, lifetime: healthLifetime } = props;
+    const environmentHeader = detail?.environment;
+    const healthDemanded = isDeploymentReadDemandActiveV1(props.demand);
+    React.useEffect(() => {
+      const previous = pendingHealthAttempt.current;
+      pendingHealthAttempt.current = healthDemanded && pendingAttemptId
+        ? { controller, environmentId: openedEnvironmentId, id: pendingAttemptId } : null;
+      // Borrowers of the same observation (including the sidebar) receive the new finite reading together.
+      if (healthDemanded && healthLifetime && environmentHeader && newestAttemptId && !pendingAttemptId
+        && previous?.id === newestAttemptId && previous.controller === controller && previous.environmentId === openedEnvironmentId) {
+        refreshRetainedEnvironmentChecks(healthLifetime, environmentHealthObservationKey({
+          environment: environmentHeader, runtimeTargetLink: runtime,
+        }));
+      }
+    }, [controller, openedEnvironmentId, healthLifetime, environmentHeader, runtime, healthDemanded, newestAttemptId, pendingAttemptId]);
+    const failedFirstId = overview && activeId === null
+      ? pendingAttemptId ?? (newestAttempt?.state === 'failed' ? newestAttempt.id : null) : null;
     const neverStarted = newestAttempt?.state === 'failed';
     const failedFirst = useReceiptRead(failedFirstId ? props.controller : null, props.environmentId, failedFirstId, props.demand)
       .snapshot.value;
     // The running deploy's own receipt says whether it can still stop: the card offers Cancel, as the hand-off's card does
     // (lab dt10, R10 D11), through the same Stop owner.
-    const runningAttemptId = overview && (newestAttempt?.state === 'running' || newestAttempt?.state === 'queued')
-      ? newestAttempt.id : null;
+    const runningAttemptId = overview ? pendingAttemptId : null;
     const runningAttempt = useReceiptRead(runningAttemptId ? props.controller : null, props.environmentId, runningAttemptId,
       props.demand).snapshot.value;
     const runCancellation = useDeploymentCancellation({ receipt: runningAttempt?.content ? runningAttempt : null,
