@@ -739,6 +739,32 @@ test('launchers that wait for the same worker share its answers, and one of them
   assert.deepEqual(lines('ran').sort(), [...names, 'urgent']);
 });
 
+test('runs that wait take all places that get free, not one after the other', { skip, timeout: 90_000 }, async t => {
+  const { base, repo, env, worker, launcher: command } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', smallPlaces: 4 }] }));
+  mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
+  const children = [1, 2, 3, 4].map(place =>
+    spawn('flock', ['-F', join(worker, `.happier-stack/run/places/small-${place}`), 'sleep', '80'], { stdio: 'ignore' }));
+  t.after(() => { for (const child of children) child.kill(); });
+  const holders = [...children];
+  // An answer that another launcher takes away while this one reads them.
+  mkdirSync(join(repo, '.git/direct-tests/answers'), { recursive: true });
+  symlinkSync('taken', join(repo, '.git/direct-tests/answers/w.small.-.0.1'));
+  const runs = await Promise.all(['a', 'b', 'c', 'd'].map(async name => {
+    // Each keeps its place, so that all four are needed.
+    const child = spawn(command, ['--worker', '--', 'sh', '-c', `echo ${name} >>${base}/ran; while [ $(wc -l <${base}/ran) -lt 4 ]; do sleep 0.1; done`, 'x.test.mjs'], { cwd: repo, env });
+    children.push(child);
+    const ended = once(child, 'close');
+    await new Promise(resolve => child.stderr.on('data', data => { if (/places for small runs are taken|came earlier/.test(data)) resolve(); }));
+    return { ended };
+  }));
+  for (const holder of holders) holder.kill();
+  const started = performance.now();
+  for (const { ended } of runs) assert.deepEqual(await ended, [0, null]);
+  const seconds = Math.round((performance.now() - started) / 1000);
+  assert.ok(seconds < 25, `four free places were taken after ${seconds} s`);
+});
+
 test('of the runs that wait for a worker, the one that has waited longest goes first, unless it was killed', { skip, timeout: 60_000 }, async t => {
   const { base, repo, env, worker, launcher: command } = checkout(t);
   mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });

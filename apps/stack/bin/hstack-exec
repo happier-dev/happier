@@ -359,13 +359,15 @@ probe_worker() { # caller size needs places
   why=$(lacks "$3"); [ -z "$why" ] || { echo "$why"; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
   if gives_way "$2"; then echo 'a run with --queue-first is next'; return; fi
+  free=0
   for place in $(seq "${4:-$(default_places "$2")}"); do
-    if (lock -n 5) 5>"$HOME/.happier-stack/run/places/$2-$place"; then
-      room=$(( (disk - 20) * 4 )); [ "$room" -lt "$memory" ] || room=$memory
-      echo "$room"; return
-    fi
+    ! (lock -n 5) 5>"$HOME/.happier-stack/run/places/$2-$place" || free=$((free + 1))
   done
-  echo "all ${4:-$(default_places "$2")} places for $2 runs are taken"
+  [ "$free" -gt 0 ] || { echo "all ${4:-$(default_places "$2")} places for $2 runs are taken"; return; }
+  # Its room, and how many runs may come now.
+  room=$(( (disk - 20) * 4 )); [ "$room" -lt "$memory" ] || room=$memory
+  fit=$((room / $(needed_memory "$2"))); [ "$fit" -ge 1 ] || fit=1; [ "$fit" -le "$free" ] || fit=$free
+  echo "$room $fit"
 }
 
 # The programs that CLI tests expect to find: the Go process helper, the Rust Session holder and the Iroh addon.
@@ -587,10 +589,11 @@ run_there() {
   if [ -z "$target" ]; then
     turn=$answers/turn.$size${large:+.20}.$needs.${first:-0}; mkdir -p "$turn"; turn=$turn/$(date +%s%N).$$
     exec 7>"$turn"; lock 7
+    kind=${turn%/*}; kind=${kind##*/turn.}
   fi
   while :; do
     # Only those at the front ask the workers: with 200 runs waiting, their questions alone filled this computer.
-    [ -z "$turn" ] || ! ahead "$(grep -c 'true$' "$own/workers" 2>/dev/null)" || continue
+    [ -z "$turn" ] || [ ! -s "$own/workers" ] || ! ahead $(($(grep -c 'true$' "$own/workers") + $(free_places "$answers"/*."${kind-}".*))) || continue
     # name, ssh host, ssh config, places for large and for small runs, PATH, and whether it takes part in the automatic choice. Read again at each
     # try: a worker may be taken off the list while a run waits.
     node -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1])), { targets, target } = c.commandExecution ?? {},
@@ -608,12 +611,11 @@ run_there() {
         ask_worker & asked="$asked $!"
       done <"$own/workers"
       wait $asked
-      # A free place is for one launcher: the one that takes the answer away. Who comes too late asks again.
-      free=$(cd "$own" && grep -Ex '[0-9]+' probe.* /dev/null | sort -t: -k2,2rn | sed 's/^probe\.\(.*\):.*/\1/')
+      free=$(cd "$own" && grep -Ex '[0-9]+ [0-9]+' probe.* /dev/null | sort -t: -k2,2rn | sed 's/^probe\.\(.*\):.*/\1/')
       # As many free places are left to those who have waited longer.
-      ! ahead "$(grep -c . <<<"$free")" || continue
+      ! ahead "$(free_places "$own"/answer.*)" || continue
       while IFS= read -r one; do
-        [ -n "$one" ] && mv "$(cat "$own/file.$one")" "$own/taken" 2>/dev/null && cmp -s "$own/taken" "$own/answer.$one" || continue
+        [ -n "$one" ] && take_place "$one" || continue
         name=$one; break
       done <<<"$free"
       [ -n "$name" ] || [ -z "$free" ] || continue
@@ -651,7 +653,7 @@ ahead() { # places
 # for ten seconds: each question is a login, and many of them kept a full worker busy. First line: when it answered.
 ask_worker() {
   name=$one mine=$own/answer.$one
-  file=$answers/$one.$size${large:+.20}.$needs.${first:-0}.$(printf %s "$host $ssh_config $places $small $path" | cksum | cut -d' ' -f1)
+  file=$answers/$one.$size${large:+.20}.$needs.${first:-0}.$(printf %s "$host $ssh_config $places $small $path runs" | cksum | cut -d' ' -f1)
   echo "$file" >"$own/file.$one"
   exec 5>"$file.lock"; lock 5
   cp "$file" "$mine" 2>/dev/null
@@ -664,6 +666,19 @@ ask_worker() {
     cp "$mine" "$file.new" && mv "$file.new" "$file"
   fi
   tail -n +2 "$mine" >"$own/probe.$one"
+}
+
+# How many runs the workers can take, by their answers. Another launcher may take one away meanwhile, and awk would stop at the gap.
+free_places() { cat "$@" 2>/dev/null | awk '/^[0-9]+ [0-9]+$/ { places += $2 } END { print places + 0 }'; }
+
+# Of the places in the answer of the worker, one is for this launcher. Who comes too late asks again.
+take_place() { # worker
+  local file; file=$(cat "$own/file.$1")
+  exec 5>"$file.lock"; lock 5
+  [ "$(head -n 1 "$file" 2>/dev/null)" = "$(head -n 1 "$own/answer.$1")" ] || return 1
+  awk -v takes="$(needed_memory "$size")" 'FNR == 2 { if (--$2 < 1) exit 1; $1 = ($1 > takes ? $1 - takes : 0) } { print }' "$file" >"$own/taken" \
+    && cp "$own/taken" "$file.new" && mv "$file.new" "$file" || rm -f "$file"
+  exec 5>&-
 }
 
 # What every script on a worker starts with.
