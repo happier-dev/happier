@@ -9,6 +9,7 @@ import { announceAccessibilityMessage } from '@/components/ui/accessibility/anno
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover/Popover';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -261,10 +262,12 @@ function SurfaceStateSummary(props: Readonly<{ title: string; card: SurfaceState
                     portal={{ web: true, native: true, matchAnchorWidth: false, anchorAlign: 'auto' }}
                     onRequestClose={close}
                 >
-                    {() => (
-                        <View style={stylesheet.summaryDetails}>
-                            <SurfaceStateCardBody {...props.card} size="line" />
-                        </View>
+                    {({ maxHeight }) => (
+                        <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme">
+                            <View style={stylesheet.summaryDetails}>
+                                <SurfaceStateCardBody {...props.card} size="line" />
+                            </View>
+                        </FloatingOverlay>
                     )}
                 </Popover>
             ) : null}
