@@ -1,6 +1,7 @@
 import { actionContracts } from '@happier-dev/action-contract-producer-fixture/actions';
 import {
   definePlugin,
+  getPluginMachineExecutionOriginRef,
   type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
 import { PUBLIC_TOOLCHAIN_COMPATIBILITY_V1 } from '@happier-dev/plugin-sdk/browser';
@@ -54,7 +55,7 @@ const invokePublishedActionHandler: ActionHandler<InvokeInput, InvokeResult> = a
     accepted: executeResult.accepted && originResult.result.accepted,
     executeTitle: executeResult.title,
     originTitle: originResult.result.title,
-    targetPluginId: originResult.executionOrigin.materializationRef.pluginId,
+    targetPluginId: getPluginMachineExecutionOriginRef(originResult.executionOrigin).pluginId,
   };
 };
 

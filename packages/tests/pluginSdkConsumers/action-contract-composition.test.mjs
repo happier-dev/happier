@@ -29,6 +29,7 @@ const fixtureConsumerRoot = join(
   'packages/tests/fixtures/plugin-platform/action-contract-consumer',
 );
 const require = createRequire(import.meta.url);
+const nodeTypesRoot = dirname(require.resolve('@types/node/package.json'));
 const nativeTypeScriptPlatformPackageName =
   `@typescript/typescript-${process.platform}-${process.arch}`;
 const nativeTypeScriptPlatformPackageRoot = dirname(
@@ -222,11 +223,7 @@ async function runPackedComposition(input) {
     // SDK package for compilation; producer and consumer are still packed and
     // installed below as independent package boundaries.
     await linkWorkspacePackage(producerDir, '@happier-dev/plugin-sdk', join(repoRoot, 'packages/plugin-sdk'));
-    await linkWorkspacePackage(
-      producerDir,
-      '@types/node',
-      join(repoRoot, 'packages/plugin-sdk/node_modules/@types/node'),
-    );
+    await linkWorkspacePackage(producerDir, '@types/node', nodeTypesRoot);
     await linkNativeTypeScriptToolchain(producerDir);
     await buildAuthorProject(producerDir, 'producer', happierHomeDir);
 
@@ -235,11 +232,7 @@ async function runPackedComposition(input) {
 
     const producerTarball = await pack(producerDir, producerPackDir, 'producer');
     await linkWorkspacePackage(consumerDir, '@happier-dev/plugin-sdk', join(repoRoot, 'packages/plugin-sdk'));
-    await linkWorkspacePackage(
-      consumerDir,
-      '@types/node',
-      join(repoRoot, 'packages/plugin-sdk/node_modules/@types/node'),
-    );
+    await linkWorkspacePackage(consumerDir, '@types/node', nodeTypesRoot);
     await extractPackedPackage(producerTarball, consumerDir);
     await linkNativeTypeScriptToolchain(consumerDir);
     await buildAuthorProject(consumerDir, 'consumer', happierHomeDir);
