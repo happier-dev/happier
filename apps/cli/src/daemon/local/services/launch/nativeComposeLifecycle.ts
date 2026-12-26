@@ -207,12 +207,12 @@ export type NativeComposeEnvironmentProject = Readonly<{
         Promise<Readonly<{ image: DeploymentImageV1; reference: string }>>;
     createVolumeRestoreCandidate(bindings: NonNullable<OwnServerDeploymentSourceV1['namedVolumes']>): NativeComposeEnvironmentProject;
     prepareResticRuntime(input: Readonly<{ render: NativeComposeProjectRender; context: MachineNativeEffectContext }>): Promise<DeploymentImageV1>;
-    createStartFirstCandidate(): NativeComposeEnvironmentProject;
+    createStartFirstCandidate(options?: Readonly<{ replacing: boolean }>): NativeComposeEnvironmentProject;
     activateStartFirst(input: NativeComposeStartFirstInput): Promise<NativeComposeStartFirstResult>;
     describeBuild(options?: NativeComposeBuildSelection): Promise<NativeComposeBuildDescription & Readonly<{ keys: readonly MachineNativeEffectKey[] }>>;
     prepareImages(options?: NativeComposePrepareImagesOptions & Readonly<{ context?: MachineNativeEffectContext }>): Promise<NativeComposePreparedImages>;
     exportImages(input: Readonly<{ images: readonly DeploymentImageV1[]; signal?: AbortSignal; context?: MachineNativeEffectContext }>): Promise<readonly NativeComposeImageArchive[]>;
-    render(options?: Readonly<{ signal?: AbortSignal }> & (Readonly<{ purpose?: undefined }>
+    render(options?: Readonly<{ signal?: AbortSignal }> & (Readonly<{ purpose?: 'reviewStartFirst' }>
         | Readonly<{ purpose: 'serviceCommand'; service: string }>)): Promise<NativeComposeProjectRender>;
     /** Compare an imported project's reviewed generation once under native admission. */
     assertReviewedGeneration(render: NativeComposeProjectRender, signal?: AbortSignal): Promise<void>;
@@ -1185,11 +1185,12 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         const refs = imageReferences(service);
         return [refs.activationRef, refs.ownedTag, image.configDigest, ...(image.registryReference ? [image.registryReference] : [])];
     };
-    const inspectStorage = (model: Record<string, unknown>, configs: ReadonlyMap<string, Record<string, unknown>>) => inspectNativeComposeStorage({
+    const inspectStorage = (model: Record<string, unknown>, configs: ReadonlyMap<string, Record<string, unknown>> | undefined,
+        requireStateless = candidate?.startFirst) => inspectNativeComposeStorage({
         model, imageConfigs: configs, runtimeMachineCount: input.storage?.runtimeMachineCount ?? 1,
         ...(input.storage?.previewDataVolumes?.length ? { previewData: { projectName, volumes: input.storage.previewDataVolumes,
             namedVolumes: input.storage.namedVolumes } } : {}),
-        ...(candidate?.startFirst ? { requireStateless: true } : {}),
+        ...(requireStateless ? { requireStateless: true } : {}),
         isUnchangedManifestSource: path => isDeploymentSourceUnchangedManifestInput(input.source, path),
     });
     const generation = createNativeComposeGenerationProof({ projectName, run: (args, signal) => run(args, signal), pin });
@@ -1436,6 +1437,10 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             }
             const services = Object.keys(model.services);
             if (!services.length || selected.some(service => !record(model.services) || !record(model.services[service]))) return nativeRefusal('native_target_missing');
+            if (options?.purpose === 'reviewStartFirst') {
+                assertNativeComposeStartFirstConfiguration(model, input.railpack ? new Map() : undefined);
+                await inspectStorage(model, undefined, true);
+            }
             const buildServices = services.filter(service => sourceBuildServices.includes(service));
             const definitions = model.services;
             const servicePlatforms = services.map(service => {
@@ -1859,10 +1864,11 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 return image;
             });
         },
-        createStartFirstCandidate() {
+        createStartFirstCandidate(options) {
             if (input.phase === 'build') return nativeRefusal('deployment_runtime_phase_required');
             const generationName = resolveNativeComposeCandidateProjectName(admissionProjectName, input.source.deploymentId);
-            return createEnvironmentProject({ ...input, physicalProjectName: generationName }, { admissionProjectName, startFirst: true });
+            return createEnvironmentProject({ ...input, physicalProjectName: generationName },
+                { admissionProjectName, ...(options?.replacing === false ? {} : { startFirst: true }) });
         },
         async activateStartFirst(request) {
             if (request.target) {

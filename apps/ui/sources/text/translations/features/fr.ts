@@ -1119,6 +1119,7 @@ const deploymentSettingsTranslations = {
     rolloutStrategy: 'Stratégie',
     rolloutRecreateShort: 'Redémarrer sur place',
     rolloutStartFirstShort: 'Nouvelles d’abord',
+    rolloutStartFirstRailpackUnavailable: 'Cette stratégie nécessite un contrôle d’état, dont les applications sans fichier Compose ne disposent pas.',
     previewsTitle: 'Aperçus',
     previewsOn: "Activés pour les nouvelles pull requests. L’activation ignore les pull requests déjà ouvertes.",
     previewsOff: 'Désactivés',

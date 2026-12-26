@@ -269,6 +269,18 @@ describe('Environment start-first native generation', () => {
         }
     });
 
+    it('defers unknown image health during review and refuses known missing or disabled health checks', () => {
+        const model = { services: { web: {} } };
+        const unavailable = expect.objectContaining({
+            data: expect.objectContaining({ code: 'native_failed', details: { reason: 'deployment_start_first_unavailable' } }),
+        });
+        expect(() => assertNativeComposeStartFirstConfiguration(model, undefined)).not.toThrow();
+        expect(() => assertNativeComposeStartFirstConfiguration(model, new Map())).toThrowError(unavailable);
+        expect(() => assertNativeComposeStartFirstConfiguration({
+            services: { web: { healthcheck: { disable: true } } },
+        }, undefined)).toThrowError(unavailable);
+    });
+
     it('rejects non-external fixed IPAM network pools for start-first while allowing external networks', () => {
         const services = { web: { healthcheck: { test: ['CMD', 'true'] } } };
         const imageConfigs = new Map<string, Record<string, unknown>>();

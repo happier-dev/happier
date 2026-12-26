@@ -1100,6 +1100,7 @@ const deploymentSettingsTranslations = {
     rolloutStrategy: 'Estratégia',
     rolloutRecreateShort: 'Reiniciar no local',
     rolloutStartFirstShort: 'Novas primeiro',
+    rolloutStartFirstRailpackUnavailable: 'Esta estratégia precisa de uma verificação de integridade, que os aplicativos sem um arquivo Compose não têm.',
     previewsTitle: 'Pré-visualizações',
     previewsOn: "Ativas para novos pull requests. Ao ativar, os pull requests que já estão abertos são ignorados.",
     previewsOff: 'Desativadas',

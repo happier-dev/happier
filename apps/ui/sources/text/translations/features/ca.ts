@@ -1099,6 +1099,7 @@ const deploymentSettingsTranslations = {
     rolloutStrategy: 'Estratègia',
     rolloutRecreateShort: 'Reinicia al lloc',
     rolloutStartFirstShort: 'Primer les noves',
+    rolloutStartFirstRailpackUnavailable: 'Aquesta estratègia necessita una comprovació de salut, que les aplicacions sense fitxer Compose no tenen.',
     previewsTitle: 'Previsualitzacions',
     previewsOn: "Activades per a noves pull requests. En activar-les, s’ometen les pull requests que ja estan obertes.",
     previewsOff: 'Desactivades',

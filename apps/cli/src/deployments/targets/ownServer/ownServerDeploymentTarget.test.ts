@@ -363,6 +363,8 @@ describe('own-server target at the Action host boundary', () => {
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['candidate_start_first_restore_before_value', 'candidate_start_first_restore_other_environment', 'candidate_backup_configured_before_value'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
+        { scenario: 'candidate_start_first_fresh_stateful' as const, sourceKind: 'repository' as const },
+        { scenario: 'candidate_start_first_review_stateful' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_legacy_vault_over_quota' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_activation_failure' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_activation_failure_superseded' as const, sourceKind: 'repository' as const },
@@ -398,6 +400,8 @@ describe('own-server target at the Action host boundary', () => {
         const promotionScenario = exactProductionPromotion || rebuildProductionPromotion || scenario === 'promote_source_demoted' || scenario === 'promote_destination_demoted'
             || scenario === 'promote_build_refused' || scenario === 'promote_archive_custody' || scenario === 'promote_cleanup_refused';
         const startFirst = scenario.startsWith('candidate_start_first');
+        const firstStateful = scenario === 'candidate_start_first_fresh_stateful';
+        const reviewStateful = scenario === 'candidate_start_first_review_stateful';
         const replacesStartFirst = scenario.startsWith('stop_first_replaces_start_first');
         const replaceRoute = replacesStartFirst || scenario.startsWith('stop_first_route');
         const networkRefused = scenario.endsWith('_network_refused');
@@ -449,7 +453,9 @@ describe('own-server target at the Action host boundary', () => {
                 volumes: [{ type: 'volume', source: 'shared', target: '/data' }],
                 ports: nativePostgresql ? [{ target: 5432, published: String(nativePostgresql.port), protocol: 'tcp', host_ip: '127.0.0.1' }]
                     : [{ target: 3000, published: '3000', protocol: 'tcp', host_ip: scenario === 'iroh_publication_loopback' || scenario === 'iroh_publication_host_network' ? '127.0.0.1' : scenario === 'private_publication_refused' || scenario === 'private_publication_failed_attempt' || scenario === 'private_publication_matching_restore' || scenario === 'private_publication_forward_withdrawal' || scenario === 'runtime_stage' ? '100.81.1.12' : '0.0.0.0' }],
-            }), environment: { PRIVATE_INPUT: 'sensitive-host-value',
+            }),
+            ...(firstStateful || reviewStateful ? { volumes: [{ type: 'bind', source: root, target: '/data' }] } : {}),
+            environment: { PRIVATE_INPUT: 'sensitive-host-value',
                 ...(telemetry ? { OTEL_EXPORTER_OTLP_ENDPOINT: scenario === 'telemetry_own_collector'
                     ? 'https://project-collector.example' : null,
                     ...(scenario !== 'telemetry_no_header' ? { OTEL_EXPORTER_OTLP_HEADERS: null } : {}),
@@ -4679,13 +4685,14 @@ describe('own-server target at the Action host boundary', () => {
             if (startFirst || replaceRoute) {
                 phase('seed-incumbent');
                 if (scenario === 'stop_first_route_tunnel') environment.content.ingress = { kind: 'cloudflareTunnel' };
-                if (replacesStartFirst || scenario === 'candidate_start_first_restore_candidate') environment.content.ownServer!.rollout = 'startFirst';
+                if (firstStateful || replacesStartFirst || scenario === 'candidate_start_first_restore_candidate') environment.content.ownServer!.rollout = 'startFirst';
                 const initial = await target.review({ actionId: request.actionId, input: request.input, content: receipt.content, context: sourceContext });
                 receipt.deployment.state = 'running';
                 receipt.content.ownServer = { approvedInputBasis: initial.inputBasis };
                 const seeded = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
                     phase: 'activate', selectedDeploymentId: receipt.deployment.id });
                 expect(seeded, JSON.stringify(seeded)).toMatchObject({ ok: true, state: 'running' });
+                if (firstStateful) return;
                 if (replaceRoute) {
                     incumbentNativeIds = await docker.readContainerIds();
                     caddyState = installFixtureRoute(incumbentNativeIds.map(id => id.slice(0, 12)));
@@ -4749,6 +4756,15 @@ describe('own-server target at the Action host boundary', () => {
                 await docker.setCommandOutcome({ expectedServiceValues: { environment: { DATABASE_URL: 'direct-connection-fixture' } } });
             }
             phase('review');
+            if (reviewStateful) {
+                const before = (await docker.readInvocations()).length;
+                await expect(target.review({ actionId: request.actionId, input: request.input, content: receipt.content, context: sourceContext }))
+                    .rejects.toMatchObject({ data: { code: 'native_failed',
+                        details: { reason: 'deployment_start_first_unavailable' } } });
+                expect((await docker.readInvocations()).slice(before).some(call =>
+                    call.args.some(arg => ['build', 'pull', 'up'].includes(arg)))).toBe(false);
+                return;
+            }
             if (scenario === 'required_project_secret') {
                 await expect(target.review({ actionId: request.actionId, input: request.input, content: receipt.content, context: sourceContext }))
                     .rejects.toMatchObject({ data: { code: 'secret_missing', details: {

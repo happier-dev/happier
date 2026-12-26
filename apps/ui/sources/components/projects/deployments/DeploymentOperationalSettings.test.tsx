@@ -523,11 +523,16 @@ it.each(['plain', 'e2ee'] as const)('edits and removes registry access through t
   } finally { controller.retire(); context.dispose(); }
 });
 
-it.each(['action_interactive_review_required', 'approval_stale', 'machine_unavailable'] as const)('opens recovery from Settings after %s', async code => {
+it.each([
+  ['action_interactive_review_required', false],
+  ['approval_stale', false],
+  ['machine_unavailable', false],
+  ['action_interactive_review_required', true],
+] as const)('opens recovery from Settings after %s (Railpack: %s)', async (code, railpack) => {
   const mode = 'plain';
   let boundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
   const writes: unknown[] = [];
-  home = await createSecretSettingsTestHarness({ mode, settings: authoringSettings, token: authoringToken, serverIdentityId: `srv_${({ action_interactive_review_required: '1', approval_stale: '2', machine_unavailable: '3' }[code]).repeat(32)}`,
+  home = await createSecretSettingsTestHarness({ mode, settings: authoringSettings, token: authoringToken, serverIdentityId: `srv_${(railpack ? 'f' : { action_interactive_review_required: '1', approval_stale: '2', machine_unavailable: '3' }[code]).repeat(32)}`,
     handleRequest: async (path, init) => path.startsWith('/v1/deployments/environments/')
       ? Response.json({ ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink) })
       : boundary?.handle(new URL(path, context.endpointUrl), init) ?? null });
@@ -540,7 +545,10 @@ it.each(['action_interactive_review_required', 'approval_stale', 'machine_unavai
   const requested: string[] = [];
   const { ModalProvider } = await import('@/modal');
   const initial = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: context.serverIdentityId! }) });
-  let detail = { ...initial, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(initial), memberVersions: {}, secretRevisions: [], builtInUrls: [] };
+  const detail = { ...initial,
+    content: railpack ? { ...initial.content, definition: { kind: 'repository' as const, ref: 'main', railpack: {} },
+      ownServer: { ...initial.content.ownServer!, rollout: 'startFirst' as const } } : initial.content,
+    runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(initial), memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   boundary = await createExternalActionAccountHttpBoundary({ serverUrl: context.endpointUrl,
     serverIdentityId: context.serverIdentityId!, accountId: context.accountId, machineId: detail.environment.controllerMachineId,
     actionId: 'deployments.environments.update', tokenEpoch: 0, ...(encryption ? { encryption } : {}), execute: (raw, invocationContext) => {
@@ -566,13 +574,19 @@ it.each(['action_interactive_review_required', 'approval_stale', 'machine_unavai
     editing={editing} lifetime={context.accountLifetime} /></ListPresentationProvider></ModalProvider>;
   try {
     const screen = await renderScreen(element());
-    await screen.pressByTestIdAsync('project-deployments.environment.settings.rollout.rollout:startFirst');
+    const rollout = 'project-deployments.environment.settings.rollout.rollout';
+    if (railpack) {
+      expect(screen.findByTestId(`${rollout}:startFirst`)?.props.accessibilityState).toMatchObject({ disabled: true });
+      await screen.pressByTestIdAsync(`${rollout}:recreate`);
+    } else {
+      await screen.pressByTestIdAsync(`${rollout}:startFirst`);
+    }
     const refused = `project-deployments.outcome.refused.${code === 'machine_unavailable' ? 'machine' : 'other'}`;
     if (code === 'action_interactive_review_required') {
       // The person confirms the controller's own review natively; the exact Save runs once more with it,
       // never a self-approval Artifact and never a failure banner.
       await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
-      expect(writes).toHaveLength(1);
+      expect(writes).toEqual([{ rollout: railpack ? 'recreate' : 'startFirst' }]);
       await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
       await vi.waitFor(() => expect(writes).toHaveLength(2));
       expect(requested).toEqual([]);

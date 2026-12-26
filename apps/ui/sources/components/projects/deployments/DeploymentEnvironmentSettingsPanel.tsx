@@ -251,9 +251,12 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     );
     const section = (id: DeploymentEnvironmentSettingsSectionV1) =>
       `project-deployments.environment.settings.${id}`;
+    const definition = detail.content?.definition;
+    const railpack = definition?.kind === 'repository' && definition.railpack !== undefined;
     const rolloutOptions: ReadonlyArray<SegmentedChoiceOption<'recreate' | 'startFirst'>> = [
       { id: 'recreate', label: t('projects.deployments.settingsSections.rolloutRecreateShort') },
-      { id: 'startFirst', label: t('projects.deployments.settingsSections.rolloutStartFirstShort') },
+      { id: 'startFirst', label: t('projects.deployments.settingsSections.rolloutStartFirstShort'),
+        ...(railpack ? { unavailableReason: t('projects.deployments.settingsSections.rolloutStartFirstRailpackUnavailable') } : {}) },
     ];
     // Each change's outcome shows inside the section that pressed it, as Backups places its retention outcome;
     // the Compose editor sits right under the page lead, so its outcome stays there.
@@ -482,7 +485,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
                 testIDPrefix={`${section('rollout')}.rollout`}
                 title={t('projects.deployments.settingsSections.rolloutStrategy')}
                 subtitle={ownServer.rollout === 'startFirst'
-                  ? t('projects.deployments.rolloutStartFirst')
+                  ? railpack ? undefined : t('projects.deployments.rolloutStartFirst')
                   : t('projects.deployments.rolloutRecreate')}
                 accessoryLayout="adaptive"
                 options={rolloutOptions}
@@ -516,7 +519,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
                 title={t('projects.deployments.sectionRollout')}
                 subtitle={
                   ownServer.rollout === 'startFirst'
-                    ? t('projects.deployments.rolloutStartFirst')
+                    ? t(railpack ? 'projects.deployments.settingsSections.rolloutStartFirstRailpackUnavailable' : 'projects.deployments.rolloutStartFirst')
                     : t('projects.deployments.rolloutRecreate')
                 }
                 mode="info"

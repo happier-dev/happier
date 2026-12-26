@@ -26,7 +26,7 @@ function mountTarget(value: string): string {
  * proven CONFIG bytes. Container read_only never makes image volumes read-only. */
 export async function inspectNativeComposeStorage(input: Readonly<{
     model: Readonly<Record<string, unknown>>;
-    imageConfigs: ReadonlyMap<string, Readonly<Record<string, unknown>>>;
+    imageConfigs: ReadonlyMap<string, Readonly<Record<string, unknown>>> | undefined;
     runtimeMachineCount: number;
     /** Start-first runs two physical generations beside each other. */
     requireStateless?: true;
@@ -65,15 +65,15 @@ export async function inspectNativeComposeStorage(input: Readonly<{
                 if (target) mounts.set(mountTarget(target), { type: kind, read_only: true });
             }
         }
-        const image = input.imageConfigs.get(service);
+        const image = input.imageConfigs?.get(service);
         const config = image && record(image.config) ? image.config : undefined;
-        if (!image) throw new PluginError({ code: 'native_failed', message: 'Image storage metadata is unavailable',
+        if (input.imageConfigs && !image) throw new PluginError({ code: 'native_failed', message: 'Image storage metadata is unavailable',
             details: { reason: 'deployment_image_identity_unavailable' } });
         for (const target of Object.keys(config && record(config.Volumes) ? config.Volumes : {})) {
             const normalized = mountTarget(target);
             if (!mounts.has(normalized)) mounts.set(normalized, { type: 'volume' });
         }
-        const previewData = input.previewData;
+        const previewData = input.imageConfigs ? input.previewData : undefined;
         for (const data of previewData?.volumes.filter(volume => volume.service === service) ?? []) {
             const mount = mounts.get(mountTarget(data.target));
             const source = typeof mount?.source === 'string' ? mount.source : undefined;
@@ -90,6 +90,10 @@ export async function inspectNativeComposeStorage(input: Readonly<{
             }
         }
         for (const [target, mount] of mounts) {
+            const writable = mount.type !== 'tmpfs' && mount.type !== 'configs' && mount.type !== 'secrets' && mount.read_only !== true;
+            if (writable && input.requireStateless) throw new PluginError({ code: 'native_failed', message: 'Start-first requires stateless services',
+                details: { reason: 'deployment_start_first_unavailable' } });
+            if (!input.imageConfigs) continue;
             if (mount.type === 'volume') {
                 hasDurableData = true;
                 if (typeof mount.source === 'string') {
@@ -105,10 +109,8 @@ export async function inspectNativeComposeStorage(input: Readonly<{
                     }
                 }
             }
-            if (mount.type === 'tmpfs' || mount.type === 'configs' || mount.type === 'secrets' || mount.read_only === true) continue;
+            if (!writable) continue;
             hasDurableData = true;
-            if (input.requireStateless) throw new PluginError({ code: 'native_failed', message: 'Start-first requires stateless services',
-                details: { reason: 'deployment_start_first_unavailable' } });
             if (mount.type === 'bind' && typeof mount.source === 'string') {
                 if (await input.isUnchangedManifestSource(mount.source)) {
                     warnings.push({ kind: 'writable_source', service, target });

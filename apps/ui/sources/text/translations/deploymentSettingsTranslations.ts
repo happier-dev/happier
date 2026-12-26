@@ -252,6 +252,7 @@ export type DeploymentSettingsTranslations = Readonly<{
   productionEffect: string;
   rolloutRecreateShort: string;
   rolloutStartFirstShort: string;
+  rolloutStartFirstRailpackUnavailable: string;
   previewsTitle: string;
   previewsOn: string;
   previewsOff: string;
@@ -443,6 +444,7 @@ export const deploymentSettingsTranslations = {
     rolloutStrategy: 'Strategy',
     rolloutRecreateShort: 'Restart in place',
     rolloutStartFirstShort: 'Start new first',
+    rolloutStartFirstRailpackUnavailable: 'Start new first needs a health check, which apps without a Compose file don’t have.',
     previewsTitle: 'Previews',
     previewsOn: 'On for new pull requests. Turning this on skips pull requests that are already open.',
     previewsOff: 'Off',

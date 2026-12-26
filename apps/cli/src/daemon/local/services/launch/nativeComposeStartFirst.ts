@@ -47,17 +47,19 @@ const record = (value: unknown): value is Record<string, unknown> => value !== n
 const unavailable = (): never => { throw new PluginError({ code: 'native_failed', message: 'Start-first is unavailable for this native configuration',
     details: { reason: 'deployment_start_first_unavailable' } }); };
 
-/** R25 physical-generation eligibility consumes native Compose and proven image
- * CONFIG. Writable mount classification stays at nativeComposeStorage. */
+/** With no image metadata, review can decide only what Compose declares.
+ * An empty map means the images are known to have no health check. */
 export function assertNativeComposeStartFirstConfiguration(model: Record<string, unknown>,
-    imageConfigs: ReadonlyMap<string, Record<string, unknown>>): void {
+    imageConfigs: ReadonlyMap<string, Record<string, unknown>> | undefined): void {
     for (const [service, definition] of Object.entries(record(model.services) ? model.services : {})) {
         if (!record(definition)) return unavailable();
-        const config = imageConfigs.get(service)?.config;
+        const config = imageConfigs?.get(service)?.config;
         const imageHealth = record(config) && record(config.Healthcheck) ? config.Healthcheck : undefined;
         const health = record(definition.healthcheck) ? definition.healthcheck : undefined;
         const test = health?.test ?? imageHealth?.Test;
-        if (health?.disable === true || !Array.isArray(test) || !test.length || test[0] === 'NONE'
+        const invalidHealthcheck = test === undefined ? imageConfigs !== undefined
+            : !Array.isArray(test) || !test.length || test[0] === 'NONE';
+        if (health?.disable === true || invalidHealthcheck
             || definition.container_name !== undefined || definition.network_mode === 'host'
             || Array.isArray(definition.ports) && definition.ports.some(port => record(port)
                 && port.published !== undefined && port.published !== '' && String(port.published) !== '0')

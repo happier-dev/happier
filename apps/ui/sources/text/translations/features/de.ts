@@ -1095,6 +1095,7 @@ const deploymentSettingsTranslations = {
     rolloutStrategy: 'Strategie',
     rolloutRecreateShort: 'Vor Ort neu starten',
     rolloutStartFirstShort: 'Neue zuerst',
+    rolloutStartFirstRailpackUnavailable: 'Diese Strategie braucht einen Healthcheck, den Apps ohne Compose-Datei nicht haben.',
     previewsTitle: 'Vorschauen',
     previewsOn: "Für neue Pull Requests an. Beim Einschalten werden bereits offene Pull Requests übersprungen.",
     previewsOff: 'Aus',

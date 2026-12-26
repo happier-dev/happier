@@ -1265,7 +1265,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         const prepared = await prepare({ ...request, materialization: { kind: 'review', contentArtifactId: request.input.contentArtifactId } },
             { ...snapshot, servingReceipt, retainedRollbackReceipt });
         try {
-            const native = await prepared.project.render({ signal: snapshot.signal });
+            const native = await prepared.project.render({ signal: snapshot.signal,
+                ...(servingReceipt && snapshot.environment.content.ownServer?.rollout === 'startFirst'
+                    ? { purpose: 'reviewStartFirst' as const } : {}) });
             // A reviewed restriction cannot start dependencies outside its explicit set.
             const services = content.services;
             if (services && native.services.some(service => !services.includes(service))) refuse('target_mismatch');
@@ -1575,7 +1577,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 }
                 const startFirst = parentApproval.ownServer?.rollout === 'startFirst';
                 if (!restored && startFirst || restored && selectedBasis?.ownServer?.rollout === 'startFirst') {
-                    candidate = prepared.project.createStartFirstCandidate();
+                    candidate = prepared.project.createStartFirstCandidate({ replacing: restored || !!snapshot.link.activeDeploymentId });
                 }
                 // Review binds the stable logical project's native inputs.
                 // Its review Artifact id is not a deployment generation id;
