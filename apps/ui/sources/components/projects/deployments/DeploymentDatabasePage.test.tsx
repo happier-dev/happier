@@ -38,6 +38,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { DeploymentTemplateInstantiateInputV1Schema, DeploymentTemplateInstantiateResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -559,7 +560,7 @@ async function renderDatabase(
       })
     : plain;
 
-  const effects: Array<{ actionId: string; input: Record<string, unknown>; confirmed?: boolean }> =
+  const effects: Array<{ actionId: ActionId; input: Record<string, unknown>; confirmed?: boolean }> =
     [];
   if (input.readDatabaseAutomations) {
     homes.answer(serverId, 'POST /v3/automations/query', {
