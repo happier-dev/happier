@@ -16,11 +16,13 @@ import {
     ExternalActionExecutionAuthorizationRequestV1Schema,
     ExternalActionExecutionAuthorizationV1Schema,
     bindExternalActionExecutionAuthorizationHttpPathV1,
-    projectDeploymentReadAdmissionV1,
+    projectExternalActionDeploymentReadEnvelopeAdmissionV1,
     type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
@@ -40,6 +42,8 @@ import type { PluginInvocationServicesSeed } from '@/plugins/runtime/invocation/
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/deployment-supabase/src/manifest';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+const homeId = 'srv_catalogue_home';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -124,7 +128,7 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
         const header = {
             ...base.environment,
             id: envId,
-            serverId: 'home',
+            serverId: homeId,
             projectSourceId,
             owner: { kind: 'account' as const, accountId: options.requesterAccountId },
             controllerMachineId,
@@ -267,7 +271,7 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
 
     const requesterToken = makeAccountJwt(options.requesterAccountId);
     const home = fastify();
-    registerAccountHomeHttp(home, { accountId: options.requesterAccountId, serverId: 'home' });
+    registerAccountHomeHttp(home, { accountId: options.requesterAccountId, serverId: homeId });
     const artifacts = registerAccountArtifactRoutes(home, options.requesterAccountId, { encryptionMode: 'plain' });
 
     const allLinkArtifactIds = new Set<string>();
@@ -310,6 +314,7 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
     home.get('/v1/kv', async () => ({ items: [] }));
     home.get('/v1/kv/:key', async (_request, reply) => reply.code(404).send({ error: 'not_found' }));
     home.post('/v1/kv', async () => ({ success: true, results: [] }));
+    home.post('/v1/account/project-rows/list', async () => ({ status: 'listed', coverage: 'complete', rows: [] }));
     home.get('/v1/machines', async () => [...machinesById.values()]);
     home.get<{ Params: { machineId: string } }>('/v1/machines/:machineId', async (request, reply) => {
         const machine = machinesById.get(request.params.machineId);
@@ -354,7 +359,7 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
             accountExecution: {
                 credentials: { token: requesterToken, encryption: null },
                 serverUrl: options.origin,
-                serverIdentityId: 'home',
+                serverIdentityId: homeId,
                 isCurrent: async () => true,
             },
         });
@@ -414,7 +419,7 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
                 origin: { label: 'Env env-remote' },
                 capabilities: [],
                 placement: {
-                    serverId: 'home',
+                    serverId: homeId,
                     accountId: options.requesterAccountId,
                     machineId: 'remote-controller',
                     installationId: 'installation-remote',
@@ -435,7 +440,7 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
                 origin: { label: 'Supabase' },
                 capabilities: [],
                 placement: {
-                    serverId: 'home',
+                    serverId: homeId,
                     accountId: options.requesterAccountId,
                     machineId: 'remote-controller',
                     installationId: 'installation-remote',
@@ -452,17 +457,16 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
         if (!machine) return reply.code(404).send({ error: 'machine_not_found' });
         const requesterId = readSubFromAuthHeader(request.headers.authorization);
         actionAuthorizationCalls.push(prepared.machineId);
-        const deploymentReadAdmission = projectDeploymentReadAdmissionV1(
-            ACTION_INVOKE_ACTION_ID_V1,
-            prepared.envelope.v === 1 ? prepared.envelope.input : undefined,
-        );
+        const deploymentReadAdmission = projectExternalActionDeploymentReadEnvelopeAdmissionV1({
+            actionId: ACTION_INVOKE_ACTION_ID_V1, envelope: prepared.envelope,
+        });
         return ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1,
             token: `exact-home-root-${prepared.envelope.requestId}`,
             installationRecipient: installationRecipientAnswerFixture(
                 machine.id === 'local-controller' ? localKeyPair : remoteKeyPair, machine.installationId),
             binding: {
-                serverIdentityId: 'home',
+                serverIdentityId: homeId,
                 accountId: requesterId,
                 custodianAccountId: machine.access.custodian.accountId,
                 authentication: { kind: 'account', tokenEpoch: 7 },
@@ -482,7 +486,27 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
 
     home.post(`${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${ACTION_INVOKE_ACTION_ID_V1}`, async request => {
         const dispatched = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.body);
-        const invoked = ActionInvokeInputSchema.parse(dispatched.envelope.v === 1 ? dispatched.envelope.input : undefined);
+        const { envelope, executionAuthorization, machineId } = dispatched;
+        const opened = envelope.v === 2 ? (() => {
+            const machine = machinesById.get(machineId);
+            if (!machine || !executionAuthorization) throw new Error('Expected the addressed installation and authorization');
+            const keyPair = machineId === 'local-controller' ? localKeyPair : remoteKeyPair;
+            const material = openExternalActionInvocationTransportKeyV1({
+                authorization: executionAuthorization,
+                machineId,
+                installationId: machine.installationId,
+                serverIdentityId: homeId,
+                installationXWing: installationXWingFixture(keyPair.secretKey),
+            });
+            if (!material) throw new Error('Expected the installation to open the invocation key');
+            const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+            const request = openExternalActionRequestV2({
+                envelope, binding, material, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            });
+            if (!request) throw new Error('Expected a sealed request for this installation');
+            return { input: request.input, material, binding };
+        })() : undefined;
+        const invoked = ActionInvokeInputSchema.parse(envelope.v === 1 ? envelope.input : opened?.input);
         const listInput = DatabaseTargetsListInputV1Schema.parse(invoked.input);
         actionDispatchCalls.push({
             machineId: dispatched.machineId,
@@ -502,6 +526,12 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
             }
         }
         const result = await invokeControllerEnvironmentDiscovery(dispatched.machineId, listInput);
+        if (envelope.v === 2 && opened) {
+            return prepareExternalActionResponseV2({
+                request: envelope, binding: opened.binding, material: opened.material, executedMachineId: machineId,
+                execution: { ok: true, result }, randomBytes: nacl.randomBytes,
+            }).response;
+        }
         return {
             v: 1,
             actionId: ACTION_INVOKE_ACTION_ID_V1,
@@ -614,7 +644,7 @@ describe('Workbench database catalogue environment grouping and local dispatch c
             expect(counters.actionDispatchCalls[0]?.machineId).toBe('remote-controller');
             expect(counters.actionDispatchCalls[0]?.scope).toEqual({
                 kind: 'environment',
-                environment: { serverId: 'home', projectSourceId: 'project-remote', environmentId: 'env-remote' },
+                environment: { serverId: homeId, projectSourceId: 'project-remote', environmentId: 'env-remote' },
             });
             expect(counters.environmentGetCalls).toHaveLength(2);
             expect(new Set(counters.environmentGetCalls)).toEqual(new Set(['env-local', 'env-remote']));
@@ -638,7 +668,7 @@ describe('Workbench database catalogue environment grouping and local dispatch c
                 v: 1,
                 token: 'signed-catalog-root-bob',
                 binding: {
-                    serverIdentityId: 'home',
+                    serverIdentityId: homeId,
                     accountId: 'requester-bob',
                     custodianAccountId: 'custodian-alice',
                     authentication: { kind: 'account', tokenEpoch: 7 },
@@ -685,7 +715,7 @@ describe('Workbench database catalogue environment grouping and local dispatch c
                     authorization: call.executionAuthorization,
                     machineId: call.machineId,
                     installationId,
-                    serverIdentityId: 'home',
+                    serverIdentityId: homeId,
                     purpose: { kind: 'external_action' },
                     installationXWing: installationXWingFixture(keyPair.secretKey),
                     includeInvocation: true,
