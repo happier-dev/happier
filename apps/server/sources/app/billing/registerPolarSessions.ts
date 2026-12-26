@@ -312,7 +312,8 @@ export function registerPolarSessions(
         try {
             const result = await cancelPolarAccountPlanSubscription(polar, request.userId, config.config, "period_end", requestEnv);
             switch (result.status) {
-                case "none": return reply.code(404).send({ error: "plan_cancel_unavailable" });
+                case "none":
+                case "replaced": return reply.code(404).send({ error: "plan_cancel_unavailable" });
                 case "ambiguous":
                 case "unrecognized": return reply.code(409).send({ error: "polar_subscription_active" });
                 case "revoked":

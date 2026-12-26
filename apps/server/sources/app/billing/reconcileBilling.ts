@@ -101,6 +101,8 @@ export function isBillingRef(ref: string): boolean {
 export type DerivedPlanFacts = Readonly<{
     planId: string; source: AccountPlanSource; endsAt: Date | null; renews: boolean; voiceBillingBlocked: boolean;
     interval?: PlanIntervalV1; nextInterval?: PlanIntervalV1;
+    /** The Polar subscription these facts were read from. */
+    subscriptionId?: string;
 }>;
 
 export type DerivedBillingFacts = Readonly<{
@@ -174,7 +176,7 @@ export function deriveBillingFacts(input: Readonly<{
         }
         livePlans.push({
             planId: plan.planId, source: "polar", endsAt, renews: subscription.cancel_at_period_end !== true,
-            voiceBillingBlocked: isPolarSubscriptionPastDue(subscription),
+            voiceBillingBlocked: isPolarSubscriptionPastDue(subscription), subscriptionId: subscription.id,
             ...(plan.interval === "year" && { interval: plan.interval }),
             ...(plan.nextInterval && { nextInterval: plan.nextInterval }),
         });

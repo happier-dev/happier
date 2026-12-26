@@ -9748,6 +9748,7 @@ const zhHans: typeof en = {
             copied: '已复制',
             refused: {
                 providerManaged: '对方的计费服务商管理此套餐，因此无法在此更改。',
+                planChanged: '你打开此窗口后，对方的套餐可能已更改，因此没有取消任何内容。请在页面上确认套餐，然后重试。',
                 providerUnavailable: '计费服务商没有响应。请稍后重试。',
                 providerRejected: '计费服务商拒绝了此更改。',
                 invalidPlan: '该套餐或结束日期不被接受。',

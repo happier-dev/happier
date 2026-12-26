@@ -228,6 +228,8 @@ export const HomeBillingPersonGetResultV1Schema = lazyZodSchema(() => z.strictOb
     now: z.nullable(z.string()),
     periodEnd: z.optional(z.nullable(z.string())),
   })),
+  /** The Polar subscription behind the plan shown here. Canceling it names this id. */
+  polarSubscriptionId: z.optional(z.string()),
   polarRefundRetrySubscriptionId: z.optional(z.string()),
   providerFactsVerified: z.boolean(),
   providerPlans: z.array(z.strictObject({
@@ -260,6 +262,8 @@ export type HomeBillingQueueListInputV1 = z.infer<typeof HomeBillingQueueListInp
 export const HomeBillingPlanCancelInputV1Schema = lazyZodSchema(() => z.strictObject({
   accountId: z.string().check(z.minLength(1)),
   target: z.optional(z.enum(['grant', 'polar'])),
+  /** Required to cancel a Polar subscription. Another one is never canceled in its place. */
+  subscriptionId: z.optional(z.string().check(z.minLength(1))),
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
   timing: z.optional(z.enum(['now', 'period_end'])),
   refundLastOrder: z.optional(z.boolean()),

@@ -9851,6 +9851,7 @@ const ca: typeof en = {
             copied: 'Copiat',
             refused: {
                 providerManaged: 'El seu proveïdor de facturació gestiona aquest pla, així que no es pot canviar des d’aquí.',
+                planChanged: 'És possible que el seu pla hagi canviat des que has obert això, així que no s’ha cancel·lat res. Comprova el pla a la pàgina i torna-ho a provar.',
                 providerUnavailable: 'El proveïdor de facturació no ha respost. Torna-ho a provar d’aquí a un moment.',
                 providerRejected: 'El proveïdor de facturació ha refusat el canvi.',
                 invalidPlan: 'Aquest pla o aquesta data de fi no s’accepta.',

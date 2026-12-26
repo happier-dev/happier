@@ -479,7 +479,7 @@ describe('the billing sheets', () => {
   });
 
   it('cancels a Polar subscription now with a refund, and says the refund was refused and why', async () => {
-    const home = await addHome();
+    const home = await addHome({ person: { ...polarPerson(), polarSubscriptionId: 'sub-1' } });
     harness.answer(home, CANCEL_PATH, {
       body: {
         kind: 'polar',
@@ -510,12 +510,24 @@ describe('the billing sheets', () => {
     );
     expect(
       harness.requestsFor(CANCEL_PATH).map((request) => request.input),
-    ).toEqual([{ accountId: 'ada', target: 'polar', timing: 'now', refundLastOrder: true }]);
+    ).toEqual([{ accountId: 'ada', target: 'polar', timing: 'now', subscriptionId: 'sub-1', refundLastOrder: true }]);
     expect(JSON.stringify(screen.tree.toJSON())).toContain(
       t('homeGovernance.billing.sheets.refundRefused', {
         reason: t('homeGovernance.billing.sheets.refundReasonAlreadyRefunded'),
       }),
     );
+  });
+
+  it('closes the cancel sheet and shows the new plan when another one replaced it meanwhile', async () => {
+    const home = await addHome({ person: { ...polarPerson(), polarSubscriptionId: 'sub-1' } });
+    harness.answer(home, CANCEL_PATH, { status: 409, body: { error: 'home_billing_plan_changed' } });
+    const screen = await renderWithBilling(home);
+    await openSheet(screen, 'home-billing-person-cancel', 'home-billing-cancel-body');
+    await pressPrimary(screen);
+
+    await waitForHomeGovernance(() => expect(hasTestId(screen, 'home-billing-cancel-body')).toBe(false));
+    await waitForHomeGovernance(() => expect(harness.requestsFor(PERSON_PATH)).toHaveLength(2));
+    expect(harness.requestsFor(CANCEL_PATH)).toHaveLength(1);
   });
 
   it('opens the refund retry after cancellation and sends the ended subscription', async () => {

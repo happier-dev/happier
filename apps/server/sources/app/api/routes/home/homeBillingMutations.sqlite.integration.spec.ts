@@ -209,7 +209,7 @@ describe("Home billing mutations", () => {
             const before = seated ? await readPerson() : null;
             const response = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
                 headers: { authorization: `Bearer ${token}` },
-                payload: { accountId: target.id, refundLastOrder: true },
+                payload: { accountId: target.id, subscriptionId: "polar-no-order", refundLastOrder: true },
             });
             expect(response.statusCode).toBe(200);
             expect(response.json()).toMatchObject({ kind: "polar", subscriptionId: "polar-no-order",
@@ -299,7 +299,7 @@ describe("Home billing mutations", () => {
         }
     });
 
-    it.each(["validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked", "unnamed-403", "timeout", "server-error", "unreadable", "unproven-422"])(
+    it.each(["replaced-before-cancel", "validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked", "unnamed-403", "timeout", "server-error", "unreadable", "unproven-422"])(
         "retries only the cancelled subscription's verified refund: %s", async (failure) => {
         const productId = "897b5f06-d925-45a8-8de7-af2815372d11";
         vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
@@ -331,10 +331,11 @@ describe("Home billing mutations", () => {
         const refunds: string[] = [];
         let providerRefunded = 0;
         let boughtAgain = false;
+        let endedElsewhere = false;
         vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
             const path = new URL(String(input)).pathname;
             if (path === "/v1/subscriptions/") return list([
-                { ...subscription, status: cancelled.length ? "canceled" : "active" },
+                { ...subscription, status: cancelled.length || endedElsewhere ? "canceled" : "active" },
                 ...(boughtAgain ? [replacement] : []),
             ]);
             if (path.startsWith("/v1/subscriptions/") && init?.method === "DELETE") {
@@ -380,7 +381,41 @@ describe("Home billing mutations", () => {
                 headers: { authorization: `Bearer ${token}` }, payload: { accountId: target.id, ...payload },
             });
             const cancel = (payload: object) => post("/v1/home/billing/plan/cancel", { target: "polar", refundLastOrder: true, ...payload });
-            const first = await cancel({});
+            const shown = async () => {
+                const person = await post("/v1/home/billing/people/get", {});
+                expect(person.statusCode, person.body).toBe(200);
+                return person.json().polarSubscriptionId;
+            };
+            const resync = await post("/v1/home/billing/resync", {});
+            expect(resync.statusCode, resync.body).toBe(200);
+            const subscriptionId = await shown();
+            expect(subscriptionId).toBe(subscription.id);
+            if (failure === "replaced-before-cancel") {
+                endedElsewhere = true;
+                boughtAgain = true;
+                // The second request names no plan at all, as an Agent might send it.
+                for (const named of [{ subscriptionId }, {}]) {
+                    const stale = await cancel(named);
+                    expect(stale.statusCode, stale.body).toBe(409);
+                    expect(stale.json()).toEqual({ error: "home_billing_plan_changed" });
+                }
+                expect(cancelled).toEqual([]);
+                expect(refunds).toEqual([]);
+                expect(await shown()).toBe(replacement.id);
+                // Without a Polar plan left, the named subscription doesn't end a Home grant in its place.
+                boughtAgain = false;
+                const settled = await post("/v1/home/billing/resync", {});
+                expect(settled.statusCode, settled.body).toBe(200);
+                const granted = await post("/v1/home/billing/plan/set", { planId: "pro" });
+                expect(granted.statusCode, granted.body).toBe(200);
+                expect(granted.json()).toMatchObject({ kind: "grant" });
+                const misdirected = await post("/v1/home/billing/plan/cancel", { subscriptionId });
+                expect(misdirected.statusCode, misdirected.body).toBe(409);
+                expect(misdirected.json()).toEqual({ error: "home_billing_plan_changed" });
+                expect(await db.planGrant.count({ where: { accountId: target.id, revokedAt: null } })).toBe(1);
+                return;
+            }
+            const first = await cancel({ subscriptionId });
             const retryable = ["validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked"].includes(failure);
             expect(first.statusCode, first.body).toBe(200);
             expect(first.json()).toMatchObject({ kind: "polar", subscriptionId: subscription.id,
@@ -501,14 +536,14 @@ describe("Home billing mutations", () => {
             } });
             const periodEnd = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
                 headers: { authorization: `Bearer ${await token(owner.id)}` },
-                payload: { accountId: target.id, target: "polar", timing: "period_end" },
+                payload: { accountId: target.id, target: "polar", subscriptionId: "polar-live", timing: "period_end" },
             });
             expect(periodEnd.statusCode, periodEnd.body).toBe(200);
             expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live"
                 && init?.method === "PATCH" && JSON.parse(String(init.body)).cancel_at_period_end === true)).toBe(true);
             const cancelled = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
                 headers: { authorization: `Bearer ${await token(owner.id)}` },
-                payload: { accountId: target.id, target: "polar", reason: "Owner correction", refundLastOrder: true },
+                payload: { accountId: target.id, target: "polar", subscriptionId: "polar-live", reason: "Owner correction", refundLastOrder: true },
             });
             expect(cancelled.statusCode).toBe(200);
             expect(cancelled.json()).toMatchObject({ kind: "polar", subscriptionId: "polar-live",

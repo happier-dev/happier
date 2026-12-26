@@ -9768,6 +9768,7 @@ const zhHant: typeof en = {
             copied: '已複製',
             refused: {
                 providerManaged: '對方的計費服務商管理此方案，因此無法在此變更。',
+                planChanged: '你開啟此視窗後，對方的方案可能已變更，因此沒有取消任何內容。請在頁面上確認方案，然後再試一次。',
                 providerUnavailable: '計費服務商沒有回應。請稍後重試。',
                 providerRejected: '計費服務商拒絕了此變更。',
                 invalidPlan: '該方案或結束日期不被接受。',

@@ -85,12 +85,16 @@ export function useHomeBillingWrite(
           onClose();
           return null;
         }
-        if (!isActionApprovalDeclinedErrorCode(outcome.failure.code)) {
-          setMessage(
-            homeGovernanceFailureNotice(outcome.failure, { effect: 'write' })
-              .body,
-          );
+        if (isActionApprovalDeclinedErrorCode(outcome.failure.code)) return null;
+        const notice = homeGovernanceFailureNotice(outcome.failure, { effect: 'write' });
+        if (outcome.failure.code === 'home_billing_plan_changed') {
+          // The sheet is about a plan that is gone: the page behind it reads the present one.
+          subject.onChanged();
+          onClose();
+          void Modal.alertAsync(notice.title, notice.body);
+          return null;
         }
+        setMessage(notice.body);
         return null;
       } finally {
         inFlight.current = false;

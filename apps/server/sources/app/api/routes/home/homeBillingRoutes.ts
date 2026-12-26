@@ -182,6 +182,17 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 return await reply.code(503).send({ error: 'home_billing_provider_unavailable' as const });
             }
             const polar = createPolarClient(billingConfig.polar);
+            /** Returns whether the person's billing still needs a provider read. */
+            const reconcile = async (): Promise<boolean> => {
+                try {
+                    const revenueCat = billingConfig.revenueCat ? createRevenueCatClient(billingConfig.revenueCat.secret) : null;
+                    const reconciled = await reconcileBillingForRef(accountId, { env, polar, revenueCat });
+                    return reconciled.providerRecoveryNeeded === true;
+                } catch (error) {
+                    if (!(error instanceof PolarRequestError || error instanceof RevenueCatRequestError)) throw error;
+                    return true;
+                }
+            };
             let subscription: { subscriptionId: string; customerId: string | null };
             try {
                 if (retrySubscriptionId) {
@@ -192,7 +203,12 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                     subscription = { subscriptionId: ended.id, customerId: ended.customer_id ?? null };
                 } else {
                     const mutation = await cancelPolarAccountPlanSubscription(polar, accountId,
-                        config.config, request.body.timing ?? 'now', env);
+                        config.config, request.body.timing ?? 'now', env, { subscriptionId: request.body.subscriptionId });
+                    if (mutation.status === 'replaced') {
+                        // The page reads the person again after this answer, so it must find today's plan.
+                        await reconcile();
+                        return await reply.code(409).send({ error: 'home_billing_plan_changed' as const });
+                    }
                     if (mutation.status === 'none' || mutation.status === 'ambiguous' || mutation.status === 'unrecognized') {
                         return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
                     }
@@ -209,15 +225,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 ? await refundLastVerifiedPolarOrder({ accountId, subscriptionId: subscription.subscriptionId,
                     subscriptionCustomerId: subscription.customerId, polar })
                 : { status: 'not_requested' as const };
-            let providerRecoveryNeeded = false;
-            try {
-                const revenueCat = billingConfig.revenueCat ? createRevenueCatClient(billingConfig.revenueCat.secret) : null;
-                const reconciled = await reconcileBillingForRef(accountId, { env, polar, revenueCat });
-                providerRecoveryNeeded = reconciled.providerRecoveryNeeded === true;
-            } catch (error) {
-                if (!(error instanceof PolarRequestError || error instanceof RevenueCatRequestError)) throw error;
-                providerRecoveryNeeded = true;
-            }
+            const providerRecoveryNeeded = await reconcile();
             await inTx((tx) => recordHomeAdministrationEventInTx(tx, {
                 actor: { kind: 'account', accountId: request.userId },
                 target: { kind: 'account', id: accountId },

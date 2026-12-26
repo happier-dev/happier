@@ -371,9 +371,11 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
             : undefined;
         return { now, ...(atPeriodEnd !== undefined ? { periodEnd: atPeriodEnd } : {}) };
     })() : undefined;
+    const polarSubscriptionId = provider.candidates.find(candidate => candidate.source === 'polar')?.subscriptionId;
     const retrySubscriptionId = await readHomePolarRefundRetrySubscriptionIdInTx(tx, account.accountId);
     return { status: "ok", result: {
         accountId: account.accountId,
+        ...(polarSubscriptionId ? { polarSubscriptionId } : {}),
         ...(retrySubscriptionId ? { polarRefundRetrySubscriptionId: retrySubscriptionId } : {}),
         effective: { planId: account.effectivePlanId, source: account.effectivePlanSource,
             endsAt: account.effectivePlanEndsAt?.getTime() ?? null },
@@ -640,9 +642,10 @@ export async function prepareHomeBillingPlanCancellationInTx(tx: Tx, input: Home
         }
         return { status: "ok", result: { kind: "polar", accountId: target.id, retrySubscriptionId } };
     }
+    // A named subscription is Polar's, so it never ends a Home grant in its place.
     if (input.target === 'polar') return { status: 'ok', result: { kind: 'polar', accountId: target.id } };
     if (input.target === undefined
-        && (target.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, target.id, input.now))) {
+        && (input.subscriptionId !== undefined || target.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, target.id, input.now))) {
         return { status: 'ok', result: { kind: 'polar', accountId: target.id } };
     }
     const active = await tx.planGrant.count({ where: activePlanGrantWhere(target.id, input.now) });

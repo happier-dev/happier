@@ -360,6 +360,8 @@ function homeGovernanceFailureBody(
             return t('homeGovernance.billing.sheets.refused.plansUnavailable');
         case 'home_billing_provider_managed':
             return t('homeGovernance.billing.sheets.refused.providerManaged');
+        case 'home_billing_plan_changed':
+            return t('homeGovernance.billing.sheets.refused.planChanged');
         case 'home_billing_provider_unavailable':
             return t('homeGovernance.billing.sheets.refused.providerUnavailable');
         case 'home_billing_provider_rejected':

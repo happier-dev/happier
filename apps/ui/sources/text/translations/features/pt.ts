@@ -9845,6 +9845,7 @@ const pt: typeof en = {
             copied: 'Copiado',
             refused: {
                 providerManaged: 'O fornecedor de faturação da pessoa gere este plano, por isso não pode ser alterado aqui.',
+                planChanged: 'O plano da pessoa pode ter mudado desde que abriste isto, por isso nada foi cancelado. Verifica o plano na página e tenta novamente.',
                 providerUnavailable: 'O fornecedor de faturação não respondeu. Tente de novo daqui a pouco.',
                 providerRejected: 'O fornecedor de faturação recusou a alteração.',
                 invalidPlan: 'Esse plano ou essa data de fim não é aceite.',

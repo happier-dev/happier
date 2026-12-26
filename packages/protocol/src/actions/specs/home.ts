@@ -486,7 +486,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: HOME_BILLING_PLAN_CANCEL_ACTION_ID_V1, approval: {result: 'required'},
     title: 'Cancel Billing Plan', description: 'Cancel one person’s Polar subscription or revoke a Home grant.',
-    inputHints: { description: 'Cancel one person’s Polar subscription or revoke a Home grant.', fields: [], },
+    inputHints: { description: 'Cancel one person’s Polar subscription or revoke a Home grant. For a Polar subscription, pass subscriptionId: the polarSubscriptionId from home.billing.people.get.', fields: [], },
     safety: 'danger', sideEffectClass: 'write', changesAccount: true,
     cliPath: ['home', 'billing', 'plan', 'cancel'], path: '/v1/home/billing/plan/cancel',
     inputSchema: HomeBillingPlanCancelInputV1Schema, outputSchema: HomeBillingPlanCancelResultV1Schema,

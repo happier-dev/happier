@@ -9860,6 +9860,7 @@ const de: typeof en = {
             copied: 'Kopiert',
             refused: {
                 providerManaged: 'Der Abrechnungsanbieter der Person verwaltet diesen Plan, daher lässt er sich hier nicht ändern.',
+                planChanged: 'Der Plan der Person hat sich möglicherweise geändert, seit du das geöffnet hast. Deshalb wurde nichts gekündigt. Prüfe den Plan auf der Seite und versuche es dann erneut.',
                 providerUnavailable: 'Der Abrechnungsanbieter hat nicht geantwortet. Versuche es gleich noch einmal.',
                 providerRejected: 'Der Abrechnungsanbieter hat die Änderung abgelehnt.',
                 invalidPlan: 'Dieser Plan oder dieses Enddatum wird nicht akzeptiert.',

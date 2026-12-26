@@ -25,6 +25,7 @@ const CandidateSchema = z.object({
     voiceBillingBlocked: z.boolean(),
     interval: z.optional(PlanIntervalV1Schema),
     nextInterval: z.optional(PlanIntervalV1Schema),
+    subscriptionId: z.optional(z.string()),
 });
 
 const QueueProviderHealthSchema = z.object({
@@ -349,6 +350,7 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
         voiceBillingBlocked: candidate.voiceBillingBlocked,
         interval: candidate.interval,
         nextInterval: candidate.nextInterval,
+        subscriptionId: candidate.subscriptionId,
     })) });
     if (subscriber) await writeSubscriberTermsInTx(tx, "account", accountId, subscriber.terms, subscriber.paid, subscriber.now);
     // A verified read carries fresh Queue timestamps, so without a plan there is nothing to compare. Local floor repairs can be unchanged.

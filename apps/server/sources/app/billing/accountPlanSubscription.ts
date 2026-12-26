@@ -196,11 +196,16 @@ export async function cancelPolarAccountPlanSubscription(
     config: PlansConfigV1,
     timing: 'now' | 'period_end',
     env: NodeJS.ProcessEnv,
+    /** The subscription somebody else's request was shown; any other one is left alone. */
+    shown?: Readonly<{ subscriptionId: string | undefined }>,
 ): Promise<PolarPlanRefusal
+    | Readonly<{ status: 'replaced' }>
     | Readonly<{ status: 'revoked' | 'scheduled'; subscriptionId: string; customerId: string | null }>> {
     const found = await readPolarAccountPlanSubscription(polar, accountId, config, env);
+    if (found.status === 'none' && shown?.subscriptionId !== undefined) return { status: 'replaced' };
     if (found.status !== 'single') return found;
     const { id: subscriptionId, customer_id: customerId = null } = found.subscription;
+    if (shown && shown.subscriptionId !== subscriptionId) return { status: 'replaced' };
     if (timing === 'period_end') {
         // Polar refuses to schedule the same cancellation twice, so a repeat reports the one it holds.
         if (!found.subscription.cancel_at_period_end) await polar.cancelSubscriptionAtPeriodEnd(subscriptionId);

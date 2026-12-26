@@ -9879,6 +9879,7 @@ const pl: typeof en = {
             copied: 'Skopiowano',
             refused: {
                 providerManaged: 'Jej dostawca rozliczeń zarządza tym planem, więc nie można go tu zmienić.',
+                planChanged: 'Plan tej osoby mógł się zmienić od otwarcia tego okna, dlatego nic nie zostało anulowane. Sprawdź plan na stronie i spróbuj ponownie.',
                 providerUnavailable: 'Dostawca rozliczeń nie odpowiedział. Spróbuj ponownie za chwilę.',
                 providerRejected: 'Dostawca rozliczeń odrzucił zmianę.',
                 invalidPlan: 'Ten plan lub ta data końca nie jest akceptowana.',

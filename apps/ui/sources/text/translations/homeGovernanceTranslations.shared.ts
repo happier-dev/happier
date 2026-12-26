@@ -1020,6 +1020,7 @@ export const en = {
             copied: 'Copied',
             refused: {
                 providerManaged: 'Their billing provider manages this plan, so it can’t be changed here.',
+                planChanged: 'Their plan may have changed since you opened this, so nothing was canceled. Check the plan on the page, then try again.',
                 providerUnavailable: 'The billing provider didn’t answer. Try again in a moment.',
                 providerRejected: 'The billing provider refused the change.',
                 invalidPlan: 'That plan or end date isn’t accepted.',

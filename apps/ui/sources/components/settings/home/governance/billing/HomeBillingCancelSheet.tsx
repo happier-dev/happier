@@ -158,6 +158,8 @@ export function HomeBillingCancelSheet(
         accountId: subject.accountId,
         target,
         timing,
+        ...(target === 'polar' && !retryRefundForSubscriptionId && person.polarSubscriptionId
+          ? { subscriptionId: person.polarSubscriptionId } : {}),
         ...(refunds ? { refundLastOrder: true } : {}),
         ...(retryRefundForSubscriptionId ? { retryRefundForSubscriptionId } : {}),
         ...homeBillingReason(note),
@@ -179,6 +181,7 @@ export function HomeBillingCancelSheet(
   }, [
     locale,
     note,
+    person.polarSubscriptionId,
     refunds,
     retryRefundForSubscriptionId,
     subject.accountId,
