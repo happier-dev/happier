@@ -208,11 +208,13 @@ function buildSavedPathOptions(
             const accessoryTestIdPrefix = `${rootTestId}:path-root:option:${optionId}`;
             const displayPath = formatPathRelativeToHome(absolutePath, machineHomeDir);
             const label = entry.label ?? displayPath;
+            const subtitle = label === displayPath ? undefined : displayPath;
             return {
                 id: optionId,
                 label,
-                subtitle: label === displayPath ? undefined : displayPath,
-                labelEllipsizeMode: 'head',
+                subtitle,
+                accessibilityLabel: kind === 'project' && subtitle ? `${label}, ${subtitle}` : undefined,
+                labelEllipsizeMode: kind === 'project' && subtitle ? undefined : 'head',
                 subtitleEllipsizeMode: 'head',
                 onSelect: () => onCommit(entry.path),
                 autocompleteValue: entry.path,
@@ -677,7 +679,6 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
                 id: 'projects',
                 title: t('tabs.projects'),
                 options: buildSavedPathOptions('project', visibleProjects, machineHomeDir, onCommit, renderFavoriteAccessoryStatic, ROOT_TEST_ID),
-                disableSubtitleRanking: true,
             },
         ];
         return {

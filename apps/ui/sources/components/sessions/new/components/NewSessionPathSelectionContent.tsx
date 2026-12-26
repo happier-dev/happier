@@ -4,6 +4,7 @@ import { View, type ViewStyle } from 'react-native';
 import { projectProjectListV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { buildProjectGroupDisplayIndex, createProjectGroupIdentityKeyResolver } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { resolvePopoverSelectionListHeightBehavior } from '@/components/ui/selectionList/resolvePopoverSelectionListHeightBehavior';
 import { machineMetadataPlatformToTarget } from '@/utils/path/machinePlatform';
@@ -94,11 +95,20 @@ export function NewSessionPathSelectionContent(props: NewSessionPathSelectionCon
     const machineServerId = props.machineBrowse?.serverId;
     const projectRows = useProjectAccountRows();
     // The Projects the person added on this Machine: a new one has no Session yet, so it isn't a recent folder.
-    const projects = React.useMemo(() => !machineId || !projectRows ? [] : projectProjectListV1({
-        serverId: machineServerId ?? projectRows.scope.serverId, machineId, listing: 'listed',
-        workspaceRefs: projectRows.workspaceRefs, organizations: projectRows.organizations,
-        normalizeServerId: resolveServerProfileScopeIdForIdentifier,
-    }).items.map(({ rootPath, label }) => ({ path: rootPath, ...(label ? { label } : {}) })), [machineId, machineServerId, projectRows]);
+    const projects = React.useMemo(() => {
+        if (!machineId || !projectRows) return [];
+        const { workspaceRefs, organizations } = projectRows;
+        const { items } = projectProjectListV1({
+            serverId: machineServerId ?? projectRows.scope.serverId, machineId, listing: 'listed',
+            workspaceRefs, organizations, normalizeServerId: resolveServerProfileScopeIdForIdentifier,
+        });
+        if (items.length === 0) return [];
+        const resolveProjectKey = createProjectGroupIdentityKeyResolver();
+        const displays = buildProjectGroupDisplayIndex(workspaceRefs, organizations, undefined, resolveProjectKey);
+        return items.map(({ project, rootPath }) => ({
+            path: rootPath, label: displays.get(resolveProjectKey(project))?.title ?? undefined,
+        }));
+    }, [machineId, machineServerId, projectRows]);
 
     const handleToggleFavorite = React.useCallback((path: string) => {
         const next = toggleHomeAwareDirectoryFavorite(

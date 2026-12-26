@@ -391,7 +391,7 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
-    it('offers the Projects saved on this computer to somebody who has not started a Session in them', async () => {
+    it('names and finds saved Projects on this computer before any Session uses them', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { NewSessionPathSelectionContent } = await import('./NewSessionPathSelectionContent');
         const scope = { serverId: 'home', accountId: 'account' };
@@ -401,7 +401,10 @@ describe('PathSelectionList', () => {
         storage.setState({ profileScope: scope, projectAccountRows: { scope, status: 'ready', coverage: 'complete', workspaceRefs: [
             checkout('shop', 'm-1', '/Users/leeroy/work/shop'), checkout('starred', 'm-1', '/Users/leeroy/starred'),
             checkout('used', 'm-1', '/Users/leeroy/used'), checkout('elsewhere', 'm-2', '/Users/leeroy/elsewhere'),
-        ], relationships: [], organizations: [], revisionsByPhysicalKey: {} } });
+        ], relationships: [], organizations: [{
+            key: { kind: 'project-organization', serverId: scope.serverId, projectKey: 'shop' },
+            value: { label: 'Maple Studio' },
+        }], revisionsByPhysicalKey: {} } });
         const onChangeSelectedPath = vi.fn();
         const screen = await renderScreen(
             <NewSessionPathSelectionContent
@@ -417,7 +420,22 @@ describe('PathSelectionList', () => {
             expect(screen.findByTestId(option('starred'))).toBeNull();
             expect(screen.findByTestId(option('used'))).toBeNull();
             expect(screen.findByTestId(option('elsewhere'))).toBeNull();
-            await screen.pressByTestIdAsync(option('work/shop'));
+            const rowId = option('work/shop');
+            const row = screen.findHostByTestId(rowId);
+            expect(row).not.toBeNull();
+            expect(screen.getTextContent(row!)).toContain('Maple Studio');
+            expect(screen.getTextContent(row!)).toContain('~/work/shop');
+            expect(screen.tree.root.findAll(node => typeof node.type === 'string'
+                && node.props.id === rowId && node.props['aria-label'] === 'Maple Studio, ~/work/shop')).not.toHaveLength(0);
+            expect(screen.findHostByTestId(`${rowId}:favorite-toggle`)).not.toBeNull();
+
+            const inputId = 'path-selection-list:header:input';
+            await act(async () => { screen.changeTextByTestId(inputId, 'absent'); });
+            expect(screen.findHostByTestId(rowId)).toBeNull();
+            await act(async () => { screen.changeTextByTestId(inputId, 'Maple'); });
+            expect(screen.findHostByTestId(rowId)).not.toBeNull();
+            await act(async () => { screen.changeTextByTestId(inputId, 'shop'); });
+            await screen.pressByTestIdAsync(rowId);
             expect(onChangeSelectedPath).toHaveBeenCalledWith('/Users/leeroy/work/shop');
         } finally {
             await screen.unmount();
