@@ -3384,6 +3384,11 @@ export const ca: TranslationStructure = {
         runDetails: {
             failedToLoad: 'No s\'ha pogut carregar l\'execució',
             failedWithoutCause: "Aquesta execució s'ha aturat amb un error.",
+            hostLost: "El servei s’ha aturat o s’ha actualitzat. El resultat pot ser parcial. Si pots, reprèn l’execució.",
+            agentInactive: "L’agent ha deixat de respondre. Torna-ho a provar.",
+            budgetExceeded: "Aquesta execució ha esgotat el pressupost. Inicia’n una de nova.",
+            outputLimitExceeded: "Aquesta execució ha arribat al límit de sortida. Inicia’n una de nova i demana una resposta més breu.",
+            savedConversationMissing: "No es troba la conversa desada. Inicia una execució nova.",
             toolRefused: "S'ha rebutjat una eina i l'agent s'ha aturat aquí sense donar cap resposta.",
             toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Aquesta execució és només de lectura, així que s'ha rebutjat ${tool}.` : `S'ha rebutjat ${tool}.`} L'agent s'ha aturat aquí sense donar cap resposta.`,
             ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} és un agent que has configurat tu, i aquest ordinador no en pot llegir la configuració.` : 'Aquest ordinador no pot llegir la configuració d’un agent que has configurat tu.'} Inicia una execució nova o tria un altre agent.`,

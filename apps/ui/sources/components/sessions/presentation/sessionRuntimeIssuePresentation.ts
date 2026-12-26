@@ -193,6 +193,13 @@ function resolveSessionStartupFailureCause(
     }
     // The Session's own process couldn't prepare the Run; stopping the Session and starting it again replaces that process.
     if (code === 'execution_run_contribution_snapshot_unavailable') return t('session.startFailure.cause.execution_run_contribution_snapshot_unavailable');
+    switch (code) {
+        case 'execution_run_host_lost': return t('runs.runDetails.hostLost');
+        case 'provider_inactivity_timeout': return t('runs.runDetails.agentInactive');
+        case 'execution_run_budget_exceeded': return t('runs.runDetails.budgetExceeded');
+        case 'execution_run_output_limit_exceeded': return t('runs.runDetails.outputLimitExceeded');
+        case 'execution_run_provider_state_missing': return t('runs.runDetails.savedConversationMissing');
+    }
     if (code === 'project_setup_step_failed') return t('projects.scripts.setup.failed');
     // The Agent answered, but the Run couldn't read a result from it; the code stays for Details.
     if (code === 'invalid_output') return t('session.startFailure.cause.invalid_output');

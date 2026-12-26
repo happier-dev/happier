@@ -3528,6 +3528,11 @@ export const ja: TranslationStructure = {
     runDetails: {
       failedToLoad: "実行を読み込めませんでした",
       failedWithoutCause: "この実行はエラーで停止しました。",
+      hostLost: "サービスが停止したか更新されました。出力が途中までしかない場合があります。再開できる場合は再開してください。",
+      agentInactive: "エージェントの応答が止まりました。もう一度お試しください。",
+      budgetExceeded: "この実行は予算を使い切りました。新しい実行を開始してください。",
+      outputLimitExceeded: "この実行は出力の上限に達しました。新しい実行を開始し、短めの回答を求めてください。",
+      savedConversationMissing: "保存された会話が見つかりません。新しい実行を開始してください。",
       toolRefused: "ツールが拒否され、エージェントは回答せずにそこで停止しました。",
       toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `この実行は読み取り専用のため、${tool} は拒否されました。` : `${tool} は拒否されました。`}エージェントは回答せずにそこで停止しました。`,
       ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} は自分で設定したエージェントで、このコンピューターではその設定を読み取れません。` : 'このコンピューターでは、自分で設定したエージェントの設定を読み取れません。'}新しい実行を開始するか、別のエージェントを選んでください。`,

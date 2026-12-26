@@ -3587,6 +3587,11 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         runDetails: {
             failedToLoad: '載入執行失敗',
             failedWithoutCause: "此執行因錯誤而停止。",
+            hostLost: "服務已停止或更新。輸出可能不完整。如果可以繼續，請選擇繼續。",
+            agentInactive: "代理程式已停止回應。請再試一次。",
+            budgetExceeded: "此執行已用完預算。請開始新的執行。",
+            outputLimitExceeded: "此執行已達到輸出上限。請開始新的執行，並要求提供更簡短的回答。",
+            savedConversationMissing: "找不到已儲存的對話。請開始新的執行。",
             toolRefused: "一個工具被拒絕，代理就此停止，沒有給出回答。",
             toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `此執行為唯讀，因此 ${tool} 被拒絕。` : `${tool} 被拒絕。`}代理就此停止，沒有給出回答。`,
             ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} 是你自己設定的代理，這台電腦無法讀取它的設定。` : '這台電腦無法讀取你自己設定的代理的設定。'}請開始新的執行，或選擇其他代理。`,

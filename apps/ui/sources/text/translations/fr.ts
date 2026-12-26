@@ -3374,6 +3374,11 @@ export const fr: TranslationStructure = {
     runDetails: {
       failedToLoad: "Échec du chargement du run",
       failedWithoutCause: "Cette exécution s’est arrêtée sur une erreur.",
+      hostLost: "Le service s’est arrêté ou a été mis à jour. Le résultat peut être incomplet. Reprenez l’exécution si cette option est disponible.",
+      agentInactive: "L’agent a cessé de répondre. Réessayez.",
+      budgetExceeded: "Cette exécution a épuisé son budget. Lancez une nouvelle exécution.",
+      outputLimitExceeded: "Cette exécution a atteint sa limite de sortie. Lancez une nouvelle exécution et demandez une réponse plus courte.",
+      savedConversationMissing: "La conversation enregistrée est introuvable. Lancez une nouvelle exécution.",
       toolRefused: "Un outil a été refusé et l’agent s’est arrêté là sans répondre.",
       toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Cette exécution est en lecture seule, donc ${tool} a été refusé.` : `${tool} a été refusé.`} L’agent s’est arrêté là sans répondre.`,
       ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} est un agent que vous avez configuré vous-même, et cet ordinateur ne peut pas lire ses réglages.` : 'Cet ordinateur ne peut pas lire les réglages d’un agent que vous avez configuré vous-même.'} Lancez une nouvelle exécution ou choisissez un autre agent.`,

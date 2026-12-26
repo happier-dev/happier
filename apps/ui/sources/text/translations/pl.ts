@@ -3388,6 +3388,11 @@ export const pl: TranslationStructure = {
         runDetails: {
           failedToLoad: "Nie udało się wczytać uruchomienia",
           failedWithoutCause: "To uruchomienie zatrzymało się z błędem.",
+          hostLost: "Usługa zatrzymała się lub została zaktualizowana. Wynik może być niepełny. Wznów uruchomienie, jeśli jest to możliwe.",
+          agentInactive: "Agent przestał odpowiadać. Spróbuj ponownie.",
+          budgetExceeded: "To uruchomienie wyczerpało swój budżet. Rozpocznij nowe uruchomienie.",
+          outputLimitExceeded: "To uruchomienie osiągnęło limit wyjścia. Rozpocznij nowe uruchomienie i poproś o krótszą odpowiedź.",
+          savedConversationMissing: "Nie można znaleźć zapisanej rozmowy. Rozpocznij nowe uruchomienie.",
           toolRefused: "Odmówiono użycia narzędzia i agent zatrzymał się w tym miejscu bez odpowiedzi.",
           toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `To uruchomienie jest tylko do odczytu, więc odmówiono użycia ${tool}.` : `Odmówiono użycia ${tool}.`} Agent zatrzymał się w tym miejscu bez odpowiedzi.`,
           ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} to agent skonfigurowany przez Ciebie, a ten komputer nie może odczytać jego ustawień.` : 'Ten komputer nie może odczytać ustawień agenta skonfigurowanego przez Ciebie.'} Rozpocznij nowe uruchomienie albo wybierz innego agenta.`,

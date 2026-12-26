@@ -3364,6 +3364,11 @@ export const it: TranslationStructure = {
     runDetails: {
       failedToLoad: "Impossibile caricare l'esecuzione",
       failedWithoutCause: "Questa esecuzione si è interrotta con un errore.",
+      hostLost: "Il servizio si è arrestato o è stato aggiornato. Il risultato potrebbe essere parziale. Riprendi l’esecuzione, se possibile.",
+      agentInactive: "L’agente non risponde più. Riprova.",
+      budgetExceeded: "Questa esecuzione ha esaurito il budget. Avvia una nuova esecuzione.",
+      outputLimitExceeded: "Questa esecuzione ha raggiunto il limite di output. Avvia una nuova esecuzione e chiedi una risposta più breve.",
+      savedConversationMissing: "La conversazione salvata non è disponibile. Avvia una nuova esecuzione.",
       toolRefused: "Uno strumento è stato rifiutato e l'agente si è fermato lì senza rispondere.",
       toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Questa esecuzione è in sola lettura, quindi ${tool} è stato rifiutato.` : `${tool} è stato rifiutato.`} L'agente si è fermato lì senza rispondere.`,
       ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} è un agente che hai configurato tu e questo computer non può leggerne le impostazioni.` : 'Questo computer non può leggere le impostazioni di un agente che hai configurato tu.'} Avvia una nuova esecuzione o scegli un altro agente.`,

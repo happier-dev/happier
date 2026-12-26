@@ -3362,6 +3362,11 @@ export const zhHans: TranslationStructure = {
     runDetails: {
       failedToLoad: "加载运行失败",
       failedWithoutCause: "此运行因错误而停止。",
+      hostLost: "服务已停止或更新。输出可能不完整。如果可以恢复，请选择恢复。",
+      agentInactive: "代理已停止响应。请重试。",
+      budgetExceeded: "此运行已用完预算。请开始新的运行。",
+      outputLimitExceeded: "此运行已达到输出上限。请开始新的运行，并要求提供更简短的回答。",
+      savedConversationMissing: "找不到已保存的对话。请开始新的运行。",
       toolRefused: "一个工具被拒绝，智能体就此停止，没有给出回答。",
       toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `此运行为只读，因此 ${tool} 被拒绝。` : `${tool} 被拒绝。`}智能体就此停止，没有给出回答。`,
       ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} 是你自己设置的智能体，这台电脑无法读取它的设置。` : '这台电脑无法读取你自己设置的智能体的设置。'}请开始新的运行，或选择其他智能体。`,

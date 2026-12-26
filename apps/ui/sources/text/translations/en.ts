@@ -2625,6 +2625,11 @@ const enRuns = {
   runDetails: {
     failedToLoad: 'Failed to load run',
     failedWithoutCause: "This run stopped with an error.",
+    hostLost: "The service stopped or was updated. Output may be partial. Use Resume if it’s available.",
+    agentInactive: "The Agent stopped responding. Try again.",
+    budgetExceeded: "This run used up its budget. Start a new run.",
+    outputLimitExceeded: "This run reached its output limit. Start a new run and ask for a shorter answer.",
+    savedConversationMissing: "The saved conversation is missing. Start a new run.",
     toolRefused: "A tool was refused, and the Agent stopped there without an answer.",
     toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `This run is read-only, so ${tool} was refused.` : `${tool} was refused.`} The Agent stopped there without an answer.`,
     ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} is an Agent you set up yourself, and this computer can’t read its settings.` : 'This computer can’t read the settings of an Agent you set up yourself.'} Start a new run, or choose another Agent.`,

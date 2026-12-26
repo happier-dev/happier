@@ -3224,6 +3224,11 @@ export const de: TranslationStructure = {
         runDetails: {
             failedToLoad: 'Lauf konnte nicht geladen werden',
             failedWithoutCause: "Dieser Lauf wurde mit einem Fehler beendet.",
+            hostLost: "Der Dienst wurde beendet oder aktualisiert. Die Ausgabe kann unvollständig sein. Setze den Lauf fort, wenn das möglich ist.",
+            agentInactive: "Der Agent hat aufgehört zu antworten. Versuche es erneut.",
+            budgetExceeded: "Dieser Lauf hat sein Budget aufgebraucht. Starte einen neuen Lauf.",
+            outputLimitExceeded: "Dieser Lauf hat sein Ausgabelimit erreicht. Starte einen neuen Lauf und bitte um eine kürzere Antwort.",
+            savedConversationMissing: "Die gespeicherte Unterhaltung fehlt. Starte einen neuen Lauf.",
             toolRefused: "Ein Tool wurde abgelehnt, und der Agent hat dort ohne Antwort aufgehört.",
             toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Dieser Lauf darf nur lesen, deshalb wurde ${tool} abgelehnt.` : `${tool} wurde abgelehnt.`} Der Agent hat dort ohne Antwort aufgehört.`,
             ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} ist ein Agent, den du selbst eingerichtet hast, und dieser Computer kann seine Einstellungen nicht lesen.` : 'Dieser Computer kann die Einstellungen eines Agenten nicht lesen, den du selbst eingerichtet hast.'} Starte einen neuen Lauf oder wähle einen anderen Agenten.`,
