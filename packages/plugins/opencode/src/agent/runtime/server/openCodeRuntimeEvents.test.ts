@@ -69,6 +69,8 @@ describe('projectOpenCodeTurnCancellationCause', () => {
   it.each([
     { name: 'APIError', data: { statusCode: 403, message: 'Your plan does not include this model.' } },
     { type: 'provider.api', status: 403, message: 'Your plan does not include this model.' },
+    // OpenCode V2 names every 403 so, also a key whose spending limit is reached.
+    { type: 'provider.auth', status: 403, message: 'Your plan does not include this model.' },
   ])('passes on what the vendor said when it refuses a plan, not a sign-in', error => {
     expect(buildOpenCodeProviderErrorIssue({ code: 'opencode_provider_error', occurredAt: 1, error })).toMatchObject({
       source: 'agent_session_error', sanitizedPreview: 'Error: Your plan does not include this model.',

@@ -144,7 +144,7 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
   const reason = (params.phase ?? 'turn') === 'turn' && !(params.error instanceof Error)
     && (normalizeString(record?.message) || normalizeString(data?.message)) ? message.replace(/^error: /iu, '')
     : readOpenCodeRefusalReason(params.error);
-  const nativeAuthEvidence = nativeType === 'provider.auth'
+  const nativeAuthEvidence = nativeType === 'provider.auth' && httpStatus !== 403
     || isOpenCodeServerAuthFailure(params.error) || record?.name === 'ProviderAuthError'
     ? 'Authentication failed' : '';
   // V2 tags these allowance refusals with the equivalent V1 provider error names.
