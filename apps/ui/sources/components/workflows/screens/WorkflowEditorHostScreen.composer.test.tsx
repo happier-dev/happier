@@ -1861,6 +1861,7 @@ describe('editor workflow composer', () => {
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         expect(startRequests()).toHaveLength(1);
+        await screen.pressByTestIdAsync('workflow-editor-view:steps');
         // An editable document's agent step gets the Test Run's output line (output, duration, Open details) too.
         await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowStepDataEditor)
             .some((node) => node.props.editable === true && node.props.footerAccessory != null)).toBe(true));
