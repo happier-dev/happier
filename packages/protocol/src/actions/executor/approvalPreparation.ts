@@ -163,10 +163,10 @@ export function projectPreparedActionOperation(actionId: ActionId, input: unknow
     targets: capturedTargets.targets.map(target => ({ ...target })),
     ...(capturedTargets.operands ? { operands: capturedTargets.operands.map(operand => ({ ...operand,
       target: { ...operand.target } })) } : {}) } : undefined;
-  const { admittedSessionRolesV1, admittedPresetSecretBindingsV1, sessionCreationDefaults } = context;
+  const { admittedSessionRolesV1, admittedPresetSecretBindingsV1, sessionCreationDefaults, approvedLaunchProfile } = context;
   const admittedSessionBirth = retainSessionBirth && actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-    && (admittedSessionRolesV1 || admittedPresetSecretBindingsV1 || sessionCreationDefaults)
-    ? { admittedSessionRolesV1, admittedPresetSecretBindingsV1, sessionCreationDefaults } : undefined;
+    && (admittedSessionRolesV1 || admittedPresetSecretBindingsV1 || sessionCreationDefaults || approvedLaunchProfile)
+    ? { admittedSessionRolesV1, admittedPresetSecretBindingsV1, sessionCreationDefaults, approvedLaunchProfile } : undefined;
   return { actionId, normalizedInput,
     ...(admittedSessionBirth ? { admittedSessionBirth } : {}),
     inputDigest: computeActionInputApprovalDigestV1(actionId, normalizedInput, sessionTargetsV1),

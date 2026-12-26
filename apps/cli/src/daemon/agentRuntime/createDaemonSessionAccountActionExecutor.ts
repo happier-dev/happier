@@ -613,14 +613,9 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         const reviewer = params.createExecutor(getCurrentTurnWorkDepth, isCallerCurrent);
         const admitted = await runTracedExternalActionStage(operation.actionId, operation.requestId, 'session_action.agent_start_admission',
           () => reviewer.prepare(operation.actionId, operation.input, admissionContext, { reviewOnly: true, retainSessionBirth: true }));
-        // A start that named no computer is decided again where it runs. Only its reach must be refused before signing.
-        if (admitted.kind === 'settled' && (!mayTakeSavedMachine || !admitted.result.ok && admitted.result.errorCode === 'machine_reach_denied')) {
-          return admitted.result;
-        }
-        const preparedStart = admitted.kind === 'settled' ? undefined : admitted.operation;
-        const staysHere = mayTakeSavedMachine && !readMachineSelectorIds(operation.actionId, readRecord(preparedStart?.normalizedInput))
-          .some(machineId => machineId !== params.machineId);
-        if (agentStart && !staysHere) {
+        if (admitted.kind === 'settled') return admitted.result;
+        if (agentStart) {
+          const preparedStart = admitted.operation;
           const agentStartAdmission = preparedStart?.agentStartAdmission;
           // A start this host cannot admit (a composed Review admits per leaf) stays here, typed.
           if (!preparedStart || !agentStartAdmission) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'agent_start_context_unavailable');

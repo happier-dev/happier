@@ -6,7 +6,12 @@ import { ApprovalRequestSchema, type ApprovalRequest } from '../../approvals/app
 import { ApprovalRequestGetResultV1Schema, ApprovalRequestPublicReadSchema } from '../../approvals/approvalRequestPublicRead.js';
 import { describeApprovalActionFields, projectApprovalRequestForPublicRead } from '../actionApprovalPresentation.js';
 import { describe, expect, it } from 'vitest';
+import tweetnacl from 'tweetnacl';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '../actionExecutor.js';
+import { ExternalActionExecutionAuthorizationV1Schema } from '../externalActionApi.js';
+import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
+import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.testkit.js';
 import { createProfileActionExecuteV1 } from '../../profiles/profileActionsV1.js';
 import { createProfileOperations } from '../../profiles/profileOperations.js';
 import { ProfileRecordV1Schema } from '../../profiles/profileRecordSchemaV1.js';
@@ -37,6 +42,97 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actionIds.js';
 import { buildCrewArtifactHeaderV1, type CrewArtifactV1 } from '../../sessions/crews/crewArtifactV1.js';
 
 describe('Preset capabilities at new Session admission', () => {
+  it.each([
+    { machineId: 'source', change: 'edit', missing: true },
+    { machineId: 'other', change: 'remove', missing: true },
+    { machineId: 'source', change: 'edit', missing: false },
+  ])('uses the admitted Preset after $change (Machine=$machineId, missing folder=$missing)', async ({ machineId, change, missing }) => {
+    const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
+    const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const agentKey = buildBackendTargetKeyV2(agentTarget);
+    const executionTarget = { serverId: 'home', machineId };
+    const directory = '/saved-folder';
+    const input = { creationKey: 'saved-preset-birth', profileId: 'saved-preset' };
+    const profile = { v: SESSION_PRESET_BODY_VERSION, id: input.profileId, name: 'Saved Preset',
+      createdAt: 1, updatedAt: 1, preferredAgentTargetKey: agentKey, toolCalls: 'hidden',
+      placement: { fixed: executionTarget, directory } };
+    const makeRecord = (value: object) => ProfileRecordV1Schema.parse({ v: 1, id: profile.id,
+      definition: { kind: 'inline', profile: value }, enabled: true, promptStack: [], secretBindings: {}, skillSeeds: [] });
+    let rows = [{ record: makeRecord(profile), revision: 1 }];
+    let reads = 0;
+    const profileActionExecute = createProfileActionExecuteV1({ operations: createProfileOperations({
+      readCatalog: () => { reads += 1; return { status: 'ready', source: 'destination', authority: 'inactive', control: null,
+        controlRevision: 'absent', records: rows, diagnostics: [], referenceGuardRevision: 1 }; },
+      writeRecord: async () => { throw new Error('Unexpected catalog write'); },
+      deleteRecord: async () => { throw new Error('Unexpected catalog delete'); },
+    }) });
+    const requests: ApprovalRequest[] = [];
+    const spawns: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    const checks: unknown[] = [];
+    const executor = createActionExecutor({ profileActionExecute, actionAutomations: createEmptyActionAutomationPortV1('account'),
+      readSessionStartAgentRouting: key => key === agentKey ? { target: agentTarget, key } : undefined,
+      sessionSpawnNewDirectoryApprovalPreflight: async ({ input }) => {
+        checks.push({ executionTarget: input.executionTarget, directory: input.directory });
+        return missing ? { type: 'approval_required', approval: { v: 1, executionTarget, directory } } : { type: 'not_required' };
+      },
+      approvalsCreate: async ({ request }) => { requests.push(ApprovalRequestSchema.parse(request)); return { artifactId: 'folder-question' }; },
+      sessionSpawnNew: async args => { spawns.push(args); return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }; },
+    });
+    const context: ActionExecutorContext = {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'home',
+      runtimeAccountId: 'account', defaultSessionId: caller.sessionId, defaultSessionMachineId: 'source',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, ...(missing ? {} : { approvalWaivedSurfaces: { [actionId]: ['agent'] } }) }),
+      actionCaller: caller, callerPermissionMode: 'default',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: 'turn', via: 'action' },
+      agentStartContext: { caller, callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {},
+        baseline: { machineId: 'source', directory: '/source-folder', configuration: { agentTarget } } },
+    };
+    const preSign = await executor.prepare(actionId, input, context, { reviewOnly: true, retainSessionBirth: true });
+    if (preSign.kind !== 'ready' || !preSign.operation?.agentStartAdmission) {
+      throw new Error(`Expected source admission: ${JSON.stringify(preSign)}`);
+    }
+    expect(checks).toEqual([]);
+    expect(reads).toBe(1);
+    rows = change === 'remove' ? [] : [{ record: makeRecord({ ...profile, updatedAt: 2, toolCalls: 'shown' }), revision: 2 }];
+
+    const normalized = StrictJsonValueSchema.parse(preSign.operation.normalizedInput);
+    const target = { kind: 'machine', machineId } as const;
+    const requestId = 'signed-preset-birth';
+    const originalActionEnvelope = { v: 1 as const, requestId, target, input: normalized };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted', binding: {
+      accountId: 'account', custodianAccountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
+      serverIdentityId: 'home', machineId, installationId: `installation-${machineId}`, actionId, requestId, target,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
+      sessionActionSource: { machineId: 'source', installationId: 'installation-source' },
+      sessionActionOrigin: { v: 1, caller, sourceTurnId: 'turn', callerPermissionMode: 'default', requestId,
+        causalPermissionAuthority: context.causalPermissionAuthority, agentStartAdmission: preSign.operation.agentStartAdmission },
+    } });
+    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+    const result = await executor.execute(actionId, normalized, { ...context, actionRequestId: requestId, originalActionEnvelope,
+      ...preSign.operation.admittedSessionBirth, externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+      signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ actionId: args.actionId, input: args.input,
+        target: args.target, authorizationToken: args.authorization.token, requesterConfirmation: args.requesterConfirmation,
+        privateKey: keys.secretKey }),
+    });
+    expect.soft(checks).toEqual([{ executionTarget, directory: { kind: 'path', path: directory } }]);
+    expect.soft(reads).toBe(1);
+    const choices = { agentTarget, executionTarget, directory: { kind: 'path', path: directory }, initialToolCalls: 'hidden' };
+    if (missing) {
+      expect.soft(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'folder-question' } });
+      expect.soft(requests).toEqual([expect.objectContaining({ actionArgs: expect.objectContaining(choices),
+        launchProfile: { profileId: input.profileId, revision: { record: 1 } } })]);
+      expect(spawns).toEqual([]);
+    } else {
+      expect.soft(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      expect.soft(spawns).toEqual([expect.objectContaining({ workDepth: 1, permissionMode: 'default',
+        admittedInput: expect.objectContaining({ ...choices, profileRevision: { record: 1 } }),
+      })]);
+      expect(requests).toEqual([]);
+    }
+  });
+
   it.each([false, true])('refuses an unknown explicit Profile without Session birth or approval (inherited target=%s)', async inherited => {
     let catalogReads = 0;
     let births = 0;

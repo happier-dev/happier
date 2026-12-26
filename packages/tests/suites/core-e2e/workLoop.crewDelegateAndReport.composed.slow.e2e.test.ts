@@ -510,7 +510,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     }), 'session.spawn_new'));
     const admission = fixture.takeRequestObservations();
     expect(admission.filter(({ method, path }) => method === 'GET' && path.split('?')[0] === `/v1/artifacts/${crewId}`)).toEqual([]);
-    // The lead's runner admits this one Preset; the daemon also refreshes its catalog when it starts the member.
+    // The daemon opens one addressed Preset for the lead's start. Launch values come from the catalog route.
     expect(presetRecordReads(admission)).toHaveLength(1);
     expect(await roster(reviewerId)).toContain(reviewer.instructions);
     const prompt = 'Review the release evidence in the current folder.';
@@ -534,18 +534,24 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     expect(edited).toMatchObject({ status: 'updated', id: presetId });
     fixture.takeRequestObservations();
     expect(await nativeAction(leadId, 'session.spawn_new', { crewRowId: reviewer.rowId }))
-      .toMatchObject({ ok: false, effectAttempted: false });
-    // This member is a Session, so a Run or delegation is refused for its kind before the Preset is read.
+      .toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+        details: { reason: 'profile_unavailable', presetId } });
+    const refusedSession = fixture.takeRequestObservations();
+    expect(presetRecordReads(refusedSession)).toHaveLength(1);
+    // This member is a Session, so each Run start is refused before opening its Preset.
     expect(await nativeAction(leadId, 'execution.run.start', { sessionId: leadId, crewRowId: reviewer.rowId,
       intent: 'delegate', instructions: 'Review the release evidence after the Preset edit.',
       retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
     })).toMatchObject({ ok: false, errorCode: 'crew_row_wrong_run_kind', effectAttempted: false });
+    const refusedRun = fixture.takeRequestObservations();
+    expect(presetRecordReads(refusedRun)).toEqual([]);
     expect(await nativeAction(leadId, 'subagents.delegate.start', { sessionId: leadId, crewRowId: reviewer.rowId,
       instructions: 'Check the release evidence after the Preset edit.',
     })).toMatchObject({ ok: false, errorCode: 'crew_row_wrong_run_kind', effectAttempted: false });
-    const refusedAdmissions = fixture.takeRequestObservations();
+    const refusedDelegation = fixture.takeRequestObservations();
+    expect(presetRecordReads(refusedDelegation)).toEqual([]);
+    const refusedAdmissions = [...refusedSession, ...refusedRun, ...refusedDelegation];
     expect(refusedAdmissions.filter(({ method, path }) => method === 'POST' && path === '/v1/sessions')).toEqual([]);
-    expect(presetRecordReads(refusedAdmissions)).toHaveLength(1);
     expect((await readFakeCodexAppServerRequestLog(codexLog)).slice(requests.length)
       .filter(({ method }) => method === 'thread/start' || method === 'turn/start')).toEqual([]);
   }, 480_000);

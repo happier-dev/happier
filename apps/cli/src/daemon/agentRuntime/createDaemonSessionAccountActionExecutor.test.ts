@@ -1097,17 +1097,17 @@ describe('daemon Session Account authority', () => {
         executionTarget: otherMachine, directory: { kind: 'path', path: '/saved' } })]);
     });
 
-    // Before signing, the folder check can't always reach this computer. The start decides it again where it runs.
-    it.each([
-      { check: 'passes', preflight: async () => ({ type: 'not_required' as const }) },
-      { check: 'fails', preflight: async () => { throw new Error('unreachable'); } },
-    ])('stays with this computer when it names this one and the early folder check $check', async ({ preflight }) => {
+    it('signs the admission for this computer before its directory can be prepared', async () => {
       const input = { ...document, initialInput: { text: 'say hi' } };
-      const outcome = await startAgentWorkOnAnotherMachine({ kind: 'own_machine' }, 'session.spawn_new', input,
-        { ...savedDocuments('alice-machine'), sessionSpawnNewDirectoryApprovalPreflight: preflight });
-      expect(outcome.result).toMatchObject({ ok: false, errorCode: 'action_forbidden', details: { reason: 'external_authorization_refused' } });
-      expect(outcome.signedInputs).toEqual([input]);
-      expect(outcome.mints).toEqual([expect.not.objectContaining({ agentStartAdmission: expect.anything() })]);
+      const outcome = await startAgentWorkOnAnotherMachine({ kind: 'own_machine' }, 'session.spawn_new', input, {
+        ...savedDocuments('alice-machine'),
+        sessionSpawnNewDirectoryApprovalPreflight: async () => { throw new Error('Directory preparation requires the signed start'); },
+      });
+      expectDecidedBeforeSigning(outcome, true);
+      expect(outcome.signedInputs).toEqual([expect.objectContaining({
+        executionTarget: { serverId: 'alice-home', machineId: 'alice-machine' },
+        directory: { kind: 'path', path: '/saved' },
+      })]);
     });
   });
 

@@ -397,7 +397,7 @@ export type ActionPreparedInvocation = Readonly<{
 export type ActionPrepareOptions = Readonly<{
   /** Inspect the normalized review before creating approval custody. Running still admits ordinary review. */
   reviewOnly?: true;
-  /** Keep birth data in the host-local projection for the Session issuer’s private requester carrier. */
+  /** Retain birth data during the Session issuer’s pre-sign pass with reviewOnly so the signed start can check the folder. */
   retainSessionBirth?: true;
   /** Resolve workflow approval during prepare when the caller already recorded its invocation and will not dispatch the prepared effect. */
   resolveWorkflowApproval?: true;
@@ -417,7 +417,7 @@ export type ActionPreparedOperation = Readonly<{
   sessionTargetsV1?: import('../sessionTargetV1.js').ActionResolvedSessionTargetsV1;
   /** Agent-start admission decided during this preparation; a signing host carries it in the Session origin. */
   agentStartAdmission?: NonNullable<import('../../rpc/socket.js').SessionActionRpcOriginV1['agentStartAdmission']>;
-  admittedSessionBirth?: Pick<ActionExecutorContext, 'admittedSessionRolesV1' | 'admittedPresetSecretBindingsV1' | 'sessionCreationDefaults'>;
+  admittedSessionBirth?: Pick<ActionExecutorContext, 'admittedSessionRolesV1' | 'admittedPresetSecretBindingsV1' | 'sessionCreationDefaults' | 'approvedLaunchProfile'>;
 }>;
 
 /**

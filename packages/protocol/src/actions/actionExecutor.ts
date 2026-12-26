@@ -5072,7 +5072,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     let requiredDirectoryApproval: SessionCreationDirectoryApprovalV1 | null = null;
     let requiredHandoffTargetApproval: HandoffTargetReplacementApprovalV1 | null = null;
-    if (!existingAdmission && actionId === 'session.spawn_new' && !homeSpawn?.success && deps.sessionSpawnNewDirectoryApprovalPreflight) {
+    // The Session issuer opens the birth to select the Machine before signing. The signed start prepares its directory.
+    if (!existingAdmission && actionId === 'session.spawn_new' && !homeSpawn?.success
+      && !options?.retainSessionBirth && deps.sessionSpawnNewDirectoryApprovalPreflight) {
       const spawnInput = admittedInput === parsed.data
         ? { success: true as const, data: parsed.data as z.infer<typeof SessionSpawnNewMachineActionInputV2Schema> }
         : SessionSpawnNewMachineActionInputV2Schema.safeParse(admittedInput);
@@ -10909,8 +10911,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         undefined,
         { prepareOnly: true, hostInternal, dispatchImmediately, reviewRunRpcCarrier, workflowSessionScope: inheritedWorkflowSessionScope,
           onAutomationAdmission: admitted => { settlementContext = admitted; }, onEffectDispatch,
-          ...(preparationOptions?.reviewOnly ? { reviewOnly: true as const } : {}),
-        ...(preparationOptions?.resolveWorkflowApproval ? { resolveWorkflowApproval: true as const } : {}),
+          ...preparationOptions,
           ...(discussionPreparation.policy !== undefined ? { discussionPublicationPolicy: discussionPreparation.policy } : {}) },
       ));
       return prepared.kind === 'settled'
@@ -11022,8 +11023,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       { prepareOnly: true, hostInternal, dispatchImmediately, reviewRunRpcCarrier, admittedInputSchema: semanticInputSchema,
         workflowSessionScope: inheritedWorkflowSessionScope,
         onAutomationAdmission: admitted => { settlementContext = admitted; }, onEffectDispatch,
-        ...(preparationOptions?.reviewOnly ? { reviewOnly: true as const } : {}),
-        ...(preparationOptions?.resolveWorkflowApproval ? { resolveWorkflowApproval: true as const } : {}),
+        ...preparationOptions,
         ...(discussionPreparation.policy !== undefined && sameDiscussionAddress(parsedSemanticInput.data)
           && (ctx.actionCaller?.kind === 'session' ? normalizeId(ctx.actionCaller.sessionId)
             : ctx.surface === 'agent' ? normalizeId(ctx.defaultSessionId) : '') === originalPublisherSessionId

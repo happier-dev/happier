@@ -1,5 +1,5 @@
 import { type ActionId } from '../actionIds.js';
-import type { ActionExecutorContext, ActionPreparedInvocation, ActionPrepareResult } from './types.js';
+import type { ActionExecutorContext, ActionPreparedInvocation, ActionPrepareOptions, ActionPrepareResult } from './types.js';
 import type { ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
 import type { ActionsSettingsV1 } from '../actionSettings.js';
 import { type MemoryWriteAdmissionV1 } from './memoryDocumentActions.js';
@@ -91,12 +91,8 @@ export type PrivatePrepareResult =
 
 export type ActionHomeEquivalence = (left: string | null | undefined, right: string | null | undefined) => boolean;
 
-export type CoreOptions = Readonly<{
+export type CoreOptions = Pick<ActionPrepareOptions, 'reviewOnly' | 'retainSessionBirth' | 'resolveWorkflowApproval'> & Readonly<{
       prepareOnly?: boolean;
-      /** Host-local review projection, not approval or permission to dispatch. */
-      reviewOnly?: true;
-      /** Resolve workflow approval during prepare when the caller already recorded its invocation and will not dispatch the prepared effect. */
-      resolveWorkflowApproval?: true;
       /** Immediate execute retains its already prepared memory admission across dispatch. */
       dispatchImmediately?: boolean;
       prepared?: PreparedCoreAdmission;
