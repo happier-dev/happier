@@ -22502,7 +22502,7 @@ const ca: VoiceSettingsPagesCopy = {
       devicesTitle: 'Les teves màquines i dispositius',
       devicesDescription: 'Noms i estat en línia, per començar sessions on demanis.',
       liveTitle: 'Mentre parles',
-      liveDescription: 'Actualitzacions enviades quan les teves sessions canvien durant una conversa. Una conversa iniciada fora d’una sessió comença amb els títols de les teves 12 sessions més recents si les altres sessions estan en «Resums» o «Missatges», «Resums de sessió» està activat i «Què hi ha a la pantalla» està en «Sempre».',
+      liveDescription: 'Actualitzacions enviades quan les teves sessions canvien durant una conversa.',
       liveActiveTitle: 'De la sessió on ets',
       liveOtherTitle: 'De les teves altres sessions',
       liveNothing: 'Res',

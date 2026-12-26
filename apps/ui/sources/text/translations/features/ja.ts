@@ -22425,7 +22425,7 @@ const ja: VoiceSettingsPagesCopy = {
       devicesTitle: 'マシンとデバイス',
       devicesDescription: '頼んだ場所でセッションを開始するための名前とオンライン状態。',
       liveTitle: '話している間',
-      liveDescription: '会話中にセッションが変化したときに送られる更新。セッションの外で始めた会話では、ほかのセッションが「要約」または「メッセージ」、「セッションの要約」がオン、「画面に表示されているもの」が「常に」のとき、最新12件のセッションのタイトルが最初に送られます。',
+      liveDescription: '会話中にセッションが変化したときに送られる更新。',
       liveActiveTitle: '今いるセッションから',
       liveOtherTitle: 'ほかのセッションから',
       liveNothing: 'なし',

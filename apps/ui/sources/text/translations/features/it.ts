@@ -22489,7 +22489,7 @@ const it: VoiceSettingsPagesCopy = {
       devicesTitle: 'Le tue macchine e i tuoi dispositivi',
       devicesDescription: 'Nomi e stato online, per avviare sessioni dove chiedi.',
       liveTitle: 'Mentre parli',
-      liveDescription: 'Aggiornamenti inviati quando le tue sessioni cambiano durante una conversazione. Una conversazione avviata fuori da una sessione inizia con i titoli delle tue 12 sessioni più recenti se le altre sessioni sono su «Riepiloghi» o «Messaggi», «Riepiloghi della sessione» è attivo e «Cosa c’è sul tuo schermo» è su «Sempre».',
+      liveDescription: 'Aggiornamenti inviati quando le tue sessioni cambiano durante una conversazione.',
       liveActiveTitle: 'Dalla sessione in cui sei',
       liveOtherTitle: 'Dalle tue altre sessioni',
       liveNothing: 'Niente',

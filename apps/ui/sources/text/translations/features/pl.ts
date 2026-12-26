@@ -22517,7 +22517,7 @@ const pl: VoiceSettingsPagesCopy = {
       devicesTitle: 'Twoje maszyny i urządzenia',
       devicesDescription: 'Nazwy i stan online, by uruchamiać sesje tam, gdzie poprosisz.',
       liveTitle: 'Gdy mówisz',
-      liveDescription: 'Aktualizacje wysyłane, gdy twoje sesje zmieniają się w trakcie rozmowy. Rozmowa rozpoczęta poza sesją zaczyna się od tytułów 12 najnowszych sesji, jeśli dla innych sesji wybrano „Podsumowania” lub „Wiadomości”, „Podsumowania sesji” są włączone, a „Co jest na ekranie” ma wartość „Zawsze”.',
+      liveDescription: 'Aktualizacje wysyłane, gdy twoje sesje zmieniają się w trakcie rozmowy.',
       liveActiveTitle: 'Z sesji, w której jesteś',
       liveOtherTitle: 'Z twoich innych sesji',
       liveNothing: 'Nic',

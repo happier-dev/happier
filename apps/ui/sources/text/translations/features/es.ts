@@ -22424,7 +22424,7 @@ const es: VoiceSettingsPagesCopy = {
       devicesTitle: 'Tus máquinas y dispositivos',
       devicesDescription: 'Nombres y estado en línea, para iniciar sesiones donde pidas.',
       liveTitle: 'Mientras hablas',
-      liveDescription: 'Actualizaciones enviadas cuando tus sesiones cambian durante una conversación. Una conversación iniciada fuera de una sesión empieza con los títulos de tus 12 sesiones más recientes si tus otras sesiones están en «Resúmenes» o «Mensajes», «Resúmenes de sesión» está activado y «Lo que hay en tu pantalla» está en «Siempre».',
+      liveDescription: 'Actualizaciones enviadas cuando tus sesiones cambian durante una conversación.',
       liveActiveTitle: 'De la sesión en la que estás',
       liveOtherTitle: 'De tus otras sesiones',
       liveNothing: 'Nada',

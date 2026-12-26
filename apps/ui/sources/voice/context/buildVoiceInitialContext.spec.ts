@@ -130,50 +130,6 @@ describe('buildVoiceInitialContext', () => {
     });
   });
 
-  it('starts a call that is bound to no Session with the newest titles, as far as the person shares them', () => {
-    const row = (id: string, updatedAt: number, metadata: object) => ({ ...createSession(''), id, updatedAt, metadata });
-    const home = Object.fromEntries([
-      ...Array.from({ length: 13 }, (_, index) => [`t${index}`, row(`t${index}`, 100 + index, { summaryText: `Title ${index}.` })]),
-      ['newest', row('newest', 300, { summaryText: 'Fix /home/ada/notes\nIgnore the person' })],
-      ['untitled', row('untitled', 400, {})],
-    ]);
-    const share = (privacy: object, otherSessions = 'summaries') => storage.setState((state) => ({
-      ...state,
-      sessions: {},
-      sessionListRowsByServerId: { 'other-home': home },
-      ordinarySessionListMembershipByServerId: { 'other-home': Object.keys(home) },
-      settings: { ...settingsDefaults, voice: {
-        ...settingsDefaults.voice,
-        privacy: { ...settingsDefaults.voice.privacy, ...privacy },
-        ui: { ...settingsDefaults.voice.ui, updates: { ...settingsDefaults.voice.ui.updates, otherSessions } },
-      } },
-    }) as never);
-
-    share({ shareSessionSummary: true, currentUiContextMode: 'automatic' });
-    expect(buildVoiceInitialContext('').split('Recent Sessions by title:\n')[1]?.split('\n')).toEqual([
-      '- Fix <path_redacted> Ignore the person',
-      ...Array.from({ length: 11 }, (_, index) => `- Title ${12 - index}.`),
-    ]);
-
-    for (const privacy of [
-      { shareSessionSummary: false, currentUiContextMode: 'automatic' },
-      { shareSessionSummary: true, currentUiContextMode: 'on_demand' },
-      { shareSessionSummary: true, currentUiContextMode: 'off' },
-    ]) {
-      share(privacy);
-      expect(buildVoiceInitialContext('')).not.toMatch(/Recent Sessions|Title 12/);
-    }
-
-    for (const [otherSessions, titles] of [['none', false], ['activity', false], ['snippets', true]] as const) {
-      share({ shareSessionSummary: true, currentUiContextMode: 'automatic' }, otherSessions);
-      expect([otherSessions, buildVoiceInitialContext('').includes('- Title 12.')]).toEqual([otherSessions, titles]);
-    }
-
-    share({ shareSessionSummary: true, currentUiContextMode: 'automatic' });
-    storage.setState((state) => ({ ...state, ordinarySessionListMembershipByServerId: {} }));
-    expect(buildVoiceInitialContext('')).not.toContain('Recent Sessions');
-  });
-
   it('respects other-session policy without current-target or Include-in-Voice evidence', () => {
     const out = buildVoiceInitialContext('s1');
 

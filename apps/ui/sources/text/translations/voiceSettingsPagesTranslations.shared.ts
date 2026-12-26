@@ -502,7 +502,7 @@ export const en: VoiceSettingsPagesCopy = {
       devicesTitle: 'Your machines and devices',
       devicesDescription: 'Names and online state, to start sessions where you ask.',
       liveTitle: 'While you talk',
-      liveDescription: 'Updates sent as your sessions change during a conversation. A conversation started outside a session begins with the titles of your 12 newest sessions if your other sessions are set to “Summaries” or “Messages”, “Session summaries” is on and “What’s on your screen” is “Always”.',
+      liveDescription: 'Updates sent as your sessions change during a conversation.',
       liveActiveTitle: 'From the session you’re in',
       liveOtherTitle: 'From your other sessions',
       liveNothing: 'Nothing',

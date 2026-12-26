@@ -22004,7 +22004,7 @@ const de: VoiceSettingsPagesCopy = {
       devicesTitle: 'Deine Rechner und Geräte',
       devicesDescription: 'Namen und Online-Status, um Sessions dort zu starten, wo du willst.',
       liveTitle: 'Während du sprichst',
-      liveDescription: 'Updates, die gesendet werden, wenn sich deine Sessions während eines Gesprächs ändern. Ein Gespräch außerhalb einer Session beginnt mit den Titeln deiner 12 neuesten Sessions, wenn für deine anderen Sessions „Zusammenfassungen“ oder „Nachrichten“ gewählt ist, „Session-Zusammenfassungen“ an ist und „Was auf deinem Bildschirm ist“ auf „Immer“ steht.',
+      liveDescription: 'Updates, die gesendet werden, wenn sich deine Sessions während eines Gesprächs ändern.',
       liveActiveTitle: 'Aus der Session, in der du bist',
       liveOtherTitle: 'Aus deinen anderen Sessions',
       liveNothing: 'Nichts',
