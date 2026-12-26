@@ -39,6 +39,8 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { useReversePairingSession, type ReversePairingPresentation } from '@/hooks/auth/useReversePairingSession';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
+import { executeSessionAccessHttpAction } from '@/sync/api/session/sessionAccessApi';
+import { createSessionCreateOrLoad } from '@/sync/domains/session/hostedSystemSession';
 import { kvGet } from '@/sync/api/account/apiKv';
 import { pairingStart, pairingStatus } from '@/sync/api/account/apiPairingAuth';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
@@ -67,10 +69,13 @@ import { flushSessionDraft, getSessionDraftSnapshot, materializeExactSessionDraf
 import { fetchAndApplySessionOrganizationSnapshot } from '@/sync/ops/sessionOrganization/fetchSessionOrganizationSnapshot';
 import { upsertSessionFolder } from '@/sync/ops/sessionOrganization/upsertSessionFolder';
 import { createSavedSecretResource, setSavedSecretResourceGrants, updateSavedSecretResource } from '@/sync/ops/settings/savedSecretResourceOperations';
+import { createMachinePresetCollectionClient } from '@/sync/ops/machines/machinePresetCollectionClientImpl';
 import { repairTeamResourceEnvelopes } from '@/sync/ops/teams/resourceEnvelopeRepairs';
 import { TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
+import { changesRoutes } from '../../../../../server/sources/app/api/routes/changes/changesRoutes';
+import { registerSessionCreateOrLoadRoute } from '../../../../../server/sources/app/api/routes/session/registerSessionCreateOrLoadRoute';
 import { registerSessionAccessGrantRoutes } from '../../../../../server/sources/app/api/routes/session/registerSessionAccessGrantRoutes';
 import { registerSessionPatchRoute } from '../../../../../server/sources/app/api/routes/session/registerSessionPatchRoute';
 import { registerSessionDataKeyEnvelopeRoutes } from '../../../../../server/sources/app/api/routes/session/registerSessionDataKeyEnvelopeRoutes';
@@ -86,6 +91,8 @@ import { artifactsRoutes } from '../../../../../server/sources/app/api/routes/ar
 import { authRoutes } from '../../../../../server/sources/app/api/routes/auth/authRoutes';
 import { createProviderAccountUsageRecordKey, createUsageSnapshot } from '../../../../../server/sources/app/api/routes/connect/providerAccountUsageTestkit';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
+import { registerMachinePresetRoutes } from '../../../../../server/sources/app/api/routes/machines/managed/registerMachinePresetRoutes';
+import { readStoredOpaquePresetLaunch } from '../../../../../server/sources/app/machines/managed/managedMachineProjection';
 import { registerDiscussionRoutes } from '../../../../../server/sources/app/api/routes/discussions/registerDiscussionRoutes';
 import { featuresRoutes } from '../../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { kvRoutes } from '../../../../../server/sources/app/api/routes/kv/kvRoutes';
@@ -151,6 +158,7 @@ beforeAll(async () => {
     accountRoutes(app);
     artifactsRoutes(app);
     registerDiscussionRoutes(app);
+    registerMachinePresetRoutes(app);
     featuresRoutes(app);
     kvRoutes(app);
     pluginDataRoutes(app);
@@ -159,6 +167,8 @@ beforeAll(async () => {
     registerReviewCommentRoutes(app);
     registerSessionOrganizationRoutes(app);
     registerSessionDataKeyEnvelopeRoutes(app);
+    changesRoutes(app);
+    registerSessionCreateOrLoadRoute(app);
     registerSessionAccessGrantRoutes(app);
     registerSessionPatchRoute(app);
     registerSessionListingRoutes(app);
@@ -1013,51 +1023,214 @@ it.each(['private update', 'shared conversion'] as const)('reopens a current Sav
     }
 });
 
+it.each(['Artifact', 'Task', 'Discussion'] as const)('delivers an owed %s key only to the named Account when the App returns', async resource => {
+    const owner = await newAccount();
+    const named = await newAccount();
+    const unnamed = await newAccount();
+    await makeShareEligibleForTest(owner.accountId, named.accountId);
+    const scope = { accountId: owner.accountId, serverId: homeId };
+    const grant = { principal: { kind: 'account', accountId: named.accountId }, accessLevel: 'view' };
+    const context = { surface: 'ui' as const, serverId: homeId };
+    const title = 'Shared before the App returned';
+    const discussion = async (account: SignedInAccount) => createDiscussionActionAdapter({
+        scope: { accountId: account.accountId, serverId: homeId }, serverIdentityId: homeId,
+        request: requestFor(account.credentials), accountMode: 'e2ee',
+        encryption: await createEncryptionFromAuthCredentials(account.credentials), availability: 'available',
+    });
+    const captureOwner = () => captureLazyActionAccountContext(homeId, undefined, undefined, scope);
+    const id = await withMountedAccount(owner.credentials, async () => {
+        if (resource === 'Artifact') {
+            const resolved = await resolveServerCredentialAccountScope(homeId);
+            if (resolved.kind !== 'bound') throw new Error('Expected the mounted owner scope');
+            const lifetime = captureServerCredentialAccountScopeLifetime(resolved);
+            const { artifact } = await createArtifactWithHeaderResultViaApi({
+                credentials: owner.credentials, request: requestFor(owner.credentials), serverId: homeId,
+                accountId: owner.accountId, homeId, isCurrent: lifetime.isCurrent,
+                encryption: getSyncSingleton().encryption, header: documentHeader(title), body: documentBody(title),
+                artifactDataKeys: new Map(), addArtifact: () => {},
+            });
+            expect(await shareAsPerson(owner.accountId, 'artifact.access.grants.set', { artifactId: artifact.id, ...grant }))
+                .toMatchObject({ changed: true });
+            return artifact.id;
+        }
+        if (resource === 'Task') {
+            const created = await executeInternalTaskHostAction({ actionId: 'tasks.internal.create', input: { fields: { title } } });
+            if (created.status !== 'applied' || !('todo' in created) || !created.todo) throw new Error('Task creation did not apply');
+            expect(await shareAsPerson(owner.accountId, 'tasks.internal.share', {
+                scope, ownerAccountId: owner.accountId, taskId: created.todo.id, ...grant,
+            })).toMatchObject({ status: 'applied' });
+            return created.todo.id;
+        }
+        const captured = await captureOwner();
+        const created = await executeDiscussionActionInAccountContext(captured, 'available', {
+            actionId: 'discussion.create', context, input: {
+                creationLocalId: randomUUID(), title, firstMessage: { localId: randomUUID(),
+                    content: { v: 1, parts: [{ t: 'text', text: title }] } },
+            },
+        }).finally(() => captured.dispose());
+        expect(created).toMatchObject({ discussion: { title } });
+        const { discussion: { id: discussionId } } = created as { discussion: { id: string } };
+        expect(await shareAsPerson(owner.accountId, 'discussion.access.grants.set', { discussionId, ...grant }))
+            .toMatchObject({ changed: true });
+        return discussionId;
+    });
+    const task = resource === 'Task' ? await db.userKVStore.findUniqueOrThrow({
+        where: { accountId_key: { accountId: owner.accountId, key: `todo.${id}` } }, select: { id: true },
+    }) : null;
+    const readEnvelopes = async () => {
+        const select = { recipientAccountId: true, recipientContentPublicKeyFingerprint: true };
+        if (task) return db.taskKeyEnvelope.findMany({ where: { taskId: task.id }, select });
+        if (resource === 'Artifact') return db.artifactKeyEnvelope.findMany({ where: { artifactId: id }, select });
+        return db.discussionKeyEnvelope.findMany({ where: { discussionId: id }, select });
+    };
+    const before = (await readEnvelopes()).find(row => row.recipientAccountId === named.accountId);
+    if (!before) throw new Error('Expected the initial named delivery');
+    const credentials = await rotate(named);
+
+    await withMountedAccount(owner.credentials, async () => {
+        if (resource === 'Discussion') {
+            const captured = await captureOwner();
+            try {
+                expect(await executeDiscussionActionInAccountContext(captured, 'available', {
+                    actionId: 'discussion.get', context, input: { discussionId: id },
+                })).toMatchObject({ discussion: { id, title } });
+                await vi.waitFor(async () => expect((await readEnvelopes()).find(row => row.recipientAccountId === named.accountId))
+                    .not.toEqual(before));
+            } finally { captured.dispose(); }
+            return;
+        }
+        const encryption = getSyncSingleton().encryption;
+        if (!encryption) throw new Error('Expected mounted owner encryption');
+        await repairTeamResourceEnvelopes({
+            scope, credentials: owner.credentials, encryption, isCurrent: () => true, artifactDataKeys: new Map(),
+            candidates: { artifacts: resource === 'Artifact', tasks: resource === 'Task', savedSecrets: false, machinePresets: false },
+        });
+    });
+    const delivered = await readEnvelopes();
+    // An Artifact or Discussion keeps the owner's key on its own row.
+    const expectedRecipients = resource === 'Task' ? [owner.accountId, named.accountId] : [named.accountId];
+    expect(delivered.map(row => row.recipientAccountId).sort()).toEqual(expectedRecipients.sort());
+    expect(delivered.find(row => row.recipientAccountId === named.accountId)).not.toEqual(before);
+
+    if (resource === 'Artifact') {
+        const open = async (credentials: AuthCredentials) => fetchArtifactWithBodyFromApi({ credentials,
+            request: requestFor(credentials), serverId: homeId, encryption: await createEncryptionFromAuthCredentials(credentials),
+            artifactId: id, artifactDataKeys: new Map(), fresh: true, prepareRecipientKeys: false,
+        });
+        expect(await open(credentials)).toMatchObject({ body: documentBody(title) });
+        expect(await open(unnamed.credentials)).toBeNull();
+    } else if (resource === 'Task') {
+        const open = async (accountId: string, credentials: AuthCredentials) => createUiTaskResourceClient({
+            credentials, accountId, serverId: homeId, request: requestFor(credentials), requireCurrent: () => {},
+            resolveEncryption: () => createEncryptionFromAuthCredentials(credentials),
+        }).read({ ownerAccountId: owner.accountId, taskId: id });
+        await expect(open(named.accountId, credentials)).resolves.toMatchObject({ todo: { title } });
+        await expect(open(unnamed.accountId, unnamed.credentials)).rejects.toMatchObject({ code: 'task_not_found' });
+    } else {
+        const read = { actionId: 'discussion.get', context, input: { discussionId: id } } as const;
+        expect(await (await discussion({ accountId: named.accountId, credentials }))(read)).toMatchObject({ discussion: { id, title } });
+        expect(await (await discussion(unnamed))(read)).toMatchObject({ ok: false, errorCode: 'discussion_not_found' });
+    }
+});
+
+it('delivers an owed Preset key only to the named Team member when the App returns', async () => {
+    const owner = await newAccount();
+    const named = await newAccount();
+    const unnamed = await newAccount();
+    const teamId = randomUUID();
+    await db.team.create({ data: { id: teamId, name: 'Preset Team' } });
+    await db.teamMembership.createMany({ data: [
+        { teamId, accountId: owner.accountId, role: 'owner' },
+        { teamId, accountId: named.accountId, role: 'member' },
+    ] });
+    const id = randomUUID();
+    const scope = { serverId: homeId, accountId: owner.accountId };
+    const name = 'Shared Team Preset';
+    await withMountedAccount(owner.credentials, async () => {
+        const saved = await createMachinePresetCollectionClient(scope, homeId).execute('machines.presets.create', {
+            id, homeId, owner: { kind: 'team', teamId }, privateContent: { v: 1, name, setup: { scripts: [{ body: 'echo ready' }] } },
+        });
+        expect(saved).toMatchObject({ kind: 'succeeded', value: { preset: { id, name } } });
+    });
+    const recipients = async () => readStoredOpaquePresetLaunch((await db.managedMachinePreset.findUniqueOrThrow({
+        where: { id }, select: { launch: true },
+    })).launch).recipients;
+    const before = (await recipients()).find(row => row.accountId === named.accountId);
+    if (!before) throw new Error('Expected the initial named delivery');
+    const credentials = await rotate(named);
+    await withMountedAccount(owner.credentials, async () => {
+        const encryption = getSyncSingleton().encryption;
+        if (!encryption) throw new Error('Expected mounted owner encryption');
+        await repairTeamResourceEnvelopes({
+            scope, credentials: owner.credentials, encryption, isCurrent: () => true, artifactDataKeys: new Map(),
+            candidates: { artifacts: false, tasks: false, savedSecrets: false, machinePresets: true },
+        });
+    });
+    const delivered = await recipients();
+    expect(delivered.map(row => row.accountId).sort()).toEqual([owner.accountId, named.accountId].sort());
+    expect(delivered.find(row => row.accountId === named.accountId)).not.toEqual(before);
+    const open = (accountId: string, credentials: AuthCredentials) => withMountedAccount(credentials, () =>
+        createMachinePresetCollectionClient({ serverId: homeId, accountId }, homeId).read('machines.presets.get', { homeId, id }));
+    expect(await open(named.accountId, credentials)).toMatchObject({ kind: 'succeeded', value: { preset: { id, name } } });
+    expect(await open(unnamed.accountId, unnamed.credentials)).toMatchObject({
+        kind: 'succeeded', value: { kind: 'refused', code: 'preset_not_found' },
+    });
+});
+
 it('reopens a shared Saved Secret after the custodian sweep repairs a rotated recipient', async () => {
     const owner = await newAccount();
     const viewer = await newAccount();
+    const unnamed = await newAccount();
+    const scope = { accountId: owner.accountId, serverId: homeId };
+    const value = 'disposable shared repair value';
     await makeShareEligibleForTest(owner.accountId, viewer.accountId);
+    const created = await withMountedAccount(owner.credentials, () => createSavedSecretResource({
+        scope, name: 'Repair fixture', kind: 'token', value, accountGrants: [viewer.accountId], teamGrants: [], groupGrants: [],
+    }));
+    if (!created.ok) throw new Error(created.reason);
+    const ref = parseSavedSecretCatalogReferenceV1(created.resourceRef);
+    if (ref?.kind !== 'shared_resource') throw new Error('Expected resource reference');
     await withMountedAccount(owner.credentials, async () => {
-        const scope = { accountId: owner.accountId, serverId: homeId };
-        const value = 'disposable shared repair value';
-        const created = await createSavedSecretResource({ scope, name: 'Repair fixture', kind: 'token',
-            value, accountGrants: [viewer.accountId], teamGrants: [], groupGrants: [] });
-        if (!created.ok) throw new Error(created.reason);
-        const ref = parseSavedSecretCatalogReferenceV1(created.resourceRef);
-        if (ref?.kind !== 'shared_resource') throw new Error('Expected resource reference');
         const material = await withProfileAccount(scope, undefined, context =>
             readSavedSecretCatalogInContext(context, undefined, { resourceId: ref.id }));
         if (!material.ok) throw new Error('Expected owner material');
         const ownerRow = material.resources.find(resource => 'resourceId' in resource && resource.resourceId === ref.id);
         const ownerEnvelope = ownerRow && 'recipientEnvelope' in ownerRow ? ownerRow.recipientEnvelope : null;
         expect(readEncryptedDataKeyEnvelopeV1Base64Tag(ownerEnvelope?.encryptedDataKey ?? '')).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+    });
 
-        const open = (credentials: AuthCredentials) => readSavedSecretReferenceInContext({
-            accountId: viewer.accountId, serverId: homeId, credentials, request: requestFor(credentials), assertCurrent: () => {},
-        }, created.resourceRef);
-        expect(await open(viewer.credentials)).toMatchObject({ ok: true, value, revision: created.revision });
-        const rotatedViewer = await rotate(viewer);
-        expect(await open(rotatedViewer)).toMatchObject({ ok: false });
-        const ownerRequest = requestFor(owner.credentials);
-        const readOwed = async () => {
-            const response = await ownerRequest('/v1/account/saved-secrets/resources/envelope-census/owed', { method: 'GET' });
-            expect(response.status).toBe(200);
-            return SavedSecretResourceOwedEnvelopeCensusResponseV1Schema.parse(await response.json());
-        };
-        expect(await readOwed()).toMatchObject({ resources: [{ resourceId: ref.id, revision: created.revision,
-            recipients: [{ account: { accountId: viewer.accountId } }] }] });
+    const open = (credentials: AuthCredentials, accountId = viewer.accountId) => readSavedSecretReferenceInContext({
+        accountId, serverId: homeId, credentials, request: requestFor(credentials), assertCurrent: () => {},
+    }, created.resourceRef);
+    expect(await open(viewer.credentials)).toMatchObject({ ok: true, value, revision: created.revision });
+    const rotatedViewer = await rotate(viewer);
+    expect(await open(rotatedViewer)).toMatchObject({ ok: false });
+    const ownerRequest = requestFor(owner.credentials);
+    const readOwed = async () => {
+        const response = await ownerRequest('/v1/account/saved-secrets/resources/envelope-census/owed', { method: 'GET' });
+        expect(response.status).toBe(200);
+        return SavedSecretResourceOwedEnvelopeCensusResponseV1Schema.parse(await response.json());
+    };
+    expect(await readOwed()).toMatchObject({ resources: [{ resourceId: ref.id, revision: created.revision,
+        recipients: [{ account: { accountId: viewer.accountId } }] }] });
 
+    await withMountedAccount(owner.credentials, async () => {
         const encryption = getSyncSingleton().encryption;
         if (!encryption) throw new Error('Expected mounted custodian encryption');
         await repairTeamResourceEnvelopes({
             scope, credentials: owner.credentials, encryption, isCurrent: () => true, artifactDataKeys: new Map(),
             candidates: { savedSecrets: true, tasks: false, artifacts: false, machinePresets: false },
         });
-
-        expect(await open(rotatedViewer), 'rotated recipient opens repaired envelope')
-            .toMatchObject({ ok: true, value, revision: created.revision });
-        expect(await readOwed()).toEqual({ resources: [] });
     });
+
+    expect(await open(rotatedViewer), 'rotated recipient opens repaired envelope')
+        .toMatchObject({ ok: true, value, revision: created.revision });
+    expect(await readOwed()).toEqual({ resources: [] });
+    expect(await open(unnamed.credentials, unnamed.accountId)).toMatchObject({ ok: false, reason: 'unavailable' });
+    const delivered = await db.savedSecretResourceKeyEnvelope.findMany({
+        where: { resourceId: ref.id }, select: { recipientAccountId: true },
+    });
+    expect(delivered.map(row => row.recipientAccountId).sort()).toEqual([owner.accountId, viewer.accountId].sort());
 });
 
 it('reopens the owner\'s own Saved Secret after each recovery-key replacement', async () => {
@@ -1440,6 +1613,74 @@ it('refreshes an older Session owner copy on opening after two recovery-key repl
         expect(opened?.ownerMetadataView ?? null).toBeNull();
         expect(opened?.encryptedContentAvailability).toBe('ready');
         expect(opened?.metadata?.summary?.text).toBe('After both replacements');
+    });
+});
+
+it('delivers an owed Session key on return only for the share that remains', async () => {
+    const owner = await newAccount();
+    const named = await newAccount();
+    const unnamed = await newAccount();
+    await makeShareEligibleForTest(owner.accountId, named.accountId);
+    const scope = { accountId: owner.accountId, serverId: homeId };
+    const request = requestFor(owner.credentials);
+    const material = resolveAccountScopedCryptoMaterialFromCredentials(owner.credentials, true, true);
+    if (!material) throw new Error('Expected owner Account key material');
+    const currentness = await fetchAccountEncryptionCurrentness(owner.credentials, { request });
+    const writePolicy = admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
+    const title = 'Shared before reconnect';
+    const subject = { kind: 'account' as const, accountId: named.accountId };
+    const change = (actionId: 'session.access.grant.set' | 'session.access.grant.remove', sessionId: string) =>
+        executeSessionAccessHttpAction({ scope, availability: 'available', actionId,
+            input: { sessionId, subject, ...(actionId === 'session.access.grant.set' ? { accessLevel: 'view', canApprovePermissions: false } : {}) },
+        });
+    const [kept, withdrawn] = await withMountedAccount(owner.credentials, async () => {
+        const ids: string[] = [];
+        for (const summary of [title, 'Taken back before reconnect']) {
+            const created = await createSessionCreateOrLoad({
+                credentials: owner.credentials, accountMode: 'e2ee', encryption: getSyncSingleton().encryption,
+                ownDevicesOnly: true, accountOwnerContent: { material, writePolicy }, tag: randomUUID(),
+                metadata: { summary: { text: summary, updatedAt: 1 } }, randomBytes, request, assertCurrent: () => {},
+            });
+            const { id } = created.session;
+            expect(await change('session.access.grant.set', id)).toMatchObject({ changed: true });
+            ids.push(id);
+        }
+        const [kept, withdrawn] = ids;
+        if (!kept || !withdrawn) throw new Error('Expected two Sessions');
+        expect(await change('session.access.grant.remove', withdrawn)).toMatchObject({ changed: true });
+        return [kept, withdrawn] as const;
+    });
+    const envelopes = (sessionId: string) => db.sessionDataKeyEnvelope.findMany({
+        where: { sessionId }, orderBy: { recipientAccountId: 'asc' },
+        select: { recipientAccountId: true, recipientContentPublicKeyFingerprint: true },
+    });
+    const before = (await envelopes(kept)).find(row => row.recipientAccountId === named.accountId);
+    if (!before) throw new Error('Expected the named recipient’s initial key');
+    const withdrawnBefore = await envelopes(withdrawn);
+    const credentials = await rotate(named);
+
+    await withMountedAccount(owner.credentials, async () => {
+        await getSyncSingleton().resumeSync('socket-reconnect');
+        await vi.waitFor(async () => {
+            const current = (await envelopes(kept)).find(row => row.recipientAccountId === named.accountId);
+            expect(current).toBeDefined();
+            expect(current).not.toEqual(before);
+        });
+    });
+    expect((await envelopes(kept)).map(row => row.recipientAccountId).sort()).toEqual([owner.accountId, named.accountId].sort());
+    expect(await envelopes(withdrawn)).toEqual(withdrawnBefore);
+
+    const open = (id: string) => getSyncSingleton().ensureSessionVisibleForMessageRoute(id, {
+        serverId: homeId, forceRefresh: true, hydrateMessages: false,
+    });
+    await withMountedAccount(credentials, async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        await expect(open(kept)).resolves.toMatchObject({ kind: 'available' });
+        expect(storage.getState().sessions[kept]?.metadata?.summary?.text).toBe(title);
+        await expect(open(withdrawn)).resolves.toMatchObject({ kind: 'missing', cause: 'not_found' });
+    });
+    await withMountedAccount(unnamed.credentials, async () => {
+        await expect(open(kept)).resolves.toMatchObject({ kind: 'missing', cause: 'not_found' });
     });
 });
 
