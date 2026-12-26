@@ -1,3 +1,4 @@
+import { AgentInputImageUnavailableError } from '@happier-dev/plugin-sdk/agents/runtime';
 import { materializeNextPendingQueueV2Message } from '../../../../../cli/src/api/session/pendingQueueV2Transport';
 import { createCliActionDeps } from '../../../../../cli/src/session/actions/createCliActionDeps';
 import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
@@ -1118,7 +1119,7 @@ describe("pendingMessageService (shared sessions)", () => {
                     client.markPendingProviderInputDispatched([refused]);
                     outcomes.observeProviderInputOutcome({ type: 'input-rejected', localInputId: refused,
                         userMessageSeq: rejected.userMessageSeq ?? null, retryable: false,
-                        diagnostic: { code: 'browser_media_unavailable', severity: 'error' },
+                        diagnostic: new AgentInputImageUnavailableError('model').toSendResult().diagnostic,
                     });
                 } else if (refusal === 'session_model_transition_apply_failed' || refusal === 'team_credential_binding_not_current' || refusal === 'session_team_credential_binding_rejected') {
                     expect((await queue.waitForMessagesAndGetAsString()).message.localId).toBe(refused);
@@ -1135,7 +1136,11 @@ describe("pendingMessageService (shared sessions)", () => {
                     expect(response.statusCode).toBe(200);
                     const pending = response.json().pending as Array<{ localId: string; deliveryStatus: unknown }>;
                     expect(pending.find(row => row.localId === refused)?.deliveryStatus)
-                        .toEqual({ status: 'discarded', reason: refusal });
+                        .toMatchObject({ status: 'discarded', reason: refusal,
+                            ...(refusal === 'attachment_unavailable' ? { runtimeIssueV1: {
+                                code: 'browser_media_unavailable', failureCause: { code: 'model_image_input_unsupported' },
+                            } } : {}),
+                        });
                 });
                 const editorToken = `header.${Buffer.from(JSON.stringify({ sub: editor.id })).toString('base64url')}.signature`;
                 const sender = { credentials: { token: editorToken, encryption: {

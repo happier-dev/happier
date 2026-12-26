@@ -120,7 +120,7 @@ export type PendingDeliveryStatusV1 =
   | Readonly<{ status: 'delivering'; detail?: PendingDeliveryDetailV1 }>
   | Readonly<{ status: 'external_handoff' }>
   | Readonly<{ status: 'blocked'; reason: PendingDeliveryBlockedReason; runtimeIssueV1?: SessionRuntimeIssueV1 }>
-  | Readonly<{ status: 'discarded'; reason: string | null }>;
+  | Readonly<{ status: 'discarded'; reason: string | null; runtimeIssueV1?: SessionRuntimeIssueV1 }>;
 
 const PENDING_DELIVERY_RESOLVED_REASONS_V1 = ['provider_accepted', 'materialized', 'manual_handled'] as const;
 export type PendingDeliveryResolvedReasonV1 = (typeof PENDING_DELIVERY_RESOLVED_REASONS_V1)[number];
@@ -164,21 +164,19 @@ function readPendingDeliveryDetailV1(value: unknown): PendingDeliveryDetailV1 | 
   return value === 'custody_observed' || value === 'awaiting_acceptance' ? value : null;
 }
 
-function readBlockedDeliveryStatus(
-  reasonValue: unknown,
-  issueValue: unknown,
-): Extract<PendingDeliveryStatusV1, { status: 'blocked' }> {
-  const reason = normalizePendingDeliveryBlockedReason(reasonValue) ?? 'unknown';
-  if (issueValue != null) {
-    const issue = SessionRuntimeIssueV1Schema.safeParse(issueValue);
-    if (issue.success) return { status: 'blocked', reason, runtimeIssueV1: issue.data };
-  }
-  return { status: 'blocked', reason };
+function readPendingDeliveryRuntimeIssue(issueValue: unknown): { runtimeIssueV1?: SessionRuntimeIssueV1 } {
+  if (issueValue == null) return {};
+  const issue = SessionRuntimeIssueV1Schema.safeParse(issueValue);
+  return issue.success ? { runtimeIssueV1: issue.data } : {};
 }
 
 export function normalizePendingDeliveryStatusV1(fields: PendingDeliveryStatusPersistedFieldsV1): PendingDeliveryStatusV1 {
   if (fields.status === 'discarded') {
-    return { status: 'discarded', reason: readNonEmptyString(fields.discardedReason) };
+    const reason = readNonEmptyString(fields.discardedReason);
+    return {
+      status: 'discarded', reason,
+      ...(reason === 'attachment_unavailable' ? readPendingDeliveryRuntimeIssue(fields.deliveryFailure) : {}),
+    };
   }
 
   if (fields.status !== 'queued') {
@@ -193,7 +191,8 @@ export function normalizePendingDeliveryStatusV1(fields: PendingDeliveryStatusPe
   }
 
   if (fields.deliveryState === 'blocked') {
-    return readBlockedDeliveryStatus(fields.deliveryBlockedReason, fields.deliveryFailure);
+    return { status: 'blocked', reason: normalizePendingDeliveryBlockedReason(fields.deliveryBlockedReason) ?? 'unknown',
+      ...readPendingDeliveryRuntimeIssue(fields.deliveryFailure) };
   }
 
   return { status: 'queued' };
@@ -213,10 +212,12 @@ export function parsePendingDeliveryStatusV1(value: unknown): PendingDeliverySta
     return { status: 'external_handoff' };
   }
   if (record.status === 'blocked') {
-    return readBlockedDeliveryStatus(record.reason, record.runtimeIssueV1);
+    return { status: 'blocked', reason: normalizePendingDeliveryBlockedReason(record.reason) ?? 'unknown',
+      ...readPendingDeliveryRuntimeIssue(record.runtimeIssueV1) };
   }
   if (record.status === 'discarded') {
-    return { status: 'discarded', reason: readNonEmptyString(record.reason) };
+    return { status: 'discarded', reason: readNonEmptyString(record.reason),
+      ...readPendingDeliveryRuntimeIssue(record.runtimeIssueV1) };
   }
   return null;
 }

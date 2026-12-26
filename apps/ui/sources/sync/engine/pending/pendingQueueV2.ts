@@ -2427,6 +2427,14 @@ async function fetchAndApplyPendingMessagesV2Owned(
 
     const discardedMessages: DiscardedPendingMessage[] = [];
     for (const r of discarded) {
+        const discardedDetails = {
+            ...(r.recipient ? { recipient: r.recipient } : {}),
+            discardedAt: r.discardedAt ?? r.updatedAt,
+            discardedReason: coerceDiscardReason(r.discardedReason),
+            ...(r.failure ? { pendingFailure: r.failure } : {}),
+            ...(r.deliveryStatus.status === 'discarded' && r.deliveryStatus.runtimeIssueV1
+                ? { pendingDeliveryRuntimeIssue: r.deliveryStatus.runtimeIssueV1 } : {}),
+        };
         const decrypted = await readPendingRowDecryptedContent({
             row: r,
             sessionEncryption,
@@ -2436,10 +2444,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
             discardedMessages.push({
                 ...decrypted.message,
                 pendingOutboxScope: params.outboxScope,
-                ...(r.recipient ? { recipient: r.recipient } : {}),
-                discardedAt: r.discardedAt ?? r.updatedAt,
-                discardedReason: coerceDiscardReason(r.discardedReason),
-                ...(r.failure ? { pendingFailure: r.failure } : {}),
+                ...discardedDetails,
             });
             continue;
         }
@@ -2450,10 +2455,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
             discardedMessages.push({
                 ...buildPendingUndecryptedMessage({ row: r, kind: 'decrypt_failed' }),
                 pendingOutboxScope: params.outboxScope,
-                ...(r.recipient ? { recipient: r.recipient } : {}),
-                discardedAt: r.discardedAt ?? r.updatedAt,
-                discardedReason: coerceDiscardReason(r.discardedReason),
-                ...(r.failure ? { pendingFailure: r.failure } : {}),
+                ...discardedDetails,
             });
             continue;
         }
@@ -2464,14 +2466,11 @@ async function fetchAndApplyPendingMessagesV2Owned(
             updatedAt: r.updatedAt,
             source: 'server_pending',
             pendingOutboxScope: params.outboxScope,
-                ...(r.recipient ? { recipient: r.recipient } : {}),
             text: coerced.text,
             displayText: coerced.displayText,
             rawRecord: coerced.rawRecord,
             pendingSentWithLimitedAccess: r.sentWithLimitedAccess,
-            discardedAt: r.discardedAt ?? r.updatedAt,
-            discardedReason: coerceDiscardReason(r.discardedReason),
-            ...(r.failure ? { pendingFailure: r.failure } : {}),
+            ...discardedDetails,
         });
     }
 

@@ -4165,7 +4165,10 @@ export function createCodexAppServerRuntime(
       } catch (error) {
         if (!(error instanceof AgentInputImageUnavailableError)) throw error;
         const { status, diagnostic, retryable } = error.toSendResult();
-        return { status, diagnosticCode: diagnostic.code, diagnostic: diagnostic.message, retryable };
+        return {
+          status, diagnosticCode: diagnostic.code, diagnostic: diagnostic.message, retryable,
+          ...(diagnostic.details ? { failureCause: diagnostic.details.failureCause } : {}),
+        };
       }
       const turnInput: CodexAppServerInput = {
         text,

@@ -153,7 +153,7 @@ async function openPiConversation(
       env: prepared.launchEnvironment.values,
       nativeModelServices: prepared.nativeModelServices,
       providerModelId: request.providerBinding?.model.id,
-      providerModelAcceptsImageInput: readPiProviderModelImageSupport(request.providerBinding?.model),
+      providerModelAcceptsImageInput: readPiProviderModelImageSupport(request.providerBinding),
       unsetEnvKeys: prepared.launchEnvironment.unset,
       permissionMode,
       resumeSessionSelector: session ? resolvePiResumeSessionSelector(session.request) : resumeId,

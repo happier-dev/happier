@@ -148,7 +148,11 @@ export type ClaudeRuntimePromptSubmissionOutcome =
 
 export function projectClaudeImageInputRefusal(error: AgentInputImageUnavailableError) {
   const { diagnostic, retryable } = error.toSendResult();
-  return { kind: 'rejected_before_effect' as const, code: diagnostic.code, reason: diagnostic.message, retryable };
+  return {
+    kind: 'rejected_before_effect' as const,
+    code: diagnostic.code, reason: diagnostic.message, retryable,
+    ...(diagnostic.details ? { failureCause: diagnostic.details.failureCause } : {}),
+  };
 }
 
 export type ClaudeRuntimePromptSendMeta = Readonly<{

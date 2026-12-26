@@ -4646,9 +4646,10 @@ The canonical model catalog merges sources in this order:
 
 In 0.3 development, an OpenAI-format catalog can declare image input for an
 exact model through its input modalities. That evidence stays with the model
-when a manual display name or a static entry shares its ID. Pi uses the
-resolved model's image-input declaration in its native configuration for a
-bound Provider connection. Earlier records without the field still load.
+when a manual display name or a static entry shares its ID. Pi enables image
+input in native configuration for a selected Provider connection when support
+is declared or unstated. A model explicitly marked as text-only refuses new
+image attachments before sending. Earlier records without the field still load.
 This uses the unpublished 0.3 direct cut, so load the catalog producer and
 strict readers from matching development builds.
 

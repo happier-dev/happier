@@ -2960,6 +2960,9 @@ async function rejectQueuedPendingInputInTx(params: Readonly<{
         data: {
             ...discardedFields,
             discardedAt: new Date(),
+            ...(params.code === 'attachment_unavailable' && params.runtimeIssueV1
+                ? { deliveryFailure: projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1) }
+                : {}),
             ...(requestEqualityEvidenceV1 ? { requestEqualityEvidenceV1 } : {}),
         },
     });

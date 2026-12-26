@@ -4,7 +4,7 @@ import type { UserTextMessage } from '@happier-dev/session-core/messages';
 import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/managedWakeProjection';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { t, type TranslationKeyNoParams } from '@/text';
-import { getSessionInputFailureLabelKey } from './sessionInputFailureLabel';
+import { getModelImageInputFailureLabelKey, getSessionInputFailureLabelKey } from './sessionInputFailureLabel';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
@@ -94,6 +94,7 @@ export type PendingDeliveryBlockedReasonPresentation = Readonly<{
     /** An owner-localized cause that replaces the generic delivery label. */
     message?: string;
     waitsForOwner?: true;
+    chooseModel?: true;
     /**
      * The block is the Session's account, not this message: the Session says it once with this
      * recovery (`resolveSessionDeliveryFailure`), and the row does not repeat the reason.
@@ -330,7 +331,8 @@ export function presentNotDeliveredMessage(message: Pick<UserTextMessage, 'id' |
     const facts = message.notDelivered;
     if (!facts) return null;
     if (facts.reason === SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1) return t('session.sourceContext.movedAway');
-    const inputFailure = getSessionInputFailureLabelKey({ code: facts.reason });
+    const inputFailure = getModelImageInputFailureLabelKey(facts.runtimeIssueV1)
+        ?? getSessionInputFailureLabelKey({ code: facts.reason });
     const blockedReason = normalizePendingDeliveryBlockedReason(facts.reason);
     const blocked = blockedReason ? getPendingDeliveryBlockedReasonPresentation({ id: message.id, localId: message.localId,
         pendingDeliveryBlockedReason: blockedReason, pendingDeliveryRuntimeIssue: facts.runtimeIssueV1 }) : null;
@@ -357,6 +359,9 @@ export function getPendingDeliveryBlockedReasonPresentation(
     session?: PendingMessageQueuedStateOptions['session'],
 ): PendingDeliveryBlockedReasonPresentation {
     const reason = message.pendingDeliveryBlockedReason ?? 'unknown';
+    const imageInputFailure = reason === 'provider_rejected_before_acceptance'
+        ? getModelImageInputFailureLabelKey(message.pendingDeliveryRuntimeIssue) : null;
+    if (imageInputFailure) return { labelKey: imageInputFailure, isUnknown: false, ...(message.recipient ? {} : { chooseModel: true }) };
     const continuation = reason === 'provider_rejected_before_acceptance' && session?.active === false
         ? presentSessionContinuationFailure(session.lastRuntimeIssue) : null;
     const runnerAuthorityUnavailable = reason === 'provider_unavailable_before_acceptance'

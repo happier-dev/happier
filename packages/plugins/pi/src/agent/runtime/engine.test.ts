@@ -274,19 +274,20 @@ describe('Pi Agent runtime', () => {
           sha256: 'a'.repeat(64), sizeBytes: 6, provenance: { kind: 'sessionAttachmentUpload' },
         }] } },
       });
-      if (imageInput === 'supported') {
+      if (imageInput !== 'unsupported') {
         expect(result).toMatchObject({ status: 'admitted' });
         expect(boundary.write.mock.calls.flat()).toContainEqual(expect.objectContaining({
           type: 'prompt', images: [{ type: 'image', data: 'cGl4ZWxz', mimeType: 'image/png' }],
         }));
       } else {
-        expect(result).toMatchObject({ status: 'rejected', retryable: false, diagnostic: { code: 'browser_media_unavailable' } });
+        expect(result).toMatchObject({ status: 'rejected', retryable: false, diagnostic: { code: 'browser_media_unavailable',
+          details: { failureCause: { code: 'model_image_input_unsupported' } } } });
         expect(boundary.write.mock.calls.flat()).not.toContainEqual(expect.objectContaining({ type: 'prompt' }));
         await expect(session.send({
           inputIds: ['text'], delivery: { kind: 'newTurn', turnId: 'text-turn' }, input: { text: 'Reply with a word.' },
         })).resolves.toMatchObject({ status: 'admitted' });
       }
-      expect(session.runtimeCapabilities?.backend?.session?.media?.acceptsImageInput).toEqual({ supported: imageInput === 'supported' });
+      expect(session.runtimeCapabilities?.backend?.session?.media?.acceptsImageInput).toEqual({ supported: imageInput !== 'unsupported' });
     },
   );
 

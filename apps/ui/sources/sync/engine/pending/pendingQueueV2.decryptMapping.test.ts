@@ -87,6 +87,25 @@ describe('pendingQueueV2 decrypt mapping', () => {
         ]);
     });
 
+    it('keeps the model refusal when the App reloads the original image, with the older Home fallback', async () => {
+        const sessionId = 'image-refusal';
+        const encryption = await createPendingQueueEncryption({ sessionId });
+        const content = { t: 'encrypted', c: await encryptRawRecordForPending({ encryption, sessionId,
+            rawRecord: { role: 'user', content: { type: 'text', text: 'Original caption' } } }) };
+        const row = { localId: 'original-image', messageRole: 'user', content, status: 'discarded',
+            discardedReason: 'attachment_unavailable', discardedAt: 2, position: 0, createdAt: 1, updatedAt: 2 };
+        const runtimeIssueV1 = { v: 1, code: 'browser_media_unavailable', scope: 'primary_session',
+            status: 'failed', source: 'agent_session_error', occurredAt: 2,
+            failureCause: { phase: 'turn_start', failureReason: 'unknown', code: 'model_image_input_unsupported' } };
+        for (const deliveryStatus of [{ status: 'discarded', reason: row.discardedReason, runtimeIssueV1 }, undefined]) {
+            await fetchAndApplyPendingMessagesV2({ sessionId, encryption,
+                request: async () => Response.json({ pending: [{ ...row, deliveryStatus }] }) });
+            const message = storage.getState().sessionPending[sessionId]?.discarded[0];
+            expect(message).toMatchObject({ localId: row.localId, text: 'Original caption', discardedReason: row.discardedReason });
+            expect(message?.pendingDeliveryRuntimeIssue).toEqual(deliveryStatus?.runtimeIssueV1);
+        }
+    });
+
     it('keeps admitted host identity separate from encrypted authored metadata and withdraws it on refresh', async () => {
         const sessionId = 'pending-host-follow';
         const encryption = await createPendingQueueEncryption({ sessionId });

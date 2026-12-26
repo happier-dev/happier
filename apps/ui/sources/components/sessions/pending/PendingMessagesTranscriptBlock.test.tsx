@@ -559,6 +559,32 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(renderedText).toContain(t(label));
     });
 
+    it('explains a verified image refusal and opens the Session composer model picker', async () => {
+        const { registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
+        const { SESSION_MODEL_PICKER_CHIP_KEY } = await import('../presentation/useSessionModelPickerEntry');
+        const openActionChip = vi.fn(() => true);
+        const unregister = registerSessionComposerPresentationTarget({ serverId: homeA, sessionId: 's1' }, {
+            readSnapshot: () => ({ revision: 0, ref: { kind: 'session', sessionId: 's1' }, text: '', references: [], attachments: [], layout: 'wrap', capabilities: { text: true, references: true, attachments: true, submit: true }, state: { focused: false, editable: true, submittable: true, submitting: false, running: false } }),
+            readRevision: () => 0, replace: () => 0,
+            submitDraft: async () => ({ ok: true, result: {} }),
+            openActionChip, hasActionChip: key => key === SESSION_MODEL_PICKER_CHIP_KEY,
+        });
+        onTestFinished(unregister);
+        const message = createDiscardedPendingMessageFixture({ ...queuedMessage('picture', 1),
+            discardedAt: 2, discardedReason: 'attachment_unavailable',
+            pendingDeliveryRuntimeIssue: { v: 1, code: 'browser_media_unavailable', scope: 'primary_session',
+                status: 'failed', source: 'agent_session_error', occurredAt: 2,
+                failureCause: { phase: 'turn_start', failureReason: 'unknown', code: 'model_image_input_unsupported' } },
+        });
+        const Component = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(<Component sessionId="s1" pendingMessages={[]} discardedMessages={[message]} />);
+        const row = screen.findByTestId('pendingMessages.discarded.message:picture');
+        const copy = row?.findAll(node => String(node.type) === 'Text').flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
+        expect(copy).toContain(t('session.pendingMessages.admissionRejected.modelImageInputUnsupported'));
+        await screen.pressByTestIdAsync('pendingMessages.chooseModel:picture');
+        expect(openActionChip).toHaveBeenCalledWith(SESSION_MODEL_PICKER_CHIP_KEY, undefined);
+    });
+
     it('offers one next step for a message refused by a reset Team binding, without repeating the cause', async () => {
         sessionValue = { active: true, presence: 'online', thinking: false,
             lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'team_credential_binding_not_current',

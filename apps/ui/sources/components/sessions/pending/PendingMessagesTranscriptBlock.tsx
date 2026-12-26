@@ -94,10 +94,13 @@ import {
 import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
 import { resolvePendingInputServerWireMode } from '@/sync/engine/pending/pendingInputServerWireContract';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
-import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { TranscriptSeparatorRow } from '@/components/sessions/transcript/separators/TranscriptSeparatorRow';
+import { useSessionModelPickerEntry } from '@/components/sessions/presentation/useSessionModelPickerEntry';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { getModelImageInputFailureLabelKey } from './sessionInputFailureLabel';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
@@ -200,6 +203,12 @@ function resolvePendingMessageMenuPressAnchor(event: unknown, hangFromBubble: bo
         kind: 'rect',
         rect: { left: pageX, top: pageY, height: 1 },
     };
+}
+
+function PendingMessageChooseModel({ address, id }: Readonly<{ address: SessionAddress | null; id: string }>) {
+    const picker = useSessionModelPickerEntry(address);
+    return picker.offered ? <TextLinkButton testID={`pendingMessages.chooseModel:${id}`}
+        label={t('session.providerBinding.chooseModelAction')} size="meta" tone="strong" onPress={picker.open} /> : null;
 }
 
 /** A retained message that failed to reach the Agent, as opposed to one the person discarded. */
@@ -1133,6 +1142,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     </Text>
                                 </HappierPressable>
                             ) : null}
+                            {deliveryBlockedPresentation?.chooseModel && blockedDeliveryLabel
+                                ? <PendingMessageChooseModel address={exactSessionAddress} id={message.id} /> : null}
                             {/* The status reads at the row's edge; actions reveal to its left (owner 11-15). */}
                             {isHostOnboarding ? null : <View
                                 testID={`pendingMessages.pendingAffordance:${message.id}`}
@@ -1180,6 +1191,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         canPreviewMedia,
         props.workspacePath,
         canSteerNow,
+        exactSessionAddress,
         discardedCount,
         pendingPresentation,
         lastShownPendingIndex,
@@ -1232,7 +1244,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 
     const renderDiscardedMessage = React.useCallback((message: DiscardedPendingMessage, index: number, all: readonly DiscardedPendingMessage[]) => {
         const isLastDiscarded = index === all.length - 1;
-        const admissionFailure = getSessionInputFailureLabelKey({ code: message.discardedReason });
+        const imageInputFailure = getModelImageInputFailureLabelKey(message.pendingDeliveryRuntimeIssue);
+        const admissionFailure = imageInputFailure ?? getSessionInputFailureLabelKey({ code: message.discardedReason });
         const outcomeLabel = message.pendingFailure
             ? resolvePendingDeliveryFailureMessage(message.pendingFailure)
             : t(admissionFailure ?? 'session.pendingMessages.discarded.label');
@@ -1360,6 +1373,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 {outcomeLabel}
                             </Text> : null}
                         </Pressable>
+                        {imageInputFailure && !message.recipient
+                            ? <PendingMessageChooseModel address={exactSessionAddress} id={message.id} /> : null}
                         {followInput || isHostFollowInput ? null : (
                             <PendingMessageMedia
                                 part="files"
@@ -1427,6 +1442,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         collapsedLines,
         hoveredMessageId,
         handleEdit,
+        exactSessionAddress,
         handleRequeueDiscarded,
         handleRemoveDiscarded,
         isWeb,

@@ -6,6 +6,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
+import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { PI_PROVIDER_SECRET_ENV_KEY } from '../../launchEnvironment.js';
 import { PI_PROVIDER_BINDING_ADAPTER, PI_PROVIDER_MODELS_FILE } from '../../providerBinding.js';
 import { preparePiHappierToolsExtension } from '../../tools/assets.js';
@@ -66,15 +67,18 @@ it.each([
 it.each(['0810', '0821'])('preserves direct Responses HTTP status across native Pi %s RPC and history', async (version) => {
   const { classifyPrimarySessionRuntimeIssue } = await import('@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue');
   const root = mkdtempSync(join(tmpdir(), 'pi-direct-responses-cause-'));
-  const requests: Array<{ path: string | undefined; authorized: boolean }> = [];
+  const requests: Array<{ path: string | undefined; authorized: boolean; body: unknown }> = [];
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf5sAAAAASUVORK5CYII=';
   const cases = [
     { status: 401, code: 'invalid_api_key', reason: 'authentication_required' },
     { status: 401, code: undefined, reason: 'authentication_required' },
     { status: 400, code: undefined, reason: 'unknown' },
   ] as const;
-  const gateway = createServer((request, response) => {
+  const gateway = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
     const outcome = cases[requests.length]!;
-    requests.push({ path: request.url, authorized: request.headers.authorization === 'Bearer synthetic' });
+    requests.push({ path: request.url, authorized: request.headers.authorization === 'Bearer synthetic', body: JSON.parse(body) });
     response.writeHead(outcome.status, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ error: { code: outcome.code, message: 'Synthetic gateway refusal' } }));
   });
@@ -85,7 +89,10 @@ it.each(['0810', '0821'])('preserves direct Responses HTTP status across native 
     await once(gateway, 'listening');
     const address = gateway.address();
     if (!address || typeof address === 'string') throw new Error('Missing fixture address');
-    const model = { id: 'gpt-4.1-nano', name: 'Selected model' };
+    const model = mergeProviderCatalogV1({ staticModels: [],
+      manualModels: [{ id: 'gpt-4.1-nano', addedAt: 1 }],
+      probeState: { snapshot: null, staleProbeModels: [] },
+    }).rows[0]!.descriptor;
     const transport = { id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
       destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } as const;
     const materialized = await PI_PROVIDER_BINDING_ADAPTER.materialize({
@@ -125,7 +132,8 @@ it.each(['0810', '0821'])('preserves direct Responses HTTP status across native 
 
     const messageFailures: Record<string, unknown>[] = [];
     for (const [index, outcome] of cases.entries()) {
-      send(`prompt-${index}`, 'prompt', { message: `Reply ${index}` });
+      send(`prompt-${index}`, 'prompt', { message: `Reply ${index}`,
+        ...(index === 2 ? { images: [{ type: 'image', data: png, mimeType: 'image/png' }] } : {}) });
       await expect.poll(() => frames.filter(frame => frame.type === 'agent_end').length, { timeout: 10_000 }).toBe(index + 1);
       const message = frames.filter(frame => frame.type === 'message_end' && readPiProviderFailureDiagnostic(frame))[index]!;
       expect(message).toBeDefined();
@@ -134,7 +142,13 @@ it.each(['0810', '0821'])('preserves direct Responses HTTP status across native 
       messageFailures.push(message);
     }
     cases.forEach((outcome, index) => expectCause(messageFailures[index]!, outcome));
-    expect(requests).toEqual(cases.map(() => ({ path: '/v1/responses', authorized: true })));
+    expect(requests.map(({ path, authorized }) => ({ path, authorized })))
+      .toEqual(cases.map(() => ({ path: '/v1/responses', authorized: true })));
+    expect(requests[2]!.body).toMatchObject({ input: expect.arrayContaining([expect.objectContaining({
+      role: 'user', content: expect.arrayContaining([expect.objectContaining({
+        type: 'input_image', image_url: `data:image/png;base64,${png}`,
+      })]),
+    })]) });
     send('history', 'get_messages');
     await expect.poll(() => frames.some(frame => frame.id === 'history' && frame.success === true)).toBe(true);
     const history = frames.find(frame => frame.id === 'history')!.data as { messages: Record<string, unknown>[] };

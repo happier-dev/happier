@@ -1,4 +1,5 @@
-import type { SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE, type SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { TranslationKeyNoParams } from '@/text';
@@ -64,4 +65,11 @@ export function createSessionInputFailureError(code: SessionInputFailureCode): E
 export function getSessionInputFailureLabelKey(error: unknown): TranslationKeyNoParams | null {
     const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
     return isSessionInputFailureCode(code) ? sessionInputFailureLabelKeys[code] : null;
+}
+
+/** The legacy attachment rejection also covers unreadable files. Only this cause calls for a model change. */
+export function getModelImageInputFailureLabelKey(issue: SessionRuntimeIssueV1 | undefined): TranslationKeyNoParams | null {
+    return issue?.failureCause?.code === MODEL_IMAGE_INPUT_UNSUPPORTED_CODE
+        ? 'session.pendingMessages.admissionRejected.modelImageInputUnsupported'
+        : null;
 }

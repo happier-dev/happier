@@ -11262,6 +11262,7 @@ localTailscale: {
           unauthorized: 'このセッションに送信する権限がありません。',
           steerAccessRequired: 'メッセージを送信できません。セッションの所有者に「指示可」の権限をリクエストしてください。',
           modelNotGranted: '選択したモデルは許可されていません。',
+          modelImageInputUnsupported: 'このモデルは画像入力に対応していません。',
           permissionModeNotGranted: 'メッセージは送信されませんでした。このセッションは、ここでは使用できない権限モードで動作しています。別のモードを選べる場合は選択するか、セッションの所有者に連絡してください。',
           targetUnavailable: '選択したエージェント会話は利用できなくなりました。何も送信されていません。',
           takeoverRequired: '送信されていません：この会話は Happier の外で始まりました。先に引き継いでから、メッセージを送信してください。',

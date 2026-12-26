@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
+import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
 import { resolveProviderBindingDeclarationCompatibilityV1 } from '@happier-dev/protocol/providers/compatibility/resolve';
 import { activate, PLUGIN_MANIFEST } from '../index.js';
@@ -71,6 +72,31 @@ describe('Pi selected Provider binding', () => {
     }
   });
 
+  it.each([undefined, 'unsupported'] as const)('materializes a manually added model with image evidence %s', async (imageInput) => {
+    const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    onTestFinished(() => fixture.dispose());
+    const adapter = fixture.registration('agents', 'pi')?.providerBinding;
+    if (!adapter) throw new Error('selected Provider binding is missing');
+    const id = 'custom-model';
+    const { rows } = mergeProviderCatalogV1({ staticModels: [],
+      manualModels: [{ id, addedAt: 1 }],
+      probeState: { staleProbeModels: [], snapshot: { observedAt: 2, stale: false,
+        models: imageInput ? [{ id, capabilities: { imageInput } }] : [] } },
+    });
+    const selection = { connectionId: 'pc_custom', model: rows[0]!.descriptor };
+    const materialized = await adapter.materialize({
+      v: 1, prepared: adapter.prepare({ v: 1, agentTargetKey: 'agent-target', ...selection }),
+      binding: { v: 1, agentTargetKey: 'agent-target', contributionKey: null, selection,
+        endpoint: { endpointTemplateId: 'chat', normalizedUrl: 'http://127.0.0.1:7777/v1', protocol: 'openai-chat', publicHeaders: {} },
+        compatibilityFingerprint: 'admitted' },
+      credential: { kind: 'none' },
+    });
+    if (materialized.kind !== 'configFile') throw new Error('Expected private configuration');
+    const config = JSON.parse(materialized.files[0]!.utf8);
+    expect(config.providers['happier-provider'].models[0].input)
+      .toEqual(imageInput === 'unsupported' ? undefined : ['text', 'image']);
+  });
+
   it.each([
     { url: 'https://api.anthropic.com/', baseUrl: 'https://api.anthropic.com', name: 'x-api-key', format: 'raw', authHeader: undefined, efforts: ['low', 'high', 'max'] },
     { url: 'http://127.0.0.1:7777/gateway/v1', baseUrl: 'http://127.0.0.1:7777/gateway', name: 'authorization', format: 'bearer', authHeader: true, efforts: ['low', 'high'] },
@@ -100,7 +126,7 @@ describe('Pi selected Provider binding', () => {
     // Pi 1.11.0 api/anthropic-messages.js appends /v1/messages; its models refuse a thinking budget where "max" effort exists.
     expect(JSON.parse(materialized.files[0]!.utf8)).toEqual({ providers: { 'happier-provider': {
       api: 'anthropic-messages', baseUrl, apiKey: '${HAPPIER_PI_PROVIDER_API_KEY}', ...(authHeader ? { authHeader } : {}), headers: {},
-      models: [{ id: 'claude-selected', name: 'Selected model', reasoning: true,
+      models: [{ id: 'claude-selected', name: 'Selected model', reasoning: true, input: ['text', 'image'],
         ...(efforts.length === 3 ? { compat: { forceAdaptiveThinking: true } } : {}) }],
     } } });
   });
@@ -139,7 +165,7 @@ describe('Pi selected Provider binding', () => {
     // Pi 1.11.0 api/openai-completions.js appends /chat/completions and leaves out a model without a key.
     expect(JSON.parse(materialized.files[0]!.utf8)).toEqual({ providers: { 'happier-provider': {
       api: 'openai-completions', baseUrl: 'http://127.0.0.1:11434/v1', apiKey: '${HAPPIER_PI_PROVIDER_API_KEY}', headers: {},
-      models: [{ id: 'chat-selected', name: 'Selected model', reasoning: true, compat: { supportsDeveloperRole: false } }],
+      models: [{ id: 'chat-selected', name: 'Selected model', reasoning: true, input: ['text', 'image'], compat: { supportsDeveloperRole: false } }],
     } } });
     expect(materialized.env).toContainEqual({ name: 'HAPPIER_PI_PROVIDER_API_KEY', value: sent, source: 'provider' });
   });

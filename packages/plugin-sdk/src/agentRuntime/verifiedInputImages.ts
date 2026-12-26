@@ -1,3 +1,6 @@
+import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+
 import { mergeAbortSignals } from '../abortSignals.js';
 import { mapWithConcurrency } from '../async/mapWithConcurrency.js';
 import { HappierStructuredInputV1Schema, type StructuredImageInputV1 } from '../services/sessions.js';
@@ -14,6 +17,7 @@ export type AgentInputImageUnavailableSendResult = {
     code: 'browser_media_unavailable';
     message: string;
     severity: 'error';
+    details?: { failureCause: NonNullable<SessionRuntimeIssueV1['failureCause']> };
   };
 };
 
@@ -21,8 +25,8 @@ export class AgentInputImageUnavailableError extends Error {
   readonly code: AgentInputImageUnavailableSendResult['diagnostic']['code'] = 'browser_media_unavailable';
   readonly retryable: AgentInputImageUnavailableSendResult['retryable'] = false;
 
-  constructor(cause: 'attachment' | 'model' = 'attachment') {
-    super(cause === 'model'
+  constructor(private readonly unavailableFor: 'attachment' | 'model' = 'attachment') {
+    super(unavailableFor === 'model'
       ? 'The selected model does not accept image attachments.'
       : 'The Session image attachment could not be verified.');
     this.name = 'AgentInputImageUnavailableError';
@@ -32,7 +36,12 @@ export class AgentInputImageUnavailableError extends Error {
     return {
       status: 'rejected',
       retryable: this.retryable,
-      diagnostic: { code: this.code, message: this.message, severity: 'error' },
+      diagnostic: {
+        code: this.code, message: this.message, severity: 'error',
+        ...(this.unavailableFor === 'model' ? { details: { failureCause: {
+          phase: 'turn_start', failureReason: 'unknown', code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE, retryable: false,
+        } } } : {}),
+      },
     };
   }
 }

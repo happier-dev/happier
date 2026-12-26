@@ -2,6 +2,9 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { SessionAccessErrorCodeV1 } from '../access/sessionAccessOperationsV1.js';
 
+// A refinement of attachment_unavailable in the existing runtime issue cause.
+export const MODEL_IMAGE_INPUT_UNSUPPORTED_CODE = 'model_image_input_unsupported';
+
 export const SESSION_MODEL_TRANSITION_APPLY_FAILED_CODE = 'session_model_transition_apply_failed';
 export const SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE = 'session_input_permission_ceiling_rejected';
 

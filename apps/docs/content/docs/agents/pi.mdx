@@ -54,9 +54,10 @@ and **hf cache** while keeping their own model IDs. Search can match those label
 
 In unreleased 0.3 development builds, use the session composer to attach a
 screenshot or image. Happier sends it directly to Pi with your message. Select
-a model that can interpret images. If you use a Happier Provider connection,
-select a model whose Provider catalog declares image input. Happier allows text
-messages and refuses image attachments when that catalog entry lacks image support.
+a model that can interpret images. Pi also sends images through a Happier
+Provider connection when the catalog leaves image support unstated. If the
+catalog marks the model as text-only, use **Choose model** on the failed message
+to select a model that accepts images.
 
 ## Compaction
 

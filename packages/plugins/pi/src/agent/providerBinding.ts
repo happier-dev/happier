@@ -18,9 +18,13 @@ function nativeLiteral(value: string): string {
   return escaped.startsWith('!') ? `$${escaped}` : escaped;
 }
 
-export function readPiProviderModelImageSupport(model?: AgentModelDescriptor): boolean | undefined {
-  // Pi defaults a custom models.json entry to text when input is omitted.
-  return model === undefined ? undefined : model.capabilities?.imageInput === 'supported';
+export function readPiProviderModelImageSupport(
+  binding?: Readonly<{ model: AgentModelDescriptor; connectionId?: string }>,
+): boolean | undefined {
+  if (!binding) return undefined;
+  const imageInput = binding.model.capabilities?.imageInput;
+  // Pi removes images for text-only entries. A person's connection can try images when the capability is unstated.
+  return imageInput === 'supported' || (imageInput !== 'unsupported' && binding.connectionId !== undefined);
 }
 
 export const PI_PROVIDER_BINDING_ADAPTER = {
@@ -49,7 +53,7 @@ export const PI_PROVIDER_BINDING_ADAPTER = {
         models: [{
           id: model.id,
           name: model.name,
-          ...(readPiProviderModelImageSupport(model) ? { input: ['text', 'image'] } : {}),
+          ...(readPiProviderModelImageSupport(input.binding.selection) ? { input: ['text', 'image'] } : {}),
           ...(model.capabilities?.reasoningControls === 'supported' ? { reasoning: true }
             : model.capabilities?.reasoningControls === 'unsupported' ? { reasoning: false } : {}),
           ...(model.contextWindowTokens === undefined ? {} : { contextWindow: model.contextWindowTokens }),

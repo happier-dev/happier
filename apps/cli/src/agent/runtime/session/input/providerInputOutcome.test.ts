@@ -1,17 +1,29 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AgentInputImageUnavailableError, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { createSessionProviderInputOutcomeBinding, createSessionProviderInputOutcomeNormalizer, normalizeHostProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
+import { createSessionProviderInputOutcomeBinding, createSessionProviderInputOutcomeNormalizer, normalizeHostProviderInputOutcome, projectSessionProviderInputRuntimeIssue } from '@happier-dev/agent-session-host/providerInputOutcome';
 
 describe('normalizeHostProviderInputOutcome', () => {
-  it('settles an attachment refused by the host before a native effect with its exact diagnostic', () => {
-    const diagnostic = { code: 'browser_media_unavailable', severity: 'error' } as const;
-    expect(normalizeHostProviderInputOutcome({
-      type: 'input-rejected', localInputId: 'original-image', userMessageSeq: 41,
-      diagnostic, retryable: false,
-    })).toEqual({
-      kind: 'rejected_before_effect', localId: 'original-image', userMessageSeq: 41,
-      reason: 'attachment_unavailable', diagnostic, retryable: false,
-    });
+  it.each([false, true])('preserves the SDK image refusal through Host settlement (model accepts images: %s)', async (acceptsImageInput) => {
+    const image = { id: 'picture', kind: 'localImage' as const, path: 'picture.png' };
+    try {
+      await resolveVerifiedAgentInputImages([image], undefined, { acceptsImageInput });
+    } catch (error) {
+      if (!(error instanceof AgentInputImageUnavailableError)) throw error;
+      const { diagnostic, retryable } = error.toSendResult();
+      const outcome = normalizeHostProviderInputOutcome({
+        type: 'input-rejected', localInputId: 'original-image', userMessageSeq: 41,
+        diagnostic, retryable,
+      });
+      expect(outcome).toEqual({
+        kind: 'rejected_before_effect', localId: 'original-image', userMessageSeq: 41,
+        reason: 'attachment_unavailable', diagnostic, retryable: false,
+      });
+      expect(projectSessionProviderInputRuntimeIssue(outcome!, 42)?.failureCause?.code)
+        .toBe(acceptsImageInput ? undefined : 'model_image_input_unsupported');
+      return;
+    }
+    throw new Error('Expected the image to be refused before native dispatch');
   });
 });
 

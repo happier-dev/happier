@@ -3563,9 +3563,10 @@ export function createClaudeAgentSdkTurnOperations(
                 publishSteerAvailability();
                 if (pendingSubmission === submission) pendingSubmission = null;
                 if (error instanceof AgentInputImageUnavailableError) {
+                    const refusal = projectClaudeImageInputRefusal(error);
                     return {
-                        ...projectClaudeImageInputRefusal(error),
-                        failureCause: projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn'),
+                        ...refusal,
+                        failureCause: refusal.failureCause ?? projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn'),
                     };
                 }
                 const startupFailure = readClaudeSdkStartupFailure(error);
