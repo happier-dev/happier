@@ -266,7 +266,8 @@ export async function withLiveUsageAccount({ app, home, label, emit, prepareDaem
         const ownedSessions = new Set();
         let daemon;
         let invoke;
-        const env = { PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS,
+        // Inside a limited job slice a daemon starts Sessions only through the user's service manager, found by this folder.
+        const env = { PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
             HOME: scratch, HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_NO_BROWSER_OPEN: '1',
             CLAUDE_CONFIG_DIR: join(scratch, 'claude-home'), CODEX_HOME: join(scratch, 'codex-home'),
             HAPPIER_SERVER_URL: home.origin, HAPPIER_PUBLIC_SERVER_URL: home.origin, HAPPIER_ACTIVE_SERVER_ID: serverId,
