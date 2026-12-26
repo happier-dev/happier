@@ -153,7 +153,36 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
         if (typeof ownerRef === 'function') ownerRef(node);
         else if (ownerRef) (ownerRef as React.MutableRefObject<React.ElementRef<typeof TextInput> | null>).current = node;
     }, [ownerRef]);
-    const field = (
+    const input = (
+        <TextInput
+            ref={setInput}
+            testID={props.testID}
+            placeholder={props.placeholder}
+            placeholderTextColor={theme.colors.input.placeholder}
+            value={props.value}
+            onChangeText={props.onChangeText}
+            onSubmitEditing={props.onSubmitEditing}
+            returnKeyType={props.onSubmitEditing ? 'search' : undefined}
+            editable={props.editable}
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoFocus={Platform.OS === 'web' ? undefined : props.autoFocus}
+            onKeyPress={props.onKeyPress}
+            onFocus={props.onFocus}
+            onBlur={props.onBlur}
+            accessibilityLabel={props.accessibilityLabel ?? props.placeholder}
+            {...(Platform.OS === 'web' ? {
+                role: props.role,
+                'aria-autocomplete': props['aria-autocomplete'],
+                'aria-controls': props['aria-controls'],
+                'aria-expanded': props['aria-expanded'],
+                'aria-activedescendant': props['aria-activedescendant'],
+            } : {})}
+            style={styles.input}
+        />
+    );
+    return (
+        <View ref={props.anchorRef} collapsable={false} testID={props.testID ? `${props.testID}.layout` : undefined} style={props.style}>
             <HappierSearchFieldBox
                 testID={props.testID}
                 onFocusInput={focusInput}
@@ -173,43 +202,13 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
                     </HappierPressable>
                 ) : null)}
             >
-                <TextInput
-                    ref={setInput}
-                    testID={props.testID}
-                    placeholder={props.placeholder}
-                    placeholderTextColor={theme.colors.input.placeholder}
-                    value={props.value}
-                    onChangeText={props.onChangeText}
-                    onSubmitEditing={props.onSubmitEditing}
-                    returnKeyType={props.onSubmitEditing ? 'search' : undefined}
-                    editable={props.editable}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    autoFocus={Platform.OS === 'web' ? undefined : props.autoFocus}
-                    onKeyPress={props.onKeyPress}
-                    onFocus={props.onFocus}
-                    onBlur={props.onBlur}
-                    accessibilityLabel={props.accessibilityLabel ?? props.placeholder}
-                    {...(Platform.OS === 'web' ? {
-                        role: props.role,
-                        'aria-autocomplete': props['aria-autocomplete'],
-                        'aria-controls': props['aria-controls'],
-                        'aria-expanded': props['aria-expanded'],
-                        'aria-activedescendant': props['aria-activedescendant'],
-                    } : {})}
-                    style={styles.input}
-                />
+                {pageFindEnabled ? (
+                    <Tooltip testID={props.testID ? `${props.testID}.help` : undefined} label={props.accessibilityLabel ?? props.placeholder}
+                        shortcutCommandId="find.open" focusable={false} showOnFocus={false} style={styles.inputAnchor}>
+                        {input}
+                    </Tooltip>
+                ) : input}
             </HappierSearchFieldBox>
-    );
-    return (
-        <View ref={props.anchorRef} collapsable={false} testID={props.testID ? `${props.testID}.layout` : undefined} style={props.style}>
-            {/* The placeholder already says what the field is for: its help adds only the Find shortcut, on a pointer. */}
-            {pageFindEnabled ? (
-                <Tooltip testID={props.testID ? `${props.testID}.help` : undefined} label={props.accessibilityLabel ?? props.placeholder}
-                    shortcutCommandId="find.open" focusable={false} showOnFocus={false}>
-                    {field}
-                </Tooltip>
-            ) : field}
         </View>
     );
 });
@@ -217,6 +216,7 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
 const compactSearchFieldStyles = StyleSheet.create((theme) => ({
     // Every field's text step, filling the drawn well (plugin-ui fields draw the same), so a placeholder sits
     // on the field's own line instead of the platform default cut at its baseline in a shorter box.
+    inputAnchor: { flex: 1, minWidth: 0, flexDirection: 'row' },
     input: {
         ...resolveHappierFieldTextInputMetrics({}),
         flex: 1,

@@ -27,7 +27,7 @@ it('opens search help on pointer hover and keeps it closed when the input gets f
     try {
         await act(async () => {
             root.render(<KeyboardShortcutProvider handlers={{}}>
-                <CompactSearchField testID="search" value="" onChangeText={() => {}} placeholder="Search the catalog" />
+                <CompactSearchField testID="search" value="pantry" onChangeText={() => {}} placeholder="Search the catalog" />
             </KeyboardShortcutProvider>);
         });
         const input = container.querySelector<HTMLInputElement>('[data-testid="search"]');
@@ -46,6 +46,17 @@ it('opens search help on pointer hover and keeps it closed when the input gets f
         await act(async () => {
             input.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }));
         });
+        expect(help()).toBeNull();
+
+        const clear = container.querySelector('[data-testid="search.clear"]');
+        if (!clear) throw new Error('Clear control is missing');
+        await act(async () => {
+            clear.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+        });
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, TOOLTIP_OPEN_DELAY_MS));
+        });
+        await act(async () => { await new Promise(requestAnimationFrame); });
         expect(help()).toBeNull();
 
         await act(async () => { input.focus(); });
