@@ -1549,7 +1549,7 @@ describe('consented native accounting collector', () => {
             discoverSources: async () => [{ agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
                 source: { kind: 'codexHome', home: 'user', homePath: directory }, sourceKey: directory, root: directory, supported: true }],
             resolveRoot: async () => { throw new Error('Not used'); },
-            readAccounting: (source, signal) => contribution.readAccounting!({ source: source.source, cursor: source.cursor, ...createExternalSessionsInvocationFixture(signal) }),
+            readAccounting: async (source, signal) => contribution.readAccounting!({ source: source.source, cursor: source.cursor, ...createExternalSessionsInvocationFixture(signal) }),
             // Only the OS watcher and HTTP transport boundaries are replaced.
             subscribeSource: async () => ({ dispose() {} }),
             publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'token', apiServerUrl: 'https://server.test',

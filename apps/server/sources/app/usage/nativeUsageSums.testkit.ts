@@ -420,7 +420,7 @@ export function registerNativeUsageSumTests(): void {
 
         it.each([
             ['running totals only', { totalsOnly: true }],
-            ['replies and running totals', {}],
+            ['replies and running totals', { totalsOnly: false }],
         ] as const)('calls %s exact once their source is read to its end, and changes no number', async (_name, options) => {
             const { accountId, machineId } = owner;
             // Use two intact counters. A deliberate reset is a separate reason a total can be partial.
