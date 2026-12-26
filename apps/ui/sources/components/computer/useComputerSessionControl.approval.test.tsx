@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { invokeTestInstanceHandler } from '@/dev/testkit/render/renderScreen';
@@ -42,6 +43,9 @@ describe('mounted Computer recovery through configurable Action approval', () =>
             approvalWaivedSurfaces: { 'computer.capture': ['ui'] } }) };
         storage.setState({ settingsScope: accountScope, profileScope: accountScope, settings: { ...storage.getState().settings, ...settings } });
         harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 1 } });
+        harness.answer(serverId, '/v1/machines/machine', {
+            body: { machine: createPlainMachineRowFixture({ id: 'machine', accountId: accountScope.accountId }) },
+        });
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected admitted Computer Account');

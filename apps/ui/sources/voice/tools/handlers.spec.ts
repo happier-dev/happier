@@ -2447,7 +2447,7 @@ describe('voice tool handlers', () => {
     const ledger = createSessionFixture({ id: 'red-ledger', serverId: homeA, active: true, encryptionMode: 'plain',
       metadata: { summaryText: 'Red Ledger', path: '/work/ledger', host: 'm1', machineId: 'm1' } });
     state.sessionListRowsByServerId[homeA][ledger.id] = createSessionListRenderableSessionFixture({
-      id: ledger.id, metadata: { summaryText: 'Red Ledger' },
+      id: ledger.id, metadata: { summaryText: 'Red Ledger', path: '/work/ledger' },
     });
     retainVoiceSessionReferenceCorpus({ addresses: ['s_matrix', ledger.id].map(sessionId => ({ serverId: homeA, sessionId })), complete: true });
     const tools = createVoiceToolHandlers({ resolveSessionId: () => null });

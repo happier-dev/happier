@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_STATUS_LABEL_KEYS_V1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 
 import {
+    createRootLayoutFeaturesResponse,
     createSessionFixture,
     renderScreen,
     standardCleanup,
@@ -11,9 +12,11 @@ import {
 import { resolveVoiceAttemptControl } from '@/components/voice/attempt/resolveVoiceAttemptControl';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
 import type { VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
+import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
 import { getStorage, storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 import { VoiceGlance } from './VoiceGlance';
 
@@ -98,15 +101,23 @@ describe('VoiceGlanceHandoff scoped session subscription (mounted React.Profiler
     beforeEach(() => {
         getStorage().setState(initialStorageState, true);
         sessionRuntimeObservations.clear();
+        resetServerFeaturesClientForTests();
+        setRuntimeFetch(async (input) => new URL(String(input)).pathname === '/v1/features'
+            ? Response.json(createRootLayoutFeaturesResponse())
+            : new Response(null, { status: 404 }));
     });
 
     afterEach(() => {
         standardCleanup();
+        resetRuntimeFetch();
+        resetServerFeaturesClientForTests();
         sessionRuntimeObservations.clear();
         getStorage().setState(initialStorageState, true);
     });
 
     it('proves all 4 controls: 0 commits on streaming ticks, real status/title updates, target switch detach, and deleteSession/re-seed recovery', async () => {
+        // The composer reads the active Home's features on mount. Settle that read before profiling handoff updates.
+        expect((await getServerFeaturesSnapshot()).status).toBe('ready');
         const now = Date.now();
         storage.setState((state) => ({
             ...state,
@@ -297,8 +308,6 @@ describe('VoiceGlanceHandoff scoped session subscription (mounted React.Profiler
             expect(screen.findByTestId('voice-glance-handoff')?.props.accessibilityLabel)
                 .toBe(`Billing Audit, ${waitingLabel}`);
 
-            // The card's Voice controls load their module once; that is not the old Session's doing.
-            await act(async () => { await vi.dynamicImportSettled(); });
             const commitsAfterSwitch = commits;
             await act(async () => {
                 const prevOld = storage.getState().sessions[SESSION_A]!;

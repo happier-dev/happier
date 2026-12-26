@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 const boundary = vi.hoisted(() => ({ rpc: vi.fn() }));
@@ -41,6 +42,9 @@ describe('Computer target picker across Session shell replacement', () => {
             approvalWaivedSurfaces: { 'computer.target.select': ['ui'] } }) };
         storage.setState({ settingsScope: accountScope, profileScope: accountScope, settings: { ...storage.getState().settings, ...settings } });
         harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 1 } });
+        harness.answer(serverId, '/v1/machines/machine', {
+            body: { machine: createPlainMachineRowFixture({ id: 'machine', accountId: accountScope.accountId }) },
+        });
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         const target = { kind: 'display', displayId: ':77' } as const;
         const selected = { consentGranted: false, selectedTarget: target, sourceId: 'computer:resized', access: 'use',
