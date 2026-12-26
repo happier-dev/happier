@@ -118,7 +118,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
       if (choice.account !== 'personal') continue;
       const { target } = choice;
       const service = target.kind === 'account' ? target.account.service : target.service;
-      const selection = projectAgentConnectedAccountPurposeDefaultsToSessionBindings([{ purpose, service, target }]);
+      const selection = projectAgentConnectedAccountPurposeDefaultsToSessionBindings([{ purpose, service, target, teamResource: null }]);
       if (selection) connectedServices.push(selection);
     }
   }
