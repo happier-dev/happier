@@ -125,14 +125,14 @@ export type ClaudeScreenParseContext = Readonly<{
 
 const MAX_CURSOR_PROVEN_PLAIN_PLACEHOLDER_CHARS = 120;
 
-const ESC_TO_INTERRUPT = /esc to interrupt/i;
+const ESC_TO_INTERRUPT = /^[^\S\n]*\(?esc to interrupt\)?[^\S\n]*$/im;
 // Real spinner lines do not always carry "esc to interrupt" (remote-dev live capture 2026-06-11:
 // `✽ Billowing… (10m 24s · ↓ 20.4k tokens)`). Detect the spinner-line shape: an
 // animation glyph, a status word, an ellipsis, then a parenthesized status group. Completion lines
 // (`✳ Crunched for 6s`) have no parenthesized group and must NOT match.
 const GENERATING_SPINNER_LINE = /(?:^|\n)[^\S\n]*[\u2736\u273b\u273d\u2733\u00B7\u2217*][^\S\n]+\S+\u2026[^\S\n]*\(/u;
 const QUEUED_MESSAGE_BANNER = /press up to edit queued messages/i;
-const SWITCH_MODEL_DIALOG = /switch model\?/i;
+const SWITCH_MODEL_DIALOG = /^[^\S\n]*switch model\?[^\S\n]*$/im;
 // Claude renders the focused-row cursor according to terminal capabilities. Real captures include
 // Unicode `❯`, narrow Unicode `›`, and ASCII `>`; treat them as one terminal presentation detail
 // everywhere that parses a selection row. Dialogs must still satisfy their full semantic shape.
@@ -160,7 +160,7 @@ const USAGE_LIMIT_AUTOMATIC_OPTION = /^wait here, then continue automatically(?:
 // Live probe 2026-06-11 (Claude Code 2.1.173, tmux): `/effort <level>` on a conversation cached at a
 // different effort opens "Change effort level? … ❯ 1. Yes, switch to <level>  2. No, go back".
 // Escape / "No, go back" prints `Kept effort level as <current>` (incident cmq8y3nlx, L6).
-const EFFORT_CHANGE_DIALOG = /change effort level\?/i;
+const EFFORT_CHANGE_DIALOG = /^[^\S\n]*change effort level\?[^\S\n]*$/im;
 // 2.1.274 startup nudge ("Use Fable 5.1 at high effort by default?"): the same effort decision,
 // rendered as an unindexed chooser ("Keep xhigh" / "Switch Fable 5.1 to high effort").
 const EFFORT_DEFAULT_NUDGE_DIALOG = /\buse\s+\S.*?\s+at\s+([a-z]+)\s+effort by default\?/i;
@@ -193,12 +193,9 @@ const USAGE_LIMIT_WAIT_FOOTER = /(?:^|\n)[^\S\n]*continuing automatically[^\n]*\
 // Rewind is a sparse message selector: `(current)` can be the only visible focused row.
 const REWIND_SELECTION = /(?:^|\n)[^\S\n]*rewind[^\S\n]*\n[\s\S]*\brestore the code and\/or conversation to the point before[\s\S]*(?:^|\n)[^\S\n]*[>\u203a\u276f][^\S\n]+[^\n]+[\s\S]*\benter to continue[^\n]*\besc to cancel[^\n]*\s*$/iu;
 const EFFORT_CHANGE_DIALOG_TARGET = /switching to\s+([a-z]+)\s+means the full history/i;
-const PERMISSION_PROMPT = /do you want to proceed\?/i;
-// Legacy wording plus the real 2.1.170 `/permissions` editor tab row
-// ("Permissions  Recently denied  Allow  Ask  Deny  Workspace"). The "Recently denied" +
-// "Deny" tab pair is unique to the editor and never appears together in normal output.
-const PERMISSION_EDITOR = /\bpermission rules\b/i;
-const PERMISSION_EDITOR_HEADER = /\brecently denied\b[^\n]*\bdeny\b/i;
+const PERMISSION_PROMPT = /^[^\S\n]*do you want to proceed\?[^\S\n]*$/im;
+// The native /permissions editor renders a tab row.
+const PERMISSION_EDITOR_HEADER = /^[^\S\n]*permissions[^\S\n]+recently denied[^\S\n]+allow[^\S\n]+ask[^\S\n]+deny[^\S\n]+workspace[^\S\n]*$/im;
 const TRUST_FOLDER_PROMPT = /(?:do you trust the files in this folder\?|quick safety check:\s*is this a project you created or one you trust\?)/i;
 export const CLAUDE_WORKSPACE_TRUST_LABELS = {
   accept: /^yes, (?:i trust this folder|proceed)$/iu,
@@ -898,23 +895,25 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     : visibleTail;
   const usageLimitWaitVisible = USAGE_LIMIT_WAIT_FOOTER.test(currentFooter);
 
-  const switchModelDialogVisible = SWITCH_MODEL_DIALOG.test(text);
+  // Dialog titles only classify a visible chooser. A quoted title in the transcript is ordinary text.
+  const switchModelDialogVisible = selectionCandidate !== null && SWITCH_MODEL_DIALOG.test(selectionTail);
   const usageLimitDialogVisible = usageLimitSemanticMatch && visibleDialogSelection !== null;
   const resumeChoiceDialogOptions = resolveResumeChoiceDialogOptions(text, visibleDialogSelection);
   const resumeChoiceDialogVisible = resumeChoiceDialogOptions.length === 2;
   const safeguardPauseDialogOptions = resolveSafeguardPauseDialogOptions(text, visibleDialogSelection);
   const safeguardPauseDialogVisible = safeguardPauseDialogOptions.length > 0;
-  const effortChangeDialogVisible = EFFORT_CHANGE_DIALOG.test(text) || EFFORT_DEFAULT_NUDGE_DIALOG.test(text);
+  const effortChangeDialogVisible = selectionCandidate !== null
+    && (EFFORT_CHANGE_DIALOG.test(selectionTail) || EFFORT_DEFAULT_NUDGE_DIALOG.test(selectionTail));
   const effortChangeDialogTarget = effortChangeDialogVisible
-    ? ((EFFORT_CHANGE_DIALOG_TARGET.exec(text)?.[1] ?? EFFORT_DEFAULT_NUDGE_DIALOG.exec(text)?.[1])?.toLowerCase() ?? null)
+    ? ((EFFORT_CHANGE_DIALOG_TARGET.exec(selectionTail)?.[1] ?? EFFORT_DEFAULT_NUDGE_DIALOG.exec(selectionTail)?.[1])?.toLowerCase() ?? null)
     : null;
   const trustFolderPromptVisible = !clippedWorkspaceTrustExit
     && (TRUST_FOLDER_PROMPT.test(selectionTail) || isWorkspaceTrustSelection(visibleDialogSelection?.options ?? []));
   const permissionPromptVisible = !trustFolderPromptVisible
-    && (PERMISSION_PROMPT.test(text) || parseClaudeNativePermissionScreen(text) !== null);
-  const permissionEditorOpen = PERMISSION_EDITOR.test(text) || PERMISSION_EDITOR_HEADER.test(text);
+    && ((selectionCandidate !== null && PERMISSION_PROMPT.test(selectionTail)) || parseClaudeNativePermissionScreen(text) !== null);
+  const permissionEditorOpen = PERMISSION_EDITOR_HEADER.test(selectionTail);
   const queuedMessageBannerVisible = QUEUED_MESSAGE_BANNER.test(text);
-  const generating = ESC_TO_INTERRUPT.test(text) || GENERATING_SPINNER_LINE.test(text) || queuedMessageBannerVisible;
+  const generating = ESC_TO_INTERRUPT.test(currentFooter) || GENERATING_SPINNER_LINE.test(selectionText) || queuedMessageBannerVisible;
 
   const composerState = rewindSelectionVisible
     ? { content: null, shellContent: null, cursorRelation: null }

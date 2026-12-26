@@ -563,6 +563,37 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
   });
 
+  it.each([
+    ['I will rename both.', true],
+    ['I will rename both. Do you want to proceed?', true],
+    ['It needs the permission rules in settings.json.', true],
+    ['I will rename both. Do you want to proceed?', false],
+  ] as const)('delivers the next message after Claude says %s (cursor available: %s)', async (answer, hasCursor) => {
+    // The audit's terminal capture probe, with and without cursor coordinates.
+    const rule = '─'.repeat(60);
+    const terminalHost = createTerminalHostFixture();
+    terminalHost.service.captureInputState = vi.fn(async () => ({
+      stable: true,
+      currentInput: ['❯ rename the module', '', `⏺ ${answer}`, '', rule, '❯ ', rule].join('\n'),
+      ...(hasCursor ? { cursor: { x: 2, y: 5 } } : {}),
+      observedAt: Date.now(),
+    }));
+    const operations = createClaudeUnifiedTerminalProviderOperations({
+      ctx: createPluginContextFixture(terminalHost.service, createEventsFixture().service),
+      directory: '/tmp/claude-project', happierSessionId: 'claude-quoted-dialog',
+      hostPreference: 'tmux', launchEnv: {}, permissionMode: 'default',
+    });
+    try {
+      await operations.startProviderSession();
+      const delivery = operations.sendProviderTurnPrompt('yes, go on', { localId: 'follow-up' });
+      void delivery.catch(() => undefined);
+      await vi.waitFor(() => expect(terminalHost.service.injectUserPrompt).toHaveBeenCalledTimes(1));
+      await delivery;
+    } finally {
+      await operations.disposeProviderSession();
+    }
+  });
+
   it('recognizes native generation without turn-start hooks and queues input without interruption', async () => {
     const terminalHost = createTerminalHostFixture();
     terminalHost.service.captureInputState = vi.fn(async () => ({
