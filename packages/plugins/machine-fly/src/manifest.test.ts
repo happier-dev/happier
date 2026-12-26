@@ -352,6 +352,25 @@ describe('public fly machine provisioner', () => {
       .toMatchObject({ kind: 'bound', resource: { value: { machineId: 'machine-offered' } } });
     expect(runtime.requests.some(request => request.url.endsWith('/machines') && request.method === 'POST')).toBe(true);
   });
+  it('creates the offered Amsterdam shared 1 CPU, 256 MB launch with a new 1 GB disk', async () => {
+    const choice = { app: { name: 'managed', ownership: 'created', organizationSlug: 'selected-org' }, region: 'ams',
+      guest: { cpuKind: 'shared', cpus: 1, memoryMb: 256 }, volume: { kind: 'create', sizeGb: 1 } };
+    const runtime = await activated(request => {
+      if (request.url.includes('/apps?')) return { total_apps: 0, apps: [] };
+      if (request.url.endsWith('/volumes')) return { id: 'vol-new', region: 'ams', state: 'created', attached_machine_id: null };
+      return { id: request.url.endsWith('/apps') ? 'app-new' : 'machine-new' };
+    });
+    const options = MachineProvisionerOptionsResultV1Schema.parse(await runtime.handlers.get('options')!(choice, runtime.context));
+    const selected = projectOptions(options);
+    expect(selected).toMatchObject({ kind: 'ready', launch: choice });
+    if (selected.kind !== 'ready') throw new Error('Reviewed Fly form did not produce a launch');
+    expect(await runtime.handlers.get('acquire')!({ launch: selected.launch, managedId: 'managed-amsterdam' }, runtime.context))
+      .toMatchObject({ kind: 'bound', resource: { value: { machineId: 'machine-new' } } });
+    const nativeBody = (path: string) => JSON.parse(new TextDecoder().decode(runtime.requests.find(request =>
+      request.method === 'POST' && request.url.endsWith(path))?.body));
+    expect(nativeBody('/volumes')).toMatchObject({ region: 'ams', size_gb: 1 });
+    expect(nativeBody('/machines')).toMatchObject({ region: 'ams', config: { guest: { cpu_kind: 'shared', cpus: 1, memory_mb: 256 } } });
+  });
   it('retains uncertain exact-read failure evidence through the activated inspect role', async () => {
     const { handlers, context } = await activated({ status: 'insufficient_capacity', error: 'private native message' }, 403);
     expect(MachineProvisionerObservationV1Schema.parse(await handlers.get('inspect')!({ resource }, context))).toMatchObject({
