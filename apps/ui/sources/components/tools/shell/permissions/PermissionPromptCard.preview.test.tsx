@@ -274,7 +274,9 @@ describe('PermissionPromptCard (preview)', () => {
     it('says that the Agent named no command and quotes its words, at every detail level', async () => {
         const { PermissionPromptCard } = await import('./PermissionPromptCard');
         const request: PendingPermissionRequest = { id: 'p-words', kind: 'permission', tool: 'execute',
-            arguments: { _acp: { title: 'Clean up', kind: 'execute' } }, createdAt: 1 };
+            arguments: { _acp: { title: 'Clean up', kind: 'execute' } }, createdAt: 1,
+            nativeChoices: { requirementId: 'rule', source: 'acp', choices: [{ id: 'always', label: 'Always allow', scope: 'localPersistent',
+                decision: 'approved', rulePreview: 'git fetch', response: { approved: true } }] } };
         for (const level of ['summary', 'title'] as const) {
             toolDetailSetting = level;
             const screen = await renderWithSessionTranscriptSource(<PermissionPromptCard sessionId="session-1" request={request}

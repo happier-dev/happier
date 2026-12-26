@@ -36,6 +36,12 @@ describe('formatPermissionRequest privacy', () => {
     const unnamed = spoken('execute', { _acp: { title: 'Clean up', kind: 'execute' } });
     expect(unnamed).toContain('The Agent didn’t say what it wants to run');
     expect(unnamed).toContain('The Agent says: Clean up');
+    // A saved rule the choice offers says what a later yes would cover, not what runs now.
+    const nativeChoices = { requirementId: 'rule', source: 'codex', choices: [{ id: 'execpolicy:0', label: 'Always allow', scope: 'localPersistent' as const,
+      decision: 'approved_execpolicy_amendment' as const, rulePreview: 'git fetch', response: { approved: true, decision: 'approved_execpolicy_amendment' as const } }] };
+    const withRule = summarizeAgentRequestForVoiceHuman('permission', 'req_rule', 'Bash', {}, SHARE_ALL, undefined, { nativeChoices });
+    expect(withRule).toContain('The Agent didn’t say what it wants to run');
+    expect(withRule).not.toContain('git fetch');
     expect(spoken('Write', { title: 'Write notes.txt', _acp: { title: 'Write notes.txt' } })).toContain('The Agent says: Write notes.txt');
   });
 

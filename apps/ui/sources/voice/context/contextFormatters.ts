@@ -193,13 +193,12 @@ export function summarizeAgentRequestForVoiceHuman(
                 : semantic.filePath ? t('voice.readiness.permissionAccessFile', { path: semantic.filePath })
                     : semantic.permissionAction === 'change_files' ? t('voice.readiness.permissionChangeFiles')
                         : t('voice.readiness.permissionContinueAction');
-        // The native owner already authored this command preview; do not
-        // reconstruct another command from the offered response payload.
+        // A choice's rule preview names what a saved yes would cover. It never stands in for a command nobody named.
         const detail = semantic.shellCommand
-            ?? permissionReadback?.nativeChoices?.choices.find(choice => choice.rulePreview)?.rulePreview
             ?? ([semantic.shellCommandMissing ? t('tools.common.permissionSummary.commandUnstated') : null,
                 semantic.agentWords ? t('tools.common.permissionSummary.agentSays', { words: semantic.agentWords }) : null]
-                .filter(Boolean).join('. ') || semantic.permissionTitle);
+                .filter(Boolean).join('. ')
+                || (permissionReadback?.nativeChoices?.choices.find(choice => choice.rulePreview)?.rulePreview ?? semantic.permissionTitle));
         const sharedDetail = detail && (resolved.voiceShareFilePaths ? detail : redactVoicePathLikeString(detail));
         const describedSummary = resolved.voiceShareToolNames && includeArguments
             ? `${summary} (${semantic.toolLabel}${sharedDetail ? `: ${sharedDetail}` : ''})`
