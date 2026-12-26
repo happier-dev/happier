@@ -1,4 +1,21 @@
+import type { SupportedLanguage } from '@/text/_all';
+import { getDeviceLocales } from '@/text/deviceLocales';
+import { getPreferredLanguage, resolveSupportedLanguageFromTag } from '@/text/preferredLanguage';
 import { LruMap } from '@/utils/cache/lruMap';
+
+let deviceFormattingLocale: { tag: string; language: SupportedLanguage } | null | undefined;
+
+/** The app language uses the device's regional conventions when the language and Chinese script match. */
+export function getAppFormattingLocale(): string {
+    if (deviceFormattingLocale === undefined) {
+        const [primary] = getDeviceLocales();
+        const tag = primary?.languageTag;
+        const language = tag ? resolveSupportedLanguageFromTag(tag) : null;
+        deviceFormattingLocale = tag && language ? { tag, language } : null;
+    }
+    const language = getPreferredLanguage();
+    return deviceFormattingLocale?.language === language ? deviceFormattingLocale.tag : language;
+}
 
 const INTL_FORMATTER_CACHE_ENTRIES = 64;
 const dateTimeFormatterCache = new LruMap<string, Intl.DateTimeFormat>({ maxEntries: INTL_FORMATTER_CACHE_ENTRIES });
@@ -225,7 +242,7 @@ export function getCachedDateTimeFormatter(
     if (!DateTimeFormatCtor) {
         throw new TypeError('Intl.DateTimeFormat is unavailable');
     }
-    return resolveDateTimeFormatter(DateTimeFormatCtor, locales, options);
+    return resolveDateTimeFormatter(DateTimeFormatCtor, locales ?? getAppFormattingLocale(), options);
 }
 
 export function formatWithCachedDateTimeFormatter(
@@ -233,6 +250,7 @@ export function formatWithCachedDateTimeFormatter(
     locales?: Intl.LocalesArgument,
     options?: Intl.DateTimeFormatOptions,
 ): string {
+    locales ??= getAppFormattingLocale();
     const DateTimeFormatCtor = readDateTimeFormatCtor();
     if (!DateTimeFormatCtor) {
         const value = date instanceof Date ? date : new Date(date);
@@ -251,7 +269,7 @@ export function getCachedNumberFormatter(
     if (!NumberFormatCtor) {
         throw new TypeError('Intl.NumberFormat is unavailable');
     }
-    return resolveNumberFormatter(NumberFormatCtor, locales, options);
+    return resolveNumberFormatter(NumberFormatCtor, locales ?? getAppFormattingLocale(), options);
 }
 
 export function formatWithCachedNumberFormatter(
@@ -259,6 +277,7 @@ export function formatWithCachedNumberFormatter(
     locales?: Intl.LocalesArgument,
     options?: Intl.NumberFormatOptions,
 ): string {
+    locales ??= getAppFormattingLocale();
     const NumberFormatCtor = readNumberFormatCtor();
     if (!NumberFormatCtor) {
         return typeof value.toLocaleString === 'function'

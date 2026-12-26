@@ -1,9 +1,56 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const { getDeviceLocales } = vi.hoisted(() => ({ getDeviceLocales: vi.fn() }));
+vi.mock('@/text/deviceLocales', () => ({ getDeviceLocales }));
+
 describe('cached Intl date/time formatters', () => {
     beforeEach(() => {
         vi.resetModules();
         vi.restoreAllMocks();
+        getDeviceLocales.mockReset().mockReturnValue([{ languageTag: 'en-US', languageCode: 'en' }]);
+    });
+
+    const evening = Date.UTC(2026, 11, 26, 20);
+    const clock = Object.freeze<Intl.DateTimeFormatOptions>({ timeStyle: 'short', timeZone: 'UTC' });
+
+    it.each([
+        ['de', 'en-US', '20:00'],
+        ['en', 'en-GB', '20:00'],
+        ['en', 'de-DE', '8:00 PM'],
+    ] as const)('formats an evening in app language %s on a %s device', async (language, deviceTag, expected) => {
+        getDeviceLocales.mockReturnValue([{ languageTag: deviceTag, languageCode: deviceTag.split('-')[0] }]);
+        const { commitPreferredLanguage } = await import('@/text/preferredLanguage');
+        const { formatWithCachedDateTimeFormatter } = await import('./cachedIntlFormatters');
+        commitPreferredLanguage(language);
+
+        expect(formatWithCachedDateTimeFormatter(evening, undefined, clock)).toBe(expected);
+    });
+
+    it('updates both frozen formatter lookups when the app language changes without rereading the device locale', async () => {
+        const { commitPreferredLanguage } = await import('@/text/preferredLanguage');
+        const { getCachedDateTimeFormatter, getCachedNumberFormatter } = await import('./cachedIntlFormatters');
+        const decimals = Object.freeze<Intl.NumberFormatOptions>({ minimumFractionDigits: 2 });
+        commitPreferredLanguage('en');
+        expect(getCachedDateTimeFormatter(undefined, clock).format(evening)).toBe('8:00 PM');
+        expect(getCachedNumberFormatter(undefined, decimals).format(1234.5)).toBe('1,234.50');
+        const initialReadCount = getDeviceLocales.mock.calls.length;
+
+        commitPreferredLanguage('de');
+        expect(getCachedDateTimeFormatter(undefined, clock).format(evening)).toBe('20:00');
+        expect(getCachedNumberFormatter(undefined, decimals).format(1234.5)).toBe('1.234,50');
+        expect(getCachedDateTimeFormatter('en-US', clock).format(evening)).toBe('8:00 PM');
+        expect(getCachedNumberFormatter('en-US', decimals).format(1234.5)).toBe('1,234.50');
+        expect(getDeviceLocales).toHaveBeenCalledTimes(initialReadCount);
+    });
+
+    it('uses the device region only for the matching Chinese script', async () => {
+        getDeviceLocales.mockReturnValue([{ languageTag: 'zh-HK', languageCode: 'zh' }]);
+        const { commitPreferredLanguage } = await import('@/text/preferredLanguage');
+        const { getCachedDateTimeFormatter } = await import('./cachedIntlFormatters');
+        commitPreferredLanguage('zh-Hant');
+        expect(getCachedDateTimeFormatter(undefined, clock).resolvedOptions().locale).toBe('zh-HK');
+        commitPreferredLanguage('zh-Hans');
+        expect(getCachedDateTimeFormatter(undefined, clock).resolvedOptions().locale).toBe('zh-Hans');
     });
 
     it('reuses DateTimeFormat instances for equivalent locale and option sets', async () => {
