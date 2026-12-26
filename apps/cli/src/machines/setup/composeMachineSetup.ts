@@ -274,10 +274,10 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
       scripts: projectNativeJsonValueForTransport(scripts),
       childCount: buildMachineSetupWorkflow(input).blocks.length } };
   }) satisfies Preparation;
-  const prepare: Preparation = async request => {
+  const prepare = (async request => {
     const result = await prepareApply(request);
     return 'errorCode' in result ? { ...result, effectAttempted: false } : result;
-  };
+  }) satisfies Preparation;
   return {
     prepareMachineSetupApply: prepare,
     machineSetupPlan: async request => {
