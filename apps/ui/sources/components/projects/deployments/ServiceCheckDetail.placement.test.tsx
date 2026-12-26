@@ -581,8 +581,9 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
     const never = await mount('pro', { home: HOME_DEFINITION });
     try {
       await never.choose('machine');
-      await never.save();
-      await vi.waitFor(() => expect(never.notice()).toBe(t('alwaysOnLookAfter.monitorNeedsMachine', { home: HOME })));
+      // Known at the choice: no Save that could only refuse.
+      expect(never.notice()).toBe(t('alwaysOnLookAfter.monitorNeedsMachine', { home: HOME }));
+      expect(never.apply()).toBeUndefined();
       expect(never.homeChecks()).toHaveLength(1);
     } finally {
       await never.screen.unmount();

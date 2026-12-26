@@ -428,9 +428,12 @@ function DeploymentRestoreSheet(
       { key: 'snapshotConsistency', label: t('projects.deployments.settingsSections.restoreExtended.consistency'), value: `${preparation.snapshot.consistency === 'running' ? t('projects.deployments.settingsSections.restoreExtended.consistencyRunning') : preparation.snapshot.consistency === 'stopped' ? t('projects.deployments.settingsSections.restoreExtended.consistencyStopped') : t('projects.deployments.settingsSections.restoreExtended.consistencyUnknown')} · ${t('projects.deployments.settingsSections.restoreExtended.noQuiesce')}` },
     ] : []),
   ] : [];
-  const stepRows = steps.length > 0 ? (
+  // An app that was not running was neither stopped nor started: two skipped lines would only raise a question.
+  const neverStopped = steps.some(entry => entry.id === 'stop' && entry.status === 'skipped');
+  const shownSteps = steps.filter(entry => !(neverStopped && entry.status === 'skipped' && (entry.id === 'stop' || entry.id === 'start')));
+  const stepRows = shownSteps.length > 0 ? (
     <ItemGroup testID="project-deployments.restore.steps" title={t('projects.deployments.restoreStepsTitle')}>
-      {steps.map((entry) => (
+      {shownSteps.map((entry) => (
         <Item
           key={entry.id}
           testID={`project-deployments.restore.step.${entry.id}`}

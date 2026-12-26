@@ -1731,7 +1731,8 @@ export const DeploymentEnvironmentDetail = React.memo(
                     </ItemGroup>
                   ) : null}
                 </>
-              ) : (
+              // Something may be running: the notice above says the first deploy could not be confirmed.
+              ) : attention?.kind === 'latestUnknown' && !activeId ? null : (
                 <ItemGroupDefaultSurfaceProvider value="flat">
                 <ItemGroup testID="project-deployments.environment.serving">
                   {activeId && active.snapshot.status === 'unavailable' ? (

@@ -865,6 +865,28 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     }
   });
 
+  it('leaves out stopping and starting an app that was not running', async () => {
+    const view = await renderRestore((input) =>
+      input.mode === 'prepare'
+        ? { ok: true, result: prepared(String(input.environmentId), true) }
+        : { ok: true, result: { kind: 'rolledBack', verified: false, nextAction: 'none', evidence: { code: 'restore_failed' },
+          steps: [{ id: 'safety', status: 'completed' }, { id: 'stop', status: 'skipped' },
+            { id: 'restore', status: 'failed' }, { id: 'start', status: 'skipped' }] } });
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.until('project-deployments.restore.check');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.confirm');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.confirm');
+      await view.until('project-deployments.restore.steps');
+      expect(['safety', 'stop', 'restore', 'start'].map((id) =>
+        view.screen.findByTestId(`project-deployments.restore.step.${id}`) !== null)).toEqual([true, false, true, false]);
+    } finally { view.dispose(); }
+  });
+
   it('shows why the archived amcheck extension could not be installed from the retained restore Receipt', async () => {
     const { getActionOperation } = await import('@/sync/ops/actionOperations');
     const { ModalProvider } = await import('@/modal');

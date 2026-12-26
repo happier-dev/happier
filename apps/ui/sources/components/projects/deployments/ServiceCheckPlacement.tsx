@@ -91,8 +91,11 @@ export function ServiceCheckPlacement(props: Readonly<{
   const moving = value !== saved && !halfMoved ? room : null;
   // Either place takes a check by running it, which a check that is off must not do.
   const offNotice = value !== saved && !halfMoved && !serviceCheckEnabled(row) ? t(`${h}.moveWhenOn`) : null;
-  const canApply = value !== saved && !moving?.blocked && offNotice === null;
-  const notice = offNotice ?? (outcome?.key === key ? outcome.value : halfMoved ? null : room?.notice ?? null);
+  // A check no machine made has none to go back to (moveHealthCheckToMachine refuses it): said at the choice, before Save.
+  const machineNotice = seed.placement === 'home' && value === 'machine' && (!seed.machineSource || seed.definition.kind === 'daemon_offline')
+    ? t('alwaysOnLookAfter.monitorNeedsMachine', { home }) : null;
+  const canApply = value !== saved && !moving?.blocked && offNotice === null && machineNotice === null;
+  const notice = machineNotice ?? offNotice ?? (outcome?.key === key ? outcome.value : halfMoved ? null : room?.notice ?? null);
   const apply = async () => {
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (applying || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;

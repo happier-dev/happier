@@ -3750,6 +3750,21 @@ describe('Project deployments page', () => {
     controller.retire();
   });
 
+  it('never says nothing is deployed while the only deploy could not be confirmed', async () => {
+    const base = environmentDetailForHome();
+    const detail = environmentDetailForHome({ targetLinks: base.targetLinks.map((link) => ({
+      ...link, targetLink: { ...link.targetLink, activeDeploymentId: undefined } })) });
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ state: 'outcome_unknown', settledAtMs: undefined }) });
+    const { controller } = controllerFor({ detail, receipt });
+    try {
+      const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+        demand={shown} accountId="account-owner" serverId={scope.serverId} phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} />);
+      await waitForContent(screen, 'project-deployments.environment.attention.latestUnknown');
+      expect(screen.findByTestId('project-deployments.environment.serving.none')).toBeNull();
+    } finally { controller.retire(); }
+  });
+
   it('keeps an unknown outcome nonterminal: one notice and no retry on the receipt', async () => {
     const settled = createDeploymentReceiptDetailV1();
     const receipt = createDeploymentReceiptDetailV1({
