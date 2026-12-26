@@ -245,23 +245,31 @@ export function createTerminalStyles(chalkLike: ChalkLike = chalk) {
 
 export const terminalStyles = createTerminalStyles();
 
-export const {
-  cmd,
-  ok,
-  warn,
-  fail,
-  info,
-  neutral,
-  kv,
-  sectionTitle,
-  emphasis,
-  banner,
-  bullets,
-  definitionList,
-  table,
-  errorFrame,
-  frame,
-  checklist,
-} = terminalPresentation;
+// One name per export, here and below: the CLI's declaration bundler can't read a destructured one.
+export const cmd = terminalPresentation.cmd;
+export const ok = terminalPresentation.ok;
+export const warn = terminalPresentation.warn;
+export const fail = terminalPresentation.fail;
+export const info = terminalPresentation.info;
+export const neutral = terminalPresentation.neutral;
+export const kv = terminalPresentation.kv;
+export const sectionTitle = terminalPresentation.sectionTitle;
+export const emphasis = terminalPresentation.emphasis;
+export const banner = terminalPresentation.banner;
+export const bullets = terminalPresentation.bullets;
+export const definitionList = terminalPresentation.definitionList;
+export const table = terminalPresentation.table;
+export const errorFrame = terminalPresentation.errorFrame;
+export const frame = terminalPresentation.frame;
+export const checklist = terminalPresentation.checklist;
 
-export const { ansiEnabled, bold, dim, gray, red, green, yellow, blue, magenta, cyan } = terminalStyles;
+export const ansiEnabled = terminalStyles.ansiEnabled;
+export const bold = terminalStyles.bold;
+export const dim = terminalStyles.dim;
+export const gray = terminalStyles.gray;
+export const red = terminalStyles.red;
+export const green = terminalStyles.green;
+export const yellow = terminalStyles.yellow;
+export const blue = terminalStyles.blue;
+export const magenta = terminalStyles.magenta;
+export const cyan = terminalStyles.cyan;

@@ -125,9 +125,11 @@ export function readOwnServerDeploymentTargetDeclarationV1() {
     } as const satisfies Pick<Extract<DeploymentTargetV1, { role: 'runtime' }>, 'source' | 'actions'>;
 }
 
+// One name per export: the CLI's declaration bundler can't read a destructured one.
+const ownServerDeploymentTargetDeclaration = readOwnServerDeploymentTargetDeclarationV1();
+export const OWN_SERVER_DEPLOYMENT_TARGET_SOURCE_V1 = ownServerDeploymentTargetDeclaration.source;
 /** Native runtime Actions shared by the target declaration and its capability projections. */
-export const { source: OWN_SERVER_DEPLOYMENT_TARGET_SOURCE_V1, actions: OWN_SERVER_DEPLOYMENT_TARGET_ACTIONS_V1 }
-    = readOwnServerDeploymentTargetDeclarationV1();
+export const OWN_SERVER_DEPLOYMENT_TARGET_ACTIONS_V1 = ownServerDeploymentTargetDeclaration.actions;
 
 /** Resource removal follows the target's declared teardown role; an unlinked record has no workload to stop. */
 export function selectDeploymentTargetTeardownAvailableV1(
