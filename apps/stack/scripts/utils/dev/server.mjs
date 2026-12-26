@@ -1,11 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { COMMITTED_MIGRATIONS_DESCRIPTOR } from '../../build/committed_migrations.mjs';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { resolveServerMigrationsEnabled } from '@happier-dev/cli-common/firstPartyRuntime/selfHostServerEnv';
 
 import { ensureDepsInstalled, hasUsableWorkspaceLastGreen, pmExecScript, pmSpawnScript, readWorkspaceComponentDependencyGraph } from '../proc/pm.mjs';
 import { readSourcePublicViewerInputs, resolveWorkspaceBuildInputWatchPaths } from '../fs/workspaceBuildInputs.mjs';
-import { killProcessTree, markSpawnedProcessPlannedExit, spawnProc } from '../proc/proc.mjs';
+import { killProcessTree, markSpawnedProcessPlannedExit, runCapture, spawnProc } from '../proc/proc.mjs';
+import { sourceBuildNodeArgs } from '../proc/sourceBuildNodeArgs.mjs';
 import { applyHappyServerMigrations, ensureHappyServerManagedInfra } from '../server/infra/happy_server_infra.mjs';
 import { applyServerLightEnvDefaults } from '../server/apply_server_light_env_defaults.mjs';
 import { applyRuntimeServerDatabaseEnv, applyServerHostDatabaseProviderEnv, applySharedDatabaseSourceEnv } from '../server/apply_runtime_server_database_env.mjs';
@@ -313,6 +315,10 @@ function requestSafePostStopRetry(error) {
   error.code = error?.code ?? 'ESERVERPOSTSTOPRECOVERYFAILED';
   error.reloadRetryAfterMs = POST_STOP_RELEASE_RETRY_MS;
   return error;
+}
+
+function publicRendererPrepPath(serverDir) {
+  return join(serverDir, 'scripts', 'preparePublicRendererAssets.mjs');
 }
 
 export async function createDevServerReloadDescriptors({ serverDir, existsSyncImpl = existsSync } = {}) {
@@ -684,6 +690,19 @@ async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentN
     // migrations and refreshes the Prisma clients before the incumbent is replaced.
     const { launch } = resolveDirectSourceRuntimeLaunch({ repoDir: sourceRuntimeOptions.repoDir, component: 'server',
       stackBaseDir: sourceRuntimeOptions.stackBaseDir, serverComponent: serverComponentName, dbProvider });
+    const rendererPrep = publicRendererPrepPath(launch.serverDir);
+    if (existsSync(rendererPrep)) {
+      try {
+        const code = `const { preparePublicRendererAssets } = await import(${JSON.stringify(pathToFileURL(rendererPrep).href)});
+          await preparePublicRendererAssets({ incremental: true });`;
+        await runCapture(process.execPath, sourceBuildNodeArgs({
+          repoDir: sourceRuntimeOptions.repoDir, scriptPath: '--input-type=module', args: ['-e', code],
+        }), { cwd: launch.serverDir, env: serverEnv, signal: sourceRuntimeOptions.signal });
+      } catch (error) {
+        sourceRuntimeOptions.signal?.throwIfAborted();
+        logger.warn(`[local] server: public renderer preparation failed. ${error.message}`);
+      }
+    }
     if (resolveServerMigrationsEnabled(serverEnv)) {
       const databaseEnv = { ...serverEnv };
       applyServerLightEnvDefaults({ baseEnv: databaseEnv, serverEnv: databaseEnv, baseDir: sourceRuntimeOptions.stackBaseDir });
@@ -2347,6 +2366,15 @@ export function createDevServerReloadExecutor({
 
   return {
     target: 'server',
+    async needsExplicitReload() {
+      if (!enabled || isShuttingDown?.() || !isDirectSourceRuntimeMode(serverEnv)) return false;
+      const rendererPrep = publicRendererPrepPath(serverDir);
+      if (!existsSync(rendererPrep)) return false;
+      // The process retains its loaded renderer modules. Let explicit refresh load new ones.
+      return await import(pathToFileURL(rendererPrep).href)
+        .then(async ({ publicRendererAssetsAreCurrent }) => !await publicRendererAssetsAreCurrent(serverDir))
+        .catch(() => true); // Preflight reports the actual preparation error.
+    },
     async recoverUnexpectedExit(event) {
       return await recoverUnexpectedExit(event);
     },

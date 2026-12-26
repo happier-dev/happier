@@ -114,7 +114,7 @@ export async function buildPublicShareViewerBundle({ projectDir = defaultProject
         plugins: [publicRendererNativeOnlyPlugin, publicViewerAppAliases(resolve(projectDir, '../ui/sources'))],
     };
     // Registers the source runtime the presenter names are read through.
-    const { viewers, inputPaths } = await collectBundledArtifactViewers(repoRoot);
+    const { viewers, inputPaths, manifestDir } = await collectBundledArtifactViewers(repoRoot);
     const appPresenters = await createAppPresenterPlugin(repoRoot);
     options.plugins.push(appPresenters.plugin);
     const byKind = [...viewers];
@@ -170,7 +170,7 @@ export async function buildPublicShareViewerBundle({ projectDir = defaultProject
             await rm(staged, { force: true });
         }
     }
-    return { inputPaths: [...new Set([...inputPaths, ...appPresenters.inputPaths, ...bundleInputPaths(result, repoRoot), ...[...lazyAssets.values()].flatMap(asset => asset.inputs)])] };
+    return { manifestDir, inputPaths: [...new Set([...inputPaths, ...appPresenters.inputPaths, ...bundleInputPaths(result, repoRoot), ...[...lazyAssets.values()].flatMap(asset => asset.inputs)])] };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

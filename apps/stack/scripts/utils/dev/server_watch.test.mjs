@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import {
   cleanupProvisionalServerChild,
+  createDevServerReloadDescriptors,
   createDevServerReloadExecutor,
   resolveStackOwnedServerListenPid,
   resolveStackOwnedServerRuntimePid,
@@ -18,6 +19,84 @@ import { resolveSpawnedProcessGroupListenPid } from '../server/listener_ownershi
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { reclaimSourceBundles } from '../../build/build_source_runtime.mjs';
 import { killProcessTree } from '../proc/proc.mjs';
+import { startDevReloadCoordinator } from './devReloadCoordinator.mjs';
+
+test('direct Home preflight prepares missing public viewer assets and rebuilds only after input changes', async (t) => {
+  const root = await createTempFixture(t);
+  const serverDir = root.path('apps/server');
+  const scripts = join(serverDir, 'scripts');
+  const input = root.path('viewer-input.ts');
+  const dependency = root.path('node_modules', 'viewer-dependency.js');
+  const output = join(serverDir, 'viewer.generated.mjs');
+  const profile = join(serverDir, 'profile.generated.mjs');
+  await mkdir(scripts, { recursive: true });
+  await mkdir(join(root.root, 'node_modules'));
+  await writeFile(input, 'first');
+  await writeFile(dependency, 'export {};');
+  await writeFile(join(scripts, 'publicRendererAssetPaths.mjs'),
+    "export const PUBLIC_RENDERER_ASSET_PATHS = { share: 'viewer.generated.mjs', profile: 'profile.generated.mjs' };");
+  await copyFile(new URL('../../../../server/scripts/preparePublicRendererAssets.mjs', import.meta.url),
+    join(scripts, 'preparePublicRendererAssets.mjs'));
+  await writeFile(join(scripts, 'buildPublicProfileRenderer.mjs'), `
+    import { writeFile } from 'node:fs/promises';
+    export async function buildPublicProfileRenderer({ sourcePrefix }) {
+      await writeFile(${JSON.stringify(profile)}, (await sourcePrefix?.([]) ?? '') + 'export {};');
+      return { inputPaths: [] };
+    }
+  `);
+  const shareBuilder = join(scripts, 'buildPublicShareViewer.mjs');
+  await writeFile(shareBuilder, `
+    import { readFile, appendFile, chmod } from 'node:fs/promises';
+    export async function buildPublicShareViewerBundle() {
+      await chmod(${JSON.stringify(dependency)}, 0o644);
+      await appendFile(${JSON.stringify(output)}, await readFile(${JSON.stringify(input)}));
+      return { inputPaths: [${JSON.stringify(input)}, ${JSON.stringify(dependency)}] };
+    }
+  `);
+  const errors = [];
+  const preflight = () => preflightDevServerRestart({
+    serverDir, serverComponentName: 'happier-server-light',
+    serverEnv: { HAPPIER_STACK_RUNTIME_MODE: 'direct', RUN_MIGRATIONS: 'false' },
+    sourceRuntimeOptions: { repoDir: root.root, stackBaseDir: root.path('stack'),
+      logger: { log() {}, warn: message => errors.push(message) } },
+  });
+  const first = await preflight();
+  assert.equal(first.sourceRuntimeLaunchSpec.source, 'runtime');
+  assert.equal(await readFile(output, 'utf8'), 'first');
+  await preflight();
+  assert.equal(await readFile(output, 'utf8'), 'first');
+  const descriptors = await createDevServerReloadDescriptors({ serverDir });
+  const loadedSource = first.sourceRuntimeLaunchSpec.loadedSource;
+  await writeFile(loadedSource.path, join(serverDir, 'sources', 'main.light.ts') + '\n');
+  const executor = createDevServerReloadExecutor({
+    enabled: true, serverDir, serverComponentName: 'happier-server-light',
+    serverEnv: { HAPPIER_STACK_RUNTIME_MODE: 'direct', RUN_MIGRATIONS: 'false' },
+    serverProcRef: { current: { pid: 1234, exitCode: null } },
+    sourceRuntimeOptions: { repoDir: root.root, stackBaseDir: root.path('stack') },
+    sourceRuntimeLaunchSpec: first.sourceRuntimeLaunchSpec,
+  }, { preflightDevServerRestartImpl: preflight, logger: { log() {} } });
+  let observed;
+  let restarts = 0;
+  const coordinator = startDevReloadCoordinator({ descriptors, executors: [{ ...executor,
+    async restart() { restarts += 1; },
+  }] }, { watchDebouncedImpl(options) { observed = options; return { close() {} }; } });
+  t.after(() => coordinator.close());
+  assert.deepEqual(await coordinator.reloadNow(), []);
+  await writeFile(input, 'second');
+  await observed.onChange({ eventType: 'change', watchPath: input, filename: 'viewer-input.ts' });
+  assert.equal(restarts, 0, 'automatic watch leaves the Home serving');
+  assert.equal(await readFile(output, 'utf8'), 'first');
+  assert.deepEqual(await coordinator.reloadNow(), []);
+  assert.equal(restarts, 1, 'explicit refresh replaces the Home with stale renderer assets');
+  assert.equal(await readFile(output, 'utf8'), 'firstsecond');
+  assert.deepEqual(await coordinator.reloadNow(), []);
+  assert.equal(restarts, 1);
+
+  await writeFile(shareBuilder, "throw new Error('viewer compile failure');");
+  const failed = await preflight();
+  assert.equal(failed.sourceRuntimeLaunchSpec.source, 'runtime');
+  assert.match(errors.join('\n'), /viewer compile failure/);
+});
 
 test('server restart preflight delegates runtime validation to the package-manager owner', async (t) => {
   await withTempServerDir(t, async (serverDir) => {

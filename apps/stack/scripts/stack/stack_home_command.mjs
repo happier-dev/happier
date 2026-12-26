@@ -3,9 +3,10 @@ import { spawn } from 'node:child_process';
 import { HOME_CLAIM_CODE_COMMAND_ARGUMENT_V1, HOME_OWNER_CLAIM_COMMAND_ARGUMENT_V1 } from '@happier-dev/protocol/home/governance/claim';
 
 import { readSelectedSourceRuntimeRecord } from '../runtime/shared/source_bundle_record.mjs';
+import { isDirectSourceRuntimeMode, resolveDirectSourceRuntimeLaunch } from '../runtime/launch/directSourceRuntime.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
 import { parseArgs } from '../utils/cli/args.mjs';
-import { resolveStackEnvPath } from '../utils/paths/paths.mjs';
+import { getRepoDir, resolveStackEnvPath } from '../utils/paths/paths.mjs';
 import { applyServerLightEnvDefaults } from '../utils/server/apply_server_light_env_defaults.mjs';
 import { applyRuntimeServerDatabaseEnv } from '../utils/server/apply_runtime_server_database_env.mjs';
 import { withStackEnv } from './stack_environment.mjs';
@@ -33,7 +34,7 @@ function resolveServerArguments(argv) {
 }
 
 /** Operator one-shot Home commands, run by the light server itself on this Stack's runtime and database. */
-export async function runStackHomeCommand({ stackName, argv }) {
+export async function runStackHomeCommand({ rootDir, stackName, argv }) {
   const serverArgs = resolveServerArguments(argv);
   if (!serverArgs) {
     console.log(STACK_HOME_USAGE);
@@ -41,12 +42,15 @@ export async function runStackHomeCommand({ stackName, argv }) {
   }
   const { baseDir } = resolveStackEnvPath(stackName);
   await withStackEnv({ stackName, reconcileDaemonRuntimeState: false, fn: async ({ env }) => {
-    if ((env.HAPPIER_STACK_SERVER_COMPONENT ?? 'happier-server-light') !== 'happier-server-light') {
+    const serverComponent = env.HAPPIER_STACK_SERVER_COMPONENT ?? 'happier-server-light';
+    if (serverComponent !== 'happier-server-light') {
       throw new Error('[stack home] Home commands support happier-server-light Stacks');
     }
-    // The runtime the Stack's Home was started with; a stopped or never-started Stack has none.
-    const built = await readSelectedSourceRuntimeRecord({ stackBaseDir: baseDir, component: 'server' });
-    const launch = resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: built, migrationsEnabled: false, env });
+    const sourceRuntimeLaunch = isDirectSourceRuntimeMode(env)
+      ? resolveDirectSourceRuntimeLaunch({ repoDir: getRepoDir(rootDir, env),
+        stackBaseDir: baseDir, component: 'server', serverComponent }).launch
+      : await readSelectedSourceRuntimeRecord({ stackBaseDir: baseDir, component: 'server' });
+    const launch = resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch, migrationsEnabled: false, env, stackBaseDir: baseDir });
     const serverEnv = { ...env };
     applyServerLightEnvDefaults({ baseEnv: env, serverEnv, baseDir });
     Object.assign(serverEnv, launch.env);

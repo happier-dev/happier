@@ -2562,7 +2562,7 @@ async function main() {
   }
   if (cmd === 'home') {
     const { runStackHomeCommand } = await import('./stack/stack_home_command.mjs');
-    await runStackHomeCommand({ stackName, argv: passthrough });
+    await runStackHomeCommand({ rootDir, stackName, argv: passthrough });
     return;
   }
   if (cmd === 'eas') {

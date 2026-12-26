@@ -1051,6 +1051,9 @@ export function startDevReloadCoordinator(
      * with what does not run them. */
     async reloadNow() {
       if (closed || isShuttingDown?.()) return ['the Stack is stopping'];
+      for (const [target, executor] of executorsByTarget) {
+        if (executor.needsExplicitReload && await executor.needsExplicitReload()) forcedTargets.add(target);
+      }
       askedNow = true;
       // The watcher already consumed failed observations to avoid automatic retry loops.
       // An explicit checkout refresh retries those failures even when the files did not move.
