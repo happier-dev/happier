@@ -45,7 +45,7 @@ import { createDatabaseWorkbenchSavedSecret, installDatabaseCapturePluginFixture
     startDatabaseWorkbenchFixture } from '../../src/testkit/databaseWorkbench';
 import { trackDatabaseWorkbenchDeployments } from '../../src/testkit/databaseWorkbenchDeployments';
 import { repoRootDir } from '../../src/testkit/paths';
-import { readEncryptedAccountSettingsV2OrEmpty, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
+import { readEncryptedAccountSettingsV2OrEmpty, readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
 
 const execute = promisify(execFile);
 
@@ -437,13 +437,14 @@ it('R6 preserves native backup verification and isolated restore-drill outcomes 
         // boundary; the Workflow executor still owns every Action admission.
         const settingsTarget = { baseUrl: fixture.server.baseUrl, token: account.auth.token,
             material: accountEncryption };
+        const writePolicy = await readEncryptedAccountWritePolicy(settingsTarget);
         const settings = await readEncryptedAccountSettingsV2OrEmpty(settingsTarget);
         let actionsSettings = settings.settings.actionsSettingsV1;
         for (const actionId of ['deployments.backups.restore', 'machines.services.control']) {
             actionsSettings = setScopedActionApprovalPreference({ settings: actionsSettings, actionId,
                 scope: { kind: 'environment', environmentId: drill.environmentId }, surface: 'agent', mode: 'waived' });
         }
-        await upsertEncryptedAccountSettingsV2({ ...settingsTarget,
+        await upsertEncryptedAccountSettingsV2({ ...settingsTarget, writePolicy,
             expectedVersion: settings.settingsVersion, settings: { ...settings.settings, actionsSettingsV1: actionsSettings } });
         const drillTarget = { serverId: fixture.serverId, ...drill, deploymentId: drillDeploymentId,
             expectedRevision: drillCurrent.environment.revision, machineId: machine.target.machineId,
@@ -527,7 +528,7 @@ it('R6 preserves native backup verification and isolated restore-drill outcomes 
             action: { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1) },
             input: semanticInput,
         }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } }))
-            .toMatchObject({ ok: false, errorCode: 'contributed_action_unavailable' });
+            .toMatchObject({ ok: false, errorCode: 'plugin_disabled' });
         const captureStatus = await invokeCapture(DATABASE_CAPTURE_STATUS_ACTION_ID_V1, { source: captureSource });
         if (!captureStatus.ok) throw new Error(`R6 Capture status refused (${captureStatus.errorCode})`);
         expect(DatabaseCaptureStatusResultV1Schema.parse(captureStatus.result)).toMatchObject({ ok: true, enabled: true });

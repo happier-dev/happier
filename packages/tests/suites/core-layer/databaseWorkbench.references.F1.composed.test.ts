@@ -300,7 +300,10 @@ async function exerciseSelectedEngine(
     });
     if (!cancel.ok) throw new Error(`DBW ${engine} cancellation refused (${cancel.errorCode})`);
     expect(ActionOperationCancelV1ResponseSchema.parse(cancel.result)).toEqual({ kind: 'requested' });
-    expect(await active).toMatchObject({ status: 'cancelled', code: 'database_cancelled' });
+    if (engine === 'mysql') expect(await active).toMatchObject({ status: 'cancelled', code: 'database_cancelled' });
+    // Nothing shows that SQLite's read has begun, so Cancel may also arrive before its handler starts.
+    else expect(await active.then(result => 'code' in result ? result.code : 'completed', String))
+      .toMatch(/^database_cancelled$|\(plugin_action_aborted\)$/u);
     if (engine === 'mysql') {
       expect(await isMysqlLockFree(), 'DBW MySQL Cancel released the native connection lock').toBe(true);
     }
