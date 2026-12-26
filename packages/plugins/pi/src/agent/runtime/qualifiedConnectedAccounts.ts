@@ -147,16 +147,13 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
   const { connectedAccounts } = input.context.services;
   const subscriptions: Array<Readonly<{ dispose(): void }>> = [];
   const initialObservations: Promise<void>[] = [];
-  let invalidated = false;
+  const changedPurposes = new Set<string>();
   let subscriptionsDisposed = false;
 
   const disposeSubscriptions = (): void => {
     if (subscriptionsDisposed) return;
     subscriptionsDisposed = true;
     for (const subscription of subscriptions) subscription.dispose();
-  };
-  const invalidate = async (): Promise<void> => {
-    invalidated = true;
   };
   const bind = (runtime: AgentSessionRuntime): AgentSessionRuntime => {
     let disposed = false;
@@ -201,8 +198,7 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
           resolveInitial();
           return;
         }
-        if (!event.authorityChanged) return;
-        return invalidate();
+        if (event.authorityChanged) changedPurposes.add(declaration.purpose);
       }));
     }
     await waitForInitialPurposeObservations(
@@ -221,6 +217,10 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
     );
     const bindingByPurpose = new Map<string, ConnectedAccountBinding>(bindings.map((entry) => [entry.purpose, entry.binding]));
     const bindingFor = (purpose: string) => bindingByPurpose.get(purpose) ?? null;
+    // Inventory resyncs also notify unbound purposes. Only a binding admitted
+    // for this launch can invalidate the launch's credential snapshot.
+    const isInvalidated = () => bindings.some(({ purpose, binding }) =>
+      binding !== null && changedPurposes.has(purpose));
     const claudeSubscription = bindingFor(PI_ANTHROPIC_REQUEST_AUTH_PURPOSE_ID);
     const openaiCodex = bindingFor(PI_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID);
     const anthropic = bindingFor(PI_ANTHROPIC_API_KEY_PURPOSE_ID);
@@ -246,7 +246,7 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
     if (!anyBound) {
       return Object.freeze({
         launchEnvironment: sourceLaunchEnvironment,
-        isInvalidated: () => invalidated,
+        isInvalidated,
         bind,
         bindExecutionRun,
         async dispose() {
@@ -471,7 +471,7 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
     return Object.freeze({
       launchEnvironment,
       nativeModelServices,
-      isInvalidated: () => invalidated,
+      isInvalidated,
       bind,
       bindExecutionRun,
       async dispose() {

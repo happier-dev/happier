@@ -120,6 +120,7 @@ import {
     buildQualifiedPluginContributionKey,
     buildProviderAccountUsageRecordId,
     ConnectedServiceBindingsV2IngressSchema,
+    ConnectedServiceBindingsV2Schema,
     createProviderBindingSecurityFingerprintV1,
     createProviderMachineGrantFingerprintV1,
     AccountSettingsSchema,
@@ -427,11 +428,19 @@ function providerBindingReplacing(...suppressConnectedServiceIds: string[]) {
 
 // Serves the real bundled Agent plugins, whose adapters decide how an account change reaches a Session.
 async function serveBundledAgents(...pluginIds: string[]) {
-    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds } });
+    return await serveBundledAgentsWithAccounts(pluginIds);
+}
+
+async function serveBundledAgentsWithAccounts(
+    pluginIds: string[],
+    connectedAccounts?: ReturnType<typeof createConnectedAccountPurposeBindingOwner>,
+) {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds, connectedAccounts } });
     onTestFinished(() => fixture.dispose());
     acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(async () => ({
         registry: fixture.registry, source: 'active', release: async () => {},
     }));
+    return fixture.registry;
 }
 
 // Answers one Home read; every other read keeps the answer it had before.
@@ -19192,8 +19201,11 @@ describe('startDaemonSessionControlRuntime', () => {
         await runtime.stopControlServer();
     });
 
-    it.each(['idle', 'active turn', 'reattachment', 'claimed before daemon startup', 'queued during reattachment', 'unchanged during reattachment', 'empty during reattachment', 'second move after reattachment'] as const)('delivers the next queued Claude message on the new Anthropic pool account (%s)', async (scenario) => {
-        await serveBundledAgents('happier.agent.claude');
+    it.each(['idle', 'active turn', 'reattachment', 'claimed before daemon startup', 'queued during reattachment', 'unchanged during reattachment', 'empty during reattachment', 'second move after reattachment', 'Pi startup during machine recovery'] as const)('delivers the next queued message on the new pool account (%s)', async (scenario) => {
+        const piRecovery = scenario === 'Pi startup during machine recovery';
+        const agent = piRecovery ? 'pi' : 'claude';
+        const { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, OPENAI_CONNECTED_ACCOUNT_SERVICE } = await import('@happier-dev/plugin-sdk/connected-accounts');
+        const service = piRecovery ? OPENAI_CONNECTED_ACCOUNT_SERVICE : ANTHROPIC_CONNECTED_ACCOUNT_SERVICE;
         const { createSessionProviderInputConsumer } = await import('@/agent/runtime/session/input/sessionProviderInputConsumer');
         const { registerSessionProviderInputAdmissionRpc } = await import('@/agent/runtime/session/input/sessionProviderInputAdmissionRpc');
         const application = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth')>(
@@ -19212,7 +19224,6 @@ describe('startDaemonSessionControlRuntime', () => {
         if (scenario === 'second move after reattachment') {
             Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         }
-        const { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE: service } = await import('@happier-dev/plugin-sdk/connected-accounts');
         const serviceId = buildQualifiedPluginContributionKey(service);
         const groupId = 'n1-an1';
         const sessionId = 'claude-manual-pool-move';
@@ -19228,14 +19239,14 @@ describe('startDaemonSessionControlRuntime', () => {
             || scenario === 'empty during reattachment';
         const tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(7714), startedBy: 'daemon', happySessionId: sessionId, pid: 7714,
-            ...(duringReattachment || claimedBeforeStartup ? { reattachedFromDiskMarker: true } : {}),
-            processCommand: 'node /fixture/index.mjs claude --happy-starting-mode remote --started-by daemon',
+            ...(duringReattachment || claimedBeforeStartup || piRecovery ? { reattachedFromDiskMarker: true } : {}),
+            processCommand: `node /fixture/index.mjs ${agent} --happy-starting-mode remote --started-by daemon`,
             processCommandHash: 'a'.repeat(64), processStartTimeMs: 100,
             runnerProcessIdentity: { pid: 7714, processStartTimeMs: 100, processCommandHash: 'a'.repeat(64),
-                processCommand: 'node /fixture/index.mjs claude --happy-starting-mode remote --started-by daemon' },
+                processCommand: `node /fixture/index.mjs ${agent} --happy-starting-mode remote --started-by daemon` },
             spawnOptions: {
                 directory: home, existingSessionId: sessionId,
-                backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+                backendTarget: { kind: 'backend', backendId: agent, sourceKind: 'built_in' },
                 connectedServices: bindings,
                 connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
                 environmentVariables: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
@@ -19280,7 +19291,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     ref, revisionSemantics: 'revisioned', credentialRevision: ref.accountId === accountB ? revisionB : revisionA,
                     authenticationModeId: 'api-key', configurationRevision: null, metadata: { scopes: [] },
                     content: { t: 'plain', v: buildConnectedServiceCredentialRecord({
-                        now: 1, serviceId: 'anthropic', profileId: ref.accountId, kind: 'token',
+                        now: 1, serviceId: piRecovery ? 'openai' : 'anthropic', profileId: ref.accountId, kind: 'token',
                         token: { token: `fixture-key-for-${ref.accountId}`, providerAccountId: null, providerEmail: null },
                     }) },
                 }) };
@@ -19366,8 +19377,13 @@ describe('startDaemonSessionControlRuntime', () => {
         onTestFinished(() => { spawn.mockReset(); });
         const replacements: NonNullable<TrackedSession['spawnOptions']>[] = [];
         let replacementInput = Promise.withResolvers<boolean>();
+        const replacementOptions = Promise.withResolvers<NonNullable<TrackedSession['spawnOptions']>>();
         const launchReplacement: Parameters<typeof spawn.mockImplementationOnce>[0] = async ({ options }) => {
             replacements.push(options);
+            if (piRecovery) {
+                replacementOptions.resolve(options);
+                return { type: 'success', sessionId };
+            }
             const selection = JSON.parse(options.environmentVariables?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
             runner = startRunner();
             const next = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
@@ -19378,8 +19394,14 @@ describe('startDaemonSessionControlRuntime', () => {
         spawn.mockImplementationOnce(launchReplacement);
 
         const unexpected = async (): Promise<never> => { throw new Error('Unexpected account selection'); };
+        const projectionListeners = new Set<() => void>();
         const accounts = createConnectedAccountPurposeBindingOwner({
             credentialOwnerAccountId: 'pool-owner',
+            subscribeInvalidations(listener) {
+                projectionListeners.add(listener);
+                return { dispose() { projectionListeners.delete(listener); } };
+            },
+            resolveCredentialRevision: async account => account.accountId === accountB ? revisionB : revisionA,
             store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
             selectTarget: unexpected, projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
             resolveTarget: async target => target.kind === 'group'
@@ -19393,8 +19415,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { kind: 'environment', env: Object.fromEntries(request.keys.map(name => [name, value])) };
             },
         });
+        const plugins = await serveBundledAgentsWithAccounts([`happier.agent.${agent}`], piRecovery ? accounts : undefined);
         let unregisterPredecessorSecrets: (() => Promise<void>) | undefined;
-        if (scenario === 'second move after reattachment') {
+        if (scenario === 'second move after reattachment' || piRecovery) {
             const registryLease = acquireAuthoritativePluginRuntimeRegistryLeaseMock.getMockImplementation()!;
             acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(async (...args) => {
                 const lease = await registryLease(...args);
@@ -19427,8 +19450,9 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
-        const runtime = await startRuntime(new Map([[tracked.trackingKey, tracked]]), registry,
-            scenario === 'second move after reattachment' ? accounts.activatePurposeBindings : undefined);
+        const trackedSessions = new Map([[tracked.trackingKey, tracked]]);
+        const runtime = await startRuntime(trackedSessions, registry,
+            scenario === 'second move after reattachment' || piRecovery ? accounts.activatePurposeBindings : undefined);
         onTestFinished(() => runtime.stopControlServer());
         try {
             const authorizeRetainedTurn = async (inputId: string, seq: number) => {
@@ -19463,8 +19487,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 // The Home fixture reoffers its materialized but undispatched input on runner replacement.
                 pending.push(claimed.message);
             }
-            if (scenario !== 'reattachment' && !duringReattachment && !claimedBeforeStartup) {
-                registry.registerTarget({ pid: tracked.pid, sessionId, agentId: 'claude', spawnTrackingKey: tracked.trackingKey,
+            if (scenario !== 'reattachment' && !duringReattachment && !claimedBeforeStartup && !piRecovery) {
+                registry.registerTarget({ pid: tracked.pid, sessionId, agentId: agent, spawnTrackingKey: tracked.trackingKey,
                     connectedServicesBindingsRaw: bindings, connectedServiceSelectionsEnv: tracked.spawnOptions?.environmentVariables,
                     connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity });
             }
@@ -19477,12 +19501,17 @@ describe('startDaemonSessionControlRuntime', () => {
             if (scenario !== 'unchanged during reattachment') {
                 pool = { accountId: scenario === 'empty during reattachment' ? null : accountB, generation: 2 };
             }
-            const move = scenario !== 'reattachment' && !duringReattachment && !claimedBeforeStartup
+            const move = scenario !== 'reattachment' && !duringReattachment && !claimedBeforeStartup && !piRecovery
                 ? runtime.reconcileConnectedServicesProjection({
                     source: 'changes', executionAuthority: 'runtime_recovery', signal: new AbortController().signal,
                     connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
                 })
-                : runtime.initializeReattachedSessions().then(() => runtime.reconcileReattachedConnectedServiceCredentialProjection());
+                : runtime.initializeReattachedSessions().then(() => {
+                    if (piRecovery) expect(registry.getBySessionId(sessionId)?.activeBindings).toEqual([
+                        expect.objectContaining({ serviceId, groupId, profileId: accountA, groupGeneration: 1 }),
+                    ]);
+                    return runtime.reconcileReattachedConnectedServiceCredentialProjection();
+                });
             const settlement = move.then(() => null, (error: Error) => error.message);
             const retirement = exit.promise.then(() => 'runner exit');
             if (duringReattachment) {
@@ -19538,6 +19567,95 @@ describe('startDaemonSessionControlRuntime', () => {
             await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
             await settlement;
             expect(spawn).toHaveBeenCalledOnce();
+            if (piRecovery) {
+                const options = await replacementOptions.promise;
+                const selection = JSON.parse(options.environmentVariables?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
+                expect(selection).toMatchObject({ activeProfileId: accountB, generation: 2 });
+                const { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } = await import('../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn');
+                const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+                    agentId: agent, bindings: ConnectedServiceBindingsV2Schema.parse(options.connectedServices), contributions: plugins.contributes,
+                });
+                if (!snapshot) throw new Error('Missing Pi Connected Account purposes');
+                const purposeLease = accounts.activateSessionPurposeBindings({ sessionId, ...snapshot });
+                onTestFinished(() => purposeLease.dispose());
+                const pi = plugins.agentRuntimesByAgentId.get(agent)?.sessionRunnerFactoryBinding;
+                if (!pi) throw new Error('Missing Pi Session runner binding');
+                const { createPiAgentRuntime } = await import('../../../../../packages/plugins/pi/src/agent/runtime/engine');
+                const { hostBoundaries } = await import('../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support');
+                const { prepareRunnerDaemonPluginServices } = await import('@/agent/runtime/session/process/runnerDaemonPluginServices');
+                const { decodeRunnerDaemonPluginServiceWireValueV1 } = await import('@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol');
+                const replacementPid = tracked.pid + 1;
+                const replacementRunner = { ...tracked.runnerProcessIdentity!, pid: replacementPid, processStartTimeMs: 200 };
+                const replacement = { ...tracked, trackingKey: legacyPidSessionTrackingKey(replacementPid), pid: replacementPid,
+                    processStartTimeMs: replacementRunner.processStartTimeMs, runnerProcessIdentity: replacementRunner,
+                    spawnOptions: options, reattachedFromDiskMarker: false, runnerAgentSourceCustodyV1: pi.sourceCustody,
+                    runnerAgentInvocationContext: { cwd: home, environment: {}, providerBindingActive: false } };
+                trackedSessions.set(replacement.trackingKey, replacement);
+                const dispatch = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].agentRuntimeDaemonServices!.dispatch;
+                const native = hostBoundaries(stopInput.signal);
+                const services = await prepareRunnerDaemonPluginServices({
+                    invocationId: 'pi-replacement', signal: stopInput.signal,
+                    local: createUnavailablePluginServices(),
+                    dispatch: async (operation, call) => {
+                        const reply = await dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                            v: 1, context: { token: 'e'.repeat(43), sessionId }, operation,
+                        }), {
+                            sessionId, trackedSession: replacement, retainedAgent: pi,
+                            runner: { ...replacementRunner, snapshotIdentity: 'snapshot:pi-replacement' },
+                            invocationContext: replacement.runnerAgentInvocationContext,
+                            isCurrent: async () => true, signal: call?.signal,
+                        });
+                        if (!reply.ok) throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
+                        if (reply.result.kind !== 'plugin_services.result_v1') throw new Error('Missing runner service result');
+                        return decodeRunnerDaemonPluginServiceWireValueV1(reply.result.value);
+                    },
+                });
+                const agentHome = join(home, 'pi');
+                await mkdir(agentHome, { recursive: true });
+                const unusedPurposeChanged = Promise.withResolvers<void>();
+                const connectedAccounts: typeof services.connectedAccounts = {
+                    ...services.connectedAccounts,
+                    watch(purpose, listener) {
+                        return services.connectedAccounts.watch(purpose, async event => {
+                            await listener(event);
+                            if (purpose === 'anthropic-api-key' && event.authorityChanged) unusedPurposeChanged.resolve();
+                        });
+                    },
+                };
+                const reopened = await createPiAgentRuntime().sessions.open({
+                    kind: 'resume', providerSessionId: 'pi-shared', sessionId, cwd: home,
+                    launchEnvironment: { values: { PI_CODING_AGENT_DIR: agentHome }, unset: [] },
+                }, {
+                    ...native.context,
+                    services: { ...native.context.services, connectedAccounts },
+                    session: { ...native.context.session, id: sessionId, services: {
+                        ...native.context.session.services,
+                        happierTools: { async resolveNativeBridge() {
+                            // Startup's Home recovery invalidates the inventory; the bound key stays on B.
+                            const { reconcileConnectedServicesProjectionForPluginConsumers } = await import('../connectedServices/purposeBindings/reconcileConnectedServicesProjectionForPluginConsumers');
+                            await reconcileConnectedServicesProjectionForPluginConsumers({
+                                notification: { source: 'startup', executionAuthority: 'passive_projection', signal: stopInput.signal,
+                                    connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [] },
+                                reconcile: async notification => await runtime.reconcileConnectedServicesProjection(notification),
+                                invalidateConfiguredExternalSessionSources() {},
+                                invalidateConnectedAccounts() { for (const listener of projectionListeners) listener(); },
+                            });
+                            await unusedPurposeChanged.promise;
+                            return { v: 1, sessionId, directory: home, systemPrompt: '', tools: [],
+                                launch: { executablePath: process.execPath, argsPrefix: [] } };
+                        } },
+                    } },
+                });
+                try {
+                    expect(native.spawn).toHaveBeenCalledOnce();
+                    expect(JSON.parse(await readFile(join(agentHome, 'auth.json'), 'utf8'))).toMatchObject({
+                        openai: { type: 'api_key', key: 'fixture-key-for-' + accountB },
+                    });
+                } finally {
+                    await reopened.dispose();
+                }
+                return;
+            }
             expect(await replacementInput.promise).toBe(true);
             expect(pending).toEqual([]);
             expect(vendor.mock.calls).toEqual([[accountB, 'birch']]);
