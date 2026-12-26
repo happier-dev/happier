@@ -1345,6 +1345,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             }
             beginDiagnosticScope(preparedInput.input);
             let environmentAdmission: ActionEnvironmentApprovalScopeAdmissionV1 | undefined;
+            let ownRuleUnread = false;
             const environmentScoped = indexed.registration.definition.approvalScope === 'environment';
             if (invocation.requireCurrentIntent) {
                 const admitted = consumeApprovedEnvironmentApprovalScopeV1(environmentScoped, invocation.approvedEnvironmentScope);
@@ -1368,7 +1369,11 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         context: { ...invocation.approvalContext, signal: lifetime.signal },
                         phase: 'prepare',
                     });
-                    if ('errorCode' in admitted) {
+                    // The person's own rule is part of what only their App can open. They are asked without it, and it still
+                    // decides once their yes brings it along.
+                    ownRuleUnread = invocation.askedForSavedData === true && 'errorCode' in admitted
+                        && admitted.errorCode === 'requester_account_material_unavailable';
+                    if ('errorCode' in admitted && !ownRuleUnread) {
                         const diagnostic = readActionOutputDiagnostic(admitted);
                         if (diagnostic) logger.warnLocalFile('[Deployment] Unavailable', {
                             ...diagnostic, requestId: invocation.requestId ?? correlationId,
@@ -1379,7 +1384,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             actionHandlerInvocation: 'notStarted' as const,
                         }, admitted) });
                     }
-                    environmentAdmission = admitted;
+                    environmentAdmission = 'errorCode' in admitted ? { scope: null } : admitted;
                 } catch (error) {
                     await complete();
                     return Object.freeze({ kind: 'settled' as const, result: withActionFailureDiagnostic({
@@ -1480,7 +1485,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(availability ? { availability } : {}),
                     input: preparedInput.input,
                     ...(environmentAdmission ? { environmentApprovalScope: environmentAdmission.scope } : {}),
-                    ...(environmentAdmission?.targetApproval?.databaseAgentLevel === 'readWriteAsk' ? { targetAsksEveryTime: true as const } : {}),
+                    ...(ownRuleUnread || environmentAdmission?.targetApproval?.databaseAgentLevel === 'readWriteAsk' ? { targetAsksEveryTime: true as const } : {}),
                     secretInputPaths: registration.definition.secretInputPaths ?? [],
                     ...(registration.definition.secretInputLabels === undefined ? {} : {
                         secretInputLabels: registration.definition.secretInputLabels,

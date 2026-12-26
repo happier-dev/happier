@@ -9136,7 +9136,7 @@ localTailscale: {
     machineNotReady: 'そのマシンはまだこの操作の準備ができていません。少し待ってからもう一度お試しください。変わらない場合は、そのマシンの Happier を更新してください。',
     machineNotReadyNamed: ({ machine }: { machine: string }) => `${machine} はまだこの操作の準備ができていません。少し待ってからもう一度お試しください。変わらない場合は、そのマシンの Happier を更新してください。`,
     requesterCredentialDisclosureRequired: "別の人のマシンへの同期の設定や、そこへのサービスの移動はまだ利用できません。何も送信されていません。",
-    requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `${machine}ではアカウント設定を利用できません。自分のコンピューターで実行してみてください。`,
+    requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `アカウントに保存した内容は${machine}では開けません。自分のコンピューターで実行してみてください。`,
     requesterReadmissionRequired: "アカウントの認証情報を更新するには、ご自身のデバイスから承認をもう一度リクエストしてください。",
     heartbeatPluginWebhooksDisabled: "この Home ではプラグインの Webhook が無効です。Home の所有者は、Home 設定の「機能」で有効にできます。",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */

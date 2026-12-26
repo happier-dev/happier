@@ -8567,7 +8567,7 @@ export const ru: TranslationStructure = {
     machineNotReady: 'Эта машина ещё не готова к этому. Повторите через минуту. Если ничего не изменится, обновите на ней Happier.',
     machineNotReadyNamed: ({ machine }: { machine: string }) => `Машина ${machine} ещё не готова к этому. Повторите через минуту. Если ничего не изменится, обновите на ней Happier.`,
     requesterCredentialDisclosureRequired: "Настройка синхронизации на машину другого человека или перенос туда сервиса пока недоступны. Ничего не отправлено.",
-    requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `Настройки вашего аккаунта недоступны на устройстве ${machine}. Попробуйте выполнить действие на своём компьютере.`,
+    requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `То, что сохранено в вашем аккаунте, нельзя открыть на устройстве ${machine}. Попробуйте выполнить действие на своём компьютере.`,
     requesterReadmissionRequired: "Запросите одобрение ещё раз со своего устройства, чтобы обновить данные для входа в аккаунт.",
     heartbeatPluginWebhooksDisabled: "Вебхуки плагинов отключены на этом Home. Владелец Home может включить их в разделе «Функции» в настройках Home.",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */

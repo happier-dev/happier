@@ -69,7 +69,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isOriginalOwnAccountActionCustody, retainRequesterTokenAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionContext, readRequestPluginData, resolvePluginInvocationSecretCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequestPluginData, resolvePluginInvocationSecretCustody, retainApprovedAskPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { parseActionSurfaceKey } from '@happier-dev/protocol/actions/executor/callerContext';
 import { readActionPrincipalAccountId, readClientActionRequesterRefusal } from '@/session/actions/actionPrincipalAccount';
@@ -809,6 +809,10 @@ export async function executeContributedAction(params: Readonly<{
   const retainedApprovalProgress = params.daemonHoldsApprovalWaiter && actionSurface !== 'plugin'
     && (invocationSurface === 'cli' || invocationSurface === 'api')
     ? params.approvalContext?.operationOwnerUpdate : undefined;
+  const requesterAuthorization = params.approvalContext?.externalActionExecutionAuthorization
+    ?? params.approvalContext?.callerInputAuthorization
+    ?? params.context.operationRpcContext?.externalActionExecutionAuthorization
+    ?? params.context.operationRpcContext?.callerInputAuthorization;
   let waitedForApproval = false;
   let approvalProfileSource: ReturnType<typeof resolveActionApprovalRouting>['approvalProfileSource'];
   // The pressing person reviews in their own UI: the parent carries its review
@@ -975,6 +979,10 @@ export async function executeContributedAction(params: Readonly<{
             ? { ...executionOriginV1, approvalProfileSource } : executionOriginV1 } : {}),
           ...(requesterConfirmation ? { requesterConfirmation } : {}),
         });
+        // As for a stored Ask: the call that asked runs with what the person's App sent along with the yes.
+        if (result.status === 'approved' && requesterAuthorization && result.decisionAuthorization) {
+          retainApprovedAskPluginData(requesterAuthorization, result.decisionAuthorization);
+        }
         return result;
       }
     : params.requestCurrentIntent;
@@ -1271,10 +1279,6 @@ export async function executeContributedAction(params: Readonly<{
       ?? params.admittedConnectedAccountPurposeBinding?.executeBrokeredAction;
     const nativeCredentials = params.admittedManagedProviderOperation?.managedNativeCredentials;
     const requestId = params.context.operationRequestId ?? params.approvalContext?.actionRequestId ?? undefined;
-    const requesterAuthorization = params.approvalContext?.externalActionExecutionAuthorization
-      ?? params.approvalContext?.callerInputAuthorization
-      ?? params.context.operationRpcContext?.externalActionExecutionAuthorization
-      ?? params.context.operationRpcContext?.callerInputAuthorization;
     let asksForSavedData = false;
     const targetInvocation = {
       ...(requestId === undefined ? {} : { requestId }),
@@ -1474,8 +1478,10 @@ export async function executeContributedAction(params: Readonly<{
       const preparation = callerSignal || liveAsk ? new AbortController() : undefined;
       const abortPreparation = () => preparation?.abort(callerSignal?.reason);
       callerSignal?.addEventListener('abort', abortPreparation, { once: true });
-      const preparing = targetActionInvocations.prepare(preparation
-        ? { ...targetInvocation, signal: preparation.signal } : targetInvocation);
+      const prepareTarget = () => targetActionInvocations.prepare({ ...targetInvocation,
+        ...(asksForSavedData ? { askedForSavedData: true as const } : {}), ...(preparation ? { signal: preparation.signal } : {}) });
+      const preparing = prepareTarget().then(prepared => prepared.kind === 'settled' && becomesAskForSavedData(prepared.result)
+        ? prepareTarget() : prepared);
       const admitted = await (liveAsk
         ? Promise.race([preparing.then(prepared => ({ prepared })), liveAsk.then(artifactId => ({ artifactId }))])
         : preparing.then(prepared => ({ prepared })))

@@ -8547,7 +8547,7 @@ export const zhHans: TranslationStructure = {
     machineNotReady: '那台机器尚未准备好执行此操作。请稍后重试。如果一直这样，请在那台机器上更新 Happier。',
     machineNotReadyNamed: ({ machine }: { machine: string }) => `${machine} 尚未准备好执行此操作。请稍后重试。如果一直这样，请在那台机器上更新 Happier。`,
     requesterCredentialDisclosureRequired: "尚不支持设置同步到他人的机器，或将服务移到他人的机器。未发送任何内容。",
-    requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `你的账户设置在 ${machine} 上不可用。请尝试在自己的电脑上运行。`,
+    requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `你保存在账户中的内容无法在 ${machine} 上打开。请尝试在自己的电脑上运行。`,
     requesterReadmissionRequired: "请从您的设备重新请求批准，以刷新账户凭据。",
     heartbeatPluginWebhooksDisabled: "此 Home 已关闭插件 Webhook。Home 所有者可以在 Home 设置的「功能」中开启它们。",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */

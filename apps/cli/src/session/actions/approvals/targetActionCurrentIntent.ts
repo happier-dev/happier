@@ -3,6 +3,7 @@ import { TargetActionApprovalRequestV1Schema, StoredTargetActionApprovalRequestV
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import { resolvePluginLocalizedStringV2Text as resolveLocalizedConfirmationText } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { TargetActionCurrentIntentRequest, TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
+import type { BlockingApprovalWaitDecision } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { createLiveApprovalDecision } from './liveDecision';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { settleApprovalExecutionOriginReplayInputsV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -187,7 +188,7 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
       return { status: 'deferred', artifactId };
     }
     if (!automaticApproval) await currentIntent.onLiveApprovalRequested?.(artifactId);
-    const result = automaticApproval ? { decision: 'approve' as const, request }
+    const result: BlockingApprovalWaitDecision = automaticApproval ? { decision: 'approve' as const, request }
       : await liveDecision.waitForDecision({ artifactId, request }).catch(async (error: unknown) => {
         // The ended call held the only operands, so no answer can run it any more. The transition
         // owner keeps a decision that won the race; a failed write leaves the call's own ending.
@@ -231,6 +232,7 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
     if (!claimed.ok) return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
     const approvedBy = readApprovingPersonV1(decidedRequest.data);
     return { status: 'approved', fingerprint, artifactId, ...(approvedBy ? { approvedBy } : {}),
+      ...(result.decisionAuthorization ? { decisionAuthorization: result.decisionAuthorization } : {}),
       ...(isApprovalPersonReviewedV1(decidedRequest.data) ? {} : { personReviewed: false }),
       ...(decidedRequest.data.automaticChecks?.notices ? { automationNotices: decidedRequest.data.automaticChecks.notices } : {}),
       settleExecution: async ({ artifactId: admittedArtifactId, execution }) => {

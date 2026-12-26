@@ -8315,7 +8315,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         machineNotReady: 'Aquesta màquina encara no està a punt per a això. Torna-ho a provar d’aquí a un moment. Si continua igual, actualitza-hi Happier.',
         machineNotReadyNamed: ({ machine }: { machine: string }) => `La màquina ${machine} encara no està a punt per a això. Torna-ho a provar d’aquí a un moment. Si continua igual, actualitza-hi Happier.`,
         requesterCredentialDisclosureRequired: "Configurar una sincronització cap a una màquina d’una altra persona, o moure-hi un servei, encara no està disponible. No s’ha enviat res.",
-        requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `La configuració del teu compte no està disponible a ${machine}. Prova de fer-ho al teu ordinador.`,
+        requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `El que has desat al teu compte no es pot obrir a ${machine}. Prova de fer-ho al teu ordinador.`,
         requesterReadmissionRequired: "Torna a demanar l’aprovació des del teu dispositiu per actualitzar les credencials del compte.",
         heartbeatPluginWebhooksDisabled: "Els webhooks dels connectors estan desactivats en aquest Home. Un propietari del Home pot activar-los a la secció Funcions de la configuració del Home.",
         /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */

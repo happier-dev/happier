@@ -151,6 +151,8 @@ export type TargetActionCurrentIntentResult = Pick<ActionExecuteResult, 'automat
     approvedBy?: Readonly<{ accountId: string }>;
     /** A durable replay's admitted review fact; live approvals leave it to this invocation's checks. */
     personReviewed?: boolean;
+    /** How a live yes arrived, with what that person's App opened for it. */
+    decisionAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
     /** Captured host writer for the caller-visible outcome. */
     settleExecution?: (args: Readonly<{
       artifactId: string;

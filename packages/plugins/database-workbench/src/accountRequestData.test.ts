@@ -51,8 +51,9 @@ function accounts() {
         { accountScope: { serverId: 'home', accountId: 'nora' }, invokedAtMs: 1, signal: new AbortController().signal,
             services: { storage: { account } } } as unknown as PluginAccountActionContext);
     /** That computer answers the request with what came along, and nothing else. */
-    async function onComputer(actionId: string, input: JsonValue) {
-        const named = await name({ actionId, input });
+    async function onComputer(actionId: string, input: JsonValue, caller: Pick<Request, 'agentCaller' | 'authority'> = present,
+        named?: Awaited<ReturnType<typeof name>>) {
+        named ??= await name({ actionId, input, ...caller });
         if ('result' in named) return named.result;
         const refuse = async (): Promise<never> => { throw new PluginError({ code: 'plugin_account_storage_unavailable' }); };
         const came = (collectionId: string, rowId: string, ownerAccountId?: string) => (
@@ -65,11 +66,12 @@ function accounts() {
                     get: (row: { ownerAccountId: string; rowId: string }) => came(declared.id, row.rowId, row.ownerAccountId) ? readShared(row) : refuse() },
             })) };
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines,
+            logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
             storage: { ...createMemoryDaemonStorageFixture().storage, account: storage },
             secrets: { readSavedSecret: async ref => named.secrets?.includes(ref) ? logins.get(ref)! : await refuse(),
                 saveShared: refuse, status: refuse, get: refuse, set: refuse, delete: refuse } } });
         try {
-            return await kit.invokeAction(actionId, input, { requesterAccount: { accountId: 'nora' }, chosenMachine: computer, ...present });
+            return await kit.invokeAction(actionId, input, { requesterAccount: { accountId: 'nora' }, chosenMachine: computer, ...present, ...caller });
         } finally {
             await kit.dispose();
         }
@@ -156,6 +158,39 @@ describe('an encrypted person on somebody else’s computer', () => {
         await expect(name({ actionId: 'describe', input: describeInput({ ...own, connectionId: 'once:1' }) })).resolves.toEqual({});
         await expect(name({ actionId: 'describe', input: 'nonsense' })).resolves.toEqual({});
     });
+
+    it('refuses an Agent’s change on the computer too, by the rule that came along with the yes', async () => {
+        const { connections, shared, logins, onComputer } = accounts();
+        const file = join(directory, 'rules.db');
+        const seeded = new DatabaseSync(file);
+        seeded.exec("CREATE TABLE orders(id INTEGER PRIMARY KEY, item TEXT); INSERT INTO orders VALUES (1, 'tea')");
+        seeded.close();
+        logins.set('login', `sqlite:${file}`);
+        const { target } = DatabaseDescriptorV1Schema.parse(await onComputer('targets/connect', { scope, savedSecretRef: 'login', label: 'Shop' }));
+        if (target.kind !== 'connection') throw new Error('Expected a saved connection');
+        const saved = (await connections.get(target.connectionId))!;
+        const change = (connection: JsonValue) => ({ operation: 'statement.run', target: connection, mode: 'write', executionMode: 'transaction',
+            statements: [{ sql: 'delete from orders', parameters: [] }] });
+        const agent = { agentCaller: true, authority: 'account_automation' } as const;
+        const left = () => { const db = new DatabaseSync(file); try { return db.prepare('select count(*) as n from orders').get()?.n; } finally { db.close(); } };
+        let { revision } = saved;
+        const own = { rows: [{ collectionId: databaseConnections.id, rowId: target.connectionId }], secrets: ['login'] };
+        // The App already keeps the login back for these. Here it comes along anyway, so this computer's own check answers.
+        for (const [agentAccess, code] of [['none', 'database_agent_access_none'], ['read', 'database_agent_access_read_only']] as const) {
+            ({ revision } = await connections.put({ ...saved.value, agentAccess }, { expectedRevision: revision }));
+            await expect(onComputer('statement/run', change(target), agent, own)).rejects.toMatchObject({ code });
+        }
+        shared.push({ ownerAccountId: 'olivia', rowId: 'hers', access: 'view',
+            value: { ...saved.value, connectionId: 'hers', ownerAccountId: 'olivia', savedSecretRef: 'login', agentAccess: 'readWriteNoApproval' } });
+        await expect(onComputer('statement/run', change({ kind: 'connection', ownerAccountId: 'olivia', connectionId: 'hers' }), agent,
+            { rows: [{ collectionId: databaseConnections.id, rowId: 'hers', ownerAccountId: 'olivia' }], secrets: ['login'] })).rejects.toMatchObject({ code: 'database_not_an_editor' });
+        expect(left()).toBe(1);
+
+        await connections.put({ ...saved.value, agentAccess: 'readWriteAsk' }, { expectedRevision: revision });
+        const ran = await onComputer('statement/run', change(target), agent);
+        expect(ran, JSON.stringify(ran)).toMatchObject({ ok: true });
+        expect(left()).toBe(0);
+    }, 60_000);
 
     it('is asked for exactly the declared work', () => {
         const { requestDataFor } = databaseRequestDataActions['request-data'].execution;

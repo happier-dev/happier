@@ -7634,7 +7634,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         machineNotReady: '那台機器尚未準備好執行此操作。請稍後再試。如果一直這樣，請在那台機器上更新 Happier。',
         machineNotReadyNamed: ({ machine }: { machine: string }) => `${machine} 尚未準備好執行此操作。請稍後再試。如果一直這樣，請在那台機器上更新 Happier。`,
         requesterCredentialDisclosureRequired: "尚不支援設定同步到他人的機器，或將服務移到他人的機器。未傳送任何內容。",
-        requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `你的帳戶設定在 ${machine} 上無法使用。請試著在自己的電腦上執行。`,
+        requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `你儲存在帳戶中的內容無法在 ${machine} 上開啟。請試著在自己的電腦上執行。`,
         requesterReadmissionRequired: "請從您的裝置重新請求核准，以更新帳戶憑證。",
         heartbeatPluginWebhooksDisabled: "此 Home 已關閉外掛 Webhook。Home 擁有者可以在 Home 設定的「功能」中開啟它們。",
         /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */

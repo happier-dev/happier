@@ -10,6 +10,8 @@ import type { ActionExecutorContext } from './executor/types.js';
 import type { ApprovalRequestPublicRead } from '../approvals/approvalRequestPublicRead.js';
 
 type RequesterApprovalDecision = NonNullable<ActionExecutorContext['requesterApprovalDecision']>;
+/** Host-private: how the yes arrived, with what the deciding person's App opened for it. */
+type DecisionAuthorization = NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
 
 /** Host-private one-shot custody for an approved token's live requester. */
 export type BlockingApprovalTokenExecution = Readonly<{
@@ -25,6 +27,7 @@ export type BlockingApprovalRequest =
 export type BlockingApprovalWaitDecision =
   | Readonly<{ decision: 'approve'; request: BlockingApprovalRequest; decisionAuthority?: ActionRequiredAuthority;
       requesterApprovalDecision?: RequesterApprovalDecision;
+      decisionAuthorization?: DecisionAuthorization;
       tokenExecution?: BlockingApprovalTokenExecution }>
   | Readonly<{ decision: 'reject'; request: BlockingApprovalRequest; reason?: string }>
   | Readonly<{ decision: 'canceled'; request: BlockingApprovalRequest; reason?: string }>;
@@ -63,6 +66,7 @@ export type BlockingApprovalCoordinator = Readonly<{
     /** Authenticated live decision ingress only; never read from the Artifact. */
     decisionAuthority?: ActionRequiredAuthority;
     requesterApprovalDecision?: RequesterApprovalDecision;
+    decisionAuthorization?: DecisionAuthorization;
     tokenExecution?: BlockingApprovalTokenExecution;
   }>) => Promise<Readonly<{ resolved: boolean }>>;
   cancelApproval: (artifactId: string, reason?: string) => void;
@@ -307,7 +311,7 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
         },
       });
     },
-    resolveBlockingDecision: async ({ artifactId: rawArtifactId, request, decision, decisionAuthority, tokenExecution, requesterApprovalDecision }) => {
+    resolveBlockingDecision: async ({ artifactId: rawArtifactId, request, decision, decisionAuthority, tokenExecution, requesterApprovalDecision, decisionAuthorization }) => {
       const artifactId = normalizeId(rawArtifactId);
       if (!artifactId) return { resolved: false };
       const waiters = waitersByArtifactId.get(artifactId);
@@ -332,7 +336,8 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
         && request.requesterConfirmation && !requesterApprovalDecision) return { resolved: false };
       const liveDecision = resolvedDecision.decision === 'approve' && decisionAuthority !== undefined
         ? { ...resolvedDecision, decisionAuthority, ...(tokenExecution ? { tokenExecution } : {}),
-            ...(requesterApprovalDecision ? { requesterApprovalDecision } : {}) }
+            ...(requesterApprovalDecision ? { requesterApprovalDecision } : {}),
+            ...(decisionAuthorization ? { decisionAuthorization } : {}) }
         : resolvedDecision;
       waitersByArtifactId.delete(artifactId);
       for (const waiter of waiters) {

@@ -8811,7 +8811,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         machineNotReady: 'Dieser Rechner ist dafür noch nicht bereit. Versuche es gleich noch einmal. Bleibt es dabei, aktualisiere Happier darauf.',
         machineNotReadyNamed: ({ machine }: { machine: string }) => `${machine} ist dafür noch nicht bereit. Versuche es gleich noch einmal. Bleibt es dabei, aktualisiere Happier darauf.`,
         requesterCredentialDisclosureRequired: "Eine Synchronisierung zu einem Rechner einer anderen Person einzurichten oder einen Dienst dorthin zu verschieben, ist noch nicht möglich. Es wurde nichts gesendet.",
-        requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `Deine Kontoeinstellungen sind auf ${machine} nicht verfügbar. Versuche es auf deinem eigenen Computer.`,
+        requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `Was du in deinem Konto gespeichert hast, lässt sich auf ${machine} nicht öffnen. Versuche es auf deinem eigenen Computer.`,
         requesterReadmissionRequired: "Fordere die Genehmigung erneut auf deinem Gerät an, um die Zugangsdaten deines Kontos zu aktualisieren.",
         heartbeatPluginWebhooksDisabled: "Plugin-Webhooks sind auf diesem Home ausgeschaltet. Ein Home-Eigentümer kann sie in den Home-Einstellungen unter Funktionen einschalten.",
         /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */

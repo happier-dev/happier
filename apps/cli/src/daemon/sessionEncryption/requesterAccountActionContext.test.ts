@@ -8,7 +8,9 @@ import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploy
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { retainVerifiedExternalActionRequester, readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { canReadIncompleteSecretMaskingForHost } from '@/plugins/runtime/invocation/services/managedServiceNativeLogs';
-import { createRequesterEncryptionResolver, rebindRequesterAccountActionContext, readRequesterAccountActionContext } from './requesterAccountActionContext';
+import { ExternalActionExecutionAuthorizationV1Schema, type RequestPluginDataV1 } from '@happier-dev/protocol';
+import { createRequesterEncryptionResolver, readRequestPluginData, rebindRequesterAccountActionContext, readRequesterAccountActionContext, requesterActionContext,
+  retainApprovedAskPluginData } from './requesterAccountActionContext';
 
 it('opens and answers a rotated Account request with the authorized requester’s stored custody', async () => {
   const secret = new Uint8Array(32).fill(17);
@@ -87,4 +89,19 @@ it('preserves verified person disclosure through same-root Account custody enric
     await channel.close();
     vi.restoreAllMocks();
   }
+});
+
+it('keeps what the asking request brought when the yes from another device brings nothing', () => {
+  const request = (requestId: string, pluginData: RequestPluginDataV1[]) => Object.assign(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `root-${requestId}`,
+    binding: { accountId: 'member', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'home', machineId: 'machine',
+      installationId: 'installation', actionId: 'action.invoke', requestId, target: { kind: 'machine', machineId: 'machine' }, accountEncryptionMode: 'e2ee',
+      admittedMachineRole: 'manage', requestEnvelopeDigest: 'a'.repeat(43) } }),
+  { requesterAccountProjection: { [requesterActionContext]: { savedSecretOperationContext: {}, retain: () => async () => {}, invocation: { requesterPolicy: { pluginData } } } } as never });
+  const saved = (value: string): RequestPluginDataV1[] => [{ pluginId: 'acme.saved', kv: [{ key: 'connection', entry: { version: 1, value } }] }];
+  const asked = request('asked', saved('asked'));
+  expect(readRequestPluginData(asked)).toEqual(saved('asked'));
+  retainApprovedAskPluginData(asked, request('command-line', []));
+  expect(readRequestPluginData(asked)).toEqual(saved('asked'));
+  retainApprovedAskPluginData(asked, request('app', saved('approved')));
+  expect(readRequestPluginData(asked)).toEqual(saved('approved'));
 });

@@ -8668,7 +8668,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     machineNotReady: 'Ta maszyna nie jest jeszcze na to gotowa. Spróbuj ponownie za chwilę. Jeśli to się nie zmieni, zaktualizuj na niej Happier.',
     machineNotReadyNamed: ({ machine }: { machine: string }) => `Maszyna ${machine} nie jest jeszcze na to gotowa. Spróbuj ponownie za chwilę. Jeśli to się nie zmieni, zaktualizuj na niej Happier.`,
     requesterCredentialDisclosureRequired: "Konfiguracja synchronizacji z maszyną innej osoby ani przeniesienie na nią usługi nie są jeszcze dostępne. Nic nie zostało wysłane.",
-    requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `Ustawienia Twojego konta nie są dostępne na ${machine}. Spróbuj uruchomić to na swoim komputerze.`,
+    requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `Tego, co zapisano na Twoim koncie, nie można otworzyć na ${machine}. Spróbuj uruchomić to na swoim komputerze.`,
     requesterReadmissionRequired: "Poproś ponownie o zatwierdzenie ze swojego urządzenia, aby odświeżyć dane uwierzytelniające konta.",
     heartbeatPluginWebhooksDisabled: "Webhooki wtyczek są wyłączone w tym Home. Właściciel Home może je włączyć w sekcji Funkcje w ustawieniach Home.",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */

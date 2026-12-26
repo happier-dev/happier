@@ -9185,7 +9185,7 @@ const enErrors = {
   machineNotReady: 'That Machine isn’t ready for this yet. Try again in a moment. If this stays, update Happier on it.',
   machineNotReadyNamed: ({ machine }: { machine: string }) => `${machine} isn’t ready for this yet. Try again in a moment. If this stays, update Happier on it.`,
   requesterCredentialDisclosureRequired: "Setting up a Sync to, or moving a Service to, a machine that belongs to another person isn’t available yet. Nothing was sent.",
-  requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `Your Account settings aren't available on ${machine}. Try running it on your own computer.`,
+  requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `What you saved in your Account can't be opened on ${machine}. Try it on your own computer.`,
   requesterReadmissionRequired: "Request approval again from your device to refresh your Account credentials.",
   heartbeatPluginWebhooksDisabled: "Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.",
   /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */

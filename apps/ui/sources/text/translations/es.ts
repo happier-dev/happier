@@ -8821,7 +8821,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     machineNotReady: 'Esa máquina aún no está lista para esto. Vuelve a intentarlo en un momento. Si sigue igual, actualiza Happier en ella.',
     machineNotReadyNamed: ({ machine }: { machine: string }) => `La máquina ${machine} aún no está lista para esto. Vuelve a intentarlo en un momento. Si sigue igual, actualiza Happier en ella.`,
     requesterCredentialDisclosureRequired: "Configurar una sincronización hacia una máquina de otra persona, o mover un servicio a ella, aún no está disponible. No se envió nada.",
-    requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `La configuración de tu cuenta no está disponible en ${machine}. Intenta ejecutarlo en tu propio ordenador.`,
+    requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `Lo que has guardado en tu cuenta no se puede abrir en ${machine}. Intenta ejecutarlo en tu propio ordenador.`,
     requesterReadmissionRequired: "Vuelve a solicitar la aprobación desde tu dispositivo para actualizar las credenciales de tu cuenta.",
     heartbeatPluginWebhooksDisabled: "Los webhooks de los complementos están desactivados en este Home. Un propietario del Home puede activarlos en Funciones, en la configuración del Home.",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */

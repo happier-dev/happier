@@ -304,8 +304,9 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
       // Only this admitted decision releases the original invocation. The
       // Artifact feed supplies observations, never a live approval witness.
       const proof = context?.requesterApprovalDecision;
+      const decisionAuthorization = context?.externalActionExecutionAuthorization;
       const delivery = await coordinator.resolveBlockingDecision({ artifactId, request: approved, decision: 'approve', decisionAuthority: context?.authority ?? 'account_automation',
-        ...(proof ? { requesterApprovalDecision: proof } : {}) });
+        ...(proof ? { requesterApprovalDecision: proof } : {}), ...(decisionAuthorization ? { decisionAuthorization } : {}) });
       // Persisted consent cannot wake a different process's private waiter.
       // Reuse the existing no-effect refusal when no live decision was delivered.
       return delivery.resolved ? buildTargetActionApprovalDecisionResult(approved) : await settleUnavailable();

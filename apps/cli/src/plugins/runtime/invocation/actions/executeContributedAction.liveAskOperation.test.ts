@@ -1,15 +1,18 @@
 import { afterEach, expect, it } from 'vitest';
-import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema, type RequestPluginDataV1, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, databaseActionLocalIdV1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { withMachineLocalDatabaseAgentLevelV1, type DatabaseMachineLocalAgentAccessV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
+import { readRequestPluginData, requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { executeContributedAction } from './executeContributedAction';
 
@@ -210,3 +213,110 @@ it.each([
     await pending;
   },
 );
+
+// Another person's computer can open neither the saved connection nor its access level. Both need the person's App.
+const closed = { ok: false as const, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable' };
+const savedConnection: RequestPluginDataV1 = { pluginId: 'acme.saved-connection', kv: [{ key: 'connection', entry: { version: 1, value: 'shop' } }] };
+/** A request of the encrypted member, as the computer's owner receives it. */
+function memberRequest(requestId: string, pluginData: RequestPluginDataV1[] = []) {
+  return Object.assign(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `root-${requestId}`, binding: {
+    accountId: 'member', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'home',
+    machineId: 'machine', installationId: 'installation', actionId: 'action.invoke', requestId, target: { kind: 'machine', machineId: 'machine' },
+    accountEncryptionMode: 'e2ee', admittedMachineRole: 'manage', requestEnvelopeDigest: 'a'.repeat(43) } }),
+  { requesterAccountProjection: { [requesterActionContext]: { savedSecretOperationContext: {}, retain: () => async () => {},
+    invocation: { requesterPolicy: { pluginData } } } } as never });
+}
+
+async function guestAgentRunsSql(mode: 'read' | 'write', level: DatabaseMachineLocalAgentAccessV1 | typeof closed = closed) {
+  const pluginId = savedConnection.pluginId;
+  const scope = { accountId: 'member', machineId: 'machine' };
+  const authorization = memberRequest('agent-call');
+  const ran: unknown[] = [];
+  let stored: TargetActionApprovalRequestV1 | null = null;
+  const read = async () => stored && structuredClone(stored);
+  const update = async ({ request }: { request: TargetActionApprovalRequestV1 }) => {
+    const admitted = admitTargetActionApprovalTransition(stored!, request);
+    if (admitted.ok) stored = request;
+    return admitted;
+  };
+  const readScope = withMachineLocalDatabaseAgentLevelV1(async () => { throw new Error('A connection has no Environment'); }, async () => level);
+  const runtime = createExternalActionRuntime('global', pluginId, undefined, undefined, () => ({ serverId: 'home', machineId: 'machine' }),
+    undefined, undefined, 'writesRemote', undefined, {
+      localId: 'run', surfaces: ['agent'], approvalScope: 'environment', approvalInputCustody: 'live_only',
+      inputSchema: { type: 'object', properties: { mode: { type: 'string' }, target: { type: 'object' } }, additionalProperties: true },
+      confirmationWhen: { presentUserUi: false, default: { op: 'eq', path: 'mode', value: 'write' } },
+      operation: { version: 1, visibility: 'activity', progress: 'indeterminate', cancellation: 'supported', presentation: { onStart: 'activity' } },
+      run: async () => {
+        const sent = readRequestPluginData(authorization).find(data => data.pluginId === pluginId);
+        if (!sent) throw new PluginError({ code: closed.errorCode, message: closed.error });
+        ran.push(sent.kv[0]?.entry);
+        return null;
+      },
+      resolveEnvironmentApprovalScope: args => readScope({ ...args, actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1 }),
+      requestDataAction: { id: 'request-data', title: 'Open saved data', scopes: ['global'], surfaces: ['plugin'], dangerLevel: 'safe',
+        execution: { target: 'account', invokingUi: true, account: { artifactId: 'account', exportName: 'activate' }, requestDataFor: { actions: ['run'] } } },
+    });
+  const host = createHostActionOperationRuntime({ machineId: 'machine', serverId: 'home', resolveAccountId: async () => 'member',
+    generateOperationId: () => 'sql' });
+  const context = { surface: 'agent', runtimeAccountId: 'member', serverId: 'home', serverIdentityId: 'home', authority: 'account_automation',
+    actionCaller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 },
+    externalActionExecutionAuthorization: authorization } satisfies ActionExecutorContext;
+  const result = await executeContributedAction({ runtimeRegistry: runtime, actionId: `${pluginId}/run`,
+    input: { mode, target: { kind: 'connection', ownerAccountId: 'member', connectionId: 'connection' } },
+    context: { ...context, observePluginExecution: host.observePluginExecution }, approvalContext: context, daemonHoldsApprovalWaiter: true,
+    actionsSettings: normalizeActionsSettingsV1({ v: 1 }),
+    requestCurrentIntent: createTargetActionCurrentIntentAdapter({ read, update,
+      create: async request => { stored = request; return { artifactId: 'sql-question', request }; } }) });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+    targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update }) });
+  return { result, ran, readQuestion: () => stored,
+    waitForQuestion: () => expect.poll(() => getSharedBlockingApprovalCoordinator().getLiveWaiterCount('sql-question'), { timeout: 5_000 }).toBe(1),
+    decide: (device: string, pluginData: RequestPluginDataV1[], answer: object = { decision: 'approve' }) => executor.execute('approval.request.decide',
+      { artifactId: 'sql-question', ...answer }, { surface: 'ui', authority: 'present_user', runtimeAccountId: 'member', serverIdentityId: 'home',
+        externalActionExecutionAuthorization: memberRequest(device, pluginData) }),
+    stop: () => host.runner.cancel(scope, 'sql'), ended: () => host.runner.waitForTerminal(scope, 'sql') };
+}
+
+it.each(['read', 'write'] as const)("runs a guest Agent's %s SQL once, with what the person's App sends with the yes", async mode => {
+  const call = await guestAgentRunsSql(mode);
+  expect(call.result, JSON.stringify(call.result)).toMatchObject({ matched: true, result: { ok: true, result: { status: 'accepted' } } });
+  await call.waitForQuestion();
+  expect(call.readQuestion()).toMatchObject({ status: 'open', askedForSavedData: true });
+  // The level may say "ask every time". Until it is known, only the person answers a change, never their saved settings.
+  if (mode === 'write') expect(await call.decide('open-app', [savedConnection], { decision: 'approve', bySettings: true }))
+    .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+  expect(call.ran).toEqual([]);
+  expect(await call.decide('phone', [savedConnection])).toMatchObject({ ok: true });
+  expect(await call.ended()).toMatchObject({ state: 'succeeded' });
+  await call.decide('laptop', [savedConnection]);
+  expect(call.ran).toEqual([{ version: 1, value: 'shop' }]);
+});
+
+it.each([
+  { answer: 'a no', act: (call: Awaited<ReturnType<typeof guestAgentRunsSql>>) => call.decide('phone', [], { decision: 'reject' }),
+    ends: { state: 'failed', error: { errorCode: 'plugin_action_current_intent_rejected' } } },
+  { answer: 'Stop, then a late yes', act: async (call: Awaited<ReturnType<typeof guestAgentRunsSql>>) => {
+    call.stop();
+    await expect.poll(() => call.readQuestion()?.status).toBe('canceled');
+    expect(await call.decide('phone', [savedConnection])).toMatchObject({ ok: false, errorCode: 'approval_not_open' });
+  }, ends: { state: 'failed' } },
+  { answer: 'a yes without the saved data', act: (call: Awaited<ReturnType<typeof guestAgentRunsSql>>) => call.decide('phone', []),
+    ends: { state: 'failed', error: { errorCode: closed.errorCode } } },
+])("runs none of a guest Agent's SQL after $answer", async ({ act, ends }) => {
+  const call = await guestAgentRunsSql('write');
+  await call.waitForQuestion();
+  await act(call);
+  expect(await call.ended()).toMatchObject(ends);
+  expect(call.ran).toEqual([]);
+});
+
+it.each([
+  { rule: 'a level that is known and Off', level: { agentAccess: 'none' as const, access: { canRead: false, canWrite: false, reason: 'database_agent_access_none' as const } },
+    errorCode: 'database_agent_access_none' },
+  { rule: 'another failure to read the level', level: { ...closed, errorCode: 'database_target_unavailable', error: 'database_target_unavailable' }, errorCode: 'database_target_unavailable' },
+])('refuses a write without a question for $rule', async ({ level, errorCode }) => {
+  const call = await guestAgentRunsSql('write', level as Parameters<typeof guestAgentRunsSql>[1]);
+  expect(call.result).toMatchObject({ matched: true, result: { ok: false, errorCode } });
+  expect(call.readQuestion()).toBeNull();
+  expect(call.ran).toEqual([]);
+});

@@ -107,7 +107,9 @@ export function retainApprovedAskPluginData(asked: ApprovedAskRequester, decided
   const accountId = 'binding' in asked ? asked.binding.accountId : asked.attribution.accountId;
   const homeId = 'binding' in asked ? asked.binding.serverIdentityId : asked.homeServerIdentityId;
   if (accountId === decided.binding.accountId && homeId === decided.binding.serverIdentityId) {
-    approvedAskPluginData.set(asked, readRequestPluginData(decided));
+    const sent = readRequestPluginData(decided);
+    // A yes that brings nothing leaves what the asking request brought itself.
+    if (sent.length) approvedAskPluginData.set(asked, sent);
   }
 }
 

@@ -1627,15 +1627,20 @@ it("asks an encrypted guest when their Agent's call needs what they saved in a p
     runtimeOptions: { resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: home.machineId, serverIdentityId: home.serverId }) }, plugins: [{
     manifest: createPluginManifestV2Fixture({ id: pluginId,
       hostAccess: { required: [{ id: 'account-storage', capability: 'storage.account', reason: 'Keep the choice.', scope: { enabled: true } }], optional: [] },
-      contributes: { actions: [{ ...action, id: 'turn-on' }, { ...action, id: 'undeclared' },
+      contributes: { actions: [{ ...action, id: 'turn-on' }, { ...action, id: 'undeclared' }, { ...action, id: 'held', approvalInputCustody: 'live_only' },
         { id: 'request-data', title: 'Name the choice', scopes: ['global'], surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true,
-          execution: { target: 'account', account: { artifactId: 'choice-account-runtime', exportName: 'activate' }, invokingUi: true, requestDataFor: { actions: ['turn-on'] } } }] } }),
+          execution: { target: 'account', account: { artifactId: 'choice-account-runtime', exportName: 'activate' }, invokingUi: true, requestDataFor: { actions: ['turn-on', 'held'] } } }] } }),
     files: { 'daemon.mjs': `export function activate(api) { for (const id of ['turn-on', 'undeclared']) api.actions.register(id, async (_input, context) => {
       const { kv } = context.services.storage.account;
       const saved = await kv.get('choice');
       globalThis.__savedChoiceRuns.push(id);
       await kv.set('choice', true, { expectedVersion: saved?.version ?? 'absent' });
       return { before: saved?.value ?? false };
+    });
+    api.actions.register('held', async (_input, context) => {
+      const saved = await context.services.storage.account.kv.get('choice');
+      globalThis.__savedChoiceRuns.push('held');
+      return { before: saved.value };
     }); }` },
   }] });
   fixture.cleanups.push(() => runtime.dispose());
@@ -1650,12 +1655,14 @@ it("asks an encrypted guest when their Agent's call needs what they saved in a p
   const approve = async (sent: RequestPluginDataV1, answer: object = {}) => {
     const asked = await call('turn-on');
     expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
+    return await decide(ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null).artifactId, sent, answer);
+  };
+  const decide = async (artifactId: string, sent: RequestPluginDataV1 | null, answer: object = {}) => {
     const [actionId, requestId, target] = ['approval.request.decide' as const, randomUUID(), { kind: 'machine' as const, machineId: home.machineId }];
     const input = { artifactId, decision: 'approve', serverIdentityId: home.serverId, originServerId: serverId, ...answer };
     const invocation = projectExternalActionRequesterInvocationV1({ actionId, account: { accountId: guest.accountId, serverId: home.serverId }, target,
       context: { surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user' },
-      requesterPolicy: { requestId, input, settings: { v: 1, actions: {} }, settingsVersion: 1, settingsWithheld: true, pluginData: [sent] } });
+      requesterPolicy: { requestId, input, settings: { v: 1, actions: {} }, settingsVersion: 1, settingsWithheld: true, ...(sent ? { pluginData: [sent] } : {}) } });
     if (!invocation || 'ok' in invocation) throw new Error('The App sent no yes');
     return await runWithServerHttpBaseUrl(home.baseUrl, () => dispatchOriginalAccountAction({ actionId, input, requestId, target, credentials: device.credentials,
       serverHttpBaseUrl: home.baseUrl, serverIdentityId: home.serverId, authority: 'present_user', invocation }));
@@ -1671,6 +1678,27 @@ it("asks an encrypted guest when their Agent's call needs what they saved in a p
   const finished = await approve({ pluginId, kv: [], result: { before: true } });
   expect(finished, JSON.stringify(finished)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { before: true } } } });
   expect(ran).toEqual(['turn-on']);
+
+  // Input that is never stored stays with the waiting call. The same yes reaches it, with what came along.
+  const holdQuestion = async () => {
+    const known = new Set((await db.artifact.findMany({ where: { accountId: guest.accountId } })).map(({ id }) => id));
+    const answered = call('held');
+    const asked = await vi.waitFor(async () => {
+      const added = (await db.artifact.findMany({ where: { accountId: guest.accountId } })).filter(({ id }) => !known.has(id));
+      if (added.length !== 1) throw new Error('No question yet');
+      return added[0]!.id;
+    }, { timeout: 20_000 });
+    return { answered, asked };
+  };
+  const held = await holdQuestion();
+  const yes = await decide(held.asked, { pluginId, kv: [{ key: 'choice', entry: { version: 6, value: true } }] });
+  expect(yes, JSON.stringify(yes)).toMatchObject({ ok: true });
+  const heldResult = await held.answered;
+  expect(heldResult, JSON.stringify(heldResult)).toMatchObject({ ok: true, result: { before: true } });
+  const declined = await holdQuestion();
+  await decide(declined.asked, null, { decision: 'reject' });
+  expect(await declined.answered).toMatchObject({ ok: false });
+  expect(ran.splice(1)).toEqual(['held']);
 
   // The App may answer this Ask by itself, when the person allowed the Action.
   const bySettings = await approve({ pluginId, kv: [{ key: 'choice', entry: { version: 5, value: true } }] }, { bySettings: true });
