@@ -8,9 +8,11 @@ import type {
     SessionProviderBindingMetadataV1,
 } from '@happier-dev/protocol';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
 import type { CatalogAgentId } from '@/agent/catalog/ids';
+import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import type { DaemonSpawnHooks } from '@/daemon/spawnHooks';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
@@ -20,9 +22,10 @@ import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import { prepareProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
 import type { ManagedPurposeLaunchContext, PreparedManagedPurposeLaunch } from '@/providers/lifecycle/managedPurposeLaunch';
+import { readProviderConnectedAccountSessionBindings } from '@/providers/modelManagement/connectedAccountCatalog';
 import type { ProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import type { ProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
-import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
+import { createRuntimeProviderSpawnAuthorizationAttempt, filterSuppressedConnectedServiceBindings } from '@/providers/spawn/authorize';
 import { resolveAgentNativeSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
 import {
     getActiveAccountSettingsSnapshot,
@@ -265,9 +268,37 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         return 'result' in prepared ? prepared : { ok: false, result: buildProviderSpawnErrorResult(prepared.error) };
     }
     if (prepared.kind === 'native') {
+        let retainedConnectedServices: ConnectedServiceBindingsV2 | undefined;
+        if (sourceModel && input.catalogAgentId && connectedServices) {
+            const contributions = appliedPluginRuntimeLease.registry.contributes;
+            const providerSelections = readProviderConnectedAccountSessionBindings({ registry: contributions, connectedServices });
+            if (providerSelections.length > 0) {
+                const launchPurposes = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+                    agentId: input.catalogAgentId, contributions,
+                });
+                const agentAndToolServices = new Set(launchPurposes?.authorizedPurposes.flatMap(
+                    scope => scope.serviceRefs.map(buildQualifiedPluginContributionKey),
+                ));
+                // A Team model supplies its own Provider auth. Saved personal Provider inputs
+                // stay available for a later model change and never become Agent credentials.
+                const isolated = filterSuppressedConnectedServiceBindings({ bindings: connectedServices,
+                    suppressConnectedServiceIds: providerSelections.map(({ binding: { target } }) =>
+                        buildQualifiedPluginContributionKey(target.kind === 'account' ? target.account.service : target.service),
+                    ).filter(serviceId => !agentAndToolServices.has(serviceId)),
+                });
+                if (isolated.suppressedServiceIds.length > 0) {
+                    retainedConnectedServices = connectedServices;
+                    optionsWithProviderIsolation = {
+                        ...optionsWithProviderIsolation,
+                        connectedServices: isolated.bindings ?? { v: 2, bindingsByServiceId: {} },
+                    };
+                }
+            }
+        }
         return {
             ok: true,
             options: optionsWithProviderIsolation,
+            ...(retainedConnectedServices ? { retainedConnectedServices } : {}),
             attempt: null,
             agentTargetKey: null,
             providerSessionId: null,
