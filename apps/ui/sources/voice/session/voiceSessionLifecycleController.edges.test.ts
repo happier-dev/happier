@@ -20,13 +20,16 @@ import type { VoiceAdapterController, VoiceSessionSnapshot } from './types';
 // owner beneath the installed OS boundary, rather than the unsupported fallback.
 vi.mock('@/voice/runtime/daemonInference/DaemonSpeechPcmCapture', () => import('../runtime/daemonInference/DaemonSpeechPcmCapture.native'));
 
+// The test runner can load the native lifecycle observer through the unmocked runner stub.
+const nativeStub = await vi.importActual<typeof import('@/dev/reactNativeStub')>('@/dev/reactNativeStub');
+const restoreAppState = appState.install(nativeStub.AppState);
 const restoreHarnessModuleLoader = await warmLocalVoiceEngineHarnessGraph();
 const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
 const { getVoiceAdapterRegistry, registerVoiceAdapters } = await import('./voiceAdapterRegistry');
 const { sync } = await import('@/sync/sync');
 const { isServerReachabilityNetworkAllowed } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
 registerLocalVoiceEngineHarnessHooks();
-afterAll(() => { restoreHarnessModuleLoader(); });
+afterAll(() => { restoreAppState(); restoreHarnessModuleLoader(); });
 
 async function configureLocalProvider(providerId: 'local_direct' | 'local_conversation', mode: 'direct_session' | 'agent' = 'direct_session') {
     await loadLocalVoiceEngineWithCompatState();
