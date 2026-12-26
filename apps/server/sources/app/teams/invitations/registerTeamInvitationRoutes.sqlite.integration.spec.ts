@@ -142,6 +142,39 @@ describe("Team invitation routes (SQLite integration)", () => {
         } finally { await app.close(); }
     });
 
+    it.each(["member", "guest"] as const)("reserves the final Home place for a pending paid Team %s invitation", async (firstRole) => {
+        vi.stubEnv("HAPPIER_TEAMS__MAX_MEMBERS", "2");
+        const app = createApp();
+        try {
+            const { team, actor } = await teamWithOwner();
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+            const invite = (role: "member" | "guest") => post(app, "/v1/teams/invitations/create", {
+                ...createBody(team.id, null), role,
+            }, actor.id);
+            const first = await invite(firstRole);
+            expect(first.statusCode).toBe(200);
+            const otherRole = firstRole === "member" ? "guest" : "member";
+            const refused = await invite(otherRole);
+            expect(refused.statusCode).toBe(409);
+            expect(refused.json()).toMatchObject({ error: "team_member_limit_reached" });
+            expect(await db.teamInvitation.count({ where: { teamId: team.id } })).toBe(1);
+
+            await db.teamInvitation.update({
+                where: { id: first.json().invitation.id }, data: { expiresAt: new Date(0) },
+            });
+            const suspended = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+            await db.teamMembership.create({ data: {
+                teamId: team.id, accountId: suspended.id, role: "member", status: "suspended",
+            } });
+            expect((await invite(otherRole)).json()).toMatchObject({ error: "team_member_limit_reached" });
+            await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: suspended.id } });
+            expect((await invite(otherRole)).statusCode).toBe(200);
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+        }
+    });
+
     it("never returns a non-portable transferable link when the Home target is unavailable", async () => {
         const f = await teamWithOwner();
         homeTarget = null;

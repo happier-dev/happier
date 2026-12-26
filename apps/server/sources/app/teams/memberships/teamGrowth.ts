@@ -69,10 +69,13 @@ export async function assertTeamCanGrowInTx(
     const enforcePaidGuestCap = team !== null && hasActiveTeamPlan(team, input.now) && input.role === TeamRole.guest;
     if (max === null && !enforceFree && !enforcePaidGuestCap) return null;
 
-    const pending = input.countPending ? await tx.teamInvitation.count({
+    const pendingByRole = input.countPending ? await tx.teamInvitation.groupBy({
+        by: ["role"],
         where: { teamId: input.teamId, ...activeTeamInvitationWhere(input.now),
-            ...(enforcePaidGuestCap ? { role: TeamRole.guest } : {}) },
-    }) : 0;
+            ...(enforcePaidGuestCap && max === null ? { role: TeamRole.guest } : {}) },
+        _count: { _all: true },
+    }) : [];
+    const pending = pendingByRole.reduce((sum, bucket) => sum + bucket._count._all, 0);
     const memberships = await tx.teamMembership.groupBy({
         by: ["status", "role"], where: { teamId: input.teamId }, _count: { _all: true },
     });
@@ -89,7 +92,8 @@ export async function assertTeamCanGrowInTx(
     }
     if (enforcePaidGuestCap) {
         const activeGuestCount = activeMemberships.find(bucket => bucket.role === TeamRole.guest)?._count._all ?? 0;
-        const guests = activeGuestCount + pending;
+        const pendingGuestCount = pendingByRole.find(bucket => bucket.role === TeamRole.guest)?._count._all ?? 0;
+        const guests = activeGuestCount + pendingGuestCount;
         const guestLimit = paidTeamGuestCapacity({ activeMemberCount, activeGuestCount }, input.seatDelta);
         if (guests + 1 > guestLimit) {
             return { ok: false, error: "team_seats_required", details: { current: guests, free: guestLimit } };
