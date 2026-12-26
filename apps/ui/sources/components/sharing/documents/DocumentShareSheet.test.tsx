@@ -1893,25 +1893,30 @@ describe('DocumentShareSheet', () => {
         push.mockClear();
         await serve(true);
         const publish = 'document-share-publish-to-store';
+        const connect = 'document-share-publish-connect-cloud';
         const catalogFile = t('capabilities.store.community.publish.destinationFile');
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" onRequestClose={onRequestClose} />);
         try {
             await waitForHomeGovernance(() => {
                 expect(screen.findByTestId(publish)).not.toBeNull();
-                expect(screen.getTextContent()).not.toContain(catalogFile);
+                expect(screen.getTextContent()).toContain(catalogFile);
+                expect(screen.findByTestId(connect)).not.toBeNull();
             });
-            await screen.pressByTestIdAsync(publish);
+            await screen.pressByTestIdAsync(connect);
             expect(onRequestClose).toHaveBeenCalledTimes(1);
             expect(push).toHaveBeenCalledWith('/settings/account');
             await serve(false);
-            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(catalogFile));
-            await serve(true);
             await waitForHomeGovernance(() => {
-                expect(screen.findByTestId(publish)).not.toBeNull();
-                expect(screen.getTextContent()).not.toContain(catalogFile);
+                expect(screen.getTextContent()).toContain(catalogFile);
+                expect(screen.findByTestId(connect)).toBeNull();
             });
+            await serve(true);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(connect)).not.toBeNull());
             await act(async () => storage.getState().applySettingsLocal({ featureToggles: { 'happierCloud.suggest': false } }));
-            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(catalogFile));
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain(catalogFile);
+                expect(screen.findByTestId(connect)).toBeNull();
+            });
             await act(async () => storage.getState().applySettingsLocal({ featureToggles: {} }));
 
             host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };

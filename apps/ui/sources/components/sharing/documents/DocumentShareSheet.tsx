@@ -65,10 +65,9 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const { destinations: publishDestinations, loading: publishDestinationsLoading } = useStorePublishDestinations(props.scope, sharingPolicy.storePublishAllowed);
     const freezeRequest = React.useRef<AbortController | null>(null);
     const suggestCloudPublish = useHappierCloudSuggestion(props.scope, 'happierCloud.publishToCommunity');
-    // Without an Index the listing can still be saved as a catalog file, unless connecting Happier Cloud would give one.
     const canPublishToStore = sharingPolicy.storePublishAllowed && !publishDestinationsLoading
-        && (publishDestinations.length > 0 || !suggestCloudPublish) && controller.model.owner !== null
-        && !controller.loading && !controller.issue && !controller.model.stale;
+        && controller.model.owner !== null && !controller.loading && !controller.issue && !controller.model.stale;
+    const showCloudPublishSuggestion = canPublishToStore && publishDestinations.length === 0 && suggestCloudPublish;
     React.useEffect(() => () => freezeRequest.current?.abort(),
         [canPublishToStore, props.artifactId, props.kind, props.scope.accountId, props.scope.serverId]);
     const suggestCloudLinks = useHappierCloudSuggestion(props.scope, 'happierCloud.hostLinks');
@@ -115,10 +114,6 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
                     freezeRequest.current = null;
                 }
             },
-        // Nowhere to publish yet: the same row says what would make it work.
-        } : suggestCloudPublish && sharingPolicy.storePublishAllowed && publishDestinations.length === 0 && controller.model.owner !== null ? {
-            label: t('capabilities.store.community.publish.connectCloud'),
-            onOpen: connectCloud,
         } : undefined;
     const workPreview = props.kind === DESIGN_WORK_ARTIFACT_KIND_V1;
     const anonymousKind = workPreview ? DESIGN_PREVIEW_ARTIFACT_KIND_V1 : props.kind;
@@ -220,10 +215,16 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
                         note={t('botTemplates.signedInLinkKeepsAccess')}
                         presentFailure={signedInLink.presentFailure} disabled={!signedInLink.loaded || signedInLink.loading || signedInLink.readOnly}
                         onReplace={async () => { await signedInLink.create(); }} /> } : {}) }] };
+            const cloudPublish: SelectionListSectionDescriptor | null = showCloudPublishSuggestion && !context.directoryKind
+                ? { kind: 'static', id: 'connect-cloud-to-publish', options: [{
+                    id: 'connect-cloud-to-publish', testID: `${context.idPrefix}document-share-publish-connect-cloud`,
+                    label: t('capabilities.store.community.publish.connectCloud'), onSelect: connectCloud,
+                }] }
+                : null;
             return { ...base,
                 ...(signedIn ? { afterAccess: [...base.afterAccess ?? [], signedIn] } : {}),
-                ...(shownFolderSections.length && !context.directoryKind
-                    ? { trailing: [...base.trailing ?? [], ...shownFolderSections] } : {}) };
+                ...(!context.directoryKind && (shownFolderSections.length || cloudPublish)
+                    ? { trailing: [...base.trailing ?? [], ...shownFolderSections, ...(cloudPublish ? [cloudPublish] : [])] } : {}) };
         },
         // A sheet with people to manage opens on the People composition (and a guest link's tab); grants apply as made.
         ...(canManagePublicLink || signedInRow ? {
