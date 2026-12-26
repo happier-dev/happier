@@ -10,7 +10,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { readDeploymentArtifactContentV1, readDeploymentArtifactHeaderV1, type RetainedDeploymentArtifactContentReferenceV1,
     type DeploymentArtifactDocumentV1, type DeploymentArtifactHeaderV1, type DeploymentArtifactReadResultV1 } from './deploymentArtifactContentReferenceV1.js';
 import { EnvironmentSecretAnchorV1Schema } from './environmentSecretAnchorV1.js';
-import { DeploymentEnvironmentHeaderV1Schema, hasCompleteDeploymentPreviewRelationV1 } from './deploymentHeadersV1.js';
+import { DeploymentEnvironmentHeaderWithContentV1Schema, hasCompleteDeploymentPreviewRelationV1 } from './deploymentHeadersV1.js';
 import { deploymentStoredContentV1Schema } from './deploymentStoredContentV1.js';
 import { DeploymentEnvironmentBackupV1Schema } from './deploymentBackupActionsV1.js';
 import { DeploymentEnvironmentTemplateProvenanceV1Schema } from './deploymentEnvironmentTemplateProvenanceV1.js';
@@ -100,7 +100,7 @@ export type DeploymentEnvironmentStoredContentV1 = z.infer<typeof DeploymentEnvi
 
 export const DeploymentEnvironmentV1Schema = lazyZodSchema(() => {
     const { contentArtifactId: _contentArtifactId, contentHeaderVersion: _contentHeaderVersion,
-        contentBodyVersion: _contentBodyVersion, ...deploymentEnvironmentMetadataShape } = DeploymentEnvironmentHeaderV1Schema.shape;
+        contentBodyVersion: _contentBodyVersion, ...deploymentEnvironmentMetadataShape } = DeploymentEnvironmentHeaderWithContentV1Schema.shape;
     return z.strictObject({
         ...deploymentEnvironmentMetadataShape,
         content: DeploymentEnvironmentStoredContentV1Schema,

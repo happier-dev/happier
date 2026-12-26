@@ -3,7 +3,7 @@ import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { z } from '../zodRuntimePolicy.js';
 import { DeploymentAcceptedExecutionV1Schema } from './deploymentAcceptedExecutionV1.js';
-import { DeploymentArtifactContentReferenceV1Schema, hasDeploymentContentUnlessRemovedV1, RetainedDeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
+import { DeploymentArtifactContentReferenceV1Schema, EmptiedDeploymentContentV1Schema, RetainedDeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DatabaseAgentLevelV1Schema, DeploymentEnvironmentDataEditorModeV1Schema,
   DeploymentEnvironmentPeopleModeV1Schema, DeploymentEnvironmentPrincipalsV1Schema } from './deploymentEnvironmentDeployerV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from './deploymentIdentifiersV1.js';
@@ -32,7 +32,7 @@ export function hasCompleteDeploymentPreviewRelationV1(environment: Readonly<{
   return environment.previewCompanionOfEnvironmentId === undefined ? relations.every(value => value === undefined)
     : environment.previewTemplateEnvironmentId !== undefined && relations.slice(1).every(value => value === undefined);
 }
-export const DeploymentEnvironmentHeaderV1Schema = lazyZodSchema(() => z.strictObject({
+const DeploymentEnvironmentHeaderMetadataV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), id: DeploymentIdentifierV1Schema, serverId: DeploymentIdentifierV1Schema,
   projectSourceId: DeploymentIdentifierV1Schema, revision: DeploymentRevisionV1Schema,
   owner: DeploymentEnvironmentOwnerV1Schema, protection: z.enum(['production', 'nonProduction']),
@@ -51,7 +51,8 @@ export const DeploymentEnvironmentHeaderV1Schema = lazyZodSchema(() => z.strictO
   previewPullRequestId: z.optional(DeploymentPreviewPullRequestIdV1Schema),
   previewTargetLinkId: z.optional(DeploymentIdentifierV1Schema),
   previewCompanionOfEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
-  ...RetainedDeploymentArtifactContentReferenceV1Schema.shape,
+  contentHeaderVersion: DeploymentArtifactContentReferenceV1Schema.shape.contentHeaderVersion,
+  contentBodyVersion: DeploymentArtifactContentReferenceV1Schema.shape.contentBodyVersion,
   /** Sealed collector pins admitted through the owning Source. */
   telemetryCollectorGrant: z.optional(DeploymentArtifactContentReferenceV1Schema),
   /** True when admitted solely via a Link grant (M1): private Environment content is withheld. */
@@ -61,8 +62,16 @@ export const DeploymentEnvironmentHeaderV1Schema = lazyZodSchema(() => z.strictO
   createdAtMs: DeploymentTimestampV1Schema, updatedAtMs: DeploymentTimestampV1Schema,
   deletedAtMs: z.optional(DeploymentTimestampV1Schema),
 }).check(z.refine(hasCompleteDeploymentPreviewRelationV1,
-  { message: 'Preview relationships identify a preview or its named standard companion.' }),
-  z.refine(hasDeploymentContentUnlessRemovedV1, { message: 'Live Environments require content.' })));
+  { message: 'Preview relationships identify a preview or its named standard companion.' })));
+export const DeploymentEnvironmentHeaderWithContentV1Schema = lazyZodSchema(() => z.safeExtend(
+  DeploymentEnvironmentHeaderMetadataV1Schema, { contentArtifactId: DeploymentArtifactContentReferenceV1Schema.shape.contentArtifactId },
+));
+export const EmptiedDeploymentEnvironmentHeaderV1Schema = lazyZodSchema(() => z.safeExtend(
+  DeploymentEnvironmentHeaderMetadataV1Schema, EmptiedDeploymentContentV1Schema.shape,
+));
+export const DeploymentEnvironmentHeaderV1Schema = lazyZodSchema(() => z.union([
+  DeploymentEnvironmentHeaderWithContentV1Schema, EmptiedDeploymentEnvironmentHeaderV1Schema,
+]));
 /** Portable projection of the receipt owner's exact operation vocabulary. */
 export const DeploymentReceiptOperationV1ProtocolSchema = projectZodProtocolSchema(DeploymentReceiptOperationV1Schema);
 export const DeploymentReceiptMetadataV1Schema = lazyZodSchema(() => z.strictObject({
@@ -88,6 +97,7 @@ export const DeploymentReceiptMetadataV1Schema = lazyZodSchema(() => z.strictObj
   { message: 'Receipt chronology and lineage must refer to earlier work.' })));
 export const DeploymentReceiptHeaderV1Schema = lazyZodSchema(() => z.extend(DeploymentReceiptMetadataV1Schema,
   RetainedDeploymentArtifactContentReferenceV1Schema.shape));
+export type DeploymentEnvironmentHeaderWithContentV1 = z.infer<typeof DeploymentEnvironmentHeaderWithContentV1Schema>;
 export type DeploymentEnvironmentHeaderV1 = z.infer<typeof DeploymentEnvironmentHeaderV1Schema>;
 export type DeploymentReceiptHeaderV1 = z.infer<typeof DeploymentReceiptHeaderV1Schema>;
 /** Retained history can outlive the Account that owned the private Receipt Artifact. */

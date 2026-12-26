@@ -312,6 +312,7 @@ describe('Home-hosted PF-02 nativePreviewAvailable opt-in & typed findPreview re
             // 2. needsGitAccess link -> returns { kind: 'needs_git_access' } with 0 provider HTTP calls
             const needsGit = await setupHostedVercelEnvironment(app);
             const linkRow = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: needsGit.targetLink.id }, select: { contentArtifactId: true } });
+            if (linkRow.contentArtifactId === null) throw new Error('Expected live Target Link content');
             await db.artifact.update({
                 where: { id: linkRow.contentArtifactId },
                 data: {

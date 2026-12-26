@@ -4,6 +4,7 @@ import { projectDeploymentPreviewReferenceV1 } from '@happier-dev/protocol/deplo
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { DeploymentEnvironmentCreateInputV1Schema,
     type DeploymentEnvironmentCreateInputV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
+import { isLiveDeploymentContentRowV1, type LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { ActionExecutorContext, DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol';
 import type { DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { DeploymentTargetLinkProviderContentV1Schema,
@@ -132,14 +133,14 @@ export async function resolveEnvironmentCreatePreviewForHost(
             data: [], preparations: [], selections: [], explicitBindings,
         } : undefined);
         const selectedIds = new Set<string>();
-        const managedTargetLinks: DeploymentTargetLinkHeaderV1[] = [];
+        const managedTargetLinks: LiveDeploymentContentRowV1<DeploymentTargetLinkHeaderV1>[] = [];
         for (const selection of admission.fork ? [] : template.content.previewTemplate!.data) {
             if (selection.kind !== 'managed') continue;
             if (selectedIds.has(selection.dataTargetLinkId)) return refuse('deployment_invalid');
             selectedIds.add(selection.dataTargetLinkId);
             const targetLink = template.targetLinks.find(link => link.id === selection.dataTargetLinkId);
             if (!targetLink || targetLink.environmentId !== template.environment.id || targetLink.role !== 'data'
-                || targetLink.source.kind !== 'plugin' || targetLink.deletedAtMs !== undefined || targetLink.detachedAtMs !== undefined)
+                || targetLink.source.kind !== 'plugin' || !isLiveDeploymentContentRowV1(targetLink) || targetLink.detachedAtMs !== undefined)
                 return refuse('target_mismatch');
             managedTargetLinks.push(targetLink);
         }

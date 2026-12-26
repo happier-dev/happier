@@ -17,7 +17,7 @@ import { getActivePrismaRuntime } from '@/storage/prisma';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, isHostedDeploymentOwner, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
-import { admitDeploymentStoredContentInTx, createHostedDeploymentStoredContentInTx, deploymentContentReference } from './deploymentStoredContent';
+import { admitDeploymentStoredContentInTx, createHostedDeploymentStoredContentInTx, deploymentContentReference, projectDeploymentHeaderContent } from './deploymentStoredContent';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentContentReference } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, readDeploymentTelemetryMachineAudiencesInTx } from './deploymentPublication';
@@ -181,9 +181,8 @@ export async function readCurrentManagedDataTargetLinksInTx(tx: Tx, input: Reado
                 retired.delete(row.id);
                 continue;
             }
-            if (deleted || detached) return null;
-            if (!row.pluginId) return null;
-            links.set(row.id, { ...link, pluginId: row.pluginId });
+            if (deleted || detached || !link.pluginId || !hasDeploymentArtifactContentV1(link)) return null;
+            links.set(row.id, { ...link, pluginId: link.pluginId });
         }
     }
     return retired.size === 0 && links.size === input.targetLinkIds.length ? input.targetLinkIds.map(id => links.get(id)!) : null;
@@ -219,9 +218,8 @@ export function projectDeploymentTargetHeader(row: Prisma.DeploymentTargetLinkGe
         ...(row.activeDeploymentId ? { activeDeploymentId: row.activeDeploymentId } : {}),
         ...(row.predecessorTargetLinkId ? { predecessorTargetLinkId: row.predecessorTargetLinkId } : {}),
         ...(row.machineId && row.installationId ? { machineId: row.machineId, installationId: row.installationId } : {}),
-        ...deploymentContentReference(row), createdByAccountId: row.createdByAccountId,
+        ...projectDeploymentHeaderContent(row), createdByAccountId: row.createdByAccountId,
         createdAtMs: row.createdAt.getTime(), updatedAtMs: row.updatedAt.getTime(),
-        ...(row.deletedAt ? { deletedAtMs: row.deletedAt.getTime() } : {}),
         ...(row.detachedAt ? { detachedAtMs: row.detachedAt.getTime() } : {}),
     };
 }

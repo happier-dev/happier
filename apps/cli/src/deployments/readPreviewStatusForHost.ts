@@ -1,4 +1,5 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { isLiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import {
     DeploymentActionOutputSchemasV1,
     DeploymentEnvironmentListResultV1Schema,
@@ -198,7 +199,7 @@ export async function readDeploymentPreviewStatusForHost(
             const page = DeploymentActionOutputSchemasV1['deployments.domains.list'].parse(raw);
             if (!page.ok) return page;
             for (const domain of page.domains) {
-                if (domain.environmentId !== link.environmentId || domain.targetLinkId !== link.id || domain.deletedAtMs !== undefined) continue;
+                if (domain.environmentId !== link.environmentId || domain.targetLinkId !== link.id || !isLiveDeploymentContentRowV1(domain)) continue;
                 domainless = false;
                 if (!isReadyDeploymentPreviewDomainV1(domain, link)) continue;
                 const opened = readDeploymentDomainArtifactV1(domain, await host.open(domain.contentArtifactId, context));

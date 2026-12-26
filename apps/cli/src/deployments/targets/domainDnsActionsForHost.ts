@@ -1,3 +1,4 @@
+import { isLiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDomainDnsInputV1Schema, DeploymentDomainDnsRecordResultV1Schema, DeploymentDomainDnsResultV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
 import { isDeploymentDomainDnsActionIdV1, isDeploymentDomainDnsVerifyActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -27,9 +28,9 @@ export function createDomainDnsActionsForHost(host: Host) {
         if (isActionExecuteFailure(read)) return read;
         const parsed = DeploymentActionOutputSchemasV1['deployments.domains.get'].parse(read);
         if (!parsed.ok) return projectDeploymentFailure(parsed.error);
-        if (parsed.domain.revision !== input.expectedDomainRevision || parsed.domain.deletedAtMs !== undefined)
+        if (parsed.domain.revision !== input.expectedDomainRevision || !isLiveDeploymentContentRowV1(parsed.domain))
             return projectDeploymentFailure('deployment_conflict');
-        const opened = readDeploymentDomainArtifactV1(parsed.domain, parsed.domain.contentArtifactId === null ? null : await host.open(parsed.domain.contentArtifactId, request.context));
+        const opened = readDeploymentDomainArtifactV1(parsed.domain, await host.open(parsed.domain.contentArtifactId, request.context));
         if (!opened.ok) return projectDeploymentFailure(opened.error, opened);
         return buildDomainDnsRecordChildren(input, opened.content);
     }

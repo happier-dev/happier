@@ -31,7 +31,7 @@ export function bindManagedWorkloadsForHost(owner: Readonly<{
         if (signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
         const visible = await selectVisibleMachineProjectServices(admission.target,
             owner.listProjectServices().filter(handle => !admission.select || admission.select(handle)),
-            admission.disclosure, request.serviceId);
+            admission.disclosure, { serviceId: request.serviceId });
         if (signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
         const handle = visible[0];
         // Missing and undisclosed resources have the same public result.

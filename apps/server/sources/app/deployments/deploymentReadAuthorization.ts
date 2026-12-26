@@ -30,6 +30,7 @@ import { readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkSer
 import { resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { canEditDeploymentEnvironmentData, projectDeploymentRuntimeInstallationReplacedFailure, projectDeploymentTelemetryNotSetUpFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import type { DeploymentContentReference } from './deploymentStoredContent';
+import type { RetainedDeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { admitDeploymentStoredContentsInTx } from './deploymentStoredContent';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
@@ -280,7 +281,7 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 & { projectSourceId: string; revision: number; telemetryMachineId: string | null; telemetryTokenHash?: string | null;
                     telemetryPendingTokenHash?: string | null; telemetryPendingTargetLinkId?: string | null;
                     runtimeTargetLink?: { activeDeploymentId: string | null } | null }
-                & Partial<DeploymentContentReference>>();
+                & Partial<RetainedDeploymentArtifactContentReferenceV1>>();
             for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1 })) {
                 for (const row of await tx.deploymentEnvironment.findMany({
                     where: { id: { in: [...ids] }, deletedAt: null },

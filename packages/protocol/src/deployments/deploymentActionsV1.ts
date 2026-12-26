@@ -1,3 +1,4 @@
+import { isLiveDeploymentContentRowV1 } from './deploymentArtifactContentReferenceV1.js';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65.js';
 import { InputOptionSchema } from '../inputs/inputFields.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -123,6 +124,7 @@ import { DeploymentBindingSavedSecretRevisionsV1Schema, DeploymentEnvironmentSec
 export { DeploymentBindingsPatchInputV1Schema, type DeploymentBindingsPatchInputV1,
   DeploymentEnvironmentSecretScopeV1Schema, type DeploymentEnvironmentSecretScopeV1 } from './deploymentBindingPatchV1.js';
 export * from './deploymentDomainV1.js';
+import { DeploymentDomainStateV1Schema } from './deploymentDomainHeaderV1.js';
 import { DeploymentDomainHeaderV1Schema, DeploymentDomainAddInputV1Schema, DeploymentDomainRemoveInputV1Schema,
   DeploymentDomainVerifyInputV1Schema, DeploymentDomainDnsPreviewResultV1Schema, DeploymentDomainGetInputV1Schema,
   DeploymentDomainListInputV1Schema, DeploymentDomainAddressOfferResultV1Schema, DeploymentDomainTemporaryOfferResultV1Schema,
@@ -189,7 +191,7 @@ export { DeploymentArtifactContentReferenceV1Schema, readDeploymentArtifactHeade
 export { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from './deploymentIdentifiersV1.js';
 export { DEPLOYMENT_ACTION_IDS_V1, isDeploymentActionIdV1, type DeploymentActionIdV1, type DeploymentTransportActionIdV1 } from './deploymentActionIdsV1.js';
 
-import { DeploymentEnvironmentHeaderV1Schema, DeploymentReceiptHeaderV1Schema, DeploymentReceiptMetadataV1Schema,
+import { DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentHeaderWithContentV1Schema, EmptiedDeploymentEnvironmentHeaderV1Schema, DeploymentReceiptHeaderV1Schema, DeploymentReceiptMetadataV1Schema,
   type DeploymentEnvironmentHeaderV1 } from './deploymentHeadersV1.js';
 import { DeploymentEffectStateV1Schema, DeploymentCancellationConsequenceV1Schema, DeploymentNativeCancellationV1Schema } from './deploymentStateV1.js';
 import { DeploymentWorkerBuildsOptionsV1Schema, DeploymentWorkerBuildsSelectionV1Schema } from './deploymentCandidatePublicationV1.js';
@@ -224,7 +226,7 @@ export function changesDeploymentEnvironmentPeopleV1(patch: Readonly<Record<stri
 export const DeploymentEnvironmentUpdatePatchV1BaseSchema = lazyZodSchema(() => z.strictObject({
     buildMachineId: z.optional(DeploymentIdentifierV1Schema),
     ...DeploymentEnvironmentContentPatchV1Schema.shape,
-    protection: z.optional(DeploymentEnvironmentHeaderV1Schema.shape.protection),
+    protection: z.optional(DeploymentEnvironmentHeaderWithContentV1Schema.shape.protection),
     ...deploymentEnvironmentPeoplePatchFields,
 }));
 export const DeploymentEnvironmentUpdatePatchV1Schema = lazyZodSchema(() => DeploymentEnvironmentUpdatePatchV1BaseSchema.check(
@@ -494,7 +496,7 @@ export const DeploymentEnvironmentMaintenanceSetResultV1Schema = lazyZodSchema((
   ...result,
   outcomes: z.array(z.union([
     z.extend(ActionExecuteFailureSchema, { domainId: DeploymentIdentifierV1Schema }),
-    z.strictObject({ domainId: DeploymentIdentifierV1Schema, ok: z.literal(true), state: DeploymentDomainHeaderV1Schema.shape.state }),
+    z.strictObject({ domainId: DeploymentIdentifierV1Schema, ok: z.literal(true), state: DeploymentDomainStateV1Schema }),
     z.strictObject({ domainId: DeploymentIdentifierV1Schema, kind: z.literal('approval_request_created'),
       artifactId: DeploymentIdentifierV1Schema }),
   ])),
@@ -1039,13 +1041,21 @@ export const DeploymentEnvironmentInsightsV1Schema = z.strictObject({
     regression: z.null(),
 });
 export type DeploymentEnvironmentInsightsV1 = z.infer<typeof DeploymentEnvironmentInsightsV1Schema>;
+const DeploymentEnvironmentListItemV1Schema = lazyZodSchema(() => {
+  const presentation = {
+    /** Private display title opened by the Action host; never plaintext Home metadata. */
+    name: z.optional(z.string()),
+    insights: z.optional(DeploymentEnvironmentInsightsV1Schema),
+  };
+  return z.union([
+    z.safeExtend(DeploymentEnvironmentHeaderWithContentV1Schema, presentation),
+    z.safeExtend(EmptiedDeploymentEnvironmentHeaderV1Schema, presentation),
+  ]);
+});
 export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
     z.ZodMiniObject<{
         ok: z.ZodMiniLiteral<true>;
-        items: z.ZodMiniArray<ReturnType<typeof z.extend<typeof DeploymentEnvironmentHeaderV1Schema, {
-            name: z.ZodMiniOptional<z.ZodMiniString<string>>;
-            insights: z.ZodMiniOptional<typeof DeploymentEnvironmentInsightsV1Schema>;
-        }>>>;
+        items: z.ZodMiniArray<typeof DeploymentEnvironmentListItemV1Schema>;
         projectSources: z.ZodMiniOptional<z.ZodMiniArray<typeof deploymentProjectSourcePresentationV1Schema>>;
         totalCount: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
         runtimeTargetLinks: z.ZodMiniOptional<z.ZodMiniArray<typeof DeploymentTargetLinkHeaderV1Schema>>;
@@ -1068,11 +1078,7 @@ export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
     }, z.core.$strict>,
     typeof DeploymentActionFailureV1Schema,
 ]> = lazyZodSchema(() => z.union([
-  z.strictObject({ ok: z.literal(true), items: z.array(z.safeExtend(DeploymentEnvironmentHeaderV1Schema, {
-    /** Private display title opened by the Action host; never plaintext Home metadata. */
-    name: z.optional(z.string()),
-    insights: z.optional(DeploymentEnvironmentInsightsV1Schema),
-  })),
+  z.strictObject({ ok: z.literal(true), items: z.array(DeploymentEnvironmentListItemV1Schema),
     /** Exact admitted Source presentation; its existing metadata contract owns name disclosure. */
     projectSources: z.optional(z.array(deploymentProjectSourcePresentationV1Schema)),
     /** Authorized header total for this query, independent of cursor and page size. */
@@ -1126,7 +1132,7 @@ export function selectDeploymentEnvironmentListPreviewHeadsV1(
   return (page.servingDeployments ?? []).flatMap((serving, servingIndex) => {
     const child = environments.get(serving.environmentId);
     const link = links.get(serving.targetLinkId);
-    if (!child || child.contentRedacted || child.purpose !== 'preview' || child.deletedAtMs !== undefined
+    if (!child || child.contentRedacted || child.purpose !== 'preview' || !isLiveDeploymentContentRowV1(child)
       || !child.capabilities.read || child.runtimeTargetLinkId !== serving.targetLinkId
       || !link || link.environmentId !== child.id || link.activeDeploymentId !== serving.id
       || serving.operation === 'teardown' || !serving.contentArtifactId) return [];

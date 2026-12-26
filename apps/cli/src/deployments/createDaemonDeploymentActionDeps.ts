@@ -93,6 +93,7 @@ import { createDeploymentReceiptArtifactHeaderV1, resolveStatelessDeploymentMove
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { findExistingNativeComposeTargetLinkV1, isCurrentManagedDataLinkV1, isManagedPostgresqlDataLinkV1,
     readCreatedPlatformResourceName, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
+import type { LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentMemberVersionProjectionV1, deploymentDomainProbeVantageV1,
@@ -172,7 +173,7 @@ import { executePreviewTemplateCreationForHost, type PreviewTemplateCreationPlan
 import type { HostReviewedChildInvocationV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readDeploymentTemplateDeployIntentV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { createEnvironmentDatabaseReaderAdmission, explainEnvironmentLockedForAnotherPerson, openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
-import { executeOpenedDeploymentEnvironmentGetForHost, readDeploymentEnvironmentContentForHost, readDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from './readEnvironmentForHost';
+import { executeOpenedDeploymentEnvironmentGetForHost, readDeploymentEnvironmentContentForHost, readDeploymentEnvironmentForHost, requireLiveDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from './readEnvironmentForHost';
 import {
     readDeploymentEnvironmentListPreviewHeadsForHost,
     readDeploymentPreviewHeadForHost,
@@ -506,13 +507,13 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if (!content.ok) return refuse(failure(content.error, content));
         return { targetLink, content: content.content, ...(content.savedFor ? { savedFor: content.savedFor } : {}) };
     };
-    const readTargetLinks = async (targetLinks: readonly DeploymentTargetLinkHeaderV1[], context: ActionExecutorContext,
+    const readTargetLinks = async (targetLinks: readonly LiveDeploymentContentRowV1<DeploymentTargetLinkHeaderV1>[], context: ActionExecutorContext,
         environment: TargetLinkEnvironment) => {
         if (targetLinks.length === 0) return [];
         if (targetLinks.length === 1 || context.externalActionExecutionAuthorization) {
             return Promise.all(targetLinks.map(link => readTargetLink(link, context, environment)));
         }
-        const artifactIds = [...new Set(targetLinks.flatMap(link => link.contentArtifactId ?? []))];
+        const artifactIds = [...new Set(targetLinks.map(link => link.contentArtifactId))];
         const documentsById = new Map<string, Awaited<ReturnType<typeof open>>>();
         for (let offset = 0; offset < artifactIds.length; offset += ARTIFACT_LIST_PAGE_MAX_ITEMS_V1) {
             const pageIds = artifactIds.slice(offset, offset + ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
@@ -527,7 +528,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         }
         await assertCurrent(context);
         return targetLinks.map(targetLink => {
-            const content = readDeploymentTargetLinkForHost(targetLink, targetLink.contentArtifactId === null ? null : documentsById.get(targetLink.contentArtifactId) ?? null, context, environment);
+            const content = readDeploymentTargetLinkForHost(targetLink, documentsById.get(targetLink.contentArtifactId) ?? null, context, environment);
             if (!content.ok) return refuse(failure(content.error, content));
             return { targetLink, content: content.content, ...(content.savedFor ? { savedFor: content.savedFor } : {}) };
         });
@@ -575,35 +576,37 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         async readEnvironment({ environmentId, targetLinkId, targetLinkScope, context }: Parameters<OwnServerDeploymentTargetHostInput['readEnvironment']>[0],
             metadata?: Awaited<ReturnType<typeof readEnvironmentMetadata>>): Promise<OpenedDeploymentEnvironmentDetailV1> {
             const resolvedMetadata = metadata ?? await readEnvironmentMetadata({ environmentId, context });
-            if (resolvedMetadata.environment.id !== environmentId || !resolvedMetadata.environment.capabilities.read) {
-                return refuse('deployment_access_denied');
-            }
-            // Native deployment operations can use the proofs of a removed predecessor. One whose author
-            // deleted their Account has no content left; only an operation on exactly that Link refuses.
-            const selected = resolvedMetadata.targetLinks.find(link => link.id === (targetLinkId ?? resolvedMetadata.environment.runtimeTargetLinkId));
-            const databaseRead = sizeAdmission(context);
-            const lineage = selected?.role === 'runtime' && targetLinkScope !== 'selected' && !databaseRead
-                ? getDeploymentTargetLinkLineageV1(selected, resolvedMetadata.targetLinks)
-                : new Set(selected ? [selected.id] : []);
-            const openedEnvironment = openDatabaseContent(resolvedMetadata.environment.contentArtifactId, context,
-                databaseRead?.forContent(resolvedMetadata.environment, resolvedMetadata.targetLinks, selected?.id));
-            const [detailOutcome, linksOutcome] = await Promise.allSettled([
-                readDeploymentEnvironmentForHost({ environmentId, context }, {
-                    readMetadata: async () => resolvedMetadata,
-                    open: () => openedEnvironment,
-                    assertCurrent,
-                }),
-                Promise.all(resolvedMetadata.targetLinks.filter(link => lineage.has(link.id))
-                    .map(async link => {
-                        if (link.id !== selected?.id && link.contentArtifactId === null) return { targetLink: link };
-                        return readTargetLink(link, context, resolvedMetadata.environment,
-                            databaseRead?.forContent(resolvedMetadata.environment, resolvedMetadata.targetLinks, link.id));
-                    })),
-            ]);
-            if (detailOutcome.status === 'rejected') throw detailOutcome.reason;
-            if (linksOutcome.status === 'rejected') throw linksOutcome.reason;
+            const { environment, targetLinks } = resolvedMetadata;
+            let openedLinks: DeploymentEnvironmentDetailV1['targetLinks'] = [];
+            let checkLinks = () => {};
+            const detail = await readDeploymentEnvironmentForHost({ environmentId, context }, {
+                readMetadata: async () => resolvedMetadata,
+                open: async (id, current) => {
+                    const selected = targetLinks.find(link => link.id === (targetLinkId ?? environment.runtimeTargetLinkId));
+                    const databaseRead = sizeAdmission(current);
+                    // Native operations can use the proofs of a removed predecessor. A predecessor
+                    // whose creator erased their Account can supply only its retained header.
+                    const lineage = selected?.role === 'runtime' && targetLinkScope !== 'selected' && !databaseRead
+                        ? getDeploymentTargetLinkLineageV1(selected, targetLinks)
+                        : new Set(selected ? [selected.id] : []);
+                    const [environmentResult, linksResult] = await Promise.allSettled([
+                        openDatabaseContent(id, current, databaseRead?.forContent(environment, targetLinks, selected?.id)),
+                        Promise.all(targetLinks.filter(link => lineage.has(link.id)).map(async link => {
+                            if (link.id !== selected?.id && link.contentArtifactId === null) return { targetLink: link };
+                            return readTargetLink(link, current, environment,
+                                databaseRead?.forContent(environment, targetLinks, link.id));
+                        })),
+                    ]);
+                    if (environmentResult.status === 'rejected') throw environmentResult.reason;
+                    if (linksResult.status === 'fulfilled') openedLinks = linksResult.value;
+                    else checkLinks = () => { throw linksResult.reason; };
+                    return environmentResult.value;
+                },
+                assertCurrent,
+            });
+            checkLinks();
             await assertCurrent(context);
-            return { ...detailOutcome.value, targetLinks: linksOutcome.value };
+            return { ...detail, targetLinks: openedLinks };
         },
         async readAnyReceipt(request: Parameters<OwnServerDeploymentTargetHostInput['readReceipt']>[0]): Promise<DeploymentReceiptDetailV1> {
             const { environmentId, deploymentId, nativeIncumbentSource } = request;
@@ -2784,7 +2787,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     prepareHealthEnrollment(domain, environment, context) {
                         return prepareNativeDomainHealthEnrollment({ domain, environment, machineId: host.machineId,
                             readAlerts: admitted => atHome(async () => {
-                                const { environment: header, targetLinks, secretScope } = environment;
+                                const { targetLinks, secretScope } = environment;
+                                const header = requireLiveDeploymentEnvironmentForHost(environment.environment);
                                 const preview = await prepareDeploymentEnvironmentDefaultsForHost({
                                     input: { serverId: header.serverId, environmentId: header.id, expectedRevision: header.revision,
                                         contentArtifactId: header.contentArtifactId, contentHeaderVersion: header.contentHeaderVersion,

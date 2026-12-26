@@ -2,6 +2,14 @@ import type { DeploymentBackupConfigurationV1, DeploymentEnvironmentDetailV1, De
 import { parseDeploymentComposeSourceV1, type EnvironmentSecretBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 
+import { isLiveDeploymentContentRowV1, type LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+
+export function isCurrentDeploymentTargetLinkV1<T extends Pick<DeploymentTargetLinkHeaderV1, 'state' | 'contentArtifactId' | 'deletedAtMs' | 'detachedAtMs'>>(
+    link: T,
+): link is LiveDeploymentContentRowV1<T> {
+    return isLiveDeploymentContentRowV1(link) && link.state !== 'detached' && link.detachedAtMs === undefined;
+}
+
 type TemplateDatabase = NonNullable<NonNullable<NonNullable<DeploymentEnvironmentDetailV1['content']>['template']>['data']>[number];
 
 /** The exact literal database name declared in a template's runtime bindings. */
@@ -42,9 +50,9 @@ export async function isDeploymentDatabaseMoveCandidateV1(
 export function selectDeploymentRuntimeTargetLinkV1(
     detail: Readonly<{ environment: Pick<DeploymentEnvironmentDetailV1['environment'], 'runtimeTargetLinkId'>;
         targetLinks: readonly Readonly<{ targetLink: DeploymentTargetLinkHeaderV1 }>[] }>,
-): DeploymentTargetLinkHeaderV1 | null {
-    return detail.targetLinks.find(({ targetLink }) => targetLink.id === detail.environment.runtimeTargetLinkId
-        && targetLink.state !== 'detached' && targetLink.detachedAtMs === undefined && targetLink.deletedAtMs === undefined)?.targetLink ?? null;
+) {
+    const link = detail.targetLinks.find(({ targetLink }) => targetLink.id === detail.environment.runtimeTargetLinkId)?.targetLink;
+    return link && isCurrentDeploymentTargetLinkV1(link) ? link : null;
 }
 
 /** Backups capture the same runtime data target and its one serving deployment. */
@@ -80,11 +88,10 @@ export function deploymentDataTargetOperands(detail: Readonly<{
     };
 }
 
-type ManagedDataLinkHeader = Pick<DeploymentTargetLinkHeaderV1, 'role' | 'source' | 'deletedAtMs' | 'detachedAtMs' | 'state'>;
+type ManagedDataLinkHeader = Pick<DeploymentTargetLinkHeaderV1, 'role' | 'source' | 'contentArtifactId' | 'deletedAtMs' | 'detachedAtMs' | 'state'>;
 
-export function isCurrentManagedDataLinkV1(targetLink: ManagedDataLinkHeader): boolean {
-    return targetLink.role === 'data' && targetLink.source.kind === 'plugin'
-        && targetLink.deletedAtMs === undefined && targetLink.detachedAtMs === undefined && targetLink.state !== 'detached';
+export function isCurrentManagedDataLinkV1<T extends ManagedDataLinkHeader>(targetLink: T): targetLink is LiveDeploymentContentRowV1<T> {
+    return targetLink.role === 'data' && targetLink.source.kind === 'plugin' && isCurrentDeploymentTargetLinkV1(targetLink);
 }
 
 /** Portable managed backup/restore supports admitted PostgreSQL plugin data links only (Neon, Supabase, Railway Postgres). */

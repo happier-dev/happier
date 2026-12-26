@@ -157,8 +157,9 @@ describe('Environment Domain retirement', () => {
     });
 
     it.each([false, true])('leaves another target Link Domain untouched except whole Environment removal: %s', async removeEnvironment => {
+        const artifactId = 'runtime-domain-content';
         const domain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'runtime-domain', environmentId: 'environment',
-            targetLinkId: 'runtime-link', revision: 1, state: 'active', contentArtifactId: 'runtime-domain-content',
+            targetLinkId: 'runtime-link', revision: 1, state: 'active', contentArtifactId: artifactId,
             contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1, provider: true });
         const retired: string[] = [];
         const actions = createOwnServerDomainActions({ serverId: 'home', machineId: 'machine',
@@ -167,7 +168,7 @@ describe('Environment Domain retirement', () => {
             storage: async actionId => actionId === 'deployments.domains.list'
                 ? { ok: true, environmentId: 'environment', revision: 1, domains: [domain], nextCursor: null }
                 : unexpected(),
-            open: async () => ({ artifactId: domain.contentArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+            open: async () => ({ artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
                 header: { kind: 'deployment-domain.v1', title: 'app.example.test' },
                 body: JSON.stringify({ hostname: 'app.example.test', target: { kind: 'provider' } }) }),
             retireProviderDomain: async ({ domain: selected }) => { retired.push(selected.id);

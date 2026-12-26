@@ -4,6 +4,8 @@ import { DeploymentOwnServerTargetLinkContentV1Schema, DeploymentTargetLinkHeade
 import { DeploymentV1Schema, type DeploymentOwnServerContentV1, type DeploymentV1 } from '../artifacts/deploymentReceiptRecord.js';
 import { DeploymentEnvironmentCollectionV1Schema, DeploymentEnvironmentDetailV1Schema, DeploymentReceiptDetailV1Schema, type DeploymentEnvironmentCollectionV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1 } from '../controller/deploymentDetailContracts.js';
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
+import type { DeploymentEnvironmentHeaderWithContentV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
+import type { DeploymentTargetLinkHeaderWithContentV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkHeaderV1';
 import { DeploymentOwnServerTargetMachinesV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 type OwnServerDeploymentFixtureV1 = Omit<DeploymentV1, 'content'> & {
@@ -65,6 +67,8 @@ export function createDeploymentV1(overrides: Partial<DeploymentV1> = {}): Deplo
     });
 }
 
+export function createDeploymentTargetLinkHeaderV1(overrides?: Partial<DeploymentTargetLinkHeaderWithContentV1>): DeploymentTargetLinkHeaderWithContentV1;
+export function createDeploymentTargetLinkHeaderV1(overrides: Partial<DeploymentTargetLinkHeaderV1>): DeploymentTargetLinkHeaderV1;
 export function createDeploymentTargetLinkHeaderV1(overrides: Partial<DeploymentTargetLinkHeaderV1> = {}): DeploymentTargetLinkHeaderV1 {
     const { content: _content, ...header } = createDeploymentTargetLinkV1();
     return DeploymentTargetLinkHeaderV1Schema.parse({ ...header, contentArtifactId: 'artifact-target-link', contentHeaderVersion: 1, contentBodyVersion: 1, ...overrides });
@@ -79,16 +83,23 @@ export function createDeploymentTargetLinksListResultV1(
         nextCursor: null, coverage: 'complete', ...overrides });
 }
 
-type OpenedEnvironmentDetailFixtureV1 = Omit<DeploymentEnvironmentDetailV1, 'content'> & {
+type OpenedEnvironmentDetailFixtureV1 = Omit<DeploymentEnvironmentDetailV1, 'content' | 'environment'> & {
+    environment: DeploymentEnvironmentHeaderWithContentV1;
     content: NonNullable<DeploymentEnvironmentDetailV1['content']>;
+};
+
+type OpenedEnvironmentDetailWithLinksFixtureV1 = Omit<OpenedEnvironmentDetailFixtureV1, 'targetLinks'> & {
+    targetLinks: Array<DeploymentEnvironmentDetailV1['targetLinks'][number] & { targetLink: DeploymentTargetLinkHeaderWithContentV1 }>;
 };
 
 type MachineBackedEnvironmentDetailFixtureV1 = OpenedEnvironmentDetailFixtureV1 & {
     environment: MachineBackedDeploymentEnvironmentHeaderFixtureV1;
 };
 
-export function createDeploymentEnvironmentDetailV1(overrides?: Partial<MachineBackedEnvironmentDetailFixtureV1>): MachineBackedEnvironmentDetailFixtureV1;
-export function createDeploymentEnvironmentDetailV1(overrides?: Partial<OpenedEnvironmentDetailFixtureV1>): OpenedEnvironmentDetailFixtureV1;
+export function createDeploymentEnvironmentDetailV1(overrides?: Partial<MachineBackedEnvironmentDetailFixtureV1 & OpenedEnvironmentDetailWithLinksFixtureV1>): MachineBackedEnvironmentDetailFixtureV1 & OpenedEnvironmentDetailWithLinksFixtureV1;
+export function createDeploymentEnvironmentDetailV1(overrides: Partial<OpenedEnvironmentDetailWithLinksFixtureV1>): OpenedEnvironmentDetailWithLinksFixtureV1;
+export function createDeploymentEnvironmentDetailV1(overrides: Partial<MachineBackedEnvironmentDetailFixtureV1>): MachineBackedEnvironmentDetailFixtureV1;
+export function createDeploymentEnvironmentDetailV1(overrides: Partial<OpenedEnvironmentDetailFixtureV1>): OpenedEnvironmentDetailFixtureV1;
 export function createDeploymentEnvironmentDetailV1(overrides: Partial<DeploymentEnvironmentDetailV1>): DeploymentEnvironmentDetailV1;
 export function createDeploymentEnvironmentDetailV1(overrides: Partial<DeploymentEnvironmentDetailV1> = {}): DeploymentEnvironmentDetailV1 {
     const environment = createDeploymentEnvironmentV1();

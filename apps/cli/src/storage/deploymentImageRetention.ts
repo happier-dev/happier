@@ -1,4 +1,5 @@
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
+import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { isDeepStrictEqual } from 'node:util';
 import axios from '@/api/client/credentialAxios';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -105,7 +106,7 @@ export function createStorageDeploymentImageRetention(input: Readonly<{
             });
             const relevantLinkIds = new Set(localTargets.flatMap(targetLink => [...getDeploymentTargetLinkLineageV1(targetLink, targetHeaders)]));
             const links = await Promise.all(targetHeaders.filter(targetLink => relevantLinkIds.has(targetLink.id)).map(async targetLink => {
-                const content = readDeploymentTargetLinkArtifactV1(targetLink, await open(targetLink.contentArtifactId));
+                const content = readDeploymentTargetLinkArtifactV1(targetLink, hasDeploymentArtifactContentV1(targetLink) ? await open(targetLink.contentArtifactId) : null);
                 if (!content.ok) return refuseDeploymentArtifactRead(content);
                 return { targetLink, content: content.content };
             }));

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { DeploymentRollbackInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { ActionExecutorContext, DeploymentArtifactContentReferenceV1, DeploymentRollbackInputV1, DeploymentRollbackIntentInputV1 } from '@happier-dev/protocol';
 import { DeploymentContentV1Schema, DeploymentOwnServerContentV1Schema, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
@@ -19,7 +20,7 @@ export async function prepareRollbackForHost(request: Readonly<{
     ]);
     if (environmentOutcome.status === 'rejected') throw environmentOutcome.reason;
     const environment = environmentOutcome.value;
-    const link = environment.targetLinks.find(item => item.targetLink.id === environment.environment.runtimeTargetLinkId)?.targetLink;
+    const link = selectDeploymentRuntimeTargetLinkV1(environment);
     if (!link) throw deploymentUnavailableError('deployment.rollback.prepare.runtime_target_link', 'not_found');
     if (retainedOutcome.status === 'rejected') throw retainedOutcome.reason;
     const retained = retainedOutcome.value;

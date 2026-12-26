@@ -1,6 +1,7 @@
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from '../../readEnvironmentForHost';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+import { isLiveDeploymentContentRowV1, type LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { withDeploymentDomainHealthCheckDefaultV1 } from '@happier-dev/protocol/deployments/deploymentDomainHealthCheckV1';
 import { previewOwnServerDomainDns } from './ownServerDomainDnsPreview';
 import { deploymentOutputValidationFailure } from '../../outputValidation';
@@ -217,7 +218,7 @@ export async function* readEnvironmentDomainsForHost(environmentId: string, cont
         if (isActionExecuteFailure(result)) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.error }), { cause: result });
         const page = DeploymentActionOutputSchemasV1['deployments.domains.list'].parse(result);
         if (!page.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: page.error, error: page.error }), { cause: page });
-        for (const domain of page.domains) if (domain.deletedAtMs === undefined) yield domain;
+        for (const domain of page.domains) if (isLiveDeploymentContentRowV1(domain)) yield domain;
         if (!page.nextCursor) return;
         cursor = page.nextCursor;
     }
@@ -244,13 +245,12 @@ export async function prepareOwnServerMembershipDomainReviewedChildren(
     const membershipMachines = selectDomainMembershipMachines(link.members, input.machines);
     if (!membershipMachines.length) return null;
     const lineage = getDeploymentTargetLinkLineageV1(link, environment.targetLinks.map(item => item.targetLink));
-    const domains: DeploymentDomainHeaderV1[] = [];
+    const domains: LiveDeploymentContentRowV1<DeploymentDomainHeaderV1>[] = [];
     for await (const domain of readEnvironmentDomainsForHost(input.environmentId, context, host)) {
         if (domain.provider || !lineage.has(domain.targetLinkId)) continue;
         domains.push(domain);
     }
     const plans = await mapWithConcurrency(domains, 4, async domain => {
-        if (domain.contentArtifactId === null) return failure('deployment_content_unavailable');
         const childInput = { serverId: host.serverId, environmentId: input.environmentId, domainId: domain.id,
             targetLinkId: link.id, expectedDomainRevision: domain.revision, expectedTargetLinkRevision: link.revision,
             expectedRevision: environment.environment.revision, requestKey: input.requestKey,
@@ -946,7 +946,6 @@ export function createOwnServerDomainActions(host: Readonly<{
         let revision = environment.environment.revision;
         for await (const domain of readEnvironmentDomainsForHost(input.environmentId, context, host)) {
             if (domain.provider || !lineage.has(domain.targetLinkId)) continue;
-            if (domain.contentArtifactId === null) return failure('deployment_content_unavailable');
             context.signal?.throwIfAborted();
             let openedContent: DeploymentDomainContentV1 | undefined;
             if (input.reconcileTunnelConnectorsOnly) {
@@ -993,9 +992,7 @@ export function createOwnServerDomainActions(host: Readonly<{
         const membershipMachines = selectDomainMembershipMachines(link.members);
         let revision = environment.environment.revision;
         for await (const domain of readEnvironmentDomainsForHost(input.environmentId, context, host)) {
-            if (domain.provider || domain.state === 'removing' || domain.deletedAtMs !== undefined
-                || domain.targetLinkId !== input.targetLinkId) continue;
-            if (domain.contentArtifactId === null) return failure('deployment_content_unavailable');
+            if (domain.provider || domain.state === 'removing' || domain.targetLinkId !== input.targetLinkId) continue;
             context.signal?.throwIfAborted();
             const opened = readDeploymentDomainArtifactV1(domain, await open(
                 domain.contentArtifactId, context, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1));

@@ -1,11 +1,12 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DEPLOYMENT_PROMOTE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isNativeDeploymentPromotionSourceV1, isDeploymentProductionPromotionPairV1, resolveDeploymentStoredDefinitionRevisionV1, DeploymentOwnServerContentV1Schema, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
+import { selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import type { ActionExecutorContext, DeploymentPromoteActionInputV1 } from '@happier-dev/protocol';
 import type { OwnServerDeploymentTargetHostInput } from './targets/ownServer/ownServerDeploymentTarget';
 import { deploymentSecretMarkForEnvironment } from './secrets/environmentSecretAnchor';
 import { requireOwnServerDeploymentBuildMachine } from './targets/ownServer/ownServerTargetAdmission';
-import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
+import { requireLiveDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 
 /** Platform Promote activates a provider deployment. Only the native builder rebuilds captured inputs. */
 export function admitPromotionArtifactForTarget(input: DeploymentPromoteActionInputV1, link: DeploymentTargetLinkHeaderV1): void {
@@ -38,12 +39,13 @@ export async function readPromotionSelectionForHost(request: Readonly<{
         || sourceReceipt.deployment.environmentId !== input.sourceEnvironmentId || sourceReceipt.deployment.id !== input.sourceDeploymentId
         || destination.environment.id !== input.environmentId
         || prepared && destination.environment.revision !== prepared.expectedRevision) return refuse('deployment_conflict');
+    const link = selectDeploymentRuntimeTargetLinkV1(destination);
     const target = destination.targetLinks.find(item => item.targetLink.id === targetLinkId);
-    const link = target?.targetLink;
-    if (!target || !link || link.id !== destination.environment.runtimeTargetLinkId
+    if (!target || !link || link.id !== targetLinkId
         || prepared && link.revision !== prepared.expectedTargetLinkRevision) return refuse('deployment_conflict');
     admitPromotionArtifactForTarget(input, link);
-    const openedDestination = requireOpenedDeploymentEnvironmentForHost(destination);
+    const openedDestination = requireOpenedDeploymentEnvironmentForHost({ ...destination,
+        environment: requireLiveDeploymentEnvironmentForHost(destination.environment) });
     return { sourceEnvironment, sourceReceipt, destination: openedDestination, link, target, artifact: input.artifact };
 }
 

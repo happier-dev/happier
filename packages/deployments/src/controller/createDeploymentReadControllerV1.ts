@@ -1,6 +1,6 @@
 import type { DeploymentCollectionQueryV1, DeploymentHistoryQueryV1 } from './deploymentReadControllerTypes.js';
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
-import type { DeploymentEnvironmentHeaderV1, DeploymentEnvironmentDetailV1, DeploymentEnvironmentCollectionV1, DeploymentReceiptDetailV1, DeploymentReceiptHistoryV1, DeploymentReceiptPresentationV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentEnvironmentHeaderV1, DeploymentEnvironmentDetailV1, DeploymentEnvironmentCollectionV1, DeploymentReceiptDetailV1, DeploymentReceiptHistoryV1, DeploymentReceiptPresentationV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentProjectionV1 } from '../projection/deploymentStore.js';
 import { deriveDeploymentMemberVersionsV1 } from '../projection/deploymentStepProjection.js';
 import { selectDeploymentRuntimeTargetLinkV1 } from '../projection/deploymentSelectors.js';
@@ -263,7 +263,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         return detail?.content ? detail : null;
     }
     function withMemberVersions(detail: DeploymentEnvironmentDetailV1,
-        link = selectDeploymentRuntimeTargetLinkV1(detail)): DeploymentEnvironmentReadDetailV1 {
+        link: DeploymentTargetLinkHeaderV1 | null = selectDeploymentRuntimeTargetLinkV1(detail)): DeploymentEnvironmentReadDetailV1 {
         const retained = [...entries.values()].flatMap(entry => {
             const opened = entry.resource.environmentId === detail.environment.id ? receipt(entry) : null;
             return opened ? [opened] : [];

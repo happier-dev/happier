@@ -1,4 +1,5 @@
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isLiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import {
     isDeploymentRollbackSourceEligibleV1,
     type DeploymentEnvironmentDetailV1,
@@ -97,8 +98,8 @@ export function deploymentNoticeRollbackChoice(environment: DeploymentEnvironmen
         complete: true, runtime: link, targetLinks: environment.targetLinks.map(value => value.targetLink),
         retainPreviousDeployments: environment.content.retainPreviousDeployments });
     if (!target) return null;
-    return { actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, label: `Roll back to ${deploymentRevisionLabelV1(target.revision)}`,
-        input: deploymentNoticeRollbackInput(environment.environment, link, target.deploymentId, receipt.deployment.id) };
+    const input = deploymentNoticeRollbackInput(environment.environment, link, target.deploymentId, receipt.deployment.id);
+    return input && { actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, label: `Roll back to ${deploymentRevisionLabelV1(target.revision)}`, input };
 }
 
 function deploymentNoticeRollbackInput(
@@ -107,6 +108,7 @@ function deploymentNoticeRollbackInput(
     deploymentId: string,
     failedDeploymentId: string,
 ) {
+    if (!isLiveDeploymentContentRowV1(owner) || !isLiveDeploymentContentRowV1(link)) return null;
     return { serverId: owner.serverId, environmentId: owner.id, expectedRevision: owner.revision,
         targetLinkId: link.id, expectedTargetLinkRevision: link.revision, deploymentId,
         contentArtifactId: owner.contentArtifactId, contentHeaderVersion: owner.contentHeaderVersion,
@@ -119,8 +121,8 @@ export function deploymentNoticeMigrationRecoveryChoices(environment: Deployment
     AccountNoticeRecoveryChoiceV1[] {
     const choices: AccountNoticeRecoveryChoiceV1[] = [];
     const target = receipt.content.ownServer?.rollbackTarget;
-    if (target) {
-        const rollback = deploymentNoticeRollbackInput(environment.environment, link, target.deploymentId, receipt.deployment.id);
+    const rollback = target && deploymentNoticeRollbackInput(environment.environment, link, target.deploymentId, receipt.deployment.id);
+    if (rollback) {
         const copy = receipt.content.ownServer?.preMigrationBackup;
         const restoreBackupId = copy && isDeploymentBackupInSavedPlaceV1(copy.configuration, environment.content?.backup)
             ? copy.source.snapshot.snapshotId : undefined;

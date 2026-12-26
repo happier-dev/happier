@@ -29,17 +29,17 @@ import type { StoredCredentials } from '@/persistence';
 import { DeploymentPendingDeployIntentV1Schema, DeploymentPendingDeployStoredIntentV1Schema, DeploymentPendingDeployV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { DeploymentPendingDeployIntentV1 } from '@happier-dev/protocol';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
-import { readDeploymentEnvironmentContentForHost } from './readEnvironmentForHost';
+import { readDeploymentEnvironmentContentForHost, requireLiveDeploymentEnvironmentForHost, type LiveDeploymentEnvironmentHeaderV1 } from './readEnvironmentForHost';
 import type { AccountArtifact, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { ActionOperationCancellation, ActionOperationCancellationContext } from '@/daemon/actionOperations/actionOperationTypes';
 import { DEFAULT_DEPLOYMENT_ON_FAILURE_V1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 
 type Resource = NonNullable<Awaited<ReturnType<ReturnType<typeof createCredentialedAccountArtifactStore>['readForUpdate']>>>;
 const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
-const resourceBinding = (environment: DeploymentEnvironmentHeaderV1) => ({ artifactId: environment.contentArtifactId,
+const resourceBinding = (environment: LiveDeploymentEnvironmentHeaderV1) => ({ artifactId: environment.contentArtifactId,
     expectedRevision: { headerVersion: environment.contentHeaderVersion, bodyVersion: environment.contentBodyVersion } });
 
-async function readPendingResource(environment: DeploymentEnvironmentHeaderV1,
+async function readPendingResource(environment: LiveDeploymentEnvironmentHeaderV1,
     read: (artifactId: string) => Promise<Resource | null>, context: ActionExecutorContext) {
     const resource = await read(environment.contentArtifactId);
     if (!resource) return refuse('deployment_content_unavailable');
@@ -53,9 +53,10 @@ export async function readPendingDeploymentIntentForHost(request: Readonly<{
     environment: DeploymentEnvironmentHeaderV1; pendingDeploy: import('@happier-dev/protocol').DeploymentPendingDeployV1;
     context: ActionExecutorContext;
 }>, host: Readonly<{ readResource(artifactId: string): Promise<Resource | null> }>): Promise<DeploymentPendingDeployIntentV1> {
-    const resource = await readPendingResource(request.environment, host.readResource, request.context);
+    const environment = requireLiveDeploymentEnvironmentForHost(request.environment);
+    const resource = await readPendingResource(environment, host.readResource, request.context);
     const intent = DeploymentPendingDeployStoredIntentV1Schema.safeParse(resource.openAssociatedContent({
-        ...resourceBinding(request.environment), content: request.pendingDeploy }));
+        ...resourceBinding(environment), content: request.pendingDeploy }));
     return intent.success ? intent.data : refuse('deployment_content_unavailable');
 }
 
@@ -87,8 +88,8 @@ export async function validatePendingDeploymentInputForHost(request: Readonly<{
     assertCurrent(): Promise<void>;
 }>): Promise<Readonly<{ input: DeploymentDeployInputV1; intent: DeploymentPendingDeployIntentV1 }>> {
     const { input, current, operationId } = request;
-    const environment = current.environment;
-    if (environment.id !== input.environmentId || !environment.capabilities.deploy) return refuse('deployment_access_denied');
+    if (current.environment.id !== input.environmentId || !current.environment.capabilities.deploy) return refuse('deployment_access_denied');
+    const environment = requireLiveDeploymentEnvironmentForHost(current.environment);
     const [openedCandidate, loadedResource] = await Promise.allSettled([
         host.open(input.contentArtifactId),
         readPendingResource(environment, host.readResource, request.context),

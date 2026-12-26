@@ -2,6 +2,7 @@ import {
     DeploymentEnvironmentHeaderV1Schema,
     DeploymentReceiptHeaderV1Schema,
     type DeploymentEnvironmentHeaderV1,
+    type DeploymentEnvironmentHeaderWithContentV1,
     type DeploymentReceiptHeaderV1,
 } from '../deployments/deploymentHeadersV1.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -10,11 +11,12 @@ const ProtocolDeploymentEnvironmentHeaderV1Schema = projectZodProtocolSchema(Dep
 const ProtocolDeploymentReceiptHeaderV1Schema = projectZodProtocolSchema(DeploymentReceiptHeaderV1Schema);
 
 export type MachineBackedDeploymentEnvironmentHeaderFixtureV1 =
-    DeploymentEnvironmentHeaderV1 & { controllerMachineId: string };
+    DeploymentEnvironmentHeaderWithContentV1 & { controllerMachineId: string };
 
 export function createDeploymentEnvironmentHeaderV1(
     overrides?: Partial<MachineBackedDeploymentEnvironmentHeaderFixtureV1>,
 ): MachineBackedDeploymentEnvironmentHeaderFixtureV1;
+export function createDeploymentEnvironmentHeaderV1(overrides: Partial<DeploymentEnvironmentHeaderWithContentV1>): DeploymentEnvironmentHeaderWithContentV1;
 export function createDeploymentEnvironmentHeaderV1(overrides: Partial<DeploymentEnvironmentHeaderV1>): DeploymentEnvironmentHeaderV1;
 export function createDeploymentEnvironmentHeaderV1(overrides: Partial<DeploymentEnvironmentHeaderV1> = {}): DeploymentEnvironmentHeaderV1 {
     return ProtocolDeploymentEnvironmentHeaderV1Schema.parse(withoutUndefined({

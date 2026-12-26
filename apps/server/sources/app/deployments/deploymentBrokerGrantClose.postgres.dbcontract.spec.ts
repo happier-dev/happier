@@ -111,7 +111,10 @@ async function withRetainedRuntimeLinks(size: number, run: (fixture: {
         });
         expect(rows).toHaveLength(size);
         const input = { serverId, environmentId, expectedRevision: revision, requestKey: randomUUID(), detachKeepRunning: true };
-        await run({ active: rows.map(row => ({ contentArtifactId: row.contentArtifactId, close: closes.get(row.id)! })),
+        await run({ active: rows.map(row => {
+            if (row.contentArtifactId === null) throw new Error('Expected live Target Link content');
+            return { contentArtifactId: row.contentArtifactId, close: closes.get(row.id)! };
+        }),
             deleteEnvironment: () => post(`${path}/delete`, input), environmentId, revision });
     }, { authentication: 'real' });
 }

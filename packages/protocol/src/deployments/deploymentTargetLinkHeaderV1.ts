@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { hasDeploymentContentUnlessRemovedV1, RetainedDeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
+import { DeploymentArtifactContentReferenceV1Schema, EmptiedDeploymentContentV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from './deploymentIdentifiersV1.js';
 
 export const DeploymentTargetLinkMachineV1Schema = lazyZodSchema(() => z.strictObject({
@@ -42,7 +42,14 @@ export const DeploymentTargetLinkMetadataV1Schema = lazyZodSchema(() => z.strict
     : link.machines.length === 0 && link.members.length === 0
       && (link.machineId === undefined) === (link.installationId === undefined),
   { message: 'Own-server membership and plugin scalar placement are distinct target arms.' })));
-export const DeploymentTargetLinkHeaderV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLinkMetadataV1Schema,
-  RetainedDeploymentArtifactContentReferenceV1Schema.shape).check(z.refine(hasDeploymentContentUnlessRemovedV1,
-    { message: 'A live Target requires content.' })));
+export const DeploymentTargetLinkHeaderWithContentV1Schema = lazyZodSchema(() => z.safeExtend(
+  DeploymentTargetLinkMetadataV1Schema, DeploymentArtifactContentReferenceV1Schema.shape,
+));
+export const DeploymentTargetLinkHeaderV1Schema = lazyZodSchema(() => z.union([
+  DeploymentTargetLinkHeaderWithContentV1Schema,
+  z.safeExtend(DeploymentTargetLinkMetadataV1Schema, {
+    ...DeploymentArtifactContentReferenceV1Schema.shape, ...EmptiedDeploymentContentV1Schema.shape,
+  }),
+]));
+export type DeploymentTargetLinkHeaderWithContentV1 = z.infer<typeof DeploymentTargetLinkHeaderWithContentV1Schema>;
 export type DeploymentTargetLinkHeaderV1 = z.infer<typeof DeploymentTargetLinkHeaderV1Schema>;

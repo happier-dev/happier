@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isLiveDeploymentContentRowV1, type LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { logger } from '@/ui/logger';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
@@ -168,11 +169,11 @@ export function createSavedHealthChecksHost(input: Readonly<{
                 const detail = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
                 if (!detail.ok) return unavailable(detail.error, detail, 'deployment.health_check.environment.read');
                 // The deployment Action admits the exact Home; its portable id can differ from this local profile id.
-                if (detail.environment.id !== environmentId || detail.environment.deletedAtMs !== undefined) {
+                if (detail.environment.id !== environmentId || !isLiveDeploymentContentRowV1(detail.environment)) {
                     return unavailable('health_check_subject_mismatch');
                 }
                 if (!detail.environment.capabilities.manage) return unavailable('deployment_access_denied');
-                return detail;
+                return { ...detail, environment: detail.environment };
             };
             /** What each binding resolves to; one that is gone or unreadable says so for itself, so its siblings stay readable. */
             const readDomains = async (environment: Awaited<ReturnType<typeof readEnvironment>>,
@@ -222,7 +223,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                 } while (cursor);
 
                 const matched: Readonly<{
-                    key: string; domain: DeploymentDomainHeaderV1; targetLink: DeploymentTargetLinkHeaderV1;
+                    key: string; domain: LiveDeploymentContentRowV1<DeploymentDomainHeaderV1>; targetLink: DeploymentTargetLinkHeaderV1;
                 }>[] = [];
                 for (const [key, entry] of requested) {
                     const domain = listedDomains.get(entry.domainId);
@@ -231,7 +232,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         continue;
                     }
                     if (domain.id !== entry.domainId || domain.environmentId !== environment.environment.id
-                        || domain.targetLinkId !== entry.targetLinkId || domain.deletedAtMs !== undefined) {
+                        || domain.targetLinkId !== entry.targetLinkId || !isLiveDeploymentContentRowV1(domain)) {
                         results.set(key, { reason: domain.deletedAtMs === undefined ? 'health_check_subject_mismatch' : HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1,
                             refuse: () => unavailable('health_check_subject_mismatch') });
                         continue;
@@ -239,7 +240,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                     matched.push({ key, domain, targetLink: entry.targetLink });
                 }
 
-                const artifactIds = [...new Set(matched.flatMap(entry => entry.domain.contentArtifactId ?? []))];
+                const artifactIds = [...new Set(matched.map(entry => entry.domain.contentArtifactId))];
                 const documentsById = new Map<string, DeploymentArtifactDocumentV1 | null>();
                 const unopened = new Map<string, unknown>();
                 if (input.openDomainArtifacts) {
@@ -267,13 +268,13 @@ export function createSavedHealthChecksHost(input: Readonly<{
 
                 for (const entry of matched) {
                     const { contentArtifactId } = entry.domain;
-                    if (contentArtifactId !== null && unopened.has(contentArtifactId)) {
+                    if (unopened.has(contentArtifactId)) {
                         const error = unopened.get(contentArtifactId);
                         results.set(entry.key, { reason: readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'deployment_content_unavailable',
                             refuse: () => { throw error; } });
                         continue;
                     }
-                    const opened = readDeploymentDomainArtifactV1(entry.domain, contentArtifactId === null ? null : documentsById.get(contentArtifactId) ?? null);
+                    const opened = readDeploymentDomainArtifactV1(entry.domain, documentsById.get(contentArtifactId) ?? null);
                     results.set(entry.key, opened.ok ? { domain: entry.domain, targetLink: entry.targetLink, content: opened.content }
                         : { reason: opened.error, refuse: () => refuseDeploymentArtifactRead(opened) });
                 }
@@ -296,7 +297,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                 if (saved?.kind === 'unavailable') return unavailable(saved.code, saved, 'deployment.health_check.saved_source.read');
                 return saved?.kind === 'available' ? saved : undefined;
             }
-            async function resolveSetupAlerts(environment: DeploymentEnvironmentHeaderV1 | undefined,
+            async function resolveSetupAlerts(environment: LiveDeploymentContentRowV1<DeploymentEnvironmentHeaderV1> | undefined,
                 retained: HealthCheckSourceConfigV1 | undefined, signal: AbortSignal): Promise<SetupAlerts> {
                 const phases: SetupAlerts['phases'] = ['open', 'recovered'];
                 if (retained) return retained.alerts ?? { channels: [], phases };

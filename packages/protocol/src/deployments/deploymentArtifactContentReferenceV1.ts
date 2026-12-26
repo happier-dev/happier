@@ -2,7 +2,7 @@ import type { ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from '../artifacts/deploymentArtifactKindsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
+import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from './deploymentIdentifiersV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import type { ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 
@@ -26,8 +26,18 @@ export function hasDeploymentArtifactContentV1<T extends { contentArtifactId: st
   return typeof row.contentArtifactId === 'string';
 }
 
-export function hasDeploymentContentUnlessRemovedV1(row: RetainedDeploymentArtifactContentReferenceV1 & { deletedAtMs?: number | undefined }): boolean {
-  return row.deletedAtMs !== undefined || hasDeploymentArtifactContentV1(row);
+/** These rows retain their identity and revisions after the creator's Artifact is erased. */
+export const EmptiedDeploymentContentV1Schema = lazyZodSchema(() => z.strictObject({
+  contentArtifactId: z.null(),
+  deletedAtMs: DeploymentTimestampV1Schema,
+}));
+
+export type LiveDeploymentContentRowV1<T> = T & { contentArtifactId: string; deletedAtMs?: undefined };
+
+export function isLiveDeploymentContentRowV1<T extends { contentArtifactId: string | null; deletedAtMs?: number | undefined }>(
+  row: T,
+): row is LiveDeploymentContentRowV1<T> {
+  return row.deletedAtMs === undefined && hasDeploymentArtifactContentV1(row);
 }
 
 /** Exact Environment content CAS, shared without initializing the Action catalog. */

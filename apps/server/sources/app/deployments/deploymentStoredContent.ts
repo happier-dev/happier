@@ -140,6 +140,20 @@ export async function admitDeploymentStoredContentReadsInTx(tx: Tx,
     });
 }
 
+export function projectDeploymentHeaderContent(row: Readonly<{
+    contentArtifactId: string | null;
+    contentHeaderVersion: number;
+    contentBodyVersion: number;
+    deletedAt: Date | null;
+}>) {
+    const deletedAtMs = row.deletedAt?.getTime();
+    const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = row;
+    if (contentArtifactId !== null) return { contentArtifactId, contentHeaderVersion, contentBodyVersion,
+        ...(deletedAtMs === undefined ? {} : { deletedAtMs }) };
+    if (deletedAtMs === undefined) throw new Error('Live deployment row is missing its content reference');
+    return { contentArtifactId, contentHeaderVersion, contentBodyVersion, deletedAtMs };
+}
+
 export function deploymentContentReference<T extends string | null>(
     input: Omit<DeploymentContentReference, 'contentArtifactId'> & { contentArtifactId: T },
 ) {

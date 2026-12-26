@@ -25,7 +25,7 @@ import { deploymentFailure, deploymentMachineUnavailable, admitDeploymentMachine
 import { projectDeploymentListRow } from './deploymentListProjection';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx,
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
-import { deploymentContentReference, admitDeploymentStoredContentInTx, updateDeploymentStoredContentInTx } from './deploymentStoredContent';
+import { deploymentContentReference, projectDeploymentHeaderContent, admitDeploymentStoredContentInTx, updateDeploymentStoredContentInTx } from './deploymentStoredContent';
 import { DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE, publishDeploymentChangesInTx, publishDeploymentTelemetryOriginChangeInTx,
     readDeploymentTelemetryMachineAudiencesInTx } from './deploymentPublication';
 import { isDeploymentDomainNativeAdmissionV1, type ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -382,7 +382,7 @@ export function projectDeploymentDomainHeader(
         ?? captures.find(capture => capture.desired && capture.dnsHealth))?.dnsHealth;
     return {
         v: 1, id: row.id, environmentId: row.environmentId, targetLinkId: row.targetLinkId,
-        revision: row.revision, state: row.state as DeploymentDomainHeaderV1['state'], ...deploymentContentReference(row),
+        revision: row.revision, state: row.state as DeploymentDomainHeaderV1['state'], ...projectDeploymentHeaderContent(row),
         createdByAccountId: row.createdByAccountId,
         placements: captures.map(publicCapture),
         ...(replicas ? { routedReplicas: { source: 'recordedTopology' as const, count: replicas.length, replicas } } : {}),
@@ -402,7 +402,6 @@ export function projectDeploymentDomainHeader(
         }),
         ...(row.observedAt ? { observedAtMs: row.observedAt.getTime() } : {}),
         createdAtMs: row.createdAt.getTime(), updatedAtMs: row.updatedAt.getTime(),
-        ...(row.deletedAt ? { deletedAtMs: row.deletedAt.getTime() } : {}),
     };
 }
 
@@ -538,6 +537,8 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
     if (!hasDeploymentArtifactContentV1(link) || !hasDeploymentArtifactContentV1(loaded.row)) {
         return deploymentFailure('deployment_content_unavailable');
     }
+    const environmentContent = deploymentContentReference(loaded.row);
+    const targetLinkContent = deploymentContentReference(link);
     if (input.provider === true) {
         const workload = input.temporaryOrigin;
         const previousProvider = previous && readProviderCapture(previous);
@@ -584,7 +585,7 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
                     installationId: controller.installationId }, actionOperationId: input.actionOperationId, requestId: input.requestId,
                 ...(workload ? { workload } : {}) },
             installationPublicKey: encodeBase64(controller.installationPublicKey, 'base64url'), content: deploymentContentReference(input),
-            environmentContent: deploymentContentReference(loaded.row), targetLinkContent: deploymentContentReference(link),
+            environmentContent, targetLinkContent,
             ...(executionBinding?.requestEnvelopeDigest ? { requestEnvelopeDigest: executionBinding.requestEnvelopeDigest } : {}) });
         const row = previous ? await tx.deploymentDomain.update({ where: { id: previous.id }, data: {
             ...deploymentContentReference(input), capturedPlacements, state: 'pending', revision: { increment: 1 },
@@ -651,10 +652,10 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
         machineId: item.machineId, installationId: item.installationId, nativeServer: item.nativeServer,
         actionOperationId: input.actionOperationId, requestId: input.requestId }, listener: item.listener,
         content: deploymentContentReference(input), desired: true, installationPublicKey: keys.get(item.machineId)!,
-        dockerEngineId: item.dockerEngineId, environmentContent: deploymentContentReference(loaded.row),
+        dockerEngineId: item.dockerEngineId, environmentContent,
         ...(input.telemetryMachineId && item.telemetryCollectorDeploymentId ? { telemetryCollector: {
             machineId: input.telemetryMachineId, deploymentId: item.telemetryCollectorDeploymentId } } : {}),
-        targetLinkContent: deploymentContentReference(link) }));
+        targetLinkContent }));
     const execution: Captures[number]['execution'] = executionBinding ? {
         controller: { machineId: executionBinding.machineId, installationId: executionBinding.installationId },
         requestEnvelopeDigest: executionBinding.requestEnvelopeDigest!, actionId: 'deployments.domains.add',

@@ -3,6 +3,7 @@ import { type DeploymentEnvironmentDetailV1, type DeploymentEnvironmentContentV1
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { readDeploymentDomainArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { readDeploymentDomainServingUrlV1, type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import { isLiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { DeploymentDomainMutationResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentPreviewTemplateV1, DeploymentPreviewDomainFactV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import type { EnvironmentVariableBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -44,7 +45,8 @@ export async function readPreviewDomainForHost(input: Readonly<{
     if (!result.ok) return refuse(result.error);
     if (result.domain.id !== input.selection.domainId || result.domain.environmentId !== input.templateEnvironmentId)
         return refuse('target_mismatch');
-    const opened = readDeploymentDomainArtifactV1(result.domain, result.domain.contentArtifactId === null ? null : await host.open(result.domain.contentArtifactId));
+    if (!isLiveDeploymentContentRowV1(result.domain)) return refuse('deployment_content_unavailable');
+    const opened = readDeploymentDomainArtifactV1(result.domain, await host.open(result.domain.contentArtifactId));
     if (!opened.ok) return refuseDeploymentArtifactRead(opened);
     return preparePreviewDomainForHost({ selection: input.selection, pullRequestNumber: input.pullRequestNumber, domain: opened.content });
 }

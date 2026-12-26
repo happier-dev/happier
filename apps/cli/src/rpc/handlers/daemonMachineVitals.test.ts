@@ -248,7 +248,7 @@ describe('Machine vitals Machine admission', () => {
                 requesterAccountId: admitted.accountId,
                 context: admitted.context.localActionContext,
                 machineAdmission: admitted,
-            }, serviceId)).length > 0 });
+            }, { serviceId })).length > 0 });
         for (const [method, params] of [
             [RPC_METHODS.MACHINES_VITALS_GET, { machineId: 'm', view: 'summary' }],
             [RPC_METHODS.MACHINES_VITALS_HISTORY_GET, { machineId: 'm', range: '1h' }],

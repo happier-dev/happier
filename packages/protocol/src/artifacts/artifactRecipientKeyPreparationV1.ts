@@ -223,7 +223,7 @@ type OpenedDeploymentShareItem = Pick<OpenedArtifactForSealingV1, 'header' | 'se
 export async function admitEnvironmentDatabaseReadersV1(source: Readonly<{
   accountId: string;
   readerAccountId: string;
-  environment: Readonly<{ id: string; contentArtifactId: string; projectSourceId?: string }>;
+  environment: Readonly<{ id: string; contentArtifactId: string | null; projectSourceId?: string }>;
   opened: OpenedDeploymentShareItem;
   links?: readonly OpenedDeploymentShareItem[];
   readLinks?: (names: (artifactId: string) => boolean) => Promise<readonly OpenedDeploymentShareItem[]>;
@@ -241,7 +241,7 @@ export async function admitEnvironmentDatabaseReadersV1(source: Readonly<{
   const names = (artifactId: string) => recorded(artifactId)(readerAccountId);
   if (project && (environment.projectSourceId === undefined || project.id === environment.projectSourceId)
     && (names(projectSourceShareIdV1(project.id)) || names(projectSourceOwnerShareIdV1(project.id)))) return true;
-  if (names(environment.contentArtifactId)) return true;
+  if (environment.contentArtifactId !== null && names(environment.contentArtifactId)) return true;
   const links = source.links ?? await source.readLinks?.(names) ?? [];
   return links.some(link => link.sealedFor && link.header.environmentId === environment.id && names(link.sealedFor.artifactId));
 }

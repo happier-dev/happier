@@ -24,7 +24,8 @@ import type { Tx } from '@/storage/inTx';
 import { isPlatformDeploymentTargetKey, readPlatformDeploymentTarget, readPlatformDeploymentTargetKey, type PlatformDeploymentTargetKey } from '@/app/workers/platformTargetRole';
 import { deploymentFailure } from './deploymentAdmission';
 import type { AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
-import { readPlainDeploymentReceiptContentInTx, readPlainDeploymentTargetLinkContentInTx, type DeploymentContentReference } from './deploymentStoredContent';
+import { readPlainDeploymentReceiptContentInTx, readPlainDeploymentTargetLinkContentInTx } from './deploymentStoredContent';
+import type { RetainedDeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 
 const ownedRoleFields = { deploymentId: true, expectedDeploymentRevision: true } as const;
 const legacyCredentialRef = z.optional(DeploymentTargetDeployInputV1Schema.shape.credentialRef);
@@ -67,7 +68,7 @@ type HostedTarget = Readonly<{
 }>;
 
 export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccountId: string,
-    loaded: AdmittedDeploymentEnvironment, link: HostedTarget & (DeploymentContentReference | { hostedProvider: { v: DeploymentTargetLinkProviderContentV1 } }),
+    loaded: AdmittedDeploymentEnvironment, link: HostedTarget & (RetainedDeploymentArtifactContentReferenceV1 | { hostedProvider: { v: DeploymentTargetLinkProviderContentV1 } }),
 ) {
     const target = readPlatformDeploymentTargetKey(link.pluginId, link.targetKind);
     if (!target || link.role !== 'runtime' || link.machineId || link.machines.length || loaded.row.buildMachineId) {
@@ -141,7 +142,7 @@ type HostedRollbackSource = Readonly<{
 }>;
 
 export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: string, input: HostedRequest,
-    loaded: AdmittedDeploymentEnvironment, link: HostedTarget & DeploymentContentReference & Readonly<{ id: string; revision: number; sourceKind: string; detachedAt: Date | null }>,
+    loaded: AdmittedDeploymentEnvironment, link: HostedTarget & RetainedDeploymentArtifactContentReferenceV1 & Readonly<{ id: string; revision: number; sourceKind: string; detachedAt: Date | null }>,
     prior: HostedRollbackSource | null, authoredIntentDigest?: string,
     brokerAuthority?: SignedPrivateBrokerEffectV1 | DeploymentBrokerGrantEffectV1,
 ) {

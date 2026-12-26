@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { computeDeploymentEnvironmentUpdateInputDigestV1, createDeploymentEnvironmentContentArtifactIdV1,
     isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1,
     type ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentPrincipalsV1Schema, DeploymentPreviewDataTargetsV1Schema,
+import { DeploymentEnvironmentHeaderWithContentV1Schema, DeploymentEnvironmentPrincipalsV1Schema, DeploymentPreviewDataTargetsV1Schema,
     type DeploymentEnvironmentCreateResultV1, type DeploymentEnvironmentCreateStorageInputV1, type DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol';
 import type { DeploymentEnvironmentCreateAdmissionInputV1, DeploymentHostedEnvironmentCreateInputV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { DEFAULT_DEPLOYMENT_RETAIN_PREVIOUS_DEPLOYMENTS_V1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
@@ -42,7 +42,7 @@ import type { Prisma } from '@prisma/client';
 import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData,
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
     isHostedDeploymentOwner, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
-import { createHostedDeploymentStoredContentInTx, deploymentContentReference, plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
+import { createHostedDeploymentStoredContentInTx, deploymentContentReference, projectDeploymentHeaderContent, plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, projectDeploymentTelemetryCapabilities, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
     setEnvironmentCopyRestoreSealInTx } from './environmentSecretGrantRepository';
@@ -218,7 +218,7 @@ export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentHea
         // Full mode lives in protected content; null edge custody never implies Tunnel.
         ...(row.edgeMachineId ? { ingress: { kind: 'edgeCaddy' as const, edgeMachineId: row.edgeMachineId } } : {}),
         ...(row.runtimeTargetLinkId ? { runtimeTargetLinkId: row.runtimeTargetLinkId } : {}),
-        ...deploymentContentReference(row),
+        ...projectDeploymentHeaderContent(row),
         ...(options?.contentRedacted ? { contentRedacted: true as const } : {}),
         capabilities: { role: admission.canManage ? 'manager' : canDeploy ? 'deployer' : 'reader',
             read: true, deploy: canDeploy, editData: !row.deletedAt && databasePolicy !== null
@@ -227,7 +227,6 @@ export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentHea
             manageTargets: admission.canManage && !row.deletedAt,
             delete: admission.canManage && !row.deletedAt },
         createdByAccountId: row.createdByAccountId, createdAtMs: row.createdAt.getTime(), updatedAtMs: row.updatedAt.getTime(),
-        ...(row.deletedAt ? { deletedAtMs: row.deletedAt.getTime() } : {}),
     };
 }
 
@@ -794,7 +793,7 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
         return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision };
     }
     if (contentWriter !== 'environment' && input.patch) return deploymentFailure('deployment_conflict');
-    const currentDeployerMode = DeploymentEnvironmentHeaderV1Schema.shape.deployerMode.parse(loaded.row.deployerMode);
+    const currentDeployerMode = DeploymentEnvironmentHeaderWithContentV1Schema.shape.deployerMode.parse(loaded.row.deployerMode);
     const deployerMode = input.patch?.deployerMode ?? currentDeployerMode;
     const principalsChanged = input.patch?.deployerPrincipals !== undefined
         && !sameDeploymentEnvironmentPrincipals(loaded.row.principals, 'deploy', input.patch.deployerPrincipals);

@@ -11,6 +11,7 @@ import { deploymentUnavailableError } from './deploymentFailure';
 import { requireSavedContentAuthorship } from '@/api/encryption/resourceDataKey';
 import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
 import { sameArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { isLiveDeploymentContentRowV1, type LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { explainLockedEnvironmentToItsOwner } from './openEnvironmentArtifactForHost';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 
@@ -34,6 +35,19 @@ export function readDeploymentEnvironmentContentForHost(reference: EnvironmentRe
         requireSavedContentAuthorship(bound ? opened.authoredBy : undefined, 'environment', opened.finishDeviceUpdate);
     }
     return result;
+}
+
+export type LiveDeploymentEnvironmentHeaderV1 = LiveDeploymentContentRowV1<DeploymentEnvironmentDetailV1['environment']>;
+
+export function requireLiveDeploymentEnvironmentForHost(environment: DeploymentEnvironmentDetailV1['environment']): LiveDeploymentEnvironmentHeaderV1 {
+    if (!isLiveDeploymentContentRowV1(environment)) {
+        throw createActionExecuteFailureError({
+            ok: false,
+            errorCode: 'deployment_content_unavailable',
+            error: 'deployment_content_unavailable',
+        });
+    }
+    return environment;
 }
 
 /** Environment detail whose private content artifact has been opened and verified non-null. */
@@ -85,8 +99,8 @@ export async function readDeploymentEnvironmentForHost(
     }
     if (request.expectedOwner && !sameArtifactOwnerV1(request.expectedOwner, detail.environment.owner))
         throw createActionExecuteFailureError({ ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' });
-    const { contentArtifactId } = detail.environment;
-    const opened = contentArtifactId === null ? null : await host.open(contentArtifactId, request.context).catch((error: unknown) => {
+    const environment = requireLiveDeploymentEnvironmentForHost(detail.environment);
+    const opened = await host.open(environment.contentArtifactId, request.context).catch((error: unknown) => {
         throw explainLockedEnvironmentToItsOwner(error, request.context, detail.environment.owner);
     });
     const content = readDeploymentEnvironmentContentForHost(detail.environment, opened, request.context);
@@ -99,7 +113,7 @@ export async function readDeploymentEnvironmentForHost(
                 targetLinks: detail.targetLinks.map(targetLink => ({ targetLink })) }) }, backup) : null;
     if (request.includeBackupTarget === 'required' && !backupTarget)
         throw deploymentUnavailableError('deployment.environment.read.backup_target', 'binding_missing');
-    return { environment: detail.environment, content: content.content, targetLinks: detail.targetLinks,
+    return { environment, content: content.content, targetLinks: detail.targetLinks,
         ...(opened?.encryptionMode === 'plain' ? { plainContent: true as const } : {}),
         ...(backupTarget && backup && !('notNeeded' in backup) ? {
             backupTarget: { serverId: detail.environment.serverId, ...backupTarget }, backupPolicy: deploymentBackupPolicyV1(backup),

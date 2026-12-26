@@ -1,4 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { deploymentOperationForRootActionV1, isDeploymentDataSizeActionIdV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentEnvironmentOwnerDeployRefusalV1, createDeploymentOwnEnvironmentClosedToComputerRefusalV1, deploymentEnvironmentNeedsOwnerV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -45,7 +46,7 @@ function isEligibleForeignDatabaseRead(context: ActionExecutorContext): boolean 
 
 type DatabaseContentAdmission = NonNullable<NonNullable<Parameters<AccountArtifactStore['read']>[1]>['admitOpened']>;
 type DatabaseReadEnvironment = Parameters<typeof admitEnvironmentDatabaseReadersV1>[0]['environment'];
-type DatabaseReadLink = Readonly<{ id: string; contentArtifactId: string }>;
+type DatabaseReadLink = Readonly<{ id: string; contentArtifactId: string | null }>;
 
 export function createEnvironmentDatabaseReaderAdmission(input: Readonly<{
     credentials?: StoredCredentials;
@@ -87,7 +88,7 @@ export function createEnvironmentDatabaseReaderAdmission(input: Readonly<{
         targetLinkId,
         forContent(environment: DatabaseReadEnvironment, links: readonly DatabaseReadLink[], linkId?: string): DatabaseContentAdmission {
             return async opened => {
-                const candidates = links.filter(link => link.id === (targetLinkId ?? linkId)
+                const candidates = links.filter(hasDeploymentArtifactContentV1).filter(link => link.id === (targetLinkId ?? linkId)
                     || linkId === undefined && isList);
                 const admits = await admitEnvironmentDatabaseReadersV1({
                     accountId, readerAccountId, environment, opened,

@@ -13,7 +13,7 @@ describe('deployment protocol initialization', () => {
         import { pathToFileURL } from 'node:url';
         const root = './packages/protocol/src/deployments/';
         const actions = await import(root + 'deploymentActionsV1.ts');
-        assert.equal(actions.DeploymentEnvironmentHeaderV1Schema.shape.dataAgentAccess.parse('readWriteAsk'), 'readWriteAsk');
+        assert.equal(actions.DeploymentEnvironmentHeaderWithContentV1Schema.shape.dataAgentAccess.parse('readWriteAsk'), 'readWriteAsk');
         assert.deepEqual(actions.DeploymentEnvironmentUpdatePatchV1Schema.parse({ dataAgentAccess: 'readWriteNoApproval' }),
           { dataAgentAccess: 'readWriteNoApproval' });
         for (const file of (await readdir(root, { recursive: true })).sort()) {
@@ -38,14 +38,14 @@ describe('deployment protocol initialization', () => {
     expect(DeploymentTargetDomainResultV1Schema.parse(value)).toEqual(value);
     expect(DeploymentTargetDomainResultV1ProtocolSchema.safeParse(value).success).toBe(true);
     expect(DeploymentTargetDomainResultV1ProtocolSchema.safeParse({ ...value, state: 'invalid' }).success).toBe(false);
-    const { DeploymentTargetScopeV1Schema, DeploymentEnvironmentHeaderV1Schema } = await import('./deploymentActionsV1.js');
+    const { DeploymentTargetScopeV1Schema, DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentHeaderWithContentV1Schema } = await import('./deploymentActionsV1.js');
     const scope = { kind: 'account', accountId: 'account-1' };
     expect(DeploymentTargetScopeV1Schema.parse(scope)).toEqual(scope);
     // Consuming the header must return a validation result, even for missing fields.
     expect(DeploymentEnvironmentHeaderV1Schema.safeParse({}).success).toBe(false);
     // A lazy schema can import successfully while a missing binding still throws
     // on its first real parse (the daemon startup regression).
-    expect(DeploymentEnvironmentHeaderV1Schema.shape.dataAgentAccess.parse('readWriteAsk')).toBe('readWriteAsk');
-    expect(DeploymentEnvironmentHeaderV1Schema.shape.dataAgentAccess.safeParse('invalid').success).toBe(false);
+    expect(DeploymentEnvironmentHeaderWithContentV1Schema.shape.dataAgentAccess.parse('readWriteAsk')).toBe('readWriteAsk');
+    expect(DeploymentEnvironmentHeaderWithContentV1Schema.shape.dataAgentAccess.safeParse('invalid').success).toBe(false);
   });
 });

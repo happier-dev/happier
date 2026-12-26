@@ -1,3 +1,4 @@
+import { isLiveDeploymentContentRowV1, type DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { MachineDeploymentDomainReferenceV1 } from '@happier-dev/protocol/machines/machineDeploymentDomainReferenceV1';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentDomainServingUrlV1, readDeploymentDomainTemporaryMachineIdV1, selectPublicTelemetryCollectorDomainV1,
@@ -184,7 +185,7 @@ export function selectDomainCaddyPlacements(input: Readonly<{
 
 export type DomainCaddyStartFirstLegsResult = Readonly<{ kind: 'ready'; legs: readonly NativeCaddyStartFirstLeg[] }>
     | Readonly<{ kind: 'unavailable' | 'conflict' | 'unknown' | 'cancelled'; reason: string; domainIds: readonly string[] }>;
-type DomainContentReference = Pick<DeploymentDomainHeaderV1, 'contentArtifactId' | 'contentHeaderVersion' | 'contentBodyVersion'>;
+type DomainContentReference = DeploymentArtifactContentReferenceV1;
 
 type DomainArtifactReader = Readonly<{
     open(artifactId: string, signal?: AbortSignal): Promise<DeploymentArtifactDocumentV1 | null>;
@@ -217,7 +218,7 @@ export async function readDeploymentDomainInventoryForHost(input: Pick<DomainInv
 }
 
 async function createDomainContentReader(input: DomainInventoryInput, references: readonly DomainContentReference[]) {
-    const ids = [...new Set(references.flatMap(reference => reference.contentArtifactId ?? []))];
+    const ids = [...new Set(references.map(reference => reference.contentArtifactId))];
     input.signal?.throwIfAborted();
     const batch = ids.length && input.openMany ? await input.openMany(ids, input.signal) : undefined;
     const documents = new Map(ids.flatMap((id, index) => batch?.[index] ? [[id, batch[index]] as const] : []));
@@ -225,7 +226,6 @@ async function createDomainContentReader(input: DomainInventoryInput, references
     return async (reference: DomainContentReference) => {
         input.signal?.throwIfAborted();
         const id = reference.contentArtifactId;
-        if (id === null) return readDeploymentDomainArtifactV1(reference, null);
         const key = JSON.stringify([id, reference.contentHeaderVersion, reference.contentBodyVersion]);
         const retained = content.get(key);
         if (retained) return retained;
@@ -265,9 +265,9 @@ export async function readDeploymentDomainUrlFactsForHost(input: DomainInventory
         if (row.domain.id !== domainId) return refuse('reference_unavailable');
         return row.domain;
     }));
-    const relevant = candidates.filter(domain => domain.environmentId === input.environmentId
+    const relevant = candidates.filter(isLiveDeploymentContentRowV1).filter(domain => domain.environmentId === input.environmentId
         && isDeploymentDomainAttachedV1(domain, { runtimeTargetLinkId: input.targetLinkId })
-        && domain.deletedAtMs === undefined && domain.state !== 'removing');
+        && domain.state !== 'removing');
     const relevantIds = new Set(relevant.map(domain => domain.id));
     if ([...exactIds].some(id => !relevantIds.has(id))) return refuse('reference_unavailable');
     const read = await createDomainContentReader(input, relevant);
@@ -425,12 +425,12 @@ export async function readDomainCaddyStartFirstLegs(input: DomainInventoryInput 
     const inventory = await readDeploymentDomainInventoryForHost(input);
     if (inventory.kind !== 'ready') return inventory;
     // A provider's address (Tailscale, Quick Tunnel) has no Caddy route to switch.
-    const candidates = inventory.domains.filter(domain => domain.deletedAtMs === undefined && !domain.provider).map(domain => ({
+    const candidates = inventory.domains.filter(isLiveDeploymentContentRowV1).filter(domain => !domain.provider).map(domain => ({
         domain,
         captures: domain.placements?.length
             ? domain.placements.filter(capture => capture.placement.machineId === input.machineId) : undefined,
     }));
-    const readContent = await createDomainContentReader(input, candidates.flatMap(({ domain, captures }) =>
+    const readContent = await createDomainContentReader(input, candidates.flatMap<DomainContentReference>(({ domain, captures }) =>
         captures ? captures.map(capture => capture.content) : [domain]));
     const affected = new Set(input.affectedServices);
     const pendingLegs: Array<Readonly<{

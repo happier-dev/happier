@@ -629,7 +629,7 @@ describe('Environment deletion client over the Action owner', () => {
                 input = raw;
                 return { ok: true, environmentId: f.detail.environment.id,
                     revision: f.detail.environment.revision + 3, deploymentId: 'teardown-1', deploymentRevision: 1,
-                    state: 'succeeded', ...(raw.removeEnvironment === true ? { environmentRemoved: true as const } : {}) };
+                    state: 'succeeded', ...(DeploymentTeardownActionInputV1Schema.parse(raw).removeEnvironment === true ? { environmentRemoved: true as const } : {}) };
             } });
         homes.answer(f.serverId, `POST /v1/deployments/environments/${f.detail.environment.id}/targets/${link.id}/unlink`, {
             select: body => {

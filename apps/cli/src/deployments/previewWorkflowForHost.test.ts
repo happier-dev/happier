@@ -28,7 +28,7 @@ import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { evaluateWorkflowCondition, resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
 import { resolvePreviewWorkflowForHost, type PreviewLifecycleEventForHost } from './previewWorkflowForHost';
-import { preparePreviewDomainForHost } from './previewDomainForHost';
+import { preparePreviewDomainForHost, readPreviewDomainForHost } from './previewDomainForHost';
 import { DeploymentDomainContentV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { DeploymentBackupRestoreInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { createRegistryHostV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
@@ -138,6 +138,20 @@ describe('saved deployment preview Workflow composition', () => {
         expect(() => preparePreviewDomainForHost({ domain, pullRequestNumber: 12,
             selection: { domainId: 'template-domain', templateSlug: 'app', hostnamePattern: 'pr-{number}-{template-slug}' },
         })).toThrow(expect.objectContaining({ errorCode: 'target_mismatch' }));
+    });
+    it('refuses a removed template Domain even when its artifact remains', async () => {
+        const domain = { v: 1, id: 'template-domain', environmentId: 'template', targetLinkId: 'template-runtime',
+            revision: 1, state: 'active', contentArtifactId: 'domain-content', contentHeaderVersion: 1,
+            contentBodyVersion: 1, createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 2, deletedAtMs: 2 };
+
+        await expect(readPreviewDomainForHost({ serverId: 'home', templateEnvironmentId: domain.environmentId,
+            pullRequestNumber: 12, selection: { domainId: domain.id, templateSlug: 'app',
+                hostnamePattern: 'pr-{number}-{template-slug}' } }, {
+            readMetadata: async () => ({ ok: true, environmentId: domain.environmentId, revision: 1, domain }),
+            open: async artifactId => ({ artifactId, header: { kind: 'deployment-domain.v1', title: 'Preview' },
+                revision: { headerVersion: 1, bodyVersion: 1 },
+                body: JSON.stringify({ hostname: '*.preview.test', target: { service: 'app', containerPort: 8080 } }) }),
+        })).rejects.toMatchObject({ errorCode: 'deployment_content_unavailable' });
     });
     it.each([undefined, 7])('activates the planned preview Domain after Deploy using the selected fresh runtime Link (retained revision: %s)', async domainRevision => {
         const current = fixture(neon);

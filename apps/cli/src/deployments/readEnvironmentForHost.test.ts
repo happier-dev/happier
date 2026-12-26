@@ -48,6 +48,18 @@ function fixture() {
 }
 
 describe('Environment backup occurrence projection', () => {
+    it('refuses a removed Environment before opening its retained content', async () => {
+        const f = fixture();
+        await expect(readDeploymentEnvironmentForHost({ ...f.request, includeBackupTarget: undefined }, {
+            ...f.host,
+            async readMetadata(request) {
+                const detail = await f.host.readMetadata(request);
+                return { ...detail, environment: { ...detail.environment, deletedAtMs: 2000 } };
+            },
+        })).rejects.toMatchObject({ errorCode: 'deployment_content_unavailable' });
+        expect(f.counts.content).toBe(0);
+    });
+
     it.each([undefined, 'different-environment', 'requested'] as const)('checks the sealed identity on automatic Environment open (%s)', async sealedId => {
         const f = fixture();
         const host = { ...f.host, open: async (...args: Parameters<typeof f.host.open>) => {

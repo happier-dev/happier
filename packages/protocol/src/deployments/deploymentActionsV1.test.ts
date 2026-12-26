@@ -21,7 +21,7 @@ import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretRef
 import { DeploymentDeployAdmissionInputV1Schema, DeploymentReceiptMetadataV1Schema,
   DeploymentReceiptHeaderV1Schema } from './deploymentActionsV1.js';
 import { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema,
-  DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentHeaderV1Schema } from './deploymentActionsV1.js';
+  DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentHeaderWithContentV1Schema } from './deploymentActionsV1.js';
 import { DeploymentChildRpcV1Schema, doesDeploymentChildInputMatchRootV1, readDeploymentChildRpcV1 } from './deploymentChildRpcV1.js';
 import { buildDeploymentPromoteInputV1 } from './promoteInput.js';
 import { buildDeploymentPreviewEnvironmentQueryV1 } from './deploymentPreviewProvenanceV1.js';
@@ -984,11 +984,11 @@ describe('deployment semantic preparation', () => {
       const valid = character.repeat(191);
       expect(DeploymentEnvironmentCreateInputV1Schema.parse({ ...prepared,
         preview: { ...prepared.preview, pullRequestId: valid } }).preview?.pullRequestId).toBe(valid);
-      expect(DeploymentEnvironmentHeaderV1Schema.shape.previewPullRequestId.parse(valid)).toBe(valid);
+      expect(DeploymentEnvironmentHeaderWithContentV1Schema.shape.previewPullRequestId.parse(valid)).toBe(valid);
       const oversized = character.repeat(192);
       expect(DeploymentEnvironmentCreateInputV1Schema.safeParse({ ...prepared,
         preview: { ...prepared.preview, pullRequestId: oversized } }).success).toBe(false);
-      expect(DeploymentEnvironmentHeaderV1Schema.shape.previewPullRequestId.safeParse(oversized).success).toBe(false);
+      expect(DeploymentEnvironmentHeaderWithContentV1Schema.shape.previewPullRequestId.safeParse(oversized).success).toBe(false);
     }
   });
 

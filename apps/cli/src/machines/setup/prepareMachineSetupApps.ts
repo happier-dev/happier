@@ -1,4 +1,5 @@
 import { projectDeploymentFailure } from '@/deployments/deploymentFailure';
+import { isLiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { deriveMachineSetupAppChildrenV1, type MachineSetupAppChildV1, type MachineSetupAppReviewV1,
@@ -118,7 +119,7 @@ async function prepareApp(input: MachineSetupLocalPlanInputV1, plan: MachineSetu
   const runtime = targetLinks.find(link => link.id === selected.targetLinkId);
   if (environment.projectSourceId !== item.definition.project.projectSourceId
     || environment.revision !== selected.expectedRevision || environment.runtimeTargetLinkId !== selected.targetLinkId
-    || environment.deletedAtMs !== undefined || !runtime || runtime.revision !== selected.expectedTargetLinkRevision
+    || !isLiveDeploymentContentRowV1(environment) || !runtime || runtime.revision !== selected.expectedTargetLinkRevision
     || runtime.deletedAtMs !== undefined || runtime.detachedAtMs !== undefined
     || !runtime.members.some(member => member.machineId === input.machineId && member.installationId === host.installationId))
     return failure('machine_setup_app_plan_changed');
