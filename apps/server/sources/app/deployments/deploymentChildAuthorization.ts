@@ -13,6 +13,7 @@ import { type EnvironmentDomainSecretLaunchAdmissionV1 } from '@happier-dev/prot
 import { isDeploymentDomainDnsNativeAdmissionV1, isDeploymentDomainNativeAdmissionV1, type ExternalActionExecutionAuthorizationBindingV1,
     type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { Tx } from '@/storage/inTx';
@@ -23,7 +24,7 @@ import { admitDeploymentMachinesInTx, canDeployDeploymentEnvironment, canPromote
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, readCreatedDeploymentEnvironmentIdInTx } from './deploymentEnvironmentService';
 import { admitDeploymentStoredContentInTx } from './deploymentStoredContent';
-import { resolveMachineAdmissionInTx, resolveMachineAdmissionsWithPrincipalAccessInTx, resourceContentMatchesMode } from '@/app/machines/machineAccess';
+import { readActiveMachineAdmissionInTx, resolveMachineAdmissionInTx, resolveMachineAdmissionsWithPrincipalAccessInTx, resourceContentMatchesMode } from '@/app/machines/machineAccess';
 import { readDeploymentAcceptedExecution, readAcceptedDeploymentReceiptInTx } from './deploymentAcceptedExecution';
 import { readProjectSourceCustodyInTx, readProjectSourcesCustodyInTx } from '@/app/projects/sources/projectSourceService';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
@@ -307,13 +308,18 @@ export async function readDeploymentChildMachineReadInTx(tx: Tx, admitted: Deplo
         }
         if (archiveOrigin || !selected) return null;
         const machine = await tx.machine.findUnique({ where: { id: machineId }, select: withMachineContentSelect({ accountId: true, installationId: true,
-            metadata: true, daemonState: true, dataEncryptionKey: true,
+            metadata: true, daemonState: true, dataEncryptionKey: true, operationProtocolCapabilities: true,
             revokedAt: true, replacedByMachineId: true, account: { select: { encryptionMode: true } } }) }).then(decodeMachineStoredContent);
         if (!machine || machine.installationId !== selected.installationId || machine.revokedAt || machine.replacedByMachineId) return null;
         const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(machine.account);
         if (mode.status !== 'ready' || !resourceContentMatchesMode(machine, mode.mode)) return null;
+        // An encrypted computer compares these Teams with its owner's own list of who it is shared with.
+        const admittedTeamIds = machineId === binding.machineId ? binding.admittedMachineTeamIds
+            : machine.accountId === binding.accountId || mode.mode !== 'e2ee'
+                || !supportsMachineOperationProtocolCapabilityV1(machine.operationProtocolCapabilities, 'ownerShareAdmission') ? undefined
+                : (await readActiveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId, machineId }))?.admittedTeamIds;
         return { machineId, installationId: selected.installationId, actorAccountId: binding.accountId, routing,
-            codecAdmission: { actorAccountId: binding.accountId, machineId, installationId: selected.installationId,
+            codecAdmission: { ...(admittedTeamIds ? { admittedTeamIds } : {}), actorAccountId: binding.accountId, machineId, installationId: selected.installationId,
                 custodianAccountId: machine.accountId, role: 'use', encryptionMode: mode.mode } };
     }
     const preparation = routing.kind === 'prepare' || routing.kind === 'review';

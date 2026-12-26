@@ -35,6 +35,7 @@ import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventA
 import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitItemResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
+import { machineOperationSupportForTest } from '@/testkit/machineOperationSupport.testkit';
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -15214,7 +15215,7 @@ describe('deployment children retain their controller Action authority', () => {
         for (const machine of [f.member, f.builder]) {
             expect(machine.accountId).not.toBe(f.account.id);
             const installationXWingPublicKey = Buffer.from((await machineSecretGrantTestKeys(machine.keys.secretKey)).xWingPublicKey).toString('base64url');
-            await db.machine.update({ where: { id: machine.id }, data: { installationXWingKeySignature: Buffer.from(
+            await db.machine.update({ where: { id: machine.id }, data: { ...machineOperationSupportForTest(), installationXWingKeySignature: Buffer.from(
                 signMachineInstallationXWingKeyV1({ installationId: machine.installationId, installationXWingPublicKey }, machine.keys.secretKey), 'base64url') } });
         }
         const serving = await db.deployment.create({ data: { ...f.receipt, id: crypto.randomUUID(),
@@ -15262,7 +15263,9 @@ describe('deployment children retain their controller Action authority', () => {
                 const computers = new Map(await Promise.all([f.member, f.builder].map(async machine => {
                     expect(await updateMachineOwnerShareStatementV1({ contentRoot, randomBytes: nacl.randomBytes,
                         identity: { homeId: serverId, accountId: machine.accountId, machineId: machine.id, installationId: machine.installationId },
-                        change: { principal: { kind: 'account', accountId: f.account.id }, role: 'manage' },
+                        // One computer is shared with the Team, the other with the person.
+                        change: machine === f.member ? { principal: { kind: 'team', teamId: f.team!.id }, role: 'use' }
+                            : { principal: { kind: 'account', accountId: f.account.id }, role: 'manage' },
                         port: { read: async () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }), compareAndSwap: async next => {
                             shares.set(machine.id, next.metadata);
                             return { status: 'applied', metadata: next.metadata, metadataVersion: 2 };
@@ -15331,6 +15334,7 @@ describe('deployment children retain their controller Action authority', () => {
                         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
                     await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { controllerMachineId: from.id } });
                     const minted = await auth.mintExternalActionExecutionAuthorization({ ...root, machineId: from.id,
+                        ...(from === f.member ? { admittedMachineTeamIds: [f.team!.id] } : {}),
                         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope) }, { input: f.input });
                     await db.deployment.update({ where: { id: f.receipt.id }, data: { acceptedRequestEnvelopeDigest: minted.binding.requestEnvelopeDigest,
                         acceptedControllerMachineId: from.id, acceptedControllerInstallationId: from.installationId } });
