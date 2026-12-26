@@ -12,6 +12,8 @@ import { resolveSessionOwningMachineId } from '@/session/services/resolveSession
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { isAuthenticationStatus, readHttpStatus } from '@/api/client/httpStatusError';
 import { logger } from '@/ui/logger';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { isOriginalOwnAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 
 import { prepareSessionFollowSourceKey } from './prepareSessionFollowSourceKey';
 
@@ -156,7 +158,17 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
             return { kind: 'waiting', reason: 'runner_unreachable', cause: 'destination_machine_missing' };
           }
 
-          const externalAction = context.externalActionExecutionAuthorization
+          const authorization = context.externalActionExecutionAuthorization;
+          const requester = authorization && effectActionId === 'session.spawn_new'
+            && context.authority === 'present_user' && isOriginalOwnAccountActionCustody(authorization.binding)
+            ? readRequesterAccountActionTransportContext(authorization)
+            : null;
+          // The Spawn root names the creating Machine. The admitted person's
+          // own sign-in can use the existing exact Runner RPC, where Home
+          // admits the committed relation and current destination.
+          const requesterCredentials = requester?.credentials.token === input.credentials.token
+            ? requester.credentials : undefined;
+          const externalAction = !requesterCredentials && authorization
             && input.externalActionMachineInstallationId
             && input.externalActionMachineRequestPrivateKey
             ? {
@@ -169,7 +181,7 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
 
           exceptionCause = 'preparation_exception';
           return await prepareSessionFollowSourceKey({
-            credentials: input.credentials,
+            credentials: requesterCredentials ?? input.credentials,
             homeServerIdentityId,
             machineId: destinationMachine.machineId,
             sourceSessionId,

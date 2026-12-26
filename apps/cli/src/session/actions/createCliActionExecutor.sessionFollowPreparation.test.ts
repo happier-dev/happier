@@ -24,6 +24,7 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowRead
   sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { SessionFollowSourceKeyPrepareAuthorizationV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { SessionFollowSourceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readMachineTargetedActionRpcInputV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -49,7 +50,9 @@ import { registerAccountHomeHttp, registerActionHttpBodyBoundary, registerMachin
 // Only the network boundary is substituted; credential enrichment, Follow
 // mutation/preparation, envelope opening and exact Machine RPC remain real.
 const io = vi.hoisted(() => vi.fn());
-vi.mock('socket.io-client', () => ({ io }));
+vi.mock('socket.io-client', async (importOriginal) => ({
+  ...await importOriginal<typeof import('socket.io-client')>(), io,
+}));
 
 const sourceSessionId = 'c111111111111111111111111';
 const destinationSessionId = 'c222222222222222222222222';
@@ -159,7 +162,15 @@ describe('credentialed CLI relation source-key preparation composition', () => {
     let creationCorrespondence: unknown;
     // Account validation and exact daemon creation are network boundaries;
     // target normalization, create settlement and key preparation remain real.
-    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ id: accountId }), { status: 200 }));
+    const fetchFromNetwork = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.origin === new URL(serverUrl).origin) {
+        if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return Response.json(homeFeatures);
+        return Response.json({ id: accountId });
+      }
+      return fetchFromNetwork(input, init);
+    });
     app.post('/v2/sessions/lookup-by-tags', async () => ({ sessions: [] }));
     app.get('/v2/sessions', async () => ({ sessions: [], nextCursor: null, hasNext: false }));
     app.get('/v2/sessions/archived', async () => ({ sessions: [], nextCursor: null, hasNext: false }));
@@ -275,36 +286,24 @@ describe('credentialed CLI relation source-key preparation composition', () => {
       expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
       // This is the untyped socket network boundary, narrowed before use.
       const call = rawCall as { method: string; params: string; authorization: unknown };
-      const decoded = await socketRpcCodec.decodeRequestParams(runnerContent, call.params, call.method);
-      if (call.method === `sender-machine:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
-        const request = SessionCreationTargetPreparationRequestV1Schema.parse(readMachineTargetedActionRpcInputV1(decoded.params));
-        return { ok: true, result: await socketRpcCodec.encodeResponse(runnerContent,
-          createSessionCreationTargetPreparationRpcResult(request), decoded.callId) };
-      }
-      if (call.method === `sender-machine:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
-        const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
-          projection: { v: 2, generation: 1, familiesById: {}, agentsById: { codex: { id: 'codex', title: 'Codex',
-            capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } });
-        return { ok: true, result: await socketRpcCodec.encodeResponse(runnerContent, response, decoded.callId) };
-      }
-      if (call.method === `sender-machine:${RPC_METHODS.CAPABILITIES_DETECT}`) {
-        const response = { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 1, data: {
-          installed: true, version: '1.0', latestVersion: null, update: { supported: false, command: null },
-          signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
-          install: { available: false, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
-        } } } } satisfies CapabilitiesDetectResponse;
-        return { ok: true, result: await socketRpcCodec.encodeResponse(runnerContent, response, decoded.callId) };
-      }
       expect(call.method).toBe(`${machineId}:${RPC_METHODS.DAEMON_SESSION_FOLLOW_SOURCE_KEY_PREPARE}`);
+      const authorization = SessionFollowSourceKeyPrepareAuthorizationV1Schema.parse(call.authorization);
+      const decoded = await socketRpcCodec.decodeRequestParams(runnerContent, call.params, call.method);
       const request = SessionFollowSourceKeyPrepareRequestV1Schema.parse(decoded.params);
+      expect(authorization).toEqual({
+        kind: 'session.follow.sourceKey.prepare',
+        sourceSessionId: request.sourceSessionId,
+        destinationSessionId: request.destinationSessionId,
+      });
       preparedRequests.push(request);
-      expect(call.authorization).toEqual({ kind: 'session.follow.sourceKey.prepare', sourceSessionId, destinationSessionId });
       return {
         ok: true, result: await socketRpcCodec.encodeResponse(runnerContent,
           fault === 'invalid_response' ? { v: 1, outcome: 'private boundary detail' } : { v: 1, outcome: 'installed' }, decoded.callId),
       };
     } });
-    io.mockReturnValue(socket);
+    const { io: connectToCurrentness } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
+    io.mockImplementation((url: string, options: Parameters<typeof connectToCurrentness>[1]) =>
+      new URL(url).origin === new URL(serverUrl).origin ? socket : connectToCurrentness(url, options));
     const executorBase = {
       credentials,
       machineId: 'sender-machine',
@@ -318,7 +317,36 @@ describe('credentialed CLI relation source-key preparation composition', () => {
         getActionsSettings: () => actionsSettings,
         getAccountSettings: () => accountSettingsParse({ actionsSettingsV1: actionsSettings }),
       },
+      ...(fixed ? { serverId: 'fixed-home', serverApiUrl: serverUrl, serverIdentityId }
+        : { serverId: undefined, serverApiUrl: undefined }),
+    } as const;
+    const receiver = createCliActionExecutorFromCredentials({
+      ...executorBase,
       pluginActionExecutionOwner: 'current_process',
+      machineActionDirectTargetTransport: {
+        machineId: 'sender-machine',
+        invoke: async (method, request) => {
+          if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+            return createSessionCreationTargetPreparationRpcResult(
+              SessionCreationTargetPreparationRequestV1Schema.parse(readMachineTargetedActionRpcInputV1(request)));
+          }
+          if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+              projection: { v: 2, generation: 1, familiesById: {}, agentsById: { codex: { id: 'codex', title: 'Codex',
+                capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } });
+            return response;
+          }
+          if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+            const response = { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 1, data: {
+              installed: true, version: '1.0', latestVersion: null, update: { supported: false, command: null },
+              signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
+              install: { available: false, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+            } } } } satisfies CapabilitiesDetectResponse;
+            return response;
+          }
+          throw new Error(`Unexpected fixture Machine method: ${method}`);
+        },
+      },
       sessionSpawnDirectTargetTransport: {
         machineId: 'sender-machine',
         readMachineMetadataSnapshot: () => ({ status: 'ready' as const, metadataVersion: 1, metadata: {} }),
@@ -335,16 +363,13 @@ describe('credentialed CLI relation source-key preparation composition', () => {
           resolveSpawnSessionByNonce: async () => ({ status: 'not_found' as const }),
         },
       },
-    } as const;
-    const executor = createCliActionExecutorFromCredentials(fixed
-      ? { ...executorBase, serverId: 'fixed-home', serverApiUrl: serverUrl, serverIdentityId }
-      : executorBase);
+    });
+    const executor = relation === 'spawn'
+      ? createCliActionExecutorFromCredentials({ ...executorBase, externalActionClient: true })
+      : receiver;
     if (relation === 'spawn') await registerMachineActionHomeHttp(app, { accountId, machineId: 'sender-machine',
       serverId: fixed ? 'fixed-home' : configuration.activeServerId, serverIdentityId, serverHttpBaseUrl: serverUrl,
-      credentials, installation, executor, actionId: 'session.spawn_new', accountEncryptionMode: 'e2ee' });
-    if (relation === 'spawn') await registerMachineActionHomeHttp(app, { accountId, machineId: 'sender-machine',
-      serverId: fixed ? 'fixed-home' : configuration.activeServerId, serverIdentityId, serverHttpBaseUrl: serverUrl,
-      credentials, installation, executor, actionId: 'machines.agents.list', accountEncryptionMode: 'e2ee' });
+      credentials, installation, executor: receiver, actionId: 'session.spawn_new', accountEncryptionMode: 'e2ee' });
     try {
       const result = relation === 'follow'
         ? await executor.execute('follow.set', { receiver: { kind: 'session', sessionId: destinationSessionId },
