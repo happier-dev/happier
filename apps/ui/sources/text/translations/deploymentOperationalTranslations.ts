@@ -7,7 +7,7 @@ const en = {
     `Largest image’s archive data: ${importing} during import, ${loading} during Docker load. Total space needed at once: ${total}.`,
   imageDistribution: "Built for each server’s platform on the build machine; another platform builds more slowly. Servers pull them from your registry, or copy them from the build machine.",
   migrationTitle: 'Migrations',
-  migrationBody: 'Run one command in the candidate service before it starts serving. Rollback never runs it again.',
+  migrationBody: 'Run one command in the new version before it starts serving. A rollback never runs it again.',
   migrationService: 'Service',
   migrationCommand: 'Migration command',
   migrationArgumentsBody: 'One argument per line, starting with the executable. Arguments are passed literally, without a shell.',
@@ -30,7 +30,7 @@ const en = {
   registryGenericName: 'The registry',
   registryRateLimited: ({ registry, machine }: { registry: string; machine: string }) => `${registry} is limiting pulls on ${machine}. Try again later or add registry credentials.`,
   registryTitle: 'Container registries',
-  registryBody: 'Use a Saved Secret for private images. Credentials apply only to the selected target and registry origin.',
+  registryBody: 'Use a saved secret for private images. The sign-in is used only for the target and registry you choose.',
   registryTarget: 'Target',
   registryOrigin: 'Registry origin',
   registryAccess: 'Registry access',
@@ -92,7 +92,7 @@ export const deploymentOperationalTranslations = {
     receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
       `Datos del archivo de la imagen más grande: ${importing} durante la importación y ${loading} durante la carga en Docker. Espacio necesario a la vez: ${total}.`,
     imageDistribution: "Cada servidor obtiene las imágenes de su plataforma antes del despliegue. La máquina de compilación las genera de forma nativa o con emulación, más lenta. Se distribuyen mediante un registro con acceso de subida y descarga, o directamente desde la máquina de compilación.",
-    migrationTitle: 'Migraciones', migrationBody: 'Ejecuta un comando en el servicio candidato antes de publicar. La reversión no lo repite.',
+    migrationTitle: 'Migraciones', migrationBody: 'Ejecuta un comando en la nueva versión antes de publicarla. La reversión no lo repite.',
     migrationService: 'Servicio', migrationCommand: 'Comando de migración', migrationArgumentsBody: 'Un argumento por línea, empezando por el ejecutable. Se pasan literalmente, sin intérprete de comandos.', migrationPending: 'Comprobar migraciones pendientes',
     migrationPendingBody: 'Comando opcional, un argumento por línea. El código 0 omite la migración. El 7 la ejecuta. Los demás códigos detienen el despliegue.', migrationBackup: 'Hacer una copia de la base de datos antes de migrar', migrationRecovery: 'Si un despliegue falla después de la migración', migrationAsk: 'Preguntarme', migrationRestore: 'Restaurar copia y revertir código', migrationCode: 'Revertir solo el código',
     migrationRecoveryWarning: { restoreBackupAndRollbackCode: "La recuperación no vuelve a pedir confirmación. Se pierden los datos escritos desde la copia de seguridad.", rollbackCodeOnly: "La recuperación no vuelve a pedir confirmación. El código anterior se ejecuta con la base ya migrada y debe ser compatible con el nuevo esquema." }, migrationNone: 'Sin comando de migración',
@@ -113,7 +113,7 @@ export const deploymentOperationalTranslations = {
     receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
       `Données d’archive de la plus grande image : ${importing} pendant l’importation et ${loading} pendant le chargement dans Docker. Espace nécessaire simultanément : ${total}.`,
     imageDistribution: "Chaque serveur reçoit les images de sa plateforme avant le déploiement. La machine de compilation utilise le mode natif ou une émulation plus lente. Un registre avec accès en publication et téléchargement distribue les images ; sinon, les serveurs les copient directement depuis cette machine.",
-    migrationTitle: 'Migrations', migrationBody: 'Exécutez une commande dans le service candidat avant sa mise en ligne. Un retour arrière ne la relance jamais.', migrationService: 'Service', migrationCommand: 'Commande de migration',
+    migrationTitle: 'Migrations', migrationBody: 'Exécutez une commande dans la nouvelle version avant sa mise en ligne. Un retour arrière ne la relance jamais.', migrationService: 'Service', migrationCommand: 'Commande de migration',
     migrationArgumentsBody: 'Un argument par ligne, en commençant par l’exécutable. Les arguments sont transmis littéralement, sans interpréteur.', migrationPending: 'Vérifier les migrations en attente', migrationPendingBody: 'Commande facultative, un argument par ligne. Le code 0 ignore la migration. Le code 7 la lance. Les autres codes arrêtent le déploiement.',
     migrationBackup: 'Sauvegarder la base avant la migration', migrationRecovery: 'Si un déploiement échoue après sa migration', migrationAsk: 'Me demander', migrationRestore: 'Restaurer la sauvegarde et le code', migrationCode: 'Revenir au code précédent seulement',
     migrationRecoveryWarning: { restoreBackupAndRollbackCode: "La récupération se lance sans autre confirmation. Les données écrites depuis la sauvegarde sont perdues.", rollbackCodeOnly: "La récupération se lance sans autre confirmation. Le code précédent utilise la base migrée et doit être compatible avec le nouveau schéma." }, migrationNone: 'Aucune commande de migration',
@@ -134,7 +134,7 @@ export const deploymentOperationalTranslations = {
     receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
       `Dati dell’archivio dell’immagine più grande: ${importing} durante l’importazione e ${loading} durante il caricamento in Docker. Spazio necessario contemporaneamente: ${total}.`,
     imageDistribution: "Ogni server riceve le immagini per la sua piattaforma prima del rilascio. La macchina di compilazione usa la modalità nativa o un’emulazione più lenta. Le immagini passano da un registro con accesso in invio e download, oppure direttamente dalla macchina di compilazione.",
-    migrationTitle: 'Migrazioni', migrationBody: 'Esegui un comando nel servizio candidato prima di pubblicarlo. Il ripristino del codice non lo ripete.', migrationService: 'Servizio', migrationCommand: 'Comando di migrazione',
+    migrationTitle: 'Migrazioni', migrationBody: 'Esegui un comando nella nuova versione prima di pubblicarla. Il ripristino del codice non lo ripete.', migrationService: 'Servizio', migrationCommand: 'Comando di migrazione',
     migrationArgumentsBody: 'Un argomento per riga, iniziando dall’eseguibile. Gli argomenti sono passati letteralmente, senza shell.', migrationPending: 'Verifica migrazioni in attesa', migrationPendingBody: 'Comando facoltativo, un argomento per riga. Il codice 0 salta la migrazione. Il codice 7 la avvia. Gli altri codici interrompono il deployment.',
     migrationBackup: 'Esegui il backup del database prima della migrazione', migrationRecovery: 'Se un deploy fallisce dopo la migrazione', migrationAsk: 'Chiedimi', migrationRestore: 'Ripristina backup e codice', migrationCode: 'Ripristina solo il codice',
     migrationRecoveryWarning: { restoreBackupAndRollbackCode: "Il ripristino parte senza una nuova conferma. I dati scritti dopo il backup vanno persi.", rollbackCodeOnly: "Il ripristino parte senza una nuova conferma. Il codice precedente usa il database migrato e deve essere compatibile con il nuovo schema." }, migrationNone: 'Nessun comando di migrazione',
@@ -155,7 +155,7 @@ export const deploymentOperationalTranslations = {
     receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
       `Dados do arquivo da maior imagem: ${importing} durante a importação e ${loading} durante o carregamento no Docker. Espaço necessário ao mesmo tempo: ${total}.`,
     imageDistribution: "Cada servidor recebe as imagens da sua plataforma antes da implantação. A máquina de compilação usa execução nativa ou emulação, mais lenta. As imagens passam por um registro com acesso de envio e download ou diretamente da máquina de compilação.",
-    migrationTitle: 'Migrações', migrationBody: 'Execute um comando no serviço candidato antes de publicar. Reverter o código não o executa novamente.', migrationService: 'Serviço', migrationCommand: 'Comando de migração',
+    migrationTitle: 'Migrações', migrationBody: 'Execute um comando na nova versão antes de publicá-la. Reverter o código não o executa novamente.', migrationService: 'Serviço', migrationCommand: 'Comando de migração',
     migrationArgumentsBody: 'Um argumento por linha, começando pelo executável. Os argumentos são passados literalmente, sem shell.', migrationPending: 'Verificar migrações pendentes', migrationPendingBody: 'Comando opcional, um argumento por linha. O código 0 ignora a migração. O código 7 a executa. Os demais códigos interrompem a implantação.',
     migrationBackup: 'Fazer backup do banco antes de migrar', migrationRecovery: 'Se uma implantação falhar após a migração', migrationAsk: 'Perguntar', migrationRestore: 'Restaurar backup e reverter código', migrationCode: 'Reverter apenas o código',
     migrationRecoveryWarning: { restoreBackupAndRollbackCode: "A recuperação ocorre sem pedir outra confirmação. Os dados gravados depois do backup são perdidos.", rollbackCodeOnly: "A recuperação ocorre sem pedir outra confirmação. O código anterior usa o banco migrado e precisa ser compatível com o novo esquema." }, migrationNone: 'Sem comando de migração',
@@ -176,7 +176,7 @@ export const deploymentOperationalTranslations = {
     receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
       `Dades de l’arxiu de la imatge més gran: ${importing} durant la importació i ${loading} durant la càrrega a Docker. Espai necessari alhora: ${total}.`,
     imageDistribution: "Cada servidor rep les imatges de la seva plataforma abans del desplegament. La màquina de compilació les genera de manera nativa o amb emulació, més lenta. Es distribueixen mitjançant un registre amb accés de pujada i baixada, o directament des de la màquina de compilació.",
-    migrationTitle: 'Migracions', migrationBody: 'Executa una ordre al servei candidat abans de publicar. La reversió no la repeteix.', migrationService: 'Servei', migrationCommand: 'Ordre de migració', migrationArgumentsBody: 'Un argument per línia, començant per l’executable. Es passen literalment, sense intèrpret.',
+    migrationTitle: 'Migracions', migrationBody: 'Executa una ordre a la nova versió abans de publicar-la. La reversió no la repeteix.', migrationService: 'Servei', migrationCommand: 'Ordre de migració', migrationArgumentsBody: 'Un argument per línia, començant per l’executable. Es passen literalment, sense intèrpret.',
     migrationPending: 'Comprova migracions pendents', migrationPendingBody: 'Ordre opcional, un argument per línia. El codi 0 omet la migració. El codi 7 la posa en marxa. La resta de codis aturen el desplegament.', migrationBackup: 'Fes una còpia de la base abans de migrar', migrationRecovery: 'Si un desplegament falla després de la migració', migrationAsk: 'Pregunta-m’ho', migrationRestore: 'Restaura la còpia i reverteix el codi', migrationCode: 'Reverteix només el codi',
     migrationRecoveryWarning: { restoreBackupAndRollbackCode: "La recuperació es fa sense tornar a demanar confirmació. Es perden les dades escrites després de la còpia.", rollbackCodeOnly: "La recuperació es fa sense tornar a demanar confirmació. El codi anterior utilitza la base migrada i ha de funcionar amb el nou esquema." }, migrationNone: 'Sense ordre de migració',
     migrationReviewBackupOwner: ({ service }: { service: string }) => `Fa una còpia de seguretat de ${service} abans de migrar.`,
@@ -208,7 +208,7 @@ export const deploymentOperationalTranslations = {
     migrationReviewCodeOnlyCompatibility: 'Bei einem Fehler wird nur die vorherige Version wiederhergestellt. Die Datenbank bleibt migriert, daher muss der vorherige Code mit dem migrierten Schema kompatibel bleiben.',
     registryGenericName: 'Die Registry',
     registryRateLimited: ({ registry, machine }: { registry: string; machine: string }) => `${registry} begrenzt das Abrufen von Images auf ${machine}. Versuche es später erneut oder füge Registry-Zugangsdaten hinzu.`,
-    registryTitle: 'Container-Registrys', registryBody: 'Verwende ein gespeichertes Secret für private Images. Zugangsdaten gelten nur für das gewählte Ziel und die Registry-Origin.', registryTarget: 'Ziel', registryOrigin: 'Registry-Origin', registryAccess: 'Registry-Zugriff', registryPull: 'Nur herunterladen', registryPushPull: 'Hoch- und herunterladen', registryNone: 'Keine Registry-Zugangsdaten',
+    registryTitle: 'Container-Registrys', registryBody: 'Verwende ein gespeichertes Secret für private Images. Zugangsdaten gelten nur für das gewählte Ziel und die gewählte Registry.', registryTarget: 'Ziel', registryOrigin: 'Registry-Origin', registryAccess: 'Registry-Zugriff', registryPull: 'Nur herunterladen', registryPushPull: 'Hoch- und herunterladen', registryNone: 'Keine Registry-Zugangsdaten',
   },
   'zh-Hans': {
     receivingImageStagingDisk: '接收镜像归档的可用空间',
@@ -216,7 +216,7 @@ export const deploymentOperationalTranslations = {
     receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
       `最大镜像的归档数据：导入时为 ${importing}，加载到 Docker 时为 ${loading}。同时所需的总空间：${total}。`,
     imageDistribution: "部署前，每台服务器会获取适合其平台的镜像。构建机器采用原生构建或较慢的模拟构建。镜像通过具有推送和拉取权限的镜像仓库分发；否则，服务器直接从构建机器复制镜像。",
-    migrationTitle: '迁移', migrationBody: '在候选服务开始提供请求前运行一次命令。回滚不会重新运行。', migrationService: '服务', migrationCommand: '迁移命令', migrationArgumentsBody: '每行一个参数，第一行是可执行文件。参数按原样传递，不经过 shell。', migrationPending: '待迁移检查', migrationPendingBody: '可选命令，每行一个参数。退出码 0 跳过迁移，退出码 7 运行迁移。其他退出码会停止部署。',
+    migrationTitle: '迁移', migrationBody: '在新版本开始处理请求前运行一次命令。回滚不会重新运行。', migrationService: '服务', migrationCommand: '迁移命令', migrationArgumentsBody: '每行一个参数，第一行是可执行文件。参数按原样传递，不经过 shell。', migrationPending: '待迁移检查', migrationPendingBody: '可选命令，每行一个参数。退出码 0 跳过迁移，退出码 7 运行迁移。其他退出码会停止部署。',
     registryGenericName: '镜像仓库',
     registryRateLimited: ({ registry, machine }: { registry: string; machine: string }) => `${registry} 正在限制 ${machine} 上的镜像拉取。请稍后重试或添加镜像仓库凭据。`,
     migrationBackup: '迁移前备份数据库', migrationRecovery: '部署在迁移后失败时', migrationAsk: '询问我', migrationRestore: '恢复备份并回滚代码', migrationCode: '仅回滚代码', migrationRecoveryWarning: { restoreBackupAndRollbackCode: "恢复时不会再次询问。备份之后写入的数据会丢失。", rollbackCodeOnly: "恢复时不会再次询问。旧版代码将使用迁移后的数据库，因此必须兼容新架构。" },
@@ -235,7 +235,7 @@ export const deploymentOperationalTranslations = {
     receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
       `最大映像檔的封存資料：匯入時為 ${importing}，載入 Docker 時為 ${loading}。同時所需的總空間：${total}。`,
     imageDistribution: "部署前，每台伺服器會取得適合其平台的映像檔。建置機器採用原生建置或較慢的模擬建置。映像檔透過具有推送及提取權限的登錄庫分發；否則，伺服器直接從建置機器複製映像檔。",
-    migrationTitle: '遷移', migrationBody: '在候選服務開始處理請求前執行一次命令。回復版本不會重新執行。', migrationService: '服務', migrationCommand: '遷移命令', migrationArgumentsBody: '每行一個引數，第一行是可執行檔。引數按原樣傳遞，不經過 shell。', migrationPending: '待遷移檢查', migrationPendingBody: '選用命令，每行一個引數。結束碼 0 會跳過遷移，結束碼 7 會執行遷移。其他結束碼會停止部署。',
+    migrationTitle: '遷移', migrationBody: '在新版本開始處理請求前執行一次命令。回復版本不會重新執行。', migrationService: '服務', migrationCommand: '遷移命令', migrationArgumentsBody: '每行一個引數，第一行是可執行檔。引數按原樣傳遞，不經過 shell。', migrationPending: '待遷移檢查', migrationPendingBody: '選用命令，每行一個引數。結束碼 0 會跳過遷移，結束碼 7 會執行遷移。其他結束碼會停止部署。',
     registryGenericName: '映像檔登錄檔',
     registryRateLimited: ({ registry, machine }: { registry: string; machine: string }) => `${registry} 正在限制 ${machine} 上的映像檔拉取。請稍後重試或新增登錄檔憑證。`,
     migrationBackup: '遷移前備份資料庫', migrationRecovery: '部署在遷移後失敗時', migrationAsk: '詢問我', migrationRestore: '還原備份並回復程式碼', migrationCode: '僅回復程式碼', migrationRecoveryWarning: { restoreBackupAndRollbackCode: "復原時不會再次詢問。備份後寫入的資料會遺失。", rollbackCodeOnly: "復原時不會再次詢問。舊版程式碼將使用遷移後的資料庫，因此必須與新結構相容。" },
@@ -254,7 +254,7 @@ export const deploymentOperationalTranslations = {
     receivingImageDiskNeeds: ({ importing, loading, total }: { importing: string; loading: string; total: string }) =>
       `最大のイメージのアーカイブデータ：インポート時は ${importing}、Docker への読み込み時は ${loading}。同時に必要な容量：${total}。`,
     imageDistribution: "公開前に各サーバーが自分のプラットフォーム用のイメージを取得します。ビルドマシンではネイティブ、または低速なエミュレーションでビルドします。プッシュとプルが可能なレジストリで配布し、利用しない場合はビルドマシンから直接コピーします。",
-    migrationTitle: 'マイグレーション', migrationBody: '候補サービスの公開前にコマンドを1回実行します。ロールバックでは再実行しません。', migrationService: 'サービス', migrationCommand: 'マイグレーションコマンド', migrationArgumentsBody: '実行ファイルから始めて、1行に1つの引数を入力します。シェルを使わず、そのまま渡します。', migrationPending: '未適用の確認', migrationPendingBody: '任意のコマンド。1行に1つずつ引数を入力します。終了コード0はマイグレーションを省略し、7は実行します。それ以外はデプロイを停止します。',
+    migrationTitle: 'マイグレーション', migrationBody: '新しいバージョンの公開前にコマンドを1回実行します。ロールバックでは再実行しません。', migrationService: 'サービス', migrationCommand: 'マイグレーションコマンド', migrationArgumentsBody: '実行ファイルから始めて、1行に1つの引数を入力します。シェルを使わず、そのまま渡します。', migrationPending: '未適用の確認', migrationPendingBody: '任意のコマンド。1行に1つずつ引数を入力します。終了コード0はマイグレーションを省略し、7は実行します。それ以外はデプロイを停止します。',
     registryGenericName: 'レジストリ',
     registryRateLimited: ({ registry, machine }: { registry: string; machine: string }) => `${registry} が ${machine} でのイメージ取得を制限しています。しばらくしてから再試行するか、レジストリの認証情報を追加してください。`,
     migrationBackup: '移行前にデータベースをバックアップ', migrationRecovery: '移行後にデプロイが失敗した場合', migrationAsk: '確認する', migrationRestore: 'バックアップを復元しコードを戻す', migrationCode: 'コードのみ戻す', migrationRecoveryWarning: { restoreBackupAndRollbackCode: "復旧時に再確認は行いません。バックアップ後に書き込まれたデータは失われます。", rollbackCodeOnly: "復旧時に再確認は行いません。以前のコードは移行済みのデータベースを使うため、新しいスキーマで動作する必要があります。" },
