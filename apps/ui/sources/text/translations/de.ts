@@ -8668,7 +8668,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         itemDensityOptions: {
             comfortable: 'Standard',
             comfortableDescription: 'Die normale Zeilengröße und Abstände nutzen',
-            cozy: 'Kompakt',
+            cozy: 'Etwas enger',
             cozyDescription: 'Etwas engere Zeilen nutzen, ohne aufs kompakte Layout zu wechseln',
             compact: 'Kompakt',
             compactDescription: 'Mit engeren Abständen mehr Zeilen auf den Bildschirm bringen',
