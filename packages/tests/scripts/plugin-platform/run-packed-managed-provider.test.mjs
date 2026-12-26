@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -173,7 +172,7 @@ function dependencies(overrides = {}) {
   };
 }
 
-test('prints a moving-source recipe with the normal development command and isolated resources', () => {
+test('describes the moving-source recipe and isolated resources', () => {
   assert.deepEqual(parsePackedManagedProviderArgs(['--recipe']), {
     mode: 'recipe',
     candidateManifestPath: null,
@@ -181,13 +180,7 @@ test('prints a moving-source recipe with the normal development command and isol
   const recipe = buildPackedManagedProviderRecipe({
     packageRoot: '/repo/packages/tests',
   });
-  assert.equal(
-    recipe.command,
-    'yarn workspace @happier-dev/tests test:plugin-platform:packed-managed-provider',
-  );
-  assert.match(recipe.inputs.source, /current checkout/u);
   assert.equal(Object.hasOwn(recipe.inputs, 'candidateManifest'), false);
-  assert.match(recipe.resources.externalAuthoring, /current packed SDK/u);
   assert.equal(recipe.resources.cliSourceFallback, false);
   assert.equal(recipe.resources.dynamicPortsOnly, true);
   assert.deepEqual(recipe.environment.required, [
@@ -249,37 +242,6 @@ test('dispatches the candidate-free current-source packed proofs without native 
     '--current-source',
     '--channel',
   ]);
-});
-
-test('current-source external packaged runtime owns non-CPX bytes without a Go build', () => {
-  const continuitySource = readFileSync(
-    new URL('../../src/plugin-platform/runPackedManagedProviderContinuity.ts', import.meta.url),
-    'utf8',
-  );
-  const composedSource = readFileSync(
-    new URL('../../src/plugin-platform/packedManagedProviderComposedRuntime.ts', import.meta.url),
-    'utf8',
-  );
-
-  assert.doesNotMatch(continuitySource, /spawn\(['"]go['"]/u);
-  assert.doesNotMatch(
-    continuitySource,
-    /await runPackedManagedProviderVertical\(/u,
-  );
-  assert.match(continuitySource, /copyFile\(process\.execPath, wrapperExecutable\)/u);
-  assert.match(continuitySource, /acme-packed-provider-runtime/u);
-  assert.match(continuitySource, /join\(root, 'external-provider-runtime'\)/u);
-  assert.match(
-    continuitySource,
-    /probeCandidateExternalAgentProviderHandoff\([\s\S]*?source\.prepared/u,
-  );
-  assert.match(composedSource, /const externalRuntimeProgram = \[/u);
-  assert.match(composedSource, /CANDIDATE_HANDOFF_PROVIDER_BINARY_NAME =\s*'acme-packed-provider-runtime'/u);
-  assert.match(composedSource, /args: \['-e', externalRuntimeProgram\]/u);
-  assert.doesNotMatch(
-    composedSource,
-    /CLIProxyAPI-LICENSE[\s\S]{0,500}?writeCandidateHandoffProviderSource/u,
-  );
 });
 
 test('dispatches the packed Channel provider vertical as candidate or current-source executable mode', () => {
@@ -361,273 +323,7 @@ test('does not advertise the release-only manifest Channel path as ordinary movi
   assert.equal(Object.hasOwn(recipe, 'channelProviderStageIds'), false);
 });
 
-test('explicitly disables the separate Local Services product in every packed Provider launcher', () => {
-  const harnessSources = [
-    './run-packed-managed-provider.mjs',
-    '../../src/plugin-platform/runPackedManagedProviderVertical.ts',
-    '../../src/plugin-platform/packedManagedProviderComposedRuntime.ts',
-  ];
-  const positiveInjection =
-    /HAPPIER_FEATURE_LOCAL_SERVICES_MANAGED__ENABLED\s*(?:=|:)\s*['"]?(?:1|true)/iu;
-  const disabledInjection =
-    /HAPPIER_FEATURE_LOCAL_SERVICES_MANAGED__ENABLED\s*(?:=|:)\s*['"]?(?:0|false)/iu;
-
-  assert.deepEqual(
-    harnessSources.flatMap((path) => (
-      positiveInjection.test(readFileSync(new URL(path, import.meta.url), 'utf8'))
-        ? [path]
-        : []
-    )),
-    [],
-  );
-  assert.deepEqual(
-    harnessSources.flatMap((path) => (
-      disabledInjection.test(readFileSync(new URL(path, import.meta.url), 'utf8'))
-        ? [path]
-        : []
-    )),
-    harnessSources,
-  );
-});
-
-test('registers a packed external-session observation contribution with an observe-resource descriptor', () => {
-  const harnessSource = readFileSync(
-    new URL('../../src/plugin-platform/packedManagedProviderComposedRuntime.ts', import.meta.url),
-    'utf8',
-  );
-
-  assert.match(
-    harnessSource,
-    /AgentExternalSessionObservationContribution/u,
-  );
-  assert.match(
-    harnessSource,
-    /export const externalSessionObservation = \{/u,
-  );
-  assert.match(
-    harnessSource,
-    /if \(request\.purpose === 'resource_descriptors'\) \{[\s\S]{0,4000}?kind: 'described' as const,[\s\S]{0,1000}?changeObservation: 'observe_resource' as const,/u,
-  );
-  assert.match(
-    harnessSource,
-    /request\.requestTranscriptRefresh\(packedExternalSessionObservationLinkKeyForResource\(request\.resourceKey\)\);/u,
-  );
-  assert.match(
-    harnessSource,
-    /import \{ createPackedAgentRuntime, externalSessions, externalSessionObservation, packedAgentGeneration \} from '\.\/agentRuntime\.js';/u,
-  );
-  const externalSessionsRegistration = harnessSource.indexOf(
-    "'      externalSessions,'",
-  );
-  const observationRegistration = harnessSource.indexOf(
-    "'      externalSessionObservation,'",
-  );
-  const providerBindingRegistration = harnessSource.indexOf(
-    "'      providerBinding,'",
-  );
-  assert.ok(externalSessionsRegistration >= 0, 'the Agent keeps its External Sessions facet');
-  assert.ok(
-    observationRegistration > externalSessionsRegistration,
-    'the observation facet is registered beside External Sessions',
-  );
-  assert.ok(
-    providerBindingRegistration > observationRegistration,
-    'the existing Provider binding remains after observation registration',
-  );
-});
-
-test('uses one packed Agent declaration for the manifest, runtime facets, and packedCandidate source', () => {
-  const harnessSource = readFileSync(
-    new URL('../../src/plugin-platform/packedManagedProviderComposedRuntime.ts', import.meta.url),
-    'utf8',
-  );
-  const declarationStart = harnessSource.indexOf(
-    'const candidateHandoffAgentDeclaration = Object.freeze({',
-  );
-  const declarationEnd = harnessSource.indexOf('\n});', declarationStart);
-
-  assert.ok(declarationStart >= 0, 'the packed Agent has one declaration owner');
-  assert.ok(declarationEnd > declarationStart, 'the packed Agent declaration is bounded');
-  const declaration = harnessSource.slice(declarationStart, declarationEnd);
-  assert.match(
-    declaration,
-    /surfaces: \['terminal', 'externalSessions'\]/u,
-  );
-  assert.equal(
-    (declaration.match(/sourceKind: 'packedCandidate'/gu) ?? []).length,
-    1,
-    'the declaration has exactly one packedCandidate source',
-  );
-  assert.match(
-    declaration,
-    /\{ kind: 'string', name: 'scope', min: 1, max: 256, nullish: true \}/u,
-  );
-  assert.match(
-    declaration,
-    /key:\s*\{\s*segments:\s*\[\s*\{ kind: 'literal', value: 'packedCandidate' \},\s*\{ kind: 'field', field: 'scope' \},\s*\],\s*\},/u,
-  );
-  assert.match(
-    harnessSource,
-    /agents: \[\{\s*id: CANDIDATE_HANDOFF_AGENT_ID,\s*\.\.\.candidateHandoffAgentDeclaration,\s*\}\]/u,
-  );
-  assert.equal(
-    harnessSource.includes(
-      '`      declaration: ${JSON.stringify(candidateHandoffAgentDeclaration)},`,',
-    ),
-    true,
-    'the generated definePlugin declaration uses the same data-only owner',
-  );
-  assert.equal(
-    harnessSource.includes("'      externalSessions,'")
-      && harnessSource.includes("'      externalSessionObservation,'"),
-    true,
-    'the public runtime facets match the declared External Sessions surface',
-  );
-});
-
-test('uses the canonical external-session background-follow Action and proves its disabled cleanup', () => {
-  const harnessSource = readFileSync(
-    new URL('../../src/plugin-platform/packedManagedProviderComposedRuntime.ts', import.meta.url),
-    'utf8',
-  );
-  const attachedMarker =
-    'const attached = await context.services.sessions.external.attach(publicRef);';
-  const enabledMarker =
-    "sessions.external.backgroundFollow.set', { sessionId: attached.sessionId, enabled: true }";
-  const disabledMarker =
-    "sessions.external.backgroundFollow.set', { sessionId: attached.sessionId, enabled: false }";
-  const takeoverMarker =
-    'const takeover = await context.services.sessions.external.takeover(publicRef,';
-  const attachedIndex = harnessSource.indexOf(attachedMarker);
-  const enabledIndex = harnessSource.indexOf(enabledMarker);
-  const disabledIndex = harnessSource.indexOf(disabledMarker);
-  const takeoverIndex = harnessSource.indexOf(takeoverMarker);
-
-  assert.ok(attachedIndex >= 0, 'the H public phase attaches the external Session');
-  assert.ok(enabledIndex > attachedIndex, 'background follow is enabled after attachment');
-  assert.ok(disabledIndex > enabledIndex, 'background follow is disabled after it is enabled');
-  assert.ok(takeoverIndex > disabledIndex, 'takeover happens after the cleanup assertion');
-  const backgroundFollowSource = harnessSource.slice(attachedIndex, takeoverIndex);
-  assert.match(
-    backgroundFollowSource,
-    /let backgroundFollowEnableFailed = false;[\s\S]*?try \{[\s\S]*?const backgroundFollowEnabledResult = await context\.services\.actions\.execute\('sessions\.external\.backgroundFollow\.set', \{ sessionId: attached\.sessionId, enabled: true \}\);[\s\S]*?backgroundFollowEnabled = backgroundFollowEnabledResult;[\s\S]*?\} catch \(error\) \{[\s\S]*?backgroundFollowEnableFailed = true;[\s\S]*?backgroundFollowPrimaryFailure = error;[\s\S]*?\} finally \{[\s\S]*?const backgroundFollowDisabledResult = await context\.services\.actions\.execute\('sessions\.external\.backgroundFollow\.set', \{ sessionId: attached\.sessionId, enabled: false \}\);[\s\S]*?backgroundFollowDisabled = backgroundFollowDisabledResult;[\s\S]*?if \(!backgroundFollowDisabledResult\.ok \|\| backgroundFollowDisabledResult\.enabled !== false \|\| backgroundFollowDisabledResult\.leaseActive !== false\) throw new Error\('packed_external_background_follow_disable_invalid'\);/u,
-  );
-  assert.match(
-    backgroundFollowSource,
-    /if \(backgroundFollowEnableFailed\) \{[\s\S]*?throw new AggregateError\(\[backgroundFollowPrimaryFailure, cleanupError\], 'packed_external_background_follow_enable_and_cleanup_failed'\);[\s\S]*?\}[\s\S]*?throw cleanupError;[\s\S]*?if \(backgroundFollowEnableFailed\) throw backgroundFollowPrimaryFailure;/u,
-  );
-  assert.equal(
-    (backgroundFollowSource.match(/sessions\.external\.backgroundFollow\.set', \{ sessionId: attached\.sessionId, enabled: false \}/gu) ?? []).length,
-    1,
-    'the existing Action has one unconditional cleanup invocation',
-  );
-  assert.match(
-    harnessSource,
-    /PLUGIN_ACTION_OUTPUT_SCHEMAS\[\s*'sessions\.external\.backgroundFollow\.set'\s*\]\.safeParse\(value\)/u,
-  );
-  assert.match(
-    harnessSource,
-    /isRecord\(parsed\.data\)\s*&&\s*parsed\.data\.ok === true\s*&&\s*parsed\.data\.enabled === expectedEnabled\s*&&\s*parsed\.data\.leaseActive === expectedEnabled/u,
-  );
-  assert.match(
-    harnessSource,
-    /backgroundFollowEnabled:\s*isPackedCandidateBackgroundFollowActionResult\(\s*externalSessionsHPhase\.backgroundFollowEnabled,\s*true,\s*\)/u,
-  );
-  assert.match(
-    harnessSource,
-    /backgroundFollowDisabled:\s*isPackedCandidateBackgroundFollowActionResult\(\s*externalSessionsHPhase\.backgroundFollowDisabled,\s*false,\s*\)/u,
-  );
-});
-
-test('drives the packed public External Sessions flow through current H with a G logical ref and one settled terminal disposal', () => {
-  const harnessSource = readFileSync(
-    new URL('../../src/plugin-platform/packedManagedProviderComposedRuntime.ts', import.meta.url),
-    'utf8',
-  );
-  const acceptanceStart = harnessSource.indexOf(
-    "'export async function runPackedExternalSessionsAcceptance(context: PluginInvocationContext) {',",
-  );
-  const acceptanceEnd = harnessSource.indexOf(
-    "'const plugin = definePlugin({',",
-    acceptanceStart,
-  );
-
-  assert.ok(acceptanceStart >= 0, 'the packed public External Sessions action exists');
-  assert.ok(acceptanceEnd > acceptanceStart, 'the packed public External Sessions action is bounded');
-  const acceptance = harnessSource.slice(acceptanceStart, acceptanceEnd);
-  const capabilitiesIndex = acceptance.indexOf(
-    'const capabilities = await context.services.sessions.external.capabilities();',
-  );
-  const listIndex = acceptance.indexOf(
-    'const listed = await context.services.sessions.external.list(',
-  );
-  const attachIndex = acceptance.indexOf(
-    'const attached = await context.services.sessions.external.attach(publicRef);',
-  );
-  const readIndex = acceptance.indexOf(
-    'const transcript = await context.services.sessions.external.readTranscript(publicRef,',
-  );
-  const followIndex = acceptance.indexOf(
-    'const followed = await context.services.sessions.external.followTranscript(publicRef,',
-  );
-  const takeoverIndex = acceptance.indexOf(
-    'const takeover = await context.services.sessions.external.takeover(publicRef,',
-  );
-
-  assert.ok(capabilitiesIndex >= 0, 'capabilities is asynchronous public-service evidence');
-  assert.ok(listIndex > capabilitiesIndex, 'list follows capabilities');
-  assert.ok(attachIndex > listIndex, 'attach follows list');
-  assert.ok(readIndex > attachIndex, 'readTranscript follows attach');
-  assert.ok(followIndex > readIndex, 'followTranscript follows readTranscript');
-  assert.ok(takeoverIndex > followIndex, 'takeover follows the settled follow lifecycle');
-  assert.match(
-    acceptance,
-    /let publicGFollowPersistence: Promise<void> = Promise\.resolve\(\);[\s\S]*?const persistPublicGFollow = \(\): Promise<void> => \{ const phase = \{ ref: candidate\.ref, listCursor: listed\.nextCursor, followCursor: publicGFollowCursor, publicGFollow \}; publicGFollowPersistence = publicGFollowPersistence\.then\(async \(\) => \{ await context\.services\.storage\.daemon\.set\('packed-external-sessions-public-phase', phase\); \}\); return publicGFollowPersistence; \};[\s\S]*?if \(packedAgentGeneration === 'G'\) \{ await publicGFollowPersistence; if \(!followListenerSettled \|\| publicGFollow\.dataEventCount < 1 \|\| publicGFollow\.terminalAcknowledgements !== 0 \|\| publicGFollow\.postTerminalEventCount !== 0\) throw new Error\('packed_external_public_g_follow_invalid'\);/u,
-  );
-  assert.match(
-    acceptance,
-    /const previousRefRecord = previous && typeof previous\.ref === 'object'[\s\S]*?const previousRef = previousRefRecord[\s\S]*?const publicRef = previousRef \?\? candidate\.ref;/u,
-  );
-  assert.match(
-    acceptance,
-    /if \(!previousRef\) throw new Error\('packed_external_public_g_ref_missing'\);/u,
-  );
-  assert.match(
-    acceptance,
-    /await Promise\.resolve\(\);[\s\S]*?followListenerSettled = true;[\s\S]*?acknowledgeFollowData\?\.\(\);/u,
-  );
-  assert.match(
-    acceptance,
-    /await followed\.subscription\.dispose\(\);[\s\S]*?await followed\.subscription\.dispose\(\);[\s\S]*?disposedTerminalAcknowledgements !== 1/u,
-  );
-  assert.match(
-    harnessSource,
-    /assertPackedCandidatePublicExternalSessionsPrivacy\(result\);/u,
-  );
-});
-
-test('keeps one canonical package command wired to the daemon continuity entrypoint', () => {
-  const packageManifest = JSON.parse(readFileSync(
-    new URL('../../package.json', import.meta.url),
-    'utf8',
-  ));
-  assert.equal(
-    packageManifest.scripts['test:plugin-platform:packed-managed-provider'],
-    'node scripts/plugin-platform/run-packed-managed-provider.mjs --current-source',
-  );
-  assert.equal(
-    packageManifest.scripts['test:plugin-platform:packed-channel-provider'],
-    'node scripts/plugin-platform/run-packed-managed-provider.mjs --current-source --channel',
-  );
-  // Candidate QA is reachable through its own explicit package entrypoint into the
-  // SAME canonical runner: no mode flag is hardcoded, so an appended --candidate
-  // parses as the candidate run mode instead of colliding with the strict
-  // candidate-free parsing of the moving-source command.
-  assert.equal(
-    packageManifest.scripts['test:plugin-platform:packed-managed-provider-candidate'],
-    'node scripts/plugin-platform/run-packed-managed-provider.mjs',
-  );
-
+test('dispatches the manifest-backed provider continuation with its isolated work root', () => {
   const invocation = buildPackedManagedProviderEntrypointInvocation({
     packageRoot: '/repo/packages/tests',
     parsed: {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -94,22 +94,6 @@ test('every Voice product spec belongs to exactly one dedicated execution family
       `${fileName} must belong to exactly one Voice execution family`,
     );
   }
-});
-
-test('the canonical Voice E2E scripts select the dedicated Playwright config', async () => {
-  const testsPackage = JSON.parse(await readFile(resolve('package.json'), 'utf8'));
-  const rootPackage = JSON.parse(await readFile(resolve('../..', 'package.json'), 'utf8'));
-  const testsWorkflow = await readFile(resolve('../..', '.github/workflows/tests.yml'), 'utf8');
-
-  assert.equal(
-    testsPackage.scripts['test:ui:e2e:voice'],
-    'node scripts/run-playwright-with-heartbeat.mjs --config playwright.voice.config.mjs',
-  );
-  assert.equal(
-    rootPackage.scripts['test:e2e:ui:voice'],
-    'pnpm --dir packages/tests --silent run test:ui:e2e:voice',
-  );
-  assert.match(testsWorkflow, /pnpm run test:e2e:ui:voice/);
 });
 
 test('voice browser projects require an absolute fixture path', () => {

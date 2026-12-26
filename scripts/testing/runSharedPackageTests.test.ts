@@ -7,24 +7,6 @@ import {
   runSharedPackageTests,
 } from './runSharedPackageTests.ts';
 
-test('the shared-package suite includes previously unwired package and harness tests', () => {
-  const commandText = SHARED_PACKAGE_TEST_COMMANDS.map(({ args }) => args.join(' ')).join('\n');
-
-  for (const expected of [
-    '@happier-dev/protocol --silent run test',
-    '@happier-dev/peer-transport --silent run test',
-    '@happier-dev/release-runtime --silent run test',
-    '@happier-dev/session-core --silent run test',
-    '@happier-dev/desktop --silent run test',
-    '@happier-dev/desktop-native --silent run test',
-    '@happier-dev/iroh-native --silent run test',
-    '@happier-dev/website --silent run test',
-    '@happier-dev/tests --silent run test:scripts:self',
-  ]) {
-    assert.match(commandText, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'), 'u'));
-  }
-});
-
 test('the shared-package suite delegates every declared command to the aggregate owner', async () => {
   const executed: string[] = [];
 

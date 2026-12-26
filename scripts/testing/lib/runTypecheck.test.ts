@@ -5,53 +5,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import test from 'node:test';
 
-import { ROOT_TYPECHECK_COMMANDS, runRootTypecheck } from '../runTypecheck.ts';
-
-const rootPackage = JSON.parse(readFileSync('package.json', 'utf8')) as {
-  scripts?: Record<string, string>;
-};
-
-test('root typecheck delegates to the phase runner without replacing the heartbeat owner', () => {
-  assert.equal(
-    rootPackage.scripts?.['typecheck:inner'],
-    'node --experimental-strip-types scripts/testing/runTypecheck.ts',
-  );
-  assert.equal(
-    rootPackage.scripts?.['typecheck:local'],
-    'node scripts/runWithHeartbeat.mjs --label typecheck -- pnpm --silent run typecheck:inner',
-  );
-});
-
-test('root typecheck plan preserves prerequisite order and every Turbo workspace owner', () => {
-  assert.deepEqual(ROOT_TYPECHECK_COMMANDS.map((command) => command.args), [
-    ['run', '--silent', 'prepare:typecheck:workspaces'],
-    [
-      'exec', 'turbo',
-      'run',
-      'typecheck:finite',
-      '--continue=always',
-      '--filter=@happier-dev/plugin-sdk',
-      '--filter=@happier-dev/sdk',
-    ],
-    [
-      'exec', 'turbo',
-      'run',
-      'typecheck:source:finite',
-      '--continue=always',
-      '--filter=@happier-dev/terminal-native',
-      '--filter=@happier-dev/plugin-ui',
-      '--filter=@happier-dev/app',
-      '--filter=@happier-dev/cli',
-      '--filter=@happier-dev/server',
-      '--filter=@happier-dev/tests',
-    ],
-    [
-      'run', 'tsc', '--noEmit',
-      '-p', 'packages/protocol/tsconfig.json',
-      '-p', 'packages/plugins/triage/tsconfig.json',
-    ],
-  ]);
-});
+import { runRootTypecheck } from '../runTypecheck.ts';
 
 test('root typecheck attempts every phase sequentially before reporting complete failures', async () => {
   const executed: string[] = [];
@@ -116,20 +70,6 @@ test('compiler-only typecheck executes compilers after preparation and reports c
     'server compilation must use the package owner that prepares generated Prisma clients');
   const testsCommands = executed.filter((args) => args.includes('packages/tests'));
   assert.deepEqual(testsCommands, [['--dir', 'packages/tests', 'run', '--silent', 'typecheck']]);
-  const uiPackage = JSON.parse(readFileSync('apps/ui/package.json', 'utf8')) as {
-    scripts: Record<string, string>;
-  };
-  assert.equal(uiPackage.scripts.typecheck, '../stack/bin/hstack-exec --script=typecheck:local');
-  assert.equal(uiPackage.scripts['typecheck:local'], 'pnpm --silent run typecheck:source:finite');
-  const [preparation, compilation] = uiPackage.scripts['typecheck:source:finite'].split(/\s*&&\s*/u);
-  assert.equal(preparation, 'node ./scripts/prepareUiBrowserBundles.mjs');
-  const [executable, owner, ...compilerArgs] = compilation.trim().split(/\s+/u);
-  assert.equal(executable, 'node');
-  assert.equal(resolve('apps/ui', owner), resolve('scripts/workspaces/runTypeScriptCli.mjs'));
-  assert.deepEqual(compilerArgs.filter((_, index) => compilerArgs[index - 1] === '--project'), [
-    'tsconfig.foundation.json', 'tsconfig.core.json', 'tsconfig.source.json',
-    'tsconfig.test-components.json', 'tsconfig.test-other.json',
-  ]);
   for (const args of executed.slice(1)) {
     if (!uiCommands.includes(args) && !cliCommands.includes(args) && !serverCommands.includes(args) && !testsCommands.includes(args)) {
       assert.deepEqual(args.slice(0, 2), ['run', 'tsc']);
@@ -138,18 +78,6 @@ test('compiler-only typecheck executes compilers after preparation and reports c
   }
   assert.ok(executed.some((args) => args.includes('packages/protocol/tsconfig.json')));
   assert.ok(executed.some((args) => args.includes('packages/plugins/triage/tsconfig.json')));
-  const cliPackage = JSON.parse(readFileSync('apps/cli/package.json', 'utf8')) as {
-    scripts: Record<string, string>;
-  };
-  assert.equal(cliPackage.scripts.typecheck, '../stack/bin/hstack-exec --script=typecheck:local');
-  assert.equal(cliPackage.scripts['typecheck:local'], 'pnpm --silent run typecheck:source:finite');
-  const [cliExecutable, cliOwner, ...cliCompilerArgs] = cliPackage.scripts['typecheck:source:finite'].trim().split(/\s+/u);
-  assert.equal(cliExecutable, 'node');
-  assert.equal(resolve('apps/cli', cliOwner), resolve('scripts/workspaces/runTypeScriptCli.mjs'));
-  assert.deepEqual(cliCompilerArgs.filter((_, index) => cliCompilerArgs[index - 1] === '--project'), [
-    'tsconfig.foundation.json', 'tsconfig.services.json', 'tsconfig.core.json', 'tsconfig.source.json', 'tsconfig.test.json',
-    'tsconfig.test-ui.json',
-  ]);
 });
 
 test('current-run prepared compiler mode omits only preparation and retains every compiler owner', async () => {

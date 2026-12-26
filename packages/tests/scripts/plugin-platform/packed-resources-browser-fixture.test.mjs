@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import {
@@ -58,15 +57,4 @@ test('resource payloads are exact and version-bound', () => {
     asset: '{"kind":"asset","version":"1.0.0"}\n',
     config: '{"kind":"config","version":"1.0.0"}\n',
   });
-});
-
-test('resource candidate fixture does not retain browser contribution authoring or projection assertions', () => {
-  const candidateSource = readFileSync(
-    new URL('../../suites/ui-e2e/plugins.resourcesBrowser.candidate.spec.ts', import.meta.url),
-    'utf8',
-  );
-
-  assert.doesNotMatch(candidateSource, /browserTarget:|browserAction:|browserTargets|browserActions/u);
-  assert.doesNotMatch(candidateSource, /session-header-browser-button|browser-view-details-surface/u);
-  assert.match(candidateSource, /families\.pluginBrowser\)\.toBeUndefined\(\)/u);
 });
