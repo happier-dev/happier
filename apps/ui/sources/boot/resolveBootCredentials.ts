@@ -11,7 +11,7 @@ import {
     readWebServerUrlOverrideFromLocation,
 } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
-import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById, listServerProfiles, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
 import {
     getActiveServerSnapshot,
     setActiveServer,
@@ -100,8 +100,12 @@ function bindBootCredential(target: BootHome, credentials: AuthCredentials): () 
     return readPrepared;
 }
 
-async function readBootHomeCredentials(target: BootHome, allowDesktopImport: boolean): Promise<AuthCredentials | null> {
-    if (!target.serverUrl || !isSelectedBootHome(target)) return null;
+async function readBootHomeCredentials(target: BootHome, allowDesktopImport: boolean, selection?: Readonly<{
+    isPending: () => boolean;
+    select: () => Promise<void>;
+}>): Promise<AuthCredentials | null> {
+    const isCurrent = () => selection ? selection.isPending() : isSelectedBootHome(target);
+    if (!target.serverUrl || !isCurrent()) return null;
     const readSuccessor = target.serverId ? captureHomeCredentialReadSuccessor(target.serverId) : () => undefined;
     const stored = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, {
         serverId: target.serverId,
@@ -109,12 +113,11 @@ async function readBootHomeCredentials(target: BootHome, allowDesktopImport: boo
         ...(allowDesktopImport ? { requireConfirmedAbsence: true } : {}),
     }).catch(() => undefined);
     const readCandidate = (): AuthCredentials | null | undefined => {
-        if (!isSelectedBootHome(target)) return undefined;
         const successor = readSuccessor();
         if (!successor) return stored;
         return successor.accountLeft ? undefined : successor.credentials;
     };
-    let candidate = readCandidate();
+    let candidate = isCurrent() ? readCandidate() : undefined;
     while (candidate) {
         if (target.accountId) {
             try {
@@ -126,9 +129,14 @@ async function readBootHomeCredentials(target: BootHome, allowDesktopImport: boo
         const { kind } = await TokenStorage.classifyPendingExternalAuthFirstKeyRejectedCredential({
             serverUrl: target.serverUrl, serverId: target.serverId, token: candidate.token,
         });
-        const current = readCandidate();
+        const current = isCurrent() ? readCandidate() : undefined;
         if (current?.token === candidate.token) {
             if (kind === 'rejected') return null;
+            if (selection) {
+                await selection.select();
+                if (!isSelectedBootHome(target)) return null;
+                if (readCandidate() !== current) return await readBootHomeCredentials(target, false);
+            }
             bindBootCredential(target, current);
             return current;
         }
@@ -141,6 +149,41 @@ async function readBootHomeCredentials(target: BootHome, allowDesktopImport: boo
 
 async function readRetainedBootCredentials(receivePrepared?: ReceivePreparedBootCredential): Promise<AuthCredentials | null> {
     return await readBootHomeCredentials({ ...getActiveServerSnapshot(), receivePrepared }, false);
+}
+
+/** An exact web destination chooses the boot Home only when it can supply the boot Account. */
+async function readAddressedWebBootCredentials(target: BootHome & { serverId: string }, scope: 'device' | 'tab'): Promise<AuthCredentials | null> {
+    const active = getActiveServerSnapshot();
+    if (isSelectedBootHome(target)) {
+        const retained = await readBootHomeCredentials(target, false);
+        if (retained) return retained;
+    } else {
+        const addressed = await readBootHomeCredentials(target, false, {
+            isPending: () => getActiveServerSnapshot().generation === active.generation,
+            select: () => setActiveServer({ serverId: target.serverId, scope }),
+        });
+        if (addressed) return addressed;
+        if (getActiveServerSnapshot().generation !== active.generation) return null;
+        const retained = await readRetainedBootCredentials(target.receivePrepared);
+        if (retained) return retained;
+    }
+
+    const isPending = () => getActiveServerSnapshot().generation === active.generation;
+    for (const profile of listServerProfiles()) {
+        if (!isPending()) return null;
+        if (areServerProfileIdentifiersEquivalent(profile.id, target.serverId)
+            || areServerProfileIdentifiersEquivalent(profile.id, active.serverId)) continue;
+        const serverUrl = profile.canonicalServerUrl ?? profile.serverUrl;
+        if (!await canAdoptBootServerCredentials(serverUrl, profile.id)) continue;
+        const credentials = await readBootHomeCredentials({ serverUrl, serverId: profile.id, receivePrepared: target.receivePrepared }, false, {
+            isPending,
+            select: () => setActiveServer({ serverId: profile.id, scope }),
+        });
+        if (credentials) return credentials;
+    }
+    // Welcome and the protected-route continuation belong to the addressed Home.
+    if (isPending()) await setActiveServer({ serverId: target.serverId, scope });
+    return null;
 }
 
 async function canAdoptBootServerCredentials(serverUrl: string, serverId?: string): Promise<boolean> {
@@ -251,6 +294,13 @@ export async function resolveBootCredentials(platformOs: string, target?: Readon
         const credentialServerUrl = savedBootServer.canonicalServerUrl ?? savedBootServer.serverUrl;
         if (!await canAdoptBootServerCredentials(credentialServerUrl, savedBootServer.id)) {
             return webServerOverride || destinationServerId ? null : await readRetainedBootCredentials(receivePrepared);
+        }
+        if (destinationServer && !target && !webServerOverride && !canUseStackDesktopBootCredentials(credentialServerUrl)) {
+            return await readAddressedWebBootCredentials({
+                serverUrl: credentialServerUrl,
+                serverId: savedBootServer.id,
+                receivePrepared,
+            }, routineSelectionScope);
         }
         if (webServerOverride) {
             await bootstrapActiveServerFromWebLocation({

@@ -43,7 +43,12 @@ export function HomeCredentialUnreadableCard(props: Readonly<{
     );
 }
 
-export function UnknownHomeStateCard(props: Readonly<{ testID: string; homeLabel?: string; size?: SurfaceStateSize }>): React.ReactElement {
+export function UnknownHomeStateCard(props: Readonly<{
+    testID: string;
+    homeLabel?: string;
+    size?: SurfaceStateSize;
+    secondaryAction?: SurfaceStateAction;
+}>): React.ReactElement {
     const router = useRouter();
     return <SurfaceStateCard
         testID={props.testID}
@@ -51,6 +56,7 @@ export function UnknownHomeStateCard(props: Readonly<{ testID: string; homeLabel
         size={props.size}
         title={homeScopeTitle(t('teams.join.unknownHomeTitle'), props.homeLabel)}
         action={{ label: t('server.addServerTitle'), onPress: () => openAddHome(router) }}
+        secondaryAction={props.secondaryAction}
         accessibilitySemantics="status"
     />;
 }
@@ -79,11 +85,16 @@ export function UnboundSessionHomeScopeCard(props: Readonly<{
     serverId: string;
     /** Host-local testID prefix, e.g. `session-collaboration`. */
     testIDPrefix: string;
+    /** The way out of a surface that has no header of its own. */
+    secondaryAction?: SurfaceStateAction;
 }>): React.ReactElement {
     const router = useRouter();
     const { serverId } = props;
     // Home connection starts at this Home, so nobody types an address the device already knows.
-    const signIn = React.useCallback(() => openAddHome(router, { address: getServerProfileById(serverId)?.serverUrl }), [router, serverId]);
+    const signIn = React.useCallback(() => openAddHome(router, {
+        address: getServerProfileById(serverId)?.serverUrl,
+        returnToOpener: true,
+    }), [router, serverId]);
 
     if (props.resolution.kind === 'resolving') {
         return (
@@ -97,7 +108,7 @@ export function UnboundSessionHomeScopeCard(props: Readonly<{
         );
     }
     if (props.resolution.kind === 'unknown_home') {
-        return <UnknownHomeStateCard testID={`${props.testIDPrefix}-unknown-home`} homeLabel={props.homeLabel} size={props.size} />;
+        return <UnknownHomeStateCard testID={`${props.testIDPrefix}-unknown-home`} homeLabel={props.homeLabel} size={props.size} secondaryAction={props.secondaryAction} />;
     }
     if (props.resolution.kind === 'unavailable') {
         return (
@@ -106,6 +117,7 @@ export function UnboundSessionHomeScopeCard(props: Readonly<{
                 homeLabel={props.homeLabel}
                 size={props.size}
                 testID={`${props.testIDPrefix}-home-unavailable`}
+                secondaryAction={props.secondaryAction}
             />
         );
     }
@@ -117,6 +129,7 @@ export function UnboundSessionHomeScopeCard(props: Readonly<{
             title={homeScopeTitle(t('homeGovernance.signedOutTitle'), props.homeLabel)}
             reason={t('session.accountSignedOut.detail')}
             action={{ label: t('session.accountSignedOut.action'), onPress: signIn }}
+            secondaryAction={props.secondaryAction}
             accessibilitySemantics="status"
         />
     );

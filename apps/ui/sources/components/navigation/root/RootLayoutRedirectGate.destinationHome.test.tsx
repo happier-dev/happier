@@ -40,6 +40,7 @@ describe('cold destination Home through boot and root redirect admission', () =>
 
     beforeEach(() => {
         storage = installLocalStorageMock();
+        profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
         locks = installWebLockManagerMock();
         networkReads.mockClear();
         navigation.replace.mockClear();

@@ -13,6 +13,7 @@ import { presentAddHomeSheet } from './presentAddHomeSheet';
 export function openAddHome(router: Pick<ImperativeRouter, 'push' | 'replace'>, options: Readonly<{
     replace?: boolean;
     address?: string;
+    returnToOpener?: boolean;
     auto?: boolean;
     source?: 'notification';
     path?: AddHomePath;
@@ -30,7 +31,7 @@ export function openAddHome(router: Pick<ImperativeRouter, 'push' | 'replace'>, 
     }
     if (signedIn && !options.auto) {
         if (options.replace) router.replace(SETTINGS_ROUTES.servers as Parameters<ImperativeRouter['replace']>[0]);
-        presentAddHomeSheet({ initialPath: options.path, initialAddress: options.address });
+        presentAddHomeSheet({ initialPath: options.path, initialAddress: options.address, returnToOpener: options.returnToOpener });
         return;
     }
     const query = new URLSearchParams();

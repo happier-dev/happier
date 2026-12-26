@@ -316,6 +316,41 @@ describe('resolveBootCredentials', () => {
         expect(runtime.window.location.search).toContain(`serverId=${destinationServerId}`);
     });
 
+    it.each(['/session/reading-session', '/projects/reading-project'] as const)(
+        'keeps the signed-in Home when %s addresses a saved signed-out Home', async (path) => {
+            const credentials = { token: 'retained-home-token' };
+            const retained = await retainHome('https://retained.example.test', credentials);
+            const destination = await upsertServerProfile({ serverUrl: 'https://reading.example.test', source: 'manual' });
+            stubWebRuntime(`https://app.example.test${path}?serverId=${destination.id}`);
+
+            await expect(resolveBootCredentials('web')).resolves.toEqual(credentials);
+            expect(getActiveServerSnapshot().serverId).toBe(retained.serverId);
+            expect(runtime.window.location.searchParams.get('serverId')).toBe(destination.id);
+        },
+    );
+
+    it('restores a signed-in Home when the selected and addressed Homes are both signed out', async () => {
+        await setServerUrl('https://selected.example.test');
+        const credentials = { token: 'other-home-token' };
+        const signedIn = await saveHomeCredentials('https://retained.example.test', credentials);
+        const destination = await upsertServerProfile({ serverUrl: 'https://reading.example.test', source: 'manual' });
+        stubWebRuntime(`https://app.example.test/session/reading-session?serverId=${destination.id}`);
+
+        await expect(resolveBootCredentials('web')).resolves.toEqual(credentials);
+        expect(getActiveServerSnapshot().serverId).toBe(signedIn.id);
+        expect(runtime.window.location.searchParams.get('serverId')).toBe(destination.id);
+    });
+
+    it('selects the addressed saved Home for Welcome when no Home is signed in', async () => {
+        await setServerUrl('https://selected.example.test');
+        const destination = await upsertServerProfile({ serverUrl: 'https://reading.example.test', source: 'manual' });
+        stubWebRuntime(`https://app.example.test/session/reading-session?serverId=${destination.id}`);
+
+        await expect(resolveBootCredentials('web')).resolves.toBeNull();
+        expect(getActiveServerSnapshot().serverId).toBe(destination.id);
+        expect(runtime.window.location.searchParams.get('serverId')).toBe(destination.id);
+    });
+
     it('keeps an explicit global Home URL ahead of the destination Home when booting', async () => {
         enableStackWeb();
         await retainHome(stackUrl, { token: 'stack-home-token' });

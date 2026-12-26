@@ -93,6 +93,7 @@ export function HomeAddForm(props: Readonly<{
     initialPath?: AddHomePath;
     /** An address to start with; the explicit path wins, otherwise it opens Direct. */
     initialAddress?: string;
+    returnToOpener?: boolean;
     /** The form is finished or abandoned (the block folds, the draft is discarded). */
     onClose: () => void;
     /** Whether the device switched to the Home it just connected (then the form has nothing left to show). */
@@ -121,6 +122,7 @@ export function HomeAddForm(props: Readonly<{
         canSetUpServerHome: canSetUpServerHomeHere(),
         initialPath: props.initialPath ?? (props.initialAddress ? 'direct' : undefined),
         initialAddress: props.initialAddress,
+        onReturnToOpener: props.returnToOpener ? props.onClose : undefined,
     });
     const { onClose, onFocusedHome, onShowAllHomes, onBackChange } = props;
     const hostBack = props.layout === 'step';
@@ -162,7 +164,7 @@ export function HomeAddForm(props: Readonly<{
         if (flow.pane.pane !== 'home_sign_in') return onClose();
         setSignedInWith(signedInWith ?? null);
         const result = await flow.onConnected(flow.pane.profile);
-        if (result.kind === 'focused') (onFocusedHome ?? onClose)();
+        if (result?.kind === 'focused') (onFocusedHome ?? onClose)();
     }, [flow, onClose, onFocusedHome, setSignedInWith]);
 
     if (homePolicy.disabled) {

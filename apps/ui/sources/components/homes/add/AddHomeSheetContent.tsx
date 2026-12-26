@@ -8,10 +8,11 @@ import { HomeAddForm } from './HomeAddForm';
 export type AddHomeSheetProps = CustomModalInjectedProps & Readonly<{
     initialPath?: AddHomePath;
     initialAddress?: string;
+    returnToOpener?: boolean;
 }>;
 
 /** The Add a Home sheet's content: the one Add a Home form, in its flow layout. */
 export function AddHomeSheetContent(props: AddHomeSheetProps) {
     return <HomeAddForm layout="flow" testID="add-home-sheet" setChrome={props.setChrome}
-        initialPath={props.initialPath} initialAddress={props.initialAddress} onClose={props.onClose} />;
+        initialPath={props.initialPath} initialAddress={props.initialAddress} returnToOpener={props.returnToOpener} onClose={props.onClose} />;
 }

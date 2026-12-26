@@ -71,6 +71,34 @@ describe('Add a Home as a flow sheet', () => {
     ).resetServerProfilesRuntimeForTests();
   });
 
+  it('returns to the opening page when the addressed Home already has its completed sign-in', async () => {
+    const url = 'https://addressed-return.example.test';
+    vi.stubGlobal('location', { protocol: 'https:' });
+    vi.stubGlobal('fetch', network.fetch);
+    answerAsHome(url);
+    const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+    const profile = await upsertServerProfile({ serverUrl: url, source: 'manual' });
+    const credentials = await TokenStorage.setCredentialsForServerUrlWithRollback(url, { serverId: profile.id }, {
+      token: createAccountTokenForTests('addressed-account'),
+    });
+    expect(credentials).toBeTruthy();
+    const onClose = vi.fn();
+    const { HomeAddForm } = await import('./HomeAddForm');
+    const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+      <ModalChromeHost>{setChrome => <HomeAddForm layout="flow" testID="add-home-sheet" setChrome={setChrome}
+        initialAddress={url} returnToOpener onClose={onClose} />}</ModalChromeHost>
+    </AuthProvider>);
+    try {
+      await screen.pressByTestIdAsync('add-home-sheet.primary');
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    } finally {
+      await screen.unmount();
+      await credentials?.rollback();
+    }
+  });
+
   it('asks where the Home lives with the paths as choice rows, the chosen one holding its pane and its primary in the footer', async () => {
     vi.stubGlobal('location', { protocol: 'https:' });
     vi.stubGlobal('fetch', network.fetch);

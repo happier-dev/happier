@@ -320,6 +320,24 @@ const runtime = installSessionPaneRuntimeTestHarness({
     },
 });
 
+it('keeps the addressed Session open at the signed-out Home action without a Session request', async () => {
+    const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    const home = await upsertServerProfile({ serverUrl: 'https://signed-out-session-home.test', name: 'Other Home', source: 'manual' });
+    const id = 'signed-out-session';
+    httpRequests.length = 0;
+    const screen = await renderScreen(
+        <DestinationInstanceHost tabId={id} ref={{ kind: 'session', params: { id, serverId: home.id } }}
+            pathname={`/session/${id}`} focused visible navigation={{ push() {}, replace() {}, back() {} }}>
+            <SessionDestinationBody />
+        </DestinationInstanceHost>, { wrapper: runtime.Wrapper });
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('session-route-signed-out')).toBeTruthy());
+        expect(httpRequests.some(request => new URL(request).pathname.includes(id))).toBe(false);
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it.each([
     { home: 'current Home', servesBatchPage: true, expectedMessageGets: 0 },
     { home: 'older read-batch Home', servesBatchPage: false, expectedMessageGets: 1 },

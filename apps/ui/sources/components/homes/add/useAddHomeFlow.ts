@@ -28,6 +28,7 @@ export type AddHomeConnectedResult = Readonly<{
 export function useAddHomeFlow(input: AddHomeAvailabilityInput & Readonly<{
     initialPath?: AddHomePath;
     initialAddress?: string;
+    onReturnToOpener?: () => void;
 }>) {
     const [pane, setPane] = React.useState<AddHomePane>(() => {
         // Only preselect a verified service. Otherwise start with the existing empty picker;
@@ -60,7 +61,12 @@ export function useAddHomeFlow(input: AddHomeAvailabilityInput & Readonly<{
         setCompletion(null);
         setPane((current) => transitionAddHomePane(current, { kind: 'back' }));
     }, []);
-    const onConnected = React.useCallback(async (profile: ServerProfile): Promise<AddHomeConnectedResult> => {
+    const { onReturnToOpener } = input;
+    const onConnected = React.useCallback(async (profile: ServerProfile): Promise<AddHomeConnectedResult | undefined> => {
+        if (onReturnToOpener) {
+            onReturnToOpener();
+            return;
+        }
         // Only a Home that is new here asks. Any other time, this computer connects from its settings page.
         if (!usableHomesAtEntry?.includes(resolveServerProfileScopeId(profile))) await offerThisComputerConnectionToHome(profile);
         // Reconnecting a Home already usable at entry is a return to that Home.
@@ -83,7 +89,7 @@ export function useAddHomeFlow(input: AddHomeAvailabilityInput & Readonly<{
         const result = { kind: 'connected', profile } as const;
         setCompletion(result);
         return result;
-    }, [usableHomesAtEntry]);
+    }, [onReturnToOpener, usableHomesAtEntry]);
     const homeConnected = React.useCallback(async (profile: ServerProfile, address: string) => {
         setCompletion(null);
         const credentials = await TokenStorage.getCredentialsForServerUrl(

@@ -40,10 +40,10 @@ export function createAddHomeSheetChrome(): CustomModalChromeCardConfig {
  * Add a Home as a flow sheet (FLOW-GRAMMAR-DECISIONS-1203): md wide, top-placed on the web, a bounded bottom sheet on
  * a phone, over whatever page opened it. The form sets each step's head and footer.
  */
-export function presentAddHomeSheet(input: Readonly<{ initialPath?: AddHomePath; initialAddress?: string }> = {}): string {
+export function presentAddHomeSheet(input: Readonly<{ initialPath?: AddHomePath; initialAddress?: string; returnToOpener?: boolean }> = {}): string {
     return Modal.show({
         component: AddHomeSheet,
-        props: { initialPath: input.initialPath, initialAddress: input.initialAddress },
+        props: input,
         chrome: createAddHomeSheetChrome(),
         closeOnBackdrop: true,
         webPlacement: 'top',
