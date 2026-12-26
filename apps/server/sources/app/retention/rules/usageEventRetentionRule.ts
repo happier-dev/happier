@@ -18,10 +18,10 @@ const retentionRowSelect = {
     agentId: true, machineId: true, scope: true, isCumulative: true, metadata: true,
 } as const;
 
-function nativeBoundary(row: Parameters<typeof toScopedUsageEvidenceRow>[0] & { id: string; sessionId: string | null; machineId: string | null }) {
+function retentionBoundary(row: Parameters<typeof toScopedUsageEvidenceRow>[0] & { id: string; sessionId: string | null; machineId: string | null }) {
     const admitted = toScopedUsageEvidenceRow(row);
     const { accounting, subject } = admitted.accountingEvidence;
-    if (accounting?.path !== 'native') return undefined;
+    if (accounting?.path !== 'native' && (accounting?.path !== 'runtime' || row.sessionId === null)) return undefined;
     const identity = usageAccountingSubjectIdentity(admitted);
     if (identity[0] === 'unidentified') return undefined;
     const { status, nativeSessionId, nativeSessionKey, counterEpoch, inputIncludesCache, outputIncludesReasoning } = accounting;
@@ -30,7 +30,7 @@ function nativeBoundary(row: Parameters<typeof toScopedUsageEvidenceRow>[0] & { 
     return { subjectKey: JSON.stringify(identity),
         retentionAffectedSinceMs: readUsageRetentionAffectedSinceMs(admitted),
         ...(subject ? { accountingSubject: subject } : {}),
-        ...(captureOrigin === 'native' ? { captureOrigin } : {}),
+        ...(captureOrigin === 'native' || captureOrigin === 'runtime' ? { captureOrigin } : {}),
         usageAccounting: { path: accounting.path, status, nativeSessionId, nativeSessionKey,
             counterEpoch, inputIncludesCache, outputIncludesReasoning },
     };
@@ -41,7 +41,7 @@ function compareBoundaryRows(left: { observedAt: Date; createdAt: Date; id: stri
         || left.id.localeCompare(right.id);
 }
 
-function boundaryMetadata({ subjectKey, ...retained }: NonNullable<ReturnType<typeof nativeBoundary>>, affectedSinceMs: number | null) {
+function boundaryMetadata({ subjectKey, ...retained }: NonNullable<ReturnType<typeof retentionBoundary>>, affectedSinceMs: number | null) {
     return { ...retained, retentionSubject: subjectKey, retentionAffectedSinceMs: affectedSinceMs };
 }
 
@@ -113,13 +113,13 @@ export function createUsageEventRetentionRule(): RetentionRule {
                         where: { accountId, id: { in: ids }, observedAt: { lt: cutoff }, scope: { not: usageRetentionBoundaryScope } },
                         select: retentionRowSelect,
                     });
-                    const boundaries = new Map<string, { row: typeof rows[number]; metadata: NonNullable<ReturnType<typeof nativeBoundary>>;
+                    const boundaries = new Map<string, { row: typeof rows[number]; metadata: NonNullable<ReturnType<typeof retentionBoundary>>;
                         affectedSinceMs: number | null }>();
                     const updates: Array<{ id: string; metadata: ReturnType<typeof boundaryMetadata> }> = [];
                     const removed = new Map(rows.map(row => [row.id, row]));
                     for (const row of rows) {
                         if (row.teamCredentialResourceId) continue;
-                        const metadata = nativeBoundary(row);
+                        const metadata = retentionBoundary(row);
                         if (!metadata) continue;
                         const previous = boundaries.get(metadata.subjectKey);
                         const affectedSinceMs = Math.min(row.observedAt.getTime(), previous?.affectedSinceMs ?? Infinity);
@@ -133,7 +133,7 @@ export function createUsageEventRetentionRule(): RetentionRule {
                         const previousRows = await tx.usageEvent.findMany({ where: { accountId, scope: usageRetentionBoundaryScope,
                             OR: keys.map(key => ({ metadata: jsonPathEquals(['retentionSubject'], key) })) }, select: retentionRowSelect });
                         for (const previous of previousRows) {
-                            const prior = nativeBoundary(previous);
+                            const prior = retentionBoundary(previous);
                             if (!prior) continue;
                             const next = boundaries.get(prior.subjectKey);
                             if (!next) continue;

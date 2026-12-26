@@ -5,6 +5,7 @@ import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryRequest } fro
 import { readUsageOldestAccountingObservation } from '@happier-dev/protocol/usage/projectUsageQueryDelivery';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
 import { db } from "@/storage/db";
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
@@ -873,6 +874,80 @@ describe("usageQueryService scoped aggregation", () => {
             expect(await deleteAccountForErasure({ accountId: owner.accountId })).toMatchObject({ status: 'deleted' });
         }
         expect(await db.usageEvent.count({ where: { accountId: owner.accountId } })).toBe(0);
+    });
+
+    it.each([
+        { scope: 'session_cumulative', historyComplete: undefined },
+        { scope: 'session_cumulative', historyComplete: true },
+        { scope: 'turn_delta', historyComplete: true },
+    ] as const)('reports retained runtime $scope with historyComplete=$historyComplete', async ({ scope, historyComplete }) => {
+        const owner = await createUsageOwner(`runtime-retention-${scope}-${historyComplete}`);
+        await db.account.update({ where: { id: owner.accountId }, data: { encryptionMode: 'plain', publicKey: null } });
+        await db.session.update({ where: { id: owner.sessionId }, data: { encryptionMode: 'plain', metadata: '{}' } });
+        const publish = async (at: string, total: number) => {
+            const result = await recordUsageEvent(owner.accountId, UsageEventIngestRequestSchema.parse({
+                sessionId: owner.sessionId, agentId: 'codex', source: 'codex_app_server', scope,
+                isCumulative: scope === 'session_cumulative', observedAt: Date.parse(at), externalKey: at,
+                modelId: 'gpt-5.4-mini', turnId: at,
+                tokens: { input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total },
+                cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+                context: { usedTokens: 10, windowTokens: 100 },
+                metadata: { diagnostic: 'discard expired detail', usageAccounting: { path: 'runtime', status: 'available', historyComplete } },
+            }));
+            expect(result).toMatchObject({ ok: true });
+        };
+        await publish('2026-07-01T10:00:00Z', 50);
+        await publish('2026-07-01T11:00:00Z', 100);
+        await publish('2026-07-03T10:00:00Z', scope === 'session_cumulative' ? 120 : 20);
+
+        const read = (start: string, end: string) => querySession(owner.accountId, owner.sessionId, {
+            dateRange: { startMs: Date.parse(start), endMs: Date.parse(end) },
+        });
+        expect((await read('2026-07-02', '2026-07-04')).totals.tokens.total).toBe(20);
+        const policy = readRetentionPolicyFromEnv({});
+        const sweep = () => createUsageEventRetentionRule().run({ policy: { ...policy, enabled: true,
+            domains: { ...policy.domains, usageEvents: { mode: 'delete_older_than', days: 1 } } },
+            now: new Date('2026-07-03'), batchSize: 1, maxDeletesPerRulePerRun: 1, dryRun: false });
+        // The second batch must replace the first checkpoint and carry its loss interval forward.
+        await sweep();
+        await sweep();
+
+        expect.soft((await read('2026-07-02', '2026-07-04')).totals)
+            .toMatchObject({ eventCount: 1, tokens: { total: 20 } });
+        for (const end of ['2026-07-01T11:00:00Z', '2026-07-02']) {
+            // The first window ends before the checkpoint. Both windows lost every event they covered.
+            const earlier = await read('2026-07-01', end);
+            expect.soft(earlier).toMatchObject({
+                totals: { eventCount: 0 },
+                coverage: { range: { complete: false }, reasons: expect.arrayContaining(['incomplete_history']) },
+            });
+            expect.soft(earlier.totals.tokens.total ?? 0).toBe(0);
+        }
+        expect((await read('2026-06-30', '2026-07-01')).coverage?.reasons).not.toContain('incomplete_history');
+
+        const aged = await db.usageEvent.findMany({
+            where: { accountId: owner.accountId, observedAt: { lt: new Date('2026-07-02') } },
+        });
+        expect(aged).toMatchObject([{
+            sessionId: owner.sessionId, scope: 'retention_boundary', requestCount: 0,
+            externalKey: null, turnId: null, contextUsedTokens: null, contextWindowTokens: null,
+            observedAt: new Date('2026-07-01T11:00:00Z'),
+            metadata: { retentionAffectedSinceMs: Date.parse('2026-07-01T10:00:00Z'), usageAccounting: { path: 'runtime' } },
+        }]);
+        expect(aged[0]?.metadata).not.toHaveProperty('diagnostic');
+        expect(aged[0]?.metadata).not.toHaveProperty('usageAccounting.historyComplete');
+
+        // Usage outlives its Session, and so does the note that older usage is missing.
+        expect(await deleteOwnedSession({ reason: 'user_request', ownerAccountId: owner.accountId, sessionId: owner.sessionId }))
+            .toEqual({ ok: true });
+        await sweep();
+        const afterDeletion = await queryUsageAnalytics(owner.accountId, UsageAnalyticsQueryRequestSchema.parse({
+            dateRange: { startMs: Date.parse('2026-07-01'), endMs: Date.parse('2026-07-02') },
+        }));
+        expect(afterDeletion.totals.eventCount).toBe(0);
+        expect(afterDeletion.coverage?.reasons).toContain('incomplete_history');
+        expect(await deleteAccountForErasure({ accountId: owner.accountId })).toMatchObject({ status: 'deleted' });
+        expect(await db.usageEvent.count({ where: { id: aged[0]!.id } })).toBe(0);
     });
 
     it('counts an allowed source that is not read to its end as missing usage, only where its usage could be', async () => {

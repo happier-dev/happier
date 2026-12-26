@@ -12,6 +12,10 @@ In unreleased 0.3 development, Home keeps Usage events and detailed provider usa
 indefinitely by default. A Home owner can set an age for either domain in Home Administration
 or through the server environment.
 
+When a Home deletes aged Usage events, it keeps a compact checkpoint for each eligible imported
+history stream or live Session usage stream. Usage can use the checkpoint to count only the tokens
+added after the cutoff. Periods that overlap deleted activity show incomplete history.
+
 Public share access logs are kept for 90 days by default. This rule runs even when the global
 retention switch is off; set `HAPPIER_SERVER_RETENTION__PUBLIC_SHARE_ACCESS_LOGS__MODE=keep_forever`
 to keep them, or change `HAPPIER_SERVER_RETENTION__PUBLIC_SHARE_ACCESS_LOGS__DAYS` to choose another

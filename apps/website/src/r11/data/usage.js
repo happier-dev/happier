@@ -1141,7 +1141,7 @@ export default {
         {
           title: 'Retention & self-hosted controls',
           claim: '90-day detail, then encrypted daily rollups',
-          body: 'Quota detail is kept for 90 days by default, then rolls up into daily UTC summaries that stay end-to-end encrypted on E2EE accounts. Self-hosted Homes can keep the full history forever and turn off outbound LiteLLM catalog fetches.',
+          body: 'Quota detail is kept for 90 days by default, then rolls up into daily UTC summaries that stay end-to-end encrypted on E2EE accounts. Self-hosted Homes can keep the full history forever and turn off outbound LiteLLM catalog fetches. If a Home sets an age limit for Usage events, personal analytics flags periods that overlap deleted history.',
           specs: [
             ['Default', '90 days of detail, then daily UTC rollups'],
             ['Self-hosted', 'Keep full quota history forever'],
