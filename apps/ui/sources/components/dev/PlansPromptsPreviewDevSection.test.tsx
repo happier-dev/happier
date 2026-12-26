@@ -15,12 +15,13 @@ describe('PlansPromptsPreviewDevSection', () => {
         vi.unstubAllGlobals();
     });
 
-    it('offers the four plans and prompts previews wherever the Developer settings are offered', async () => {
+    it('offers the five plans and prompts previews wherever the Developer settings are offered', async () => {
         const { PlansPromptsPreviewDevSection } = await import('./PlansPromptsPreviewDevSection');
         const expected = [
             'dev-preview-star-ask',
             'dev-preview-supporter-prompt',
             'dev-preview-keep-or-let-go',
+            'dev-preview-home-copies',
             'dev-preview-supporter-thanks',
         ];
 
