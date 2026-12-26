@@ -1,6 +1,5 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
-import { HomeClientCertificateFailureReasonSchema, type HomeClientCertificateFailureReason } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { AxiosHeaders } from 'axios';
 import { z } from 'zod/mini';
 import { readRetryLaterHints, type ReadinessProbeResult } from '@happier-dev/connection-supervisor';
@@ -16,8 +15,7 @@ import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCr
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readTerminalAuthHomeIdentity, TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
 import { readProtectedHomeReadinessFailure } from './classifyTransportErrorToProbeResult';
-import { fetchHomeConnectionObservation, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
-import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
+import { fetchHomeConnectionObservation, readConfiguredHomeGatewayRefusal } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 function isHomeHttpRefusal(status: number): boolean {
   return status >= 400 && status < 500 && status !== 408 && status !== 429;
@@ -52,9 +50,12 @@ function savedHomeUnreachable(): ReadinessProbeResult {
   return { status: 'server_unreachable', errorMessage: 'The saved Home cannot be reached at its address.' };
 }
 
-/** A proxy or login page in front of the Home. Retry it like any other outage; it says nothing about the Home or the sign-in. */
-function answeredByAnother(probe: string, status: number | string): ReadinessProbeResult {
-  return { status: 'server_unreachable', errorMessage: `Something other than the Home answered the ${probe} probe with ${status}` };
+/** A proxy or login page in front of the Home ordinarily counts as an outage. */
+function answeredByAnother(serverUrl: string, probe: string, status: number | string): ReadinessProbeResult {
+  const refusal = typeof status === 'number' ? readConfiguredHomeGatewayRefusal(serverUrl, status) : undefined;
+  return readProtectedHomeReadinessFailure(refusal) ?? {
+    status: 'server_unreachable', errorMessage: `Something other than the Home answered the ${probe} probe with ${status}`,
+  };
 }
 
 function readHomeProbeFailure(
@@ -104,19 +105,19 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
       params.signal?.throwIfAborted();
 
       if (snapshot.status === 'unsupported') {
-        if (!snapshot.homeRefused) return answeredByAnother('identity', snapshot.reason === 'invalid_payload' ? 'a page' : 'a missing page');
+        if (!snapshot.homeRefused) {
+          return answeredByAnother(serverUrl, 'identity', snapshot.reason === 'invalid_payload' ? 'a page' : 'a missing page');
+        }
         readTerminalAuthHomeIdentity(snapshot);
       }
 
       if (snapshot.status === 'error' && snapshot.transportCategory === 'tls_error') {
         return homeReadinessRefusal('home_tls_failed', 'The TLS connection to the Home could not be verified.');
       }
-      if (snapshot.status === 'error' && snapshot.httpStatus === 400 && hasConfiguredHomeCertificateForUrl(serverUrl)) {
-        // A Home never answers this read with 400. A gateway such as nginx does, after the handshake, for a certificate it refuses.
-        throw new HomeClientCertificateUnavailableError('rejected');
-      }
       if (snapshot.status === 'error' && snapshot.httpStatus !== undefined && isHomeHttpRefusal(snapshot.httpStatus)) {
-        if (!snapshot.homeRefused) return answeredByAnother('identity', snapshot.httpStatus);
+        if (!snapshot.homeRefused) {
+          return answeredByAnother(serverUrl, 'identity', snapshot.httpStatus);
+        }
         return homeReadinessRefusal('home_readiness_refused', `Home identity probe returned ${snapshot.httpStatus}`, snapshot.httpStatus);
       }
 
@@ -218,7 +219,7 @@ export function createLoopbackReadinessProbe(params: Readonly<{
       });
 
       if (isHomeHttpRefusal(authResponse.status) && !isHomeRefusalBody(authResponse.data)) {
-        return answeredByAnother('authenticated', authResponse.status);
+        return answeredByAnother(serverUrl, 'authenticated', authResponse.status);
       }
 
       if (!restrictedScope && authResponse.status === 401) {
@@ -266,16 +267,4 @@ export function createLoopbackReadinessProbe(params: Readonly<{
       return readHomeProbeFailure(error, serverUrl);
     }
   };
-}
-
-/** The certificate reason behind a failed Home request. A gateway's 400 alone does not name it, so the Home is asked once. */
-export async function readHomeCertificateFailure(
-  failureOrStatus: unknown, serverUrl: string, signal?: AbortSignal,
-): Promise<HomeClientCertificateFailureReason | undefined> {
-  if (failureOrStatus instanceof HomeClientCertificateUnavailableError) return failureOrStatus.reason;
-  const status = axios.isAxiosError(failureOrStatus) ? failureOrStatus.response?.status : failureOrStatus;
-  if (status !== 400 || !hasConfiguredHomeCertificateForUrl(serverUrl)) return undefined;
-  const readiness = await createLoopbackHomeIdentityProbe({ serverUrl, signal })();
-  return readiness.status === 'server_unreachable' && readiness.failure?.code === 'client_certificate_unavailable'
-    ? HomeClientCertificateFailureReasonSchema.safeParse(readiness.failure.reason).data : undefined;
 }

@@ -331,6 +331,10 @@ For a **gateway-only Home**, set `HAPPIER_HOME_IROH_MODE=disabled` on the Home s
 
 For a **mixed HTTPS and Iroh Home**, publish the HTTPS gateway and use the Home's [Iroh reachability control](/self-hosting/iroh-relay#point-your-home-server-at-the-relay) for ordinary traffic. Keep the HTTPS gateway reachable whenever someone needs to prove certificate identity, including after a session expires. The development daemon's automatic route selection can use a permitted, verified Iroh peer when its HTTPS certificate is missing before it selects a route. Standard only and an explicitly selected HTTPS address require HTTPS. A refused, expired or mismatched certificate stops route selection.
 
+When this computer has a client certificate configured for the HTTPS address, an HTTP 400, 401, or 403 from the gateway without a Home response appears in status and doctor as a gateway refusal with an unknown cause. The daemon keeps trying that address. An ordinary outage can still reach a permitted Iroh peer, including when a gateway returns one of those statuses and this computer has no client certificate configured for the address.
+
+If a CLI command such as `happier session send` reports an HTTP 400 from the gateway, check this computer’s client certificate. Ask the gateway operator to review its logs and confirm that it trusts the certificate.
+
 For an **Iroh-only Home** with no HTTPS gateway, configure another supported sign-in method. The Iroh path cannot provide HTTPS certificate proof.
 
 - `HAPPIER_FEATURE_AUTH_MTLS__RETURN_TO_ALLOW_PREFIXES` (CSV; defaults to `happier://` and `HAPPIER_WEBAPP_URL`)

@@ -11,12 +11,11 @@ import { encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION
 import { encodeRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { installAxiosProxySupport } from '@/utils/proxy/axiosProxy';
 import { HOME_CARRIER_ADMISSION_HEADER, readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
-import { prepareConfiguredManagedCertificateForUrl, resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { prepareConfiguredManagedCertificateForUrl, readConfiguredHomeGatewayRefusal, resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import type { CertificateScope } from '@/utils/proxy/resolveManagedHomeHttpsTransport';
-import { HomeClientCertificateUnavailableError, readHomeHttpsOrigin, readProtectedHomeConnectionFailure } from '@/server/homeClientCertificateFiles';
+import { HomeClientCertificateUnavailableError, readProtectedHomeConnectionFailure } from '@/server/homeClientCertificateFiles';
 import { assertSavedHttpHomeAnswering } from './savedHttpHomeAnswer';
 import { cliRequestOrigin } from './requestOrigin';
-import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { sessionSignInToken } from './sessionSignInToken';
 
 const privateRequestHeaders = new Set([...EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1, REQUEST_ORIGIN_HEADER, HOME_CARRIER_ADMISSION_HEADER]);
@@ -148,7 +147,7 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
           name.toLowerCase() === EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER && carriesExecutionAuthorization(value))
         : executionProof !== false;
       return signed ? requestUrl ?? client.getUri(config) : undefined;
-    }, homeTransport !== undefined, managedHome, purpose === 'home' && homeTransport ? { url, signal } : undefined),
+    }, homeTransport !== undefined, managedHome, purpose === 'home' && homeTransport ? url : undefined),
   };
 }
 
@@ -195,23 +194,15 @@ function settleManagedResponse(response: AxiosResponse<unknown>, managed: Manage
   };
 }
 
-type CertificateHome = Readonly<{ url: string; signal: AbortSignal | undefined }>;
-
-async function assertHomeCertificateAccepted(home: CertificateHome, responseBody: unknown): Promise<void> {
-  // A protected Home's 400 needs its public readiness read before Action projection.
-  const { readHomeCertificateFailure } = await import('@/api/connection/createLoopbackReadinessProbe');
-  const origin = readHomeHttpsOrigin(home.url);
-  if (!origin) return;
-  const activeHome = resolveServerHttpBaseUrl();
-  const serverUrl = readHomeHttpsOrigin(activeHome) === origin ? activeHome : origin;
-  const reason = await readHomeCertificateFailure(400, serverUrl, home.signal);
-  if (!reason) return;
-  if (responseBody instanceof Readable) responseBody.destroy();
-  throw new HomeClientCertificateUnavailableError(reason, 400);
+/** A structured answer keeps its own reason: several Home routes name only a reason code. A gateway's page is text or empty. */
+function assertHomeGatewayResponse(status: number, data: unknown, homeUrl?: string): void {
+  if (status !== 400 || !homeUrl || (typeof data === 'object' && data !== null)) return;
+  const refusal = readConfiguredHomeGatewayRefusal(homeUrl, status);
+  if (refusal) throw refusal;
 }
 
 async function settle(response: Promise<AxiosResponse<unknown>>, readSignedRequestUrl: () => string | undefined,
-  protectedHome: boolean, managedHome: ManagedHome | undefined, certificateHome: CertificateHome | undefined): Promise<AxiosResponse<unknown>> {
+  protectedHome: boolean, managedHome: ManagedHome | undefined, homeUrl?: string): Promise<AxiosResponse<unknown>> {
   let result: AxiosResponse<unknown>;
   try {
     result = await response;
@@ -229,19 +220,21 @@ async function settle(response: Promise<AxiosResponse<unknown>>, readSignedReque
       const response = typeof error === 'object' && error !== null && 'response' in error ? error.response : undefined;
       const data = typeof response === 'object' && response !== null && 'data' in response ? response.data : undefined;
       assertCredentialResponseAllowed(status, data, readSignedRequestUrl);
-      if (status === 400 && certificateHome) await assertHomeCertificateAccepted(certificateHome, data);
+      if (!managedHome) assertHomeGatewayResponse(status, data, homeUrl);
     }
     if (managedHome && axios.isAxiosError(error)) {
       if (axios.isCancel(error)) throw new CanceledError();
       const safeResponse = error.response && settleManagedResponse(error.response, managedHome);
+      if (safeResponse) assertHomeGatewayResponse(safeResponse.status, safeResponse.data, homeUrl);
       throw new AxiosError(status === null ? 'Managed Home request failed' : `Home request failed (HTTP ${status})`,
         error.code, undefined, undefined, safeResponse);
     }
     throw error;
   }
   assertCredentialResponseAllowed(result.status, result.data, readSignedRequestUrl);
-  if (result.status === 400 && certificateHome) await assertHomeCertificateAccepted(certificateHome, result.data);
-  return managedHome ? settleManagedResponse(result, managedHome) : result;
+  const settled = managedHome ? settleManagedResponse(result, managedHome) : result;
+  assertHomeGatewayResponse(settled.status, settled.data, homeUrl);
+  return settled;
 }
 
 const bodyMethodNames = ['post', 'put', 'patch', 'postForm', 'putForm', 'patchForm'] as const;

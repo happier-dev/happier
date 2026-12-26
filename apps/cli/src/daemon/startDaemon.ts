@@ -288,7 +288,7 @@ import { startServerFeaturesSnapshotRefreshLoop } from './serverFeaturesSnapshot
 import { resolveMachineConnectionHandover } from './lifecycle/requestDaemonSelfRestart';
 import { createDaemonPeerMediationObservabilityRuntime } from './machine/peerMediationObservabilityRuntime';
 import { resolvePeerMediationTrustRoots as resolvePeerMediationTrustRootsFromSnapshot } from './peer/mediation/resolvePeerMediationTrustRoots';
-import { readSavedHttpHomeWait } from './homeRouteStatus';
+import { readDaemonHomeGatewayRefusal, readSavedHttpHomeWait } from './homeRouteStatus';
 import type { DaemonMachineIrohRuntime } from './peer/iroh/daemonMachineIrohRuntime';
 import { prepareDaemonMachineIrohRuntime, createNativeRuntimeAbsentProviderBrokerError } from './startup/prepareDaemonMachineIrohRuntime';
 import { createWorkspaceMachineCarrierTunnelOpen } from './peer/iroh/workspaceMachineCarrierTunnelOpen';
@@ -534,6 +534,11 @@ export async function startDaemon(
     if (failure?.code === 'client_certificate_unavailable') {
       const reason = HomeClientCertificateFailureReasonSchema.safeParse(failure.reason);
       if (reason.success) publishHomeRoute({ carrier: null, certificateReason: reason.data });
+      return;
+    }
+    const gatewayRefusal = readDaemonHomeGatewayRefusal(readiness);
+    if (gatewayRefusal) {
+      publishHomeRoute(gatewayRefusal);
       return;
     }
     if (failure?.retryable !== false || isWaitingForSavedHttpHome(readiness)) publishHomeRoute(readSavedHttpHomeWait(readiness));

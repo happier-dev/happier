@@ -1,7 +1,7 @@
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import { readAuthenticationStatus } from '@/api/client/httpStatusError';
-import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
+import { ConfiguredHomeGatewayRefusal, HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 
 export function readProtectedHomeReadinessFailure(
@@ -13,6 +13,10 @@ export function readProtectedHomeReadinessFailure(
       errorMessage: error.message,
       failure: { code: error.code, retryable: false },
     };
+  }
+  if (error instanceof ConfiguredHomeGatewayRefusal) {
+    return { status: 'server_unreachable', errorMessage: error.message,
+      failure: { code: error.code, reason: error.reason, status: error.status, retryable: error.retryable } };
   }
   if (!(error instanceof HomeClientCertificateUnavailableError)) return undefined;
   return {

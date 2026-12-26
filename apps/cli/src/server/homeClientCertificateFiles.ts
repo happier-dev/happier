@@ -6,6 +6,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import { HomeClientCertificateFailureReasonSchema, type HomeClientCertificateFailureReason } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { readExplicitServerTlsOrigin } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
+import { HttpStatusError } from '@/api/client/httpStatusError';
 import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
 
 export type HomeClientCertificateFiles = Readonly<{
@@ -39,10 +40,34 @@ export function describeHomeCertificateFailure(reason: HomeClientCertificateFail
     + `\`happier server set --server-id ${serverId} --client-certificate <pem> --client-key <pem>\`.`;
 }
 
+export const HOME_GATEWAY_REFUSAL_REASON = 'gateway_refusal';
+
+export function describeHomeGatewayRefusal(status: number): string {
+  return `The Home gateway refused the connection (HTTP ${status}). The reason is unknown. `
+    + 'Check this computer’s client certificate and ask the gateway operator to check its logs and confirm that it trusts yours.';
+}
+
 export function describeHomeCertificateActionFailure(cause: ActionFailureCauseV1 | undefined, serverId: string): string | undefined {
+  if (cause?.errorCode === 'home_readiness_refused' && 'nativeErrorReason' in cause
+    && cause.nativeErrorReason === HOME_GATEWAY_REFUSAL_REASON && cause.httpStatus !== null) {
+    return describeHomeGatewayRefusal(cause.httpStatus);
+  }
   const reason = cause?.errorCode === 'client_certificate_unavailable' && 'nativeErrorReason' in cause
     ? HomeClientCertificateFailureReasonSchema.safeParse(cause.nativeErrorReason).data : undefined;
   return reason ? describeHomeCertificateFailure(reason, serverId) : undefined;
+}
+
+export class ConfiguredHomeGatewayRefusal extends HttpStatusError {
+  readonly code = 'home_readiness_refused';
+  readonly reason = HOME_GATEWAY_REFUSAL_REASON;
+  readonly retryable = true;
+  readonly failureCause: ActionFailureCauseV1;
+
+  constructor(readonly status: 400 | 401 | 403) {
+    super(status, describeHomeGatewayRefusal(status));
+    this.failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: this.code,
+      nativeErrorReason: this.reason, httpStatus: status };
+  }
 }
 
 export class HomeClientCertificateUnavailableError extends Error {

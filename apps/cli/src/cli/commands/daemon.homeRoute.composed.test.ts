@@ -20,7 +20,10 @@ import { readHomeConnectionDescriptor } from '../../../../server/sources/app/fea
 import { handleDaemonCliCommand } from './daemon';
 import { handleDoctorCliCommand } from './doctor';
 
-it('reports a live daemon Home refusal in status and doctor when its HTTPS-only Home certificate is missing', async () => {
+it.each([
+  { carrier: null, certificateReason: 'missing' },
+  { carrier: null, readinessRefusal: { status: 400, retryable: true } },
+] as const)('reports a published Home refusal in daemon status and doctor (%j)', async homeRoute => {
   await withTempDir('happier-daemon-home-route-', async (homeDir) => {
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL',
       'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_HOME_CARRIER_POLICY',
@@ -51,7 +54,6 @@ it('reports a live daemon Home refusal in status and doctor when its HTTPS-only 
 
       const lock = await acquireDaemonLock();
       if (!lock) throw new Error('Could not acquire the fixture daemon lifecycle lock');
-      const homeRoute = { carrier: null, certificateReason: 'missing' } as const;
       const state = { pid: process.pid, httpPort: 0, startedAt: Date.now(), startedWithCliVersion: configuration.currentCliVersion,
         startedWithPublicReleaseChannel: getReleaseRingCatalogEntry(configuration.publicReleaseRing).publicLabel,
         startupSource: 'manual', machineControlReady: false, homeRoute } as const;

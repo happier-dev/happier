@@ -1,6 +1,6 @@
 import { DaemonHomeRouteObservationSchema, type DaemonHomeRouteObservation } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
-import { describeHomeCertificateFailure } from '@/server/homeClientCertificateFiles';
+import { describeHomeCertificateFailure, describeHomeGatewayRefusal, HOME_GATEWAY_REFUSAL_REASON } from '@/server/homeClientCertificateFiles';
 
 const homeWaitingMessages = {
   home_unreachable: 'Can’t reach this Home at its saved address. This computer keeps trying and connects when the Home is back.',
@@ -11,6 +11,12 @@ const homeWaitingMessages = {
 export function readSavedHttpHomeWait(readiness: Exclude<ReadinessProbeResult, { status: 'ready' }>) {
   const mismatch = readiness.status === 'server_unreachable' && readiness.failure?.code === 'home_identity_mismatch';
   return { carrier: null, waitingReason: mismatch ? 'home_identity_mismatch' : 'home_unreachable' } as const;
+}
+
+export function readDaemonHomeGatewayRefusal(readiness: ReadinessProbeResult): DaemonHomeRouteObservation | undefined {
+  const failure = readiness.status === 'server_unreachable' ? readiness.failure : undefined;
+  if (failure?.reason !== HOME_GATEWAY_REFUSAL_REASON || failure.status === undefined) return undefined;
+  return { carrier: null, readinessRefusal: { status: failure.status, retryable: failure.retryable } };
 }
 
 export function readPublishedDaemonHomeRoute(value: unknown): DaemonHomeRouteObservation | undefined {
@@ -27,7 +33,8 @@ export function readDaemonStartBlockedByHome(
   const homeRoute = inspection.status === 'starting' ? inspection.state?.homeRoute : undefined;
   if (homeRoute?.carrier !== null) return undefined;
   const connectsByItself = 'waitingReason' in homeRoute ? homeRoute.waitingReason === 'home_unreachable'
-    : 'certificateReason' in homeRoute && homeRoute.certificateReason === 'handshake_closed';
+    : 'readinessRefusal' in homeRoute ? homeRoute.readinessRefusal.retryable
+      : 'certificateReason' in homeRoute && homeRoute.certificateReason === 'handshake_closed';
   return connectsByItself ? undefined : homeRoute;
 }
 
@@ -42,6 +49,11 @@ export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRout
       const profile = await getServerProfile(configuration.activeServerId).catch(() => null);
       return profile ? `${formatDifferentHomeRefusal(profile)} Otherwise do nothing: your sign-in was not sent and is kept, `
         + 'and this computer connects when your Home is back.' : message;
+    }
+    if ('readinessRefusal' in observation) {
+      const { status, retryable } = observation.readinessRefusal;
+      return describeHomeGatewayRefusal(status)
+        + (retryable ? ' This computer keeps trying this address.' : '');
     }
     if ('proxyReason' in observation) return 'Protected Home proxy configuration is invalid';
     const { configuration } = await import('@/configuration');

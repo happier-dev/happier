@@ -18,20 +18,24 @@ const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', '
 afterEach(() => { env.restore(); reloadConfiguration(); });
 
 it.each([
-  { files: 'refused', text: 'The Home gateway refused the configured client certificate.' },
+  { files: 'unverified', text: 'The Home gateway refused the connection (HTTP 400)' },
   { files: 'gone', text: 'The configured Home certificate or private key file is missing.' },
   { files: 'dropped', text: 'The Home gateway closed the connection' },
-  { files: 'accepted', text: 'Account plugin availability could not be checked.' },
-] as const)('names the certificate, not the plugin, when the Home cannot be read: $files files', async ({ files, text }) => {
+  { files: 'accepted', text: 'The Home gateway refused the connection (HTTP 400)' },
+  { files: 'marked', text: 'Account plugin availability could not be checked.' },
+] as const)('reports the evidence available to the plugin census: $files files', async ({ files, text }) => {
   const [server, accepted, refused] = await Promise.all([createEphemeralTlsServerFixture(),
     createEphemeralTlsServerFixture({ usage: 'client' }), createEphemeralTlsServerFixture({ usage: 'client' })]);
   const [key, cert, ca, serverCa] = await Promise.all([readFile(server.privateKeyPath), readFile(server.leafCertificatePath),
     readFile(accepted.caCertificatePath), readFile(server.caCertificatePath, 'utf8')]);
   // A gateway such as nginx completes the handshake and answers every request without an accepted certificate with 400.
   // Behind it this Home answers the plugin read with 400 too, which says nothing about the certificate.
+  const paths: string[] = [];
   const gateway = createServer({ key, cert, ca, requestCert: true, rejectUnauthorized: false }, (request, response) => {
+    paths.push(request.url ?? '');
     const admitted = request.socket instanceof TLSSocket && request.socket.authorized;
     if (files === 'dropped') request.socket.destroy();
+    else if (files === 'marked' && admitted) response.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'present_user_required' }));
     else response.writeHead(admitted && request.method === 'GET' ? 503 : 400).end();
   });
   const trusted = getCACertificates('default');
@@ -43,7 +47,7 @@ it.each([
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
         HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined, NO_PROXY: '127.0.0.1' });
       reloadConfiguration();
-      const identity = files === 'refused' ? refused : accepted;
+      const identity = files === 'unverified' ? refused : accepted;
       await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin, use: true,
         clientCertificate: files === 'gone' ? { origin, certificatePath: join(homeDir, 'gone.crt'), keyPath: join(homeDir, 'gone.key') }
           : { origin, certificatePath: identity.leafCertificatePath, keyPath: identity.privateKeyPath } });
@@ -54,8 +58,14 @@ it.each([
       expect(fact.unavailableCode).toBe('plugin_account_census_failed');
       const description = describeUnavailableAgentPlugin({ ...fact, code: 'plugin_account_census_failed' }, 'switched off');
       expect(description).toContain(text);
+      if (files === 'unverified' || files === 'accepted') {
+        expect(description).toContain('The reason is unknown');
+        expect(description).toContain('Check this computer’s client certificate');
+      }
+      if (files === 'marked') expect(fact.unavailableCause?.errorCode).toBe('present_user_required');
+      expect(paths.some(path => path.endsWith('/v1/features'))).toBe(false);
       // A gateway that only drops the connection says nothing against the files, so nobody is sent to replace them.
-      expect(description.includes('--client-certificate')).toBe(files === 'refused' || files === 'gone');
+      expect(description.includes('--client-certificate')).toBe(files === 'gone');
     });
   } finally {
     setDefaultCACertificates(trusted);

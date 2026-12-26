@@ -14,6 +14,7 @@ import {
 } from '@/daemon/ownership/daemonOwnershipMetadata';
 import {
   assertHomeClientCertificateValidity,
+  ConfiguredHomeGatewayRefusal,
   HomeClientCertificateUnavailableError,
   readHomeHttpsOrigin,
   parseHomeClientCertificateFiles,
@@ -103,6 +104,12 @@ function readManagedReference(
 
 export function hasConfiguredHomeCertificateForUrl(targetUrl: string): boolean {
   return hasScopedHomeCertificateFiles(targetUrl) || readManagedReference(targetUrl, 'home') !== undefined;
+}
+
+/** The caller already established that this response lacks the Home's own mark. */
+export function readConfiguredHomeGatewayRefusal(url: string, status: number): ConfiguredHomeGatewayRefusal | undefined {
+  if ((status !== 400 && status !== 401 && status !== 403) || !hasConfiguredHomeCertificateForUrl(url)) return undefined;
+  return new ConfiguredHomeGatewayRefusal(status);
 }
 
 function assertManagedCertificateProcessAccess(scope: CertificateScope): void {

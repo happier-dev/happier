@@ -1,9 +1,12 @@
 import { readFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AxiosHeaders } from 'axios';
+import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
+import { IrohError } from '@happier-dev/iroh-native/node';
 import { FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol';
 
 const axiosGet = vi.hoisted(() => vi.fn());
@@ -15,7 +18,9 @@ vi.mock('axios', async (importOriginal) => {
 });
 
 import { reloadConfiguration } from '@/configuration';
-import { addServerProfile } from '@/server/serverProfiles';
+import { formatPublishedDaemonHomeRoute, readDaemonHomeGatewayRefusal, readPublishedDaemonHomeRoute } from '@/daemon/homeRouteStatus';
+import { prepareDaemonHomeIrohTransport } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
+import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, getServerProfile } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
@@ -27,7 +32,7 @@ describe('createLoopbackReadinessProbe', () => {
     vi.unstubAllGlobals();
   });
 
-  it.each([200, 400, 401, 403, 404, 405])('takes a gateway page with %s for an outage, sends no sign-in and claims no missing certificate', async status => {
+  it.each([200, 400, 401, 403, 404, 405])('distinguishes an unreadable page from an HTTP %s refusal before sending sign-in', async status => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('Request refused by gateway', { status })));
     const readiness = await createLoopbackReadinessProbe({
       serverUrl: 'https://gateway.example.test/home',
@@ -35,7 +40,6 @@ describe('createLoopbackReadinessProbe', () => {
       expectedServerIdentityId: 'srv_expected',
     })();
     expect(readiness).toMatchObject({ status: 'server_unreachable' });
-    // Without a named failure the connection keeps asking at its own pace.
     expect(readiness).not.toHaveProperty('failure');
     expect(axiosGet).not.toHaveBeenCalled();
   });
@@ -48,53 +52,118 @@ describe('createLoopbackReadinessProbe', () => {
   });
 
   it.each([
-    { by: 'a gateway page', data: '404 page not found', final: false },
-    { by: 'the Home', data: { error: 'Not found' }, final: true },
-  ])('takes a 404 of $by on the sign-in check as final: $final', async ({ data, final }) => {
+    { status: 401, data: 'Gateway refused', retryable: undefined },
+    { status: 403, data: 'Gateway refused', retryable: undefined },
+    { status: 404, data: 'Gateway refused', retryable: undefined },
+    { status: 404, data: { error: 'Not found' }, retryable: false },
+  ])('preserves the HTTP $status sign-in refusal with retryability $retryable', async ({ status, data, retryable }) => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({
       features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_expected' } } })));
-    axiosGet.mockResolvedValue({ status: 404, headers: new AxiosHeaders(), data });
+    axiosGet.mockResolvedValue({ status, headers: new AxiosHeaders(), data });
     const readiness = await createLoopbackReadinessProbe({ serverUrl: 'https://home.example.test', token: 'account-token' })();
     expect(readiness).toMatchObject({ status: 'server_unreachable' });
-    expect('failure' in readiness).toBe(final);
+    if (retryable === undefined) expect(readiness).not.toHaveProperty('failure');
+    else expect(readiness).toMatchObject({ failure: { code: 'home_readiness_refused', status, retryable } });
   });
 
-  it('names the configured certificate when the gateway refuses it with an answer instead of a TLS alert', async () => {
-    const [serverIdentity, accepted, refused] = await Promise.all([
-      createEphemeralTlsServerFixture(), createEphemeralTlsServerFixture({ usage: 'client' }), createEphemeralTlsServerFixture({ usage: 'client' }),
+  it.each([
+    { status: 400, configured: true }, { status: 401, configured: true }, { status: 403, configured: true },
+    { status: 400, configured: false }, { status: 401, configured: false }, { status: 403, configured: false },
+    { status: 404, configured: false }, { status: 405, configured: true },
+  ])('selects the Home route after an unmarked HTTP $status with certificate configured=$configured', async ({ status, configured }) => {
+    const staysOnHttps = configured && status !== 405;
+    const alternate = createHttpServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_expected' } },
+      }));
+    });
+    const [serverIdentity, accepted] = await Promise.all([
+      createEphemeralTlsServerFixture(), createEphemeralTlsServerFixture({ usage: 'client' }),
     ]);
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
       'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'NO_PROXY']);
     const [key, cert, ca, serverCa] = await Promise.all([readFile(serverIdentity.privateKeyPath), readFile(serverIdentity.leafCertificatePath),
       readFile(accepted.caCertificatePath), readFile(serverIdentity.caCertificatePath, 'utf8')]);
-    // A gateway such as nginx completes the handshake and answers every request without an accepted certificate with 400.
-    const gateway = createServer({ key, cert, ca, requestCert: true, rejectUnauthorized: false }, (request, response) => {
-      response.writeHead(request.socket instanceof TLSSocket && request.socket.authorized ? 500 : 400).end();
+    let gatewayRequests = 0;
+    let verifiedRequests = 0;
+    const gateway = createServer({ key, cert, ca, requestCert: true, rejectUnauthorized: configured }, (request, response) => {
+      gatewayRequests++;
+      if (request.socket instanceof TLSSocket && request.socket.authorized) verifiedRequests++;
+      response.writeHead(status).end('Gateway refused');
     });
     const trusted = getCACertificates('default');
     try {
       await withTempDir('happier-gateway-refusal-', async homeDir => {
-        await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
+        await Promise.all([gateway, alternate].map(server => new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))));
         const origin = `https://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
         setDefaultCACertificates([...trusted, serverCa]);
         env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
           HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined, NO_PROXY: '127.0.0.1' });
         reloadConfiguration();
-        await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin, use: true,
-          clientCertificate: { origin, certificatePath: refused.leafCertificatePath, keyPath: refused.privateKeyPath } });
+        const saved = await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin, use: true,
+          ...(configured ? { clientCertificate: { origin, certificatePath: accepted.leafCertificatePath, keyPath: accepted.privateKeyPath } } : {}) });
+        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: saved.id, observation: 'exact', descriptor: {
+          v: 1, revision: 1, homeServerIdentityId: 'srv_expected', canonicalServerUrl: origin,
+          endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }, { kind: 'https', url: origin }],
+        } });
         reloadConfiguration();
-        // Retryable: a computer waits for replaced files instead of stopping.
-        await expect(createLoopbackReadinessProbe({ serverUrl: origin, token: 'account-token', expectedServerIdentityId: 'srv_expected' })())
-          .resolves.toMatchObject({ status: 'server_unreachable',
-            failure: { code: 'client_certificate_unavailable', reason: 'rejected', retryable: true } });
+        const profile = await getServerProfile(saved.id);
+        if (!profile) throw new Error('Expected the saved Home');
+
+        const runtimeOrigin = `http://127.0.0.1:${(alternate.address() as AddressInfo).port}`;
+        const ensureHomeTunnel = vi.fn(async () => {
+          if (staysOnHttps) throw new IrohError('unavailable', 'Unexpected alternate route');
+          return { runtimeOrigin, observedPath: 'relay' as const, release: async () => undefined };
+        });
+        const cancellation = new AbortController();
+        const publishRuntimeOrigin = vi.fn(() => () => undefined);
+        let result: ReadinessProbeResult | undefined;
+        try {
+          const selection = prepareDaemonHomeIrohTransport({ runtime: { ensureHomeTunnel }, profile,
+            applicationCarrierEligibility: 'automatic', publishRuntimeOrigin, signal: cancellation.signal,
+            observeUnavailable: readiness => {
+              result ??= readiness;
+              cancellation.abort();
+            },
+          });
+          if (!staysOnHttps) {
+            const transport = await selection;
+            try {
+              expect(transport.carrier).toBe('iroh');
+              expect(ensureHomeTunnel).toHaveBeenCalledTimes(1);
+              expect(gatewayRequests).toBe(1);
+              expect(verifiedRequests).toBe(configured ? 1 : 0);
+            } finally {
+              await transport.release();
+            }
+            return;
+          }
+          await expect(selection).rejects.toThrow();
+          expect(verifiedRequests).toBe(1);
+          expect(ensureHomeTunnel).not.toHaveBeenCalled();
+          expect(publishRuntimeOrigin).not.toHaveBeenCalled();
+          expect(result).toMatchObject({ status: 'server_unreachable',
+            failure: { code: 'home_readiness_refused', status, retryable: true } });
+          const published = readPublishedDaemonHomeRoute(readDaemonHomeGatewayRefusal(result!));
+          expect(published).toEqual({ carrier: null, readinessRefusal: { status, retryable: true } });
+          const message = await formatPublishedDaemonHomeRoute(published!);
+          expect(message).toContain(`HTTP ${status}`);
+          expect(message).toContain('The reason is unknown');
+          expect(message).toContain('Check this computer’s client certificate');
+          expect(message).toContain('keeps trying this address');
+        } finally {
+          cancellation.abort();
+        }
       });
     } finally {
       setDefaultCACertificates(trusted);
       env.restore();
       reloadConfiguration();
-      gateway.closeAllConnections();
-      await new Promise(resolve => gateway.close(resolve));
-      await Promise.all([serverIdentity.cleanup(), accepted.cleanup(), refused.cleanup()]);
+      await Promise.all([gateway, alternate].map(server => new Promise<void>(resolve => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      })));
+      await Promise.all([serverIdentity.cleanup(), accepted.cleanup()]);
     }
   });
 
