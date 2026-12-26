@@ -4,7 +4,7 @@ import { defineProtocolJsonValue, defineProtocolObject } from '@happier-dev/plug
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_EVENT_REFS_V1,
     PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
 import { GSC_SERVICE, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { readSite, text, triggerKinds, updateSavedSiteTriggers, wantsTrigger, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
+import { readSite, requireCloudDailySyncSecret, text, triggerKinds, updateSavedSiteTriggers, wantsTrigger, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
 import { crawlAfterDeploy, dailySearchSync } from './workflow.js';
 import type { historyLocalInput } from './siteHistoryActions.js';
 
@@ -74,7 +74,6 @@ async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Si
                 filter: null, maximumObservationAgeMs: null },
         };
     } else {
-        if (cloud && !site.cloudGscSecret) throw new PluginError({ code: 'cloud_credential_missing' });
         input = {
             project, executionTarget: { kind: 'detached_run' },
             display: { name: `Sync Search Console · ${site.displayName}`, description: null },
@@ -84,7 +83,7 @@ async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Si
             } },
             ...(cloud ? { cloudGrowth: { siteId: site.id, jobKind: 'gsc_sync' as const,
                 gscProperty: site.gscProperty!, connectedAccountId: site.gscConnectedAccountId!,
-                secret: site.cloudGscSecret! } } : {}),
+                secret: requireCloudDailySyncSecret(site) } } : {}),
             trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', scheduleExpr: null, timezone: null, everyMs: 86_400_000 } },
         };
     }

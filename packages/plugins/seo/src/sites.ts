@@ -216,6 +216,11 @@ export function wantsTrigger(site: Site, kind: TriggerKind) {
     return kind === 'deploy' ? site.crawlAfterDeploy : site.syncGscDaily;
 }
 
+export function requireCloudDailySyncSecret(site: Site): NonNullable<Site['cloudGscSecret']> {
+    if (!site.cloudGscSecret) throw new PluginError({ code: 'cloud_credential_missing' });
+    return site.cloudGscSecret;
+}
+
 export function matchesSiteTriggerPlacement(site: Site, kind: TriggerKind, ref: TriggerRef | undefined,
     placementKind: 'cloud' | 'machine'): boolean {
     if (!wantsTrigger(site, kind)) return ref === undefined;

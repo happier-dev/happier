@@ -701,6 +701,33 @@ function movableHistoryFixture() {
     return { machine, cloud, rows, reads, placementService };
 }
 
+it('keeps history and daily sync on the Machine when a Cloud move lacks its Saved Secret', async () => {
+    const { machine, cloud, placementService } = movableHistoryFixture();
+    const { site, mountedAction, action, triggers } = await hostFixture('https://move.example', {
+        growthPlacementService: placementService, mountedActions: true,
+        siteOptions: { syncGscDaily: true },
+    });
+    const machineTriggers = [...triggers];
+    expect(machineTriggers).toHaveLength(1);
+
+    const move = () => mountedAction(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud });
+    await expect(move()).rejects.toMatchObject({ code: 'cloud_credential_missing' });
+    await expect(action(SEO_ACTION_IDS.sitePlacement, { siteId: site.id })).resolves.toEqual({
+        placement: { revision: 1, placement: machine }, rebindPending: false,
+    });
+    expect([...triggers]).toEqual(machineTriggers);
+
+    await mountedAction(SEO_ACTION_IDS.siteSave, {
+        id: site.id, displayName: 'Site', baseUrl: 'https://move.example', homeMachineId: 'history', serverId: 'server',
+        gscProperty: 'https://move.example', gscConnectedAccountId: 'search', syncGscDaily: true,
+        cloudGscSecret: { resourceId: 'consented-secret', revision: 1 },
+    });
+    await expect(move()).resolves.toMatchObject({ placement: cloud });
+    expect([...triggers.values()]).toEqual([expect.objectContaining({
+        cloudGrowth: expect.objectContaining({ jobKind: 'gsc_sync', siteId: site.id }),
+    })]);
+});
+
 it('roundtrips retained SEO history through Cloud and reconciles the daily trigger', async () => {
     vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
     let startRoot!: () => void;

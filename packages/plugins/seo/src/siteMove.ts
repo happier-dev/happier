@@ -8,7 +8,8 @@ import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, de
 import { SEO_HISTORY_ORDER } from './database.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { enrollMovedSiteTriggers } from './siteTriggerEnrollment.js';
-import { matchesSiteTriggerPlacement, mutateHistory, readSite, readSiteAndPlacement, retireSavedSiteTriggers, siteTriggersNeedRebinding } from './sites.js';
+import { matchesSiteTriggerPlacement, mutateHistory, readSite, readSiteAndPlacement, requireCloudDailySyncSecret,
+    retireSavedSiteTriggers, siteTriggersNeedRebinding, wantsTrigger } from './sites.js';
 
 const text = defineProtocolString({ minLength: 1 });
 export const moveSiteInput = defineProtocolObject({ siteId: text, destination: defineProtocolUnion([
@@ -59,6 +60,9 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
         if (!current || current.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
         await reconcileTriggers(current.placement.kind);
         return current;
+    }
+    if (destination.kind === 'cloud' && current?.placement.kind !== 'cloud' && wantsTrigger(site, 'daily')) {
+        requireCloudDailySyncSecret(site);
     }
     if (!current) {
         current = admitted(await placement.create(site.id, { kind: 'machine', machineId: site.homeMachineId },
