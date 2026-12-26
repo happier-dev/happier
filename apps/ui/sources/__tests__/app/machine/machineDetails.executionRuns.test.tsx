@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/executionRuns';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
 import { flushHookEffects, renderScreen as renderTestScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
@@ -67,6 +68,7 @@ const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+const { handleEphemeralSocketUpdate } = await import('@/sync/engine/socket/socket');
 const { sync } = await import('@/sync/sync');
 const initialState = getStorage().getState();
 const initialTelemetry = { initialized: globalThis.__HAPPIER_SENTRY_INIT__, optedOut: globalThis.__HAPPIER_CRASH_REPORTS_OPTOUT__ };
@@ -346,6 +348,59 @@ describe('MachineDetailScreen (execution runs section)', () => {
         await flushHookEffects();
         expect(runRows(screen, 'run-running')).toHaveLength(1);
         expect(runRows(screen, 'run-finished')).toHaveLength(1);
+    });
+    it('updates a mounted attached Run row when its Session reports completion', async () => {
+        const sessionId = 'sess-1';
+        const attached = createExecutionRun({ runId: 'attached-run', happySessionId: sessionId });
+        const prior = createExecutionRun({ runId: 'prior-run', status: 'succeeded' });
+        runs = [attached, prior];
+        const screen = await renderRuns();
+        await act(async () => { finishedFilters(screen)[0]!.props.rightElement.props.onValueChange(true); });
+        const status = () => runRows(screen, attached.runId)[0]?.props.run.status;
+        expect(status()).toBe('running');
+        const initialReadCount = listRequests().length;
+
+        const finished = { ...attached, status: 'succeeded', finishedAtMs: attached.updatedAtMs + 1 } as const;
+        runs = [finished, prior];
+        const report = (sourceServerId: string, sessionId: string, runId: string, runStatus: 'running' | 'succeeded') =>
+            handleEphemeralSocketUpdate({
+                sourceServerId,
+                update: EphemeralUpdateSchema.parse({
+                    type: 'execution-run-updated',
+                    sessionId,
+                    run: {
+                        runId,
+                        callId: attached.callId,
+                        sidechainId: attached.sidechainId,
+                        intent: attached.intent,
+                        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                        runClass: attached.runClass,
+                        ioMode: attached.ioMode,
+                        retentionPolicy: attached.retentionPolicy,
+                        permissionMode: 'read_only',
+                        status: runStatus,
+                        startedAtMs: attached.startedAtMs,
+                        ...(runStatus === 'succeeded' ? { finishedAtMs: finished.finishedAtMs } : {}),
+                    },
+                }),
+                addActivityUpdate: () => {},
+                addMachineActivityUpdate: () => {},
+                getSessionEncryption: () => null,
+                getSession: () => undefined,
+                applyMessages: () => {},
+            });
+        await act(async () => {
+            await report(serverB, sessionId, attached.runId, 'succeeded');
+            await report(serverA, 'another-session', attached.runId, 'succeeded');
+            await report(serverA, sessionId, 'sibling-run', 'succeeded');
+            await report(serverA, sessionId, attached.runId, 'running');
+        });
+        expect(status()).toBe('running');
+        expect(listRequests()).toHaveLength(initialReadCount);
+
+        await act(async () => { await report(serverA, sessionId, attached.runId, 'succeeded'); });
+        await waitForHomeGovernance(() => expect(status()).toBe('succeeded'));
+        expect(listRequests()).toHaveLength(initialReadCount + 1);
     });
     it('offers the finished-run filter only when finished runs exist', async () => {
         runs = [createExecutionRun({ runId: 'running' })];

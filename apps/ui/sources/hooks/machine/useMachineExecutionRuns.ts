@@ -3,7 +3,7 @@ import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/execu
 
 import { machineExecutionRunsList } from '@/sync/ops/machineExecutionRuns';
 import { retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralSharing';
-import { subscribeExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { subscribeAttachedMachineRunCompletion, subscribeExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 export type MachineExecutionRunsState =
@@ -62,5 +62,10 @@ export function useMachineExecutionRuns(input: MachineExecutionRunsInput) {
     }, [identity, input.enabled, input.refreshKey, refreshVersion]);
 
     const runningRuns = React.useMemo(() => state.runs.filter(run => run.status === 'running'), [state.runs]);
+    React.useEffect(() => {
+        if (!input.enabled || !identity.machineId || !identity.serverId || !identity.accountId) return;
+        return subscribeAttachedMachineRunCompletion(identity.serverId, runningRuns, refresh);
+    }, [identity, input.enabled, runningRuns]);
+
     return { state, runningRuns, refresh };
 }

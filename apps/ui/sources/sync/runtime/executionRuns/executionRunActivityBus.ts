@@ -6,6 +6,7 @@ import {
 import { ExecutionRunSessionUpdateStateSchema, type ExecutionRunPublicState, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunMachineActivityEphemeralV1Schema } from '@happier-dev/protocol/execution/runs/activityV1';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
+import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/executionRuns';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -321,4 +322,25 @@ export function subscribeExecutionRunActivity(address: ExecutionRunActivityAddre
             listenersByAddress.delete(key);
         }
     };
+}
+
+/** Machine inventory supplies the attached Run identities. Their Sessions publish completion. */
+export function subscribeAttachedMachineRunCompletion(
+    serverId: string,
+    runningRuns: readonly Pick<DaemonExecutionRunEntry, 'happySessionId' | 'runId'>[],
+    onCompletion: () => void,
+): () => void {
+    const runIdsBySession = new Map<string, Set<string>>();
+    for (const { happySessionId, runId } of runningRuns) {
+        if (!happySessionId) continue;
+        const runIds = runIdsBySession.get(happySessionId);
+        if (runIds) runIds.add(runId);
+        else runIdsBySession.set(happySessionId, new Set([runId]));
+    }
+
+    const unsubscribe = Array.from(runIdsBySession, ([sessionId, runIds]) =>
+        subscribeExecutionRunActivity({ serverId, sessionId }, ({ runId, terminal }) => {
+            if (terminal && runId !== null && runIds.has(runId)) onCompletion();
+        }));
+    return () => { for (const stop of unsubscribe) stop(); };
 }
