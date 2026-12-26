@@ -6,6 +6,30 @@ import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
 import { CrewArtifactV1Schema } from './crewArtifactV1.js';
 import { openCrewStartDocumentsV1 } from './openCrewStartDocumentsV1.js';
 
+it('opens an assigned Session row as a Run using only the Crew lead’s retained facts', async () => {
+  const member = { rowId: 'check', label: 'Checker', as: 'session' as const,
+    job: 'Read the release diff', instructions: 'Report the changed files' };
+  const parent = { sessionId: 'lead', crew: { source: { kind: 'session_edit' as const, sessionId: 'lead' },
+    rows: [
+      member,
+      { ...member, rowId: 'with-preset', setup: { kind: 'preset' as const, presetId: 'saved', presetName: 'Saved' } },
+      { ...member, rowId: 'with-role', roleId: 'saved-role' },
+    ] } };
+  const openAccountDocument = async (): Promise<never> => { throw new Error('Account document read'); };
+  const open = (crewRowId: string) => openCrewStartDocumentsV1({
+    kind: 'subagent', crewRowId, parent, retainedSessionOnly: true,
+  }, { roles: {}, openCrew: openAccountDocument, openRole: openAccountDocument, openPreset: openAccountDocument });
+
+  await expect(open('check')).resolves.toMatchObject({ ok: true, startedCrewRow: {
+    rowId: 'check', title: 'Checker', job: member.job, instructions: member.instructions,
+  } });
+  await expect(open('missing')).resolves.toMatchObject({ ok: false, errorCode: 'crew_row_unavailable' });
+  await expect(open('with-preset')).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable',
+    details: { reason: 'profile_unavailable', presetId: 'saved' } });
+  await expect(open('with-role')).resolves.toMatchObject({ ok: false, errorCode: 'role_target_unavailable',
+    details: { roleId: 'saved-role' } });
+});
+
 it.each(['direct', 'nested'] as const)('opens independent requester documents together for a %s Crew start', async kind => {
   const role = (roleId: string): ResolvedRoleV1 => ({
     roleId, name: roleId, instructions: roleInstructionsFromTextV1('Review the change.'),

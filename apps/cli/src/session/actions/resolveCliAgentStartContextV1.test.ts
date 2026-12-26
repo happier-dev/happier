@@ -188,6 +188,26 @@ describe('host agent-start snapshots', () => {
     expect(context?.roles).toEqual({ builder: frozen });
   });
 
+  it('resolves retained Crew Roles without an Account Role inventory', () => {
+    const frozenRole = { ...BUILT_IN_ROLES_V1.builder, roleId: 'session-builder', workspaceWrites: 'deny' as const,
+      instructions: roleInstructionsFromTextV1('Work on the retained Session only') };
+    const metadata = applySessionCrewRowEditV1({ work: { sessionRolesV1: {
+      overrides: {}, notes: '', sessionRoles: { 'session-builder': frozenRole },
+    } } }, input.sessionId, {
+      kind: 'upsert', row: { rowId: 'build', label: 'Build', as: 'session', roleId: 'session-builder', job: 'Read the diff' },
+    });
+    if (!metadata) throw new Error('Expected the Crew roster edit to save');
+    const withoutAccountSources = { ...input, metadata, appliedChildSelection: undefined, roleSourceInventory: undefined };
+    expect(resolveCliAgentStartContextV1(withoutAccountSources)).toMatchObject({ ok: false,
+      details: { reason: 'role_source_incomplete' } });
+    const context = requireContext({ ...withoutAccountSources, retainedCrewRun: true });
+    expect(context).toMatchObject({
+      crew: { rows: [{ rowId: 'build', roleId: 'session-builder' }] },
+      roles: { 'session-builder': { instructions: frozenRole.instructions, workspaceWrites: 'deny' }, builder: { roleId: 'builder' } },
+      baseline: { configuration: { agentTarget: backendTarget } },
+    });
+  });
+
   it('uses destination Role deny and refuses an unavailable Account authority', () => {
     const context = requireContext({ ...input, accountRoleOverrides: { status: 'ready', overrides: {
       builder: { roleId: 'builder', workspaceWrites: 'deny' },

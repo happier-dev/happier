@@ -416,6 +416,11 @@ With Full access on both sides, the packet also carries a sign-in the Home made 
 that Machine, never the person's own sign-in or Account key. The one-time notice says so. The daemon keeps it for that Session only and uses it for
 the Agent's Actions and Runs. The person's settings and tool servers stay closed there, so the Session and
 its Runs work with the tool servers the start brought.
+The lead of a Crew can use that Session's own retained rows to start members as
+attached Runs on the same Machine. The start uses the Session's admitted Agent
+and account custody, the lead's permission ceiling, and Roles already in the
+Session or built into Happier. An assignment that needs an Account library
+Preset, Role, or Crew must be opened from a device with access to that library.
 
 `startValues.mcp` holds each tool server the start would use, by id and name. A server
 that can start there also has its `entry`, which names saved secrets by reference only.

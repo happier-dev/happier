@@ -52,6 +52,7 @@ export function createCliAgentStartContext(
         workDepthLimit: settings.workDepthLimit, allowLists: settings.sessionAgentStartAllowListsV1 };
     }
     const scopeOnly = options?.purpose === 'session_scope' || options?.purpose === 'workflow_scope';
+    const retainedCrewRun = options?.purpose === 'retained_session_crew_run';
     const session = await measureActionStartPhaseV1(context, 'caller_session', () => resolveActionCallerSession(context, options?.readBotPause));
     const refuse = (reason: import('@happier-dev/protocol/workflows/workflowProgressV1').WorkflowTargetUnavailableReasonV1,
       failureCause?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionFailureCauseV1) =>
@@ -110,7 +111,7 @@ export function createCliAgentStartContext(
       }
       if (!scopeOnly && !session.backendTarget) return { refusalReason: 'caller_agent_unavailable' } as const;
       const appliedSelectionHasDirectCustody = appliedChildSelection?.status === 'unavailable' && appliedChildSelection.reason === 'direct_custody';
-      const directParentCustody = options?.purpose === 'attached_execution_run' && appliedSelectionHasDirectCustody;
+      const directParentCustody = (options?.purpose === 'attached_execution_run' || retainedCrewRun) && appliedSelectionHasDirectCustody;
       // A fresh child with its own model or a different Agent does not need
       // the caller's applied model. Role defaults still use the caller Agent.
       const useCallerAgentForRoles = !scopeOnly && !callingRun && !workflowStepRoleDefaultEngine && appliedChildSelection?.status !== 'applied'
@@ -123,14 +124,14 @@ export function createCliAgentStartContext(
         || Boolean(workflowStepRoleDefaultEngine) || useCallerAgentForRoles);
       const attachedReviewRoleId = !scopeOnly && !hasRoleBaseline && !appliedSelectionHasDirectCustody
         ? options?.attachedReviewRoleId : undefined;
-      if (!scopeOnly && !hasRoleBaseline && !inheritsFromRun && !directParentCustody && needsAppliedParent && !attachedReviewRoleId) {
+      if (!scopeOnly && !retainedCrewRun && !hasRoleBaseline && !inheritsFromRun && !directParentCustody && needsAppliedParent && !attachedReviewRoleId) {
         if (appliedSelectionHasDirectCustody) return { teamCredentialUnavailable: true } as const;
         return {
           refusalReason: 'engine_unavailable',
           failureCause: appliedChildSelection?.status === 'unavailable' ? appliedChildSelection.failureCause : undefined,
         } as const;
       }
-      const readsRoles = hasRoleBaseline || attachedReviewRoleId !== undefined;
+      const readsRoles = !retainedCrewRun && (hasRoleBaseline || attachedReviewRoleId !== undefined);
       const [roleSourceResult, settingsResult, agentInventoryResult] = await Promise.allSettled([
         readsRoles ? (async () => {
           if (heldWorkflow) return readRequesterRoleSourcesV1(heldWorkflow.birth.roles);
@@ -163,7 +164,7 @@ export function createCliAgentStartContext(
       const availableAgents = agentInventoryResult.value;
       if (readsRoles && !availableAgents) return { refusalReason: 'agent_probe_failed' } as const;
       // Only a complete child snapshot updates the live Role owner's resolution. A Run's engine is not the Session's, so it never does.
-      const roles = hasRoleBaseline && !callingRun && sessionRoleContext && session.backendTarget && availableAgents ? await measureActionStartPhaseV1(context, 'role_sources', () =>
+      const roles = readsRoles && hasRoleBaseline && !callingRun && sessionRoleContext && session.backendTarget && availableAgents ? await measureActionStartPhaseV1(context, 'role_sources', () =>
         sessionRoleContext.resolveRoles({
           defaultEngine: readCliSessionEngineBaselineV1({ backendTarget: session.backendTarget!, appliedChildSelection }).defaultEngine,
           availableAgentTargetKeys: availableAgents.items.filter(item => item.enabled).map(item => item.targetKey),
@@ -187,6 +188,7 @@ export function createCliAgentStartContext(
     context.signal?.throwIfAborted();
     if (requiresBoundStartPolicy && !settings) return refuse('requester_projection_unavailable');
     const accountRoleOverrides = heldWorkflow ? readRequesterRoleOverridesV1(heldWorkflow.birth.roles)
+      : retainedCrewRun ? { status: 'ready' as const, overrides: {} }
       : readsRoles ? await readReadyAccountRoleOverrides(context.signal) : undefined;
     const resolved = resolveCliAgentStartContextV1({
       recordActionStartDiagnostic: context.recordActionStartDiagnostic,
@@ -202,7 +204,8 @@ export function createCliAgentStartContext(
       turnDepth,
       callerPermissionMode: context.callerPermissionMode ?? null, settings,
       accountRoleOverrides,
-      roles: readsRoles ? roles : {},
+      roles: readsRoles || retainedCrewRun ? roles : {},
+      ...(retainedCrewRun ? { retainedCrewRun: true } : {}),
       rolesLeftOut,
       attachedReviewRoleId,
       availableAgentTargetKeys: availableAgents?.items

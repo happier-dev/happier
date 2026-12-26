@@ -79,6 +79,13 @@ export function readSessionCrewRowTitleV1(row: SessionCrewRowV1): string {
   return row.label ?? row.title ?? row.roleId ?? row.rowId;
 }
 
+/** A Full guest Session can start its retained assignments as attached Runs. */
+export function resolveSessionCrewRowStartKindV1(
+  row: Pick<SessionCrewRowV1, 'as'>, retainedSessionOnly?: true,
+): SessionCrewRowV1['as'] {
+  return retainedSessionOnly ? 'subagent' : row.as;
+}
+
 /** Visible routes are the lead's direct rows and the direct rows along this branch. */
 export function selectSessionCrewRowsV1(snapshot: Pick<SessionRolesV1, 'crew'> | undefined | null): readonly SessionCrewRowV1[] {
   const crew = snapshot?.crew;

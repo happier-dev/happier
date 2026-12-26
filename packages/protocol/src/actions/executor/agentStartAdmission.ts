@@ -45,7 +45,8 @@ import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { isUnapprovedWorkForAnotherPersonV1, OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '../actionRequestAttributionV1.js';
 import { readExternalActionRequesterPolicy } from '../actionApprovalPolicy.js';
 import { actionInputIssueFailure } from './actionInputValidation.js';
-import { defaultExecutionRunPermissionMode, executionRunPermissionModeFromSessionModeV1 } from '../executionRunActionPermissionMode.js';
+import { defaultExecutionRunPermissionMode, executionRunPermissionIntentV1, executionRunPermissionModeFromSessionModeV1 } from '../executionRunActionPermissionMode.js';
+import { resolveEffectivePermissionMode } from '../permissionPrivilege.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { isAgentStartActionV1, readAgentStartActionV1, readAgentMachineDriveActionV1, hasAgentMachineDriveActionV1, type NamedMachineV1 } from '../agentStartActions.js';
 export { isAgentStartActionV1 } from '../agentStartActions.js';
@@ -380,6 +381,7 @@ export async function openCrewRunStartV1(
     const personSession = person && sessionId ? await deps.readPersonSessionCrewStart?.(sessionId, context) : undefined;
     if (personSession && 'ok' in personSession) return personSession;
     const agent = caller?.kind === 'session' && caller.sessionId === sessionId ? start : undefined;
+    const retainedSessionOnly = agent && crewRowId && context.retainedSessionCrewRowsAsRuns ? true : undefined;
     const crew = agent?.crew ?? personSession?.roles.crew;
     const machineId = agent?.baseline.machineId ?? personSession?.parent?.executionTarget?.machineId;
     if (!sessionId || !crew || !machineId || person && context.expectedSessionMachineId
@@ -387,7 +389,7 @@ export async function openCrewRunStartV1(
         return crewRowId ? { ok: false as const, error: 'crew_row_unavailable', errorCode: 'crew_row_unavailable',
             details: { crewRowId }, effectAttempted: false } : undefined;
     }
-    const opened = await openCrewStartDocumentsV1({ kind: 'subagent', crewRowId, roleId,
+    const opened = await openCrewStartDocumentsV1({ kind: 'subagent', crewRowId, roleId, retainedSessionOnly,
         parent: { sessionId, crew } }, {
         roles: agent?.roles ?? {},
         isSessionEngine: agent ? engine => isCallerEngineV1(engine, agent.baseline) : undefined,
@@ -396,8 +398,12 @@ export async function openCrewRunStartV1(
     });
     if (!opened.ok) return opened;
     if (!opened.startedCrewRow) return undefined;
+    const requestedPresetId = readNonEmptyString(input.presetId ?? input.launchProfileId) ?? undefined;
+    if (retainedSessionOnly && requestedPresetId) {
+        return { ...actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable'), effectAttempted: false };
+    }
     // The Preset the start names comes before the row's own setup, as in a Session start; the row keeps its Role.
-    const named = await openSessionStartPresetV1({ profileId: readNonEmptyString(input.presetId ?? input.launchProfileId) ?? undefined,
+    const named = await openSessionStartPresetV1({ profileId: requestedPresetId,
         roleId: opened.role?.roleId }, deps, context);
     if (!named.ok) return { ...named, effectAttempted: false };
     if (named.presetCrewId) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'selection_unavailable');
@@ -409,8 +415,8 @@ export async function openCrewRunStartV1(
         const captured = deps.readSessionStartAgentRouting?.(key);
         if (captured) return captured;
         if (attachedRouting?.key === key) return attachedRouting;
-        // The exact Run host checks that a person's effective selection is offered there.
-        if (agent && !agent.availableAgentTargetKeys?.includes(key)) return undefined;
+        // Retained rows resolve the target here; the ordinary attached Run host checks its availability.
+        if (agent && !retainedSessionOnly && !agent.availableAgentTargetKeys?.includes(key)) return undefined;
         const target = AgentExecutionTargetV1Schema.safeParse(readExecutionRunStartTargetV1(key));
         return target.success ? { target: target.data, key: buildBackendTargetKeyV2(target.data) } : undefined;
     };
@@ -467,14 +473,21 @@ export async function openCrewRunStartV1(
     // Accounts the row chose for itself stay its choice.
     const callerProviderModel = takesSessionAgent && agent && credentials === undefined
         ? readNamedModelOnCallerProvider(agent.baseline, targetKey, request.modelId, input) : undefined;
-    const permissionMode = request.permissionMode
+    let permissionMode = request.permissionMode
         ?? (fields.permissionMode && executionRunPermissionModeFromSessionModeV1(fields.permissionMode));
+    if (permissionMode === undefined && retainedSessionOnly && agent) {
+        const runIntent = ExecutionRunIntentSchema.safeParse(request.intent).data ?? 'delegate';
+        const defaultPermission = defaultExecutionRunPermissionMode(runIntent);
+        const effective = resolveEffectivePermissionMode({ currentMode: executionRunPermissionIntentV1(defaultPermission),
+            admittedPermissionCeiling: agent.callerPermissionCeiling });
+        if (effective.ok) permissionMode = executionRunPermissionModeFromSessionModeV1(effective.effectiveMode);
+    }
     if (permissionMode === undefined && actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
         return { ...actionInputIssueFailure({ code: 'custom', path: ['permissionMode'], message: 'Permission mode is required' }), effectAttempted: false };
     }
     const model = !hasAuthoredModel && input.childSelection === undefined ? fields.modelSelection : undefined;
-    // A row that takes the Session's Agent runs like it, on its model and accounts; a chosen Agent runs on its own default.
-    const independentDefault = !takesSessionAgent
+    // Naming an Agent on a retained row leaves model and account selection to ordinary attached Run admission.
+    const independentDefault = !retainedSessionOnly && !takesSessionAgent
         && model === undefined && credentials === undefined && !hasAuthoredModel && !authoredCredentials;
     const config = fields.configuration && input.sessionConfigOptionOverrides === undefined && input.configOptions === undefined
         ? buildSessionConfigOptionOverridesFromServerStart(fields.configuration) : undefined;

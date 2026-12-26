@@ -4076,6 +4076,7 @@ describe('requester Session lifecycle custody', () => {
     expect(recovered?.credentials).toMatchObject({ ...credentials, credentialProvenance: 'stored_session' });
     expect(recovered?.credentials.requesterSessionCredentialScope).toEqual({ serverId: attribution.serverId, serverHttpBaseUrl: origin });
     expect(JSON.stringify(recovered?.credentials)).not.toContain('requesterSessionCredentialScope');
+    expect(recovered?.settingsWithheld).toBeUndefined();
     expect(recovered?.accountSettingsContext.source).toBe('network');
     expect(getActiveAccountSettingsSnapshot()).toBe(alice);
     expect(await recovered?.isCurrent()).toBe(true);

@@ -34,6 +34,7 @@ export function createSessionRoleContext(params: Readonly<{
   prepareAccountRoleOverrides?: (signal?: AbortSignal) => Promise<void>;
   readOperationContext?: () => SavedSecretOperationContextV1 | undefined;
   readDefaultEngine?: () => RoleEngineV1;
+  readRetainedSessionCrewRowsAsRuns?: () => true | undefined;
   /** Existing Session-admitted Agent registry; selection policy stays with inventory. */
   readAgentCatalogSnapshot?: typeof import('@/agent/catalog/snapshot').readAgentCatalogSnapshot;
   /** Read from the same admitted native-selection owner as child execution. */
@@ -147,17 +148,21 @@ export function createSessionRoleContext(params: Readonly<{
     const leadSessionId = readSessionManagerSessionIdV1(organization);
     const crewRows = options?.modality === 'voice' ? [] : selectSessionCrewRowsV1(sessionRoles);
     if (!role && !leadSessionId && !sessionRoles?.notes && !crewRows.length && !sessionRoles?.startedCrewRow) return null;
+    const retainedSessionCrewRowsAsRuns = crewRows.some(row => row.as === 'session')
+      ? params.readRetainedSessionCrewRowsAsRuns?.() : undefined;
     return {
       ...(role ? { role } : {}), availableRoles: Object.values(roles),
       ...(organization.origin ? { originKind: organization.origin.kind } : {}),
       ...(sessionRoles?.notes ? { notes: sessionRoles.notes } : {}),
       ...(crewRows.length ? { crewRows } : {}),
+      ...(retainedSessionCrewRowsAsRuns ? { retainedSessionCrewRowsAsRuns } : {}),
       ...(sessionRoles?.startedCrewRow ? { startedCrewRow: sessionRoles.startedCrewRow } : {}),
       ...(leadSessionId ? { worker: { leadSessionId, taskBoundary: sessionRoles?.notes ?? '' } } : {}),
     };
   };
   return {
     resolvePromptContext, resolveRoles, prepare, readAccountOverrides,
+    readRetainedSessionCrewRowsAsRuns: params.readRetainedSessionCrewRowsAsRuns,
     readRoleSources: params.readRoleSources,
     /** For the list the last resolution read. */
     readRolesLeftOut: () => listRolesLeftOutV1(roleSourceInventory),

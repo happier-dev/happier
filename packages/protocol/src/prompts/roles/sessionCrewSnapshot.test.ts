@@ -63,4 +63,12 @@ describe('the Session Crew snapshot', () => {
     expect(run).toContain('Write release notes');
     expect(run).not.toContain('session.update.post');
   });
+
+  it('instructs a retained Crew to start its Session rows as Runs', () => {
+    const crewRows = selectSessionCrewRowsV1(snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source, rows } }));
+    expect(renderSessionRoleBlockV1({ crewRows })).toMatch(/Implement the fix.+session\.spawn_new/u);
+    const retained = renderSessionRoleBlockV1({ crewRows, retainedSessionCrewRowsAsRuns: true });
+    expect(retained).toMatch(/Implement the fix.+subagents\.delegate\.start.+\{"crewRowId":"build"\}/u);
+    expect(retained).not.toContain('session.spawn_new');
+  });
 });

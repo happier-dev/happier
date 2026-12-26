@@ -1,5 +1,5 @@
 import type { ResolvedRoleV1 } from './rolesV1.js';
-import { readSessionCrewRowTitleV1, type SessionCrewRowV1, type StartedCrewRowV1 } from './sessionRolesSnapshot.js';
+import { readSessionCrewRowTitleV1, resolveSessionCrewRowStartKindV1, type SessionCrewRowV1, type StartedCrewRowV1 } from './sessionRolesSnapshot.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { readRoleInlineInstructionsV1 } from './roleInstructionsV1.js';
 
@@ -12,6 +12,7 @@ export type SessionRolePromptContextV1 = Readonly<{
   availableRoles?: readonly ResolvedRoleV1[];
   notes?: string;
   crewRows?: readonly SessionCrewRowV1[];
+  retainedSessionCrewRowsAsRuns?: true;
   startedCrewRow?: StartedCrewRowV1;
   worker?: Readonly<{ leadSessionId: string; taskBoundary: string }>;
 }>;
@@ -68,12 +69,15 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
   }
   if (!voice && context.crewRows?.length) {
     lines.push('Available crew rows (discover the Action schema before calling):');
+    let hasSessionRows = false;
     for (const row of context.crewRows) {
-      const actionId = row.as === 'session' ? SESSION_SPAWN_NEW_ACTION_ID_V1 : SUBAGENTS_DELEGATE_START_ACTION_ID_V1;
-      lines.push(`${escape(row.job)} → ${escape(readSessionCrewRowTitleV1(row))} on ${escape(describeRowSetup(row))} (${row.as}) → ${actionId} ${data({ crewRowId: row.rowId })}`);
+      const startKind = resolveSessionCrewRowStartKindV1(row, context.retainedSessionCrewRowsAsRuns);
+      if (startKind === 'session') hasSessionRows = true;
+      const actionId = startKind === 'session' ? SESSION_SPAWN_NEW_ACTION_ID_V1 : SUBAGENTS_DELEGATE_START_ACTION_ID_V1;
+      lines.push(`${escape(row.job)} → ${escape(readSessionCrewRowTitleV1(row))} on ${escape(describeRowSetup(row))} (${startKind}) → ${actionId} ${data({ crewRowId: row.rowId })}`);
     }
     lines.push('Give work that fits a row to that row, not to a native subagent.');
-    if (context.crewRows.some((row) => row.as === 'session')) lines.push('After starting a session row, end your turn. Its report or question wakes you; a message to you waits until your turn ends, so do not sleep or poll.');
+    if (hasSessionRows) lines.push('After starting a session row, end your turn. Its report or question wakes you; a message to you waits until your turn ends, so do not sleep or poll.');
   }
   if (context.notes) lines.push(`Orchestration notes: ${escape(context.notes)}`);
   if (context.source === 'execution_run') lines.push('Your final answer is your report: it goes to whoever started you. Put everything they asked for in it.');

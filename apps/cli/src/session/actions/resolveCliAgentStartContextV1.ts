@@ -49,6 +49,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
   metadata: Readonly<Record<string, unknown>> | null;
   appliedChildSelection?: ExecutionRunAppliedParentSelection;
   directParentCustody?: true;
+  retainedCrewRun?: true;
   /** Fresh, unrelated child Start consumes caller identity for Role defaults. */
   useCallerAgentForRoles?: true;
   /** Workflow daemon birth only: resolved child engine, never origin readback. */
@@ -88,7 +89,8 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
   const applied = !workflowRun && input.appliedChildSelection?.status === 'applied' ? input.appliedChildSelection : undefined;
   const { modelSelection: model, defaultEngine: engineBaseline } = readCliSessionEngineBaselineV1({ backendTarget: input.backendTarget,
     appliedChildSelection: applied });
-  const defaultEngine = applied || workflowRun || input.useCallerAgentForRoles ? engineBaseline : input.workflowStepRoleDefaultEngine;
+  const defaultEngine = applied || workflowRun || input.useCallerAgentForRoles || input.retainedCrewRun
+    ? engineBaseline : input.workflowStepRoleDefaultEngine;
   // Workflow materialization needs the applied source. Generic child configuration
   // leaves custody to the attached launch owner.
   let appliedTeamModelSelection: AgentStartContextV1['baseline']['appliedTeamModelSelection'];
@@ -106,7 +108,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
   }));
   const roles: Record<string, ResolvedRolesSnapshotV1[string]> = { ...input.roles };
   if (!input.roles) {
-    if (roleSourcesUnavailableV1(input.roleSourceInventory)) return refuse('role_source_incomplete');
+    if (!input.retainedCrewRun && roleSourcesUnavailableV1(input.roleSourceInventory)) return refuse('role_source_incomplete');
     if (input.accountRoleOverrides?.status !== 'ready') return refuse('role_overrides_unavailable');
     const roleInputs = { sessionRoles, roleSourceInventory: input.roleSourceInventory,
       settingsOverrides: input.accountRoleOverrides.overrides,
@@ -143,7 +145,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
     connectedServices: applied.teamCredentialModel ? undefined : applied.connectedServices,
     capabilitySelection: readSessionCapabilitySelectionFromMetadataV1(metadata),
     ...(metadata.transcriptStorage === 'direct' || metadata.transcriptStorage === 'persisted' ? { transcriptStorage: metadata.transcriptStorage } : {}),
-  } : undefined;
+  } : input.retainedCrewRun ? { agentTarget: input.backendTarget } : undefined;
   return {
     caller: workflowRun
       ? { kind: 'originless', runId: workflowRun.runId, runDepth: workflowRun.runDepth,

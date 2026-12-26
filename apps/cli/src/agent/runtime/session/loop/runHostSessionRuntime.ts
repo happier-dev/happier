@@ -2501,6 +2501,9 @@ async function runHostedSessionRuntime(
   const sessionRoleContext = createSessionRoleContext({
     readOperationContext: readSessionOpenAccountOperation,
     readMetadata: () => currentLifecycleSession.getMetadataSnapshot?.() ?? runtimeMetadata,
+    readRetainedSessionCrewRowsAsRuns: () =>
+      protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
+        ? currentLifecycleSession.getProtectedSessionSettings?.()?.settingsWithheld : undefined,
     readRoleSources,
     readAccountRoleOverrides: () => {
       if (runtimeAuthority.scope !== 'account') return { status: 'ready', overrides: {} };

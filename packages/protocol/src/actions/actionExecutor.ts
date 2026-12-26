@@ -4822,7 +4822,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         { ...ctx, callerPermissionMode: caller.effectiveCallerMode }, typeof targetSessionId === 'string' ? targetSessionId : undefined,
         {
           // A goal change that starts no work needs the caller's Session scope only, not its applied model.
-          ...(ctx.actionCaller?.kind === 'session' && selectorGoalMutation && !agentStartAction ? { purpose: 'session_scope' } : explicitRunDefault ? { executionRunChildSelection: 'agentDefault' } : attachedRoleFreeRun
+          ...(ctx.retainedSessionCrewRowsAsRuns && explicitCrewRun ? { purpose: 'retained_session_crew_run' }
+            : ctx.actionCaller?.kind === 'session' && selectorGoalMutation && !agentStartAction ? { purpose: 'session_scope' } : explicitRunDefault ? { executionRunChildSelection: 'agentDefault' } : attachedRoleFreeRun
             ? { purpose: 'attached_execution_run' } : {}),
           ...(!roleSelected ? freshSessionSelection : undefined),
           ...(attachedReviewRoleId ? { attachedReviewRoleId } : {}),

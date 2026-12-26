@@ -9,7 +9,7 @@ import { BUILT_IN_ROLES_V1 } from '../../prompts/roles/builtInRolesV1.js';
 import type { RoleEngineV1 } from '../../prompts/roles/roleArtifactV1.js';
 import type { ResolvedRoleV1, ResolvedRolesSnapshotV1 } from '../../prompts/roles/rolesV1.js';
 import {
-  inheritSessionCrewV1, readSessionCrewRowTitleV1, selectSessionCrewRowsV1,
+  inheritSessionCrewV1, readSessionCrewRowTitleV1, resolveSessionCrewRowStartKindV1, selectSessionCrewRowsV1,
   type SessionCrewRosterV1, type SessionCrewSourceV1, type SessionRolesV1, type StartedCrewRowV1,
 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { mergeSessionCapabilitySelectionsV1, setSessionCapabilitySelectionItemV1,
@@ -71,6 +71,8 @@ export async function openCrewStartDocumentsV1(
     crewRowId?: string;
     roleId?: string;
     parent?: Pick<SessionRolesV1, 'crew'> & { sessionId: string };
+    /** A Full encrypted guest's own Session can open only the rows and facts it holds locally. */
+    retainedSessionOnly?: true;
     defaultList?: DefaultSubagentsListV1;
     inheritDefaultList?: boolean;
   }>,
@@ -96,10 +98,21 @@ export async function openCrewStartDocumentsV1(
   if (matches.length > 1) return refuse('crew_row_ambiguous', { rowIds: matches.map(row => row.rowId) });
   const assignment = matches[0];
   if (crewRowId && !assignment) return refuse('crew_row_unavailable', { crewRowId });
-  if (assignment && assignment.as !== input.kind) return refuse('crew_row_wrong_run_kind', { crewRowId: assignment.rowId });
+  if (assignment && resolveSessionCrewRowStartKindV1(assignment, crewRowId ? input.retainedSessionOnly : undefined) !== input.kind) {
+    return refuse('crew_row_wrong_run_kind', { crewRowId: assignment.rowId });
+  }
+  const presetUnavailable = ({ presetId, presetName }: Extract<NonNullable<CrewRowV1['setup']>, { kind: 'preset' }>) =>
+    refuse('target_unavailable', {
+      code: 'target_unavailable', reason: 'profile_unavailable', presetId, presetName,
+    } satisfies z.infer<typeof CrewRowPresetUnavailableV1Schema>);
+  if (input.retainedSessionOnly && assignment?.setup?.kind === 'preset') return presetUnavailable(assignment.setup);
+  if (input.retainedSessionOnly && assignment?.setup?.kind === 'crew') {
+    return refuse('crew_content_unavailable', { crewId: assignment.setup.crewId });
+  }
   const openRole = async (target: string | undefined) => {
     if (!target) return { ok: true as const, role: undefined };
-    const opened = ports.openRole ? await ports.openRole(target) : { ok: true as const, role: ports.roles[target] };
+    const opened = ports.openRole && !input.retainedSessionOnly
+      ? await ports.openRole(target) : { ok: true as const, role: ports.roles[target] };
     if (!opened.ok) return { ...opened, effectAttempted: false };
     if (!opened.role?.enabled) return refuse('role_target_unavailable', { roleId: target });
     return opened;
@@ -145,10 +158,6 @@ export async function openCrewStartDocumentsV1(
   if (recipientChoices.status === 'rejected') throw recipientChoices.reason;
   if (presetRead.status === 'rejected') throw presetRead.reason;
   const preset = presetRead.value;
-  const presetUnavailable = ({ presetId, presetName }: Extract<NonNullable<CrewRowV1['setup']>, { kind: 'preset' }>) =>
-    refuse('target_unavailable', {
-      code: 'target_unavailable', reason: 'profile_unavailable', presetId, presetName,
-    } satisfies z.infer<typeof CrewRowPresetUnavailableV1Schema>);
   if (preset && !preset.ok) {
     const { details } = preset;
     if (setup?.kind === 'preset' && preset.errorCode === 'target_unavailable'

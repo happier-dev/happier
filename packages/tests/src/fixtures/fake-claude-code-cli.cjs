@@ -679,6 +679,8 @@ async function runSdkStreamUntilEof() {
       emitSdk({ type: 'command_lifecycle', command_uuid: submittedUuid, state: 'started', uuid: randomUUID(), session_id: sessionId });
     }
     const submittedPrompt = readSubmittedPromptText(msg) ?? promptText;
+    const sessionActionMarker = 'SESSION_MCP_ACTION_JSON:';
+    const sessionActionIndex = promptText.indexOf(sessionActionMarker);
     // The real CLI finishes SessionStart before it takes the first message.
     if (scenario === 'auth-refused-while-stale-token' || scenario === 'usage-limit-once') await sessionStartReported;
     let promptBlocked = false;
@@ -886,7 +888,8 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
-    const reportDelegateEvidence = scenario === 'delegate-evidence-json' && submittedPrompt.includes('Work Loop delegate:');
+    const reportDelegateEvidence = scenario === 'delegate-evidence-json'
+      && sessionActionIndex < 0 && submittedPrompt.includes('Work Loop delegate:');
     const reviewQuestion = scenario === 'review-json' && submittedPrompt.includes('Review fixture question:');
     const continueAfterQuestion = reportDelegateEvidence || reviewQuestion;
     if ((scenario === 'work-loop-question' && submittedPrompt.includes('Work Loop Run question:')) || continueAfterQuestion) {
@@ -1333,8 +1336,6 @@ async function runSdkStreamUntilEof() {
 
     // Execute from the actual vendor process: Agent-visible contexts intentionally
     // carry no bearer, and the real Session MCP owner admits this Agent tree.
-    const sessionActionMarker = 'SESSION_MCP_ACTION_JSON:';
-    const sessionActionIndex = promptText.indexOf(sessionActionMarker);
     if (sessionActionIndex >= 0) {
       const request = JSON.parse(promptText.slice(sessionActionIndex + sessionActionMarker.length).trim());
       const toolUseId = randomUUID();

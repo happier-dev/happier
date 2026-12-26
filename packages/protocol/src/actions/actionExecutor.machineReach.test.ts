@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorContext } from './actionExecutor.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from './externalActionApi.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
@@ -467,6 +468,53 @@ describe('Machine reach through existing Session Action targets', () => {
       }
       expect(starts[0]).not.toHaveProperty('request.crewRowId');
       expect(starts[0]).not.toHaveProperty('request.connectedServices.bindingsByServiceId.parent/auth');
+    });
+
+  it.each(['execution.run.start', 'subagents.delegate.start'] as const)(
+    'starts only a retained Crew row on the Session computer and within its permission through %s', async actionId => {
+      const { agentStartContext } = agent;
+      if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
+      const starts: unknown[] = [];
+      const executor = createActionExecutor({
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'own' }),
+        executionRunStart: async (sessionId, request, options) => {
+          starts.push({ sessionId, request, options });
+          return { runId: 'crew-run', callId: 'crew-call', sidechainId: 'crew-call' };
+        },
+      });
+      const context: ActionExecutorContext = {
+        ...agent, retainedSessionCrewRowsAsRuns: true, machineDriveReach: { kind: 'own_machine' },
+        agentStartContext: {
+          ...agentStartContext,
+          baseline: { ...agentStartContext.baseline, configuration: { agentTarget: startHere.agentTarget } },
+          crew: { source: { kind: 'session_edit', sessionId: source }, rows: [
+            { rowId: 'build', label: 'Builder', as: 'session', job: 'Read the diff', instructions: 'Verify the changed behavior',
+              setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({
+                preferredAgentTargetKey: buildBackendTargetKeyV2(startHere.agentTarget),
+              }) } },
+          ] },
+        },
+      };
+      const input = { sessionId: source, crewRowId: 'build', instructions: 'Check the work',
+        ...(actionId === 'execution.run.start' ? { intent: 'delegate', retentionPolicy: 'ephemeral',
+          runClass: 'bounded', ioMode: 'request_response' } : {}) };
+
+      expect(await executor.execute(actionId, { ...input, crewRowId: 'another-row' }, context))
+        .toMatchObject({ ok: false, errorCode: 'crew_row_unavailable' });
+      expect(await executor.execute(actionId, { ...input, sessionId: target }, context)).toMatchObject({ ok: false });
+      expect(await executor.execute(actionId, input, { ...context, expectedSessionMachineId: 'other' }))
+        .toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+      expect(await executor.execute(actionId, { ...input, permissionMode: 'workspace_write' }, context))
+        .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+      expect(starts).toEqual([]);
+
+      const started = await executor.execute(actionId, input, context);
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+      expect(starts).toMatchObject([{ sessionId: source, request: { backendTarget: startHere.agentTarget, permissionMode: 'read_only' },
+        options: { ...(actionId === 'execution.run.start' ? { targetMachineId: 'own' } : {}),
+          startedCrewRow: { rowId: 'build', title: 'Builder', job: 'Read the diff',
+          instructions: 'Verify the changed behavior' } } }]);
+      expect(starts[0]).not.toHaveProperty('request.childSelection');
     });
 
   it.each(['execution.run.start', 'subagents.delegate.start'] as const)(

@@ -7,7 +7,10 @@ import { HappierMcpStructuredContentSchema } from '@/mcp/server/toolSchemas';
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@/mcp/sdk/server";
 import type { CallToolResult } from "@/mcp/sdk/server";
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { APPROVAL_REQUEST_GET_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_GET_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readSessionRolesV1, resolveSessionCrewRowStartKindV1, selectSessionCrewRowsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { isSessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -1030,6 +1033,24 @@ function createHappierMcpToolRuntime(
         if (client.hasOwnerMetadataAuthority?.() === false) return refuseAgentActionWithoutRequesterSignInV1();
         throw createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
       }
+      const retainedSessionCrewRowsAsRuns = client.getAgentStartRunCaller === undefined
+        ? client.getSessionRoleContext?.().readRetainedSessionCrewRowsAsRuns?.() : undefined;
+      if (retainedSessionCrewRowsAsRuns && toolSurface === 'agent' && actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+        const request = getActionSpec(SESSION_SPAWN_NEW_ACTION_ID_V1).inputSchema.safeParse(input);
+        const crewRowId = request.success && !isSessionSpawnNewHomeActionInputV2(request.data)
+          ? request.data.crewRowId : undefined;
+        if (crewRowId) {
+          const admission = resolveInitiatingActionCaller(witness);
+          if (admission.ok && admission.caller.kind === 'session') {
+            const row = selectSessionCrewRowsV1(readSessionRolesV1(client.getMetadataSnapshot?.()))
+              .find(row => row.rowId === crewRowId);
+            if (row?.as === 'session' && resolveSessionCrewRowStartKindV1(row, retainedSessionCrewRowsAsRuns) === 'subagent') {
+              return { ...createPqAccountForeignMachineFailure(),
+                error: `Start this Crew member as a Run in this Session with ${SUBAGENTS_DELEGATE_START_ACTION_ID_V1} and the same crewRowId.` };
+            }
+          }
+        }
+      }
       return await accountExecutor.execute(actionId, input, {
         ...context,
         sourceSessionEncryptionMode: client.getStoredContentEncryptionContext?.()?.mode ?? 'unknown',
@@ -1038,6 +1059,7 @@ function createHappierMcpToolRuntime(
         ...(signal ? { signal } : {}),
         ...(policy?.sessionAgentSpawnPolicyV1 === undefined ? {} : { sessionAgentSpawnPolicyV1: policy.sessionAgentSpawnPolicyV1 }),
         ...(policy && 'machineDriveReach' in policy ? { machineDriveReach: policy.machineDriveReach } : {}),
+        ...(retainedSessionCrewRowsAsRuns ? { retainedSessionCrewRowsAsRuns } : {}),
       });
     },
   };

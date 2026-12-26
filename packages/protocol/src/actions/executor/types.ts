@@ -1257,6 +1257,8 @@ export type ActionExecutorContext = Readonly<{
 
   /** Host-resolved caller, baseline and roles; never accepted from Action input. */
   agentStartContext?: AgentStartContextV1;
+  /** The bound Session's retained requester sign-in may start its Crew rows as local Runs. */
+  retainedSessionCrewRowsAsRuns?: true;
   /** Workflow trigger admission's caller and work policy before the recipe needs any launch facts. */
   workflowAgentStartScope?: AgentStartContextV1;
   /** Live lead Session configuration stamped by its host, never Action input. */
@@ -2697,7 +2699,7 @@ export type ActionExecutorDeps = Readonly<{
    */
   resolveAgentStartContext?: (context: ActionExecutorContext,
     options?: Readonly<{
-      purpose?: 'session_scope' | 'workflow_scope' | 'attached_execution_run';
+      purpose?: 'session_scope' | 'workflow_scope' | 'attached_execution_run' | 'retained_session_crew_run';
       readBotPause?: true;
       executionRunChildSelection?: ExecutionRunStartRequest['childSelection'];
       freshSessionTarget?: AgentExecutionTargetV1;
