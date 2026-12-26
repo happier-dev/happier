@@ -210,6 +210,30 @@ describe('Design collaboration', () => {
         await phone.unmount();
     });
 
+    it('sends fresh viewer feedback to the Session unless the viewer explicitly chooses a shared comment', async () => {
+        const work = createPricingWork();
+        const feedback = { frameId: 'pricing-page', layerId: layerIdByName(work, 'pricing-page', 'Start a Team') };
+        const target = { frameId: feedback.frameId, nodeId: feedback.layerId };
+        const onAskAgent = vi.fn(async () => ({ accepted: true }));
+        const onComment = vi.fn(async () => ({ accepted: true }));
+        const open = () => mount({ work, chrome: 'details', readOnly: true, canEdit: false,
+            initialFeedback: feedback, onAskAgent, onComment, tellsThisSession: true });
+        const first = await open();
+        await writeNote(first.container.querySelector('.dce-thread')!, 'Which colour works better?');
+        await act(async () => first.button('Send')!.click());
+        expect(onAskAgent).toHaveBeenCalledExactlyOnceWith(target, 'Which colour works better?', null);
+        expect(onComment).not.toHaveBeenCalled();
+        await first.unmount();
+
+        const shared = await open();
+        await act(async () => shared.button('Comment on design')!.click());
+        await writeNote(shared.container.querySelector('.dce-thread')!, 'Leave this here for the team.');
+        await act(async () => shared.button('Send')!.click());
+        expect(onComment).toHaveBeenCalledExactlyOnceWith(target, 'Leave this here for the team.', null);
+        expect(onAskAgent).toHaveBeenCalledOnce();
+        await shared.unmount();
+    });
+
     it('shows the pushed room without the viewer, and nobody once access is withdrawn', () => {
         const snapshot = { state: 'active' as const, viewers: [{ account: account('me', 'Lee Brun'), typing: false }, { account: account('mt', 'Mika Tanaka'), typing: true }] };
         expect(designPresenceViewers(snapshot, 'me').map((viewer) => [viewer.name, viewer.initials, viewer.typing])).toEqual([['Mika Tanaka', 'MT', true]]);

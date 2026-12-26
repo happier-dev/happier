@@ -1634,7 +1634,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     <DesignCommentPopover
       key={`${thread.frameId}:${thread.openingThreadId ?? 'new'}:${thread.nodeId}`}
       thread={openedThread}
-      initialTarget={(thread.audience ?? (canEditWork ? 'agent' : 'discussion')) === 'discussion' ? 'comment' : 'agent'}
+      initialTarget={(thread.audience ?? (canEditWork || (!openedThread && props.onAskAgent) ? 'agent' : 'discussion')) === 'discussion' ? 'comment' : 'agent'}
       where={openedThread?.where ?? threadWhere}
       // Anchored beside its pin, kept inside the canvas; on a phone it is the bottom sheet's body.
       placement={chrome === 'touch' ? 'sheet' : 'anchored'}
