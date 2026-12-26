@@ -24,9 +24,11 @@ export function databaseRowProjectionV1(output: readonly string[], selected: rea
         if (value.type === 'partial') throw new Error('Unexpected partial native cell');
         return { column, value };
     });
+    // SQLite allows NULL in a declared key; such a row can't be told from another one.
+    const identified = (native: DatabaseRowV1) => key.length > 0 && key.every(({ index }) => native.cells[index]!.type !== 'null');
     return {
         row: (native: DatabaseRowV1): DatabaseRowV1 => ({ cells: display.map(({ index }) => native.cells[index]!),
-            ...(key.length ? { identity: { key: named(native, key) } } : {}) }),
+            ...(identified(native) ? { identity: { key: named(native, key) } } : {}) }),
         cursor: (native: DatabaseRowV1) => named(native, cursor),
     };
 }

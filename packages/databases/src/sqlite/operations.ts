@@ -327,14 +327,14 @@ function keyset(
 function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseOperationResultV1 {
     const metadata = readRelationMetadata(query, input.relation, true);
     const columnByName = new Map(metadata.columns.map(column => [column.name, column] as const));
-    const primaryKey = metadata.stableKey;
+    const pageKey = metadata.stableKey;
     const selected = input.columns.length ? input.columns : metadata.columns.map(column => column.name);
     const order = [...input.order];
     const requestedOrder = new Map(input.order.map(item => [item.column, item] as const));
     const sort = input.order.map(item => ({ ...item, expression: quoteSqliteIdentifier(item.column) }));
-    // Keep the requested column ordering. Append the primary key's native
+    // Keep the requested column ordering. Append the paging key's native
     // comparison terms to resolve ties under the column's default collation.
-    for (const column of primaryKey) {
+    for (const column of pageKey) {
         const requested = requestedOrder.get(column);
         const item = requested ?? { column, direction: 'asc' as const };
         if (!requested) order.push(item);
@@ -344,7 +344,7 @@ function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseO
     }
     const output = [...selected];
     const outputSet = new Set(output);
-    for (const column of primaryKey) {
+    for (const column of metadata.primaryKey) {
         if (!outputSet.has(column)) { output.push(column); outputSet.add(column); }
     }
     for (const item of order) {
@@ -355,7 +355,7 @@ function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseO
     const where = input.filter ? [compileSqliteFilter(input.filter, statement)] : [];
     const continuation = input.page.continuation;
     if (continuation && JSON.stringify(databaseRowsBindingV1(continuation.binding)) !== JSON.stringify(databaseRowsBindingV1(input))) invalid('invalid_page_continuation');
-    if (continuation?.kind === 'keyset' && !primaryKey.length) invalid('invalid_page_continuation');
+    if (continuation?.kind === 'keyset' && !pageKey.length) invalid('invalid_page_continuation');
     const backward = continuation?.kind === 'keyset' && continuation.direction === 'backward';
     if (continuation?.kind === 'keyset') where.push(keyset(sort, continuation.values, statement, backward));
     statement.text = `SELECT ${output.map(quoteSqliteIdentifier).join(',')} FROM ${qualified(input.relation)}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`;
@@ -363,7 +363,7 @@ function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseO
     statement.values.push(input.page.rows + 1); statement.text += ` LIMIT ?${statement.values.length}`;
     if (continuation?.kind === 'offset') { statement.values.push(continuation.offset); statement.text += ` OFFSET ?${statement.values.length}`; }
     const decoded = decodeSqliteResult(query(statement));
-    return fitDatabaseRowsRead(input, decoded.rows, { output, primaryKey, order: order.map(item => item.column), backward,
+    return fitDatabaseRowsRead(input, decoded.rows, { output, primaryKey: metadata.primaryKey, pageKey, order: order.map(item => item.column), backward,
         columns: selected.map(column => columnByName.get(column)!),
     });
 }

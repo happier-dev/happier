@@ -418,6 +418,14 @@ describe('SQLite selected-file operations', () => {
             writer.exec(`CREATE TABLE people (id TEXT PRIMARY KEY,label TEXT);
                 INSERT INTO people VALUES ('a','first'),('b','second'),(NULL,'unkeyed');`);
             const key = [cell('id', 'a')];
+            const read = await execute({ operation: 'rows.read', target, relation: people, columns: ['label'],
+                order: [{ column: 'label', direction: 'asc' }], page: { rows: 1 } });
+            expect(read).toMatchObject({ ok: true, result: { rows: [{ identity: { key } }],
+                completeness: { continuation: { kind: 'offset' } } } });
+            const unkeyed = await execute({ operation: 'rows.read', target, relation: people, columns: ['label'],
+                filter: { kind: 'comparison', column: 'label', operator: 'eq', value: { type: 'text', value: 'unkeyed' } }, order: [], page: { rows: 2 } });
+            if (!unkeyed.ok || unkeyed.operation !== 'rows.read') throw new Error('Missing unkeyed row');
+            expect(unkeyed.result.rows).toEqual([{ cells: [{ type: 'text', value: 'unkeyed' }] }]);
             expect(await execute({ operation: 'cell.read', target, relation: people, key, column: 'label',
                 range: { unit: 'utf8_bytes', offset: 0, length: 5 } })).toMatchObject({ ok: true, value: { value: 'first' } });
             expect(await execute({ operation: 'edits.apply', target, relation: people, changes: [

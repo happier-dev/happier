@@ -268,6 +268,8 @@ export function fitDatabaseRowsRead(input: DatabaseRowsReadInputV1, nativeRows: 
     output: readonly string[];
     columns: DatabaseColumnV1[];
     primaryKey: readonly string[];
+    /** The key that can page the rows, when it isn't the primary key itself. */
+    pageKey?: readonly string[];
     order: readonly string[];
     backward: boolean;
 }): DatabaseOperationResultV1 {
@@ -276,7 +278,7 @@ export function fitDatabaseRowsRead(input: DatabaseRowsReadInputV1, nativeRows: 
     const projection = databaseRowProjectionV1(plan.output, plan.columns.map(column => column.name), plan.primaryKey, plan.order);
     const rows = nativeRows.slice(0, input.page.rows).map(projection.row);
     const continuation = (count: number): DatabaseContinuationV1 => {
-        if (plan.primaryKey.length && count > 0) {
+        if ((plan.pageKey ?? plan.primaryKey).length && count > 0) {
             return { kind: 'keyset', binding, values: projection.cursor(nativeRows[count - 1]!), direction: plan.backward ? 'backward' : 'forward' };
         }
         return previous?.kind === 'keyset' ? previous
