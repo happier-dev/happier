@@ -3136,6 +3136,19 @@ export function useSessionComposerController({
     // Use `session.active` as the source of truth for whether the provider process is running.
     // `presence` is derived from server snapshots and can drift if a partial update lands.
     const isSessionActive = session.active === true;
+    const activeForResumeWarning = React.useRef(isSessionActive);
+    const resumeWarning = React.useRef<AbortController | null>(null);
+    React.useLayoutEffect(() => {
+        activeForResumeWarning.current = isSessionActive;
+        if (isSessionActive) {
+            resumeWarning.current?.abort();
+            resumeWarning.current = null;
+        }
+    }, [isSessionActive]);
+    React.useLayoutEffect(() => () => {
+        resumeWarning.current?.abort();
+        resumeWarning.current = null;
+    }, [sessionAccountScopeKey, sessionId]);
 
     // --- Armed-switch outcome: automatic reconciliation from canonical facts ---
     //
@@ -5005,8 +5018,19 @@ export function useSessionComposerController({
         const maybeAlert = (message: string, code: string | null = null,
             diagnostic?: Pick<Parameters<typeof alertActionFailure>[0], 'failureCause' | 'requestId'>) => {
             if (silent) return;
-            alertActionFailure({ ...diagnostic, ...resumeFailureTitle(message, code), reason: message, code,
-                context: { phase: 'session.open', targetHome } });
+            const failure = { ...diagnostic, ...resumeFailureTitle(message, code), reason: message, code,
+                context: { phase: 'session.open', targetHome } };
+            if (code !== RPC_ERROR_CODES.OUTCOME_UNKNOWN) {
+                alertActionFailure(failure);
+                return;
+            }
+            if (activeForResumeWarning.current) return;
+            resumeWarning.current?.abort();
+            const controller = new AbortController();
+            resumeWarning.current = controller;
+            alertActionFailure(failure, (title, body, buttons) => {
+                void Modal.alertAsync(title, body, buttons, { signal: controller.signal });
+            });
         };
 
         if (sessionMachineAccessRemoved || session.historicalContentReadOnly) return false;

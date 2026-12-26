@@ -300,7 +300,9 @@ export interface ModalContextValue {
 
 export interface IModal {
     alert(title: string, message?: string, buttons?: AlertButton[], options?: Pick<BaseModalConfig, 'commandBridge'>): void;
-    alertAsync(title: string, message?: string, buttons?: AlertButton[], options?: Pick<BaseModalConfig, 'commandBridge'>): Promise<void>;
+    alertAsync(title: string, message?: string, buttons?: AlertButton[], options?: Pick<BaseModalConfig, 'commandBridge'> & {
+        signal?: AbortSignal;
+    }): Promise<void>;
     confirm(title: string, message?: string, options?: {
         cancelText?: string;
         confirmText?: string;

@@ -120,12 +120,15 @@ class ModalManagerClass implements IModal {
     }
 
     async alertAsync(title: string, message?: string, buttons?: AlertButton[], options?: Parameters<IModal['alertAsync']>[3]): Promise<void> {
-        if (Platform.OS === 'web' || options?.commandBridge) {
+        const signal = options?.signal;
+        if (signal?.aborted) return;
+        if (Platform.OS === 'web' || options?.commandBridge || signal) {
             if (!this.showModalFn) {
                 console.error('ModalManager not initialized. Make sure ModalProvider is mounted.');
                 return;
             }
 
+            const hideModal = this.hideModalFn;
             const modalId = this.showModalFn({
                 type: 'alert',
                 title,
@@ -135,7 +138,16 @@ class ModalManagerClass implements IModal {
             } as ModalShowConfig);
 
             return new Promise<void>((resolve) => {
-                this.alertResolvers.set(modalId, resolve);
+                const abort = () => {
+                    this.resolveAlert(modalId);
+                    hideModal?.(modalId);
+                };
+                this.alertResolvers.set(modalId, () => {
+                    signal?.removeEventListener('abort', abort);
+                    resolve();
+                });
+                signal?.addEventListener('abort', abort, { once: true });
+                if (signal?.aborted) abort();
             });
         }
 

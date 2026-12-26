@@ -271,6 +271,7 @@ let homeShowsMachine = true;
 let queueComputerOffline = false;
 let homeSendResult: (localId: string) => HomeSendResult | Promise<HomeSendResult>;
 let resumeResponse: (call: RpcCall) => Promise<ResumeSessionResult>;
+let loseResumeReply: Promise<void> | null = null;
 let guestResumeHttp: Readonly<{ machine: ReturnType<typeof createPlainMachineRowFixture>;
     request: (input: Parameters<import('@/utils/system/runtimeFetch').RuntimeFetch>[0],
         init: Parameters<import('@/utils/system/runtimeFetch').RuntimeFetch>[1]) => Promise<Response | null> }> | null = null;
@@ -331,6 +332,10 @@ function configureSocket(socket: Socket) {
             } } };
         }
         if (call.method === RPC_METHODS.SPAWN_HAPPY_SESSION || call.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
+            if (loseResumeReply) {
+                await loseResumeReply;
+                return { ok: false, error: 'RPC target disconnected after request submission', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN };
+            }
             return { ok: true, result: await resumeResponse(call) };
         }
         if (call.method === RPC_METHODS.STOP_SESSION) return { ok: true, result: { status: 'stopped' } };
@@ -728,6 +733,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         clearDaemonMergedProjectionCacheForTests();
         enqueueResponse = async write => acceptedEnqueue(write);
         resumeResponse = async () => ({ type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE', errorMessage: 'Daemon RPC is not available' });
+        loseResumeReply = null;
         guestResumeHttp = null;
         storage.setState({ settings: { ...storage.getState().settings,
             actionsSettingsV1: { v: 1, actions: {} },
@@ -2677,6 +2683,66 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             .toMatchObject({ sessionExplicitStopV1: { cause: 'explicit_stop' } }));
         expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
         await screen.unmount();
+    });
+
+    it.each(['warning', 'technical details', 'ready before reply'] as const)(
+        'retires an unconfirmed Resume only after the Session is active (%s)', async (view) => {
+        await stoppedSession();
+        const reply = deferred<void>();
+        loseResumeReply = reply.promise;
+        const { Modal } = await import('@/modal/ModalManager');
+        const visible = new Map<string, Omit<import('@/modal/types').AlertModalConfig, 'id'>>();
+        let nextModalId = 0;
+        const unregister = Modal.registerProvider({
+            showModal: (config) => {
+                const id = String(++nextModalId);
+                if (config.type === 'alert') visible.set(id, config);
+                return id;
+            },
+            hideModal: (id) => { visible.delete(id); },
+            hideAllModals: () => { visible.clear(); },
+            updateCustomModalProps: () => {},
+        });
+        const { alert, alertAsync } = modalMockState.current!.spies;
+        alert.mockImplementation(Modal.alert);
+        alertAsync.mockImplementation(Modal.alertAsync);
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        const publishActive = () => updateSession({ active: true, activeAt: Date.now(), presence: 'online' });
+        try {
+            let resume: Promise<boolean> | undefined;
+            await act(async () => { resume = emitSessionResumeRequest('s1'); });
+            await vi.waitFor(() => expect(resumeCalls()).toHaveLength(1));
+            if (view === 'ready before reply') await act(async () => { publishActive(); });
+            await act(async () => {
+                reply.resolve();
+                await resume;
+            });
+            if (view !== 'ready before reply') {
+                const [id, warning] = Array.from(visible.entries())[0] ?? [];
+                expect(warning?.title).toBe('session.resumeOutcomeUnknown');
+                if (view === 'technical details') {
+                    await act(async () => {
+                        warning?.buttons?.find(button => button.text === 'approvals.technicalDetails')?.onPress?.();
+                        visible.delete(id!);
+                        Modal.resolveAlert(id!);
+                    });
+                    expect(readActionFailureDetails(Array.from(visible.values())[0]?.message))
+                        .toMatchObject({ code: RPC_ERROR_CODES.OUTCOME_UNKNOWN, phase: 'session.open' });
+                }
+                await act(async () => { updateSession({ activeAt: 200 }); });
+                expect(visible.size).toBe(1);
+                await act(async () => { publishActive(); });
+            }
+            expect(visible.size).toBe(0);
+            expect(resumeCalls()).toHaveLength(1);
+        } finally {
+            reply.resolve();
+            await screen.unmount();
+            for (const id of visible.keys()) Modal.resolveAlert(id);
+            unregister();
+            alert.mockReset();
+            alertAsync.mockReset();
+        }
     });
 
     it.each(['conversation-gone', 'native-state-missing', 'conversation-gone-replay-off', 'transient'] as const)(
