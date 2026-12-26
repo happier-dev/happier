@@ -49,10 +49,12 @@ it('shows recorded OpenCode V1 thoughts as paragraphs live and after reopening',
   }
 }));
 
-it('carries the same recorded OpenCode V1 paragraphs through a Run', () => withOpenCodeEngine(async engine => {
+it.each(['with idle', 'before idle'] as const)('carries the same recorded OpenCode V1 paragraphs through a Run (%s)', idle => withOpenCodeEngine(async engine => {
   const thoughtDeltas: string[] = [];
+  const answerDeltas: string[] = [];
   const run = await startRun(engine, 'Reason twice and answer.', {
     observeMessage(message) {
+      if (message.type === 'model-output' && message.textDelta !== undefined) answerDeltas.push(message.textDelta);
       if (message.type !== 'event' || message.name !== 'thinking') return;
       if (message.payload && typeof message.payload === 'object' && 'textDelta' in message.payload
         && typeof message.payload.textDelta === 'string') thoughtDeltas.push(message.payload.textDelta);
@@ -60,9 +62,20 @@ it('carries the same recorded OpenCode V1 paragraphs through a Run', () => withO
   });
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
-    await engine.vendor.replay!([...twoThoughts.reasoning, ...twoThoughts.answer, ...twoThoughts.idle]);
+    const output = [...twoThoughts.reasoning, ...twoThoughts.answer];
+    const expectDeltas = () => {
+      expect(thoughtDeltas.join('')).toBe('First thought.\n\nSecond thought.');
+      expect(answerDeltas.join('')).toBe('Done.');
+    };
+    if (idle === 'before idle') {
+      await engine.vendor.replay!(output);
+      await vi.waitFor(expectDeltas);
+      await engine.vendor.replay!(twoThoughts.idle);
+    } else {
+      await engine.vendor.replay!([...output, ...twoThoughts.idle]);
+    }
     expect(await run.outcome()).toEqual(COMPLETED);
-    expect(thoughtDeltas.join('')).toBe('First thought.\n\nSecond thought.');
+    expectDeltas();
     expect(run.shown()).toContain('Done.');
   } finally {
     await run.dispose();

@@ -328,6 +328,10 @@ describe.each(['Session', 'Run'] as const)('Codex in a %s', surface => {
         await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 5_000 });
         expect(vendor.prompts[1]?.resumed).toBe(vendor.prompts[0]?.conversation);
         await vendor.say('The tests are ready.');
+        if (surface === 'Run') {
+          await vi.waitFor(() => expect(liveRunText).toBe(plan + 'The tests are ready.'));
+          expect(reopened.working).toBe(true);
+        }
         await vendor.finishTurn();
         expect(await reopened.outcome()).toEqual({ status: 'completed', reason: '' });
         if (surface === 'Run') expect(liveRunText).toBe(plan + 'The tests are ready.');

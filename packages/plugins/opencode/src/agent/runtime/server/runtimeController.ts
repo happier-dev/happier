@@ -2912,8 +2912,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       providerSessionId: state.providerSessionId, turnId: state.activeTurnId, messageId, partId, partType, frame,
       frameLength, publishedLength: text.length, finished, ...(publicationId ? { publicationId } : {}),
     });
+    // History can commit a Happier prompt's answer before its queued SSE deltas arrive.
+    // Only native prompt recovery uses history to suppress an already replayed message.
     if (!text || !nativeLiveTranscriptReady
-      || state.emittedAssistantMessageIds.has(buildOpenCodeProviderSessionMessageKey(state.providerSessionId, messageId))) return;
+      || (state.activeTurnId === nativeCommandTurnId
+        && state.emittedAssistantMessageIds.has(buildOpenCodeProviderSessionMessageKey(state.providerSessionId, messageId)))) return;
     if (partType === 'reasoning') {
       if (partId && lastLiveReasoningPartId && partId !== lastLiveReasoningPartId) {
         const previous = livePartTexts.get(lastLiveReasoningPartId);

@@ -183,11 +183,13 @@ describe('OpenCode server managed-service assembly', () => {
     { scope: 'session', dialect: 'v1' },
     { scope: 'session', dialect: 'v2' },
     { scope: 'execution_run', dialect: 'v1' },
+    { scope: 'execution_run', dialect: 'v2' },
   ] as const)('settles an admitted $scope $dialect turn on managed process exit and sends the next input to its replacement', async ({ scope, dialect }) => {
     const managedServerBaseUrl = 'http://127.0.0.1:49213';
     const ctx = createContextFixture({ managedServerBaseUrl });
     const dispatchedPrompts: { occurrence: string; path: string; text: string[] }[] = [];
     const activeLocations = new Set<string>();
+    let originalStream: ReadableStreamDefaultController<Uint8Array> | undefined;
     const provider = (occurrence: string) => managedServiceHandle({
       baseUrl: occurrence === 'original' ? managedServerBaseUrl : 'http://127.0.0.1:49214',
       request: async input => {
@@ -197,6 +199,7 @@ describe('OpenCode server managed-service assembly', () => {
           return {
             ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' },
             body: new ReadableStream<Uint8Array>({ start(controller) {
+              if (occurrence === 'original') originalStream = controller;
               controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","properties":{}}\n\n'));
               input.signal?.addEventListener('abort', () => controller.close(), { once: true });
             } }),
@@ -242,13 +245,26 @@ describe('OpenCode server managed-service assembly', () => {
         request: { kind: 'create', sessionId: 'session-exit', cwd: '/repo', configuration } })
       : await createOpenCodeServerRuntimeAssembly({ ...common, executionRunId: 'run-exit',
         request: { kind: 'create', runId: 'run-exit', cwd: '/repo', input: { text: 'Start work' },
-          profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } });
+          profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, configuration } });
     const events: (AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1)[] = [];
     const watch = assembly.runtime.watch((event: AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1) => events.push(event));
     try {
       await expect(assembly.runtime.send({ inputIds: ['admitted-input'], input: { text: 'Start work' },
         delivery: { kind: 'newTurn', turnId: 'active-turn' } })).resolves.toMatchObject({ status: 'admitted' });
       expect(dispatchedPrompts).toHaveLength(1);
+
+      if (scope === 'execution_run' && dialect === 'v2') {
+        if (!originalStream) throw new Error('OpenCode V2 event stream did not open');
+        for (const [part, delta] of [['reasoning', 'Live thought.'], ['text', 'Live answer.']]) {
+          const event = { type: `session.${part}.delta`, location: { directory: '/repo' },
+            data: { sessionID: 'oc-process-exit', assistantMessageID: 'live-message', ordinal: 0, delta } };
+          originalStream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+        }
+        await vi.waitFor(() => {
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', channel: 'reasoning', text: 'Live thought.' }));
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', channel: 'assistant', text: 'Live answer.' }));
+        });
+      }
 
       snapshot = { ...snapshot, state: 'unhealthy',
         diagnostics: [{ code: 'plugin_managed_server_health_probe_failed', severity: 'error' }] };
