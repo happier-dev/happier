@@ -109,6 +109,7 @@ describe('a Broker-made computer\'s first start', () => {
                     definition: { workspace: { directory: '/work' }, executionTarget: { kind: 'session' }, inlineDefinition: { version: 1,
                         blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Look at the report', references: [], attachments: [] } }] } },
                     launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+                    runKeySeed: encodeBase64(randomBytes(32)),
                     runKeyCensus: { ownerAccountId: accountId,
                         ownerAccountCurrentness: await inTx(tx => fetchAutomationAccountCurrentnessWitnessTx(tx, accountId)),
                         ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(currentRecipient.publicKey),

@@ -666,7 +666,11 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return action && isPluginProjectedActionExecutable(action) ? [projectedActionToDefinition(action, projection)] : [];
         },
         workflowRequesterCustody,
-        prepareArm: createUiWorkflowTriggerPrepareArm({ account, runStorage, observedPreset: params.workflowTriggerArmingPreset, prepareBrokerArm: async (input, signal) => {
+        prepareArm: createUiWorkflowTriggerPrepareArm({ account, runStorage, observedPreset: params.workflowTriggerArmingPreset,
+            readArmedRunContentRoot: async signal => {
+                const current = await resolveEncryption(signal);
+                return isAvailableE2eeAutomationAccountEncryptionV1(current) ? current.material.material.contentRoot : undefined;
+            }, prepareBrokerArm: async (input, signal) => {
             if (Platform.OS === 'web' || input.armingCustody !== 'hosted' || !input.presetTarget || !input.scheduled
                 || input.presetTarget.homeId !== account.serverIdentityId) return null;
             const { homeId, presetId } = input.presetTarget;
@@ -702,8 +706,11 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 account.readSettings(),
             ]);
             if (!isAvailableE2eeAutomationAccountEncryptionV1(current)) return null;
+            const contentRoot = current.material.material.contentRoot;
+            if (!contentRoot) return null;
             return await prepareHostedWorkflowAutomationArmV1({ account, renewal: renewsTrigger, preset: { ...preset, recipientProjection }, signal,
                 material: { accountId: account.accountId, armingGrantId: randomUUID(),
+                    contentRoot,
                     definition: { automationId: input.automationId, templateVersion: input.templateVersion,
                         presetTarget: input.presetTarget, content: input.context },
                     workflowCopy: input.workflowCopy,

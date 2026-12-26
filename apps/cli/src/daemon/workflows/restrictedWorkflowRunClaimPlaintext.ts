@@ -2,7 +2,6 @@ import {
   openTeamControllerArmedWorkflowGrantV1, useArmedWorkflowRunClaimV1, type RestrictedWorkflowFirstStart,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { ArmedWorkflowRunFrozenInputsV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { bindHeldWorkflowRun, preserveStoredCredentialsHostContext, type StoredCredentials } from '@/persistence';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -41,13 +40,7 @@ export async function useTeamArmedWorkflowFirstStart<T>(input: Readonly<{
     use: async arm => {
       const { material, trigger } = arm;
       signal?.throwIfAborted();
-      // The exact occurrence may hold a Run record before its first snapshot.
-      // Reopening the same installation arm must reopen that record with the same Run key.
-      const runDataKey = triggerOccurrence && deriveKey(input.installationXWingSeed, 'Happier Team armed Workflow occurrence', [
-        grant.homeId, grant.accountId, grant.armingGrantId, runId,
-        triggerOccurrence.triggerId, String(triggerOccurrence.triggerRevision), triggerOccurrence.occurrenceKey,
-      ]);
-      return await useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness, trigger, runDataKey, randomBytes: input.randomBytes,
+      return await useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness, trigger, randomBytes: input.randomBytes,
         use: async claim => {
           signal?.throwIfAborted();
           return await input.use(claim, arm);

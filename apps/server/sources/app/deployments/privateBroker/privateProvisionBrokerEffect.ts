@@ -257,7 +257,7 @@ export async function renewPrivateProvisionBrokerOperation(input: Readonly<{
     env: NodeJS.ProcessEnv;
     operation: PrivateProvisionOperation;
     arm: PrivateProvisionBrokerArmV1;
-    material: NonNullable<Awaited<ReturnType<typeof openPrivateProvisionBrokerArmV1>>>;
+    delegateSigningSeed: string;
     leaseExpiresAt: number;
     signal: AbortSignal;
     fetchProvider: typeof fetch;
@@ -276,7 +276,7 @@ export async function renewPrivateProvisionBrokerOperation(input: Readonly<{
     const expiresAt = result.kind === 'renewed' ? Math.min(deadlineAt, Math.floor(result.nativeExpiry)) : deadlineAt;
     if (expiresAt <= receipt.expiresAt) return present;
     const { receiptSignature: _previous, ...facts } = receipt;
-    const delegateSigningSeed = decodeBase64(input.material.delegateSigningSeed, 'base64url');
+    const delegateSigningSeed = decodeBase64(input.delegateSigningSeed, 'base64url');
     try {
         const renewed = await signReceipt({ ...facts, expiresAt }, delegateSigningSeed);
         if (await input.store.renewReceipt(operationId, receipt, renewed)) return { state: 'renewed', receipt: renewed };

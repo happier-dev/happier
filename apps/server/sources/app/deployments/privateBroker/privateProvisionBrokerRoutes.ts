@@ -14,6 +14,8 @@ import {
     derivePrivateProvisionBrokerIdsV1,
     digestPrivateProvisionBrokerSetupV1,
     openPrivateProvisionBrokerArmV1,
+    readPrivateProvisionBrokerArmDelegateV1,
+    readPrivateProvisionBrokerArmForStartV1,
     PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
@@ -94,8 +96,8 @@ async function sealsWhatItShows(arm: PrivateProvisionBrokerArmV1, key: PrivatePr
 async function createWithdrawalReceipt(
     arm: PrivateProvisionBrokerArmV1, key: PrivateProvisionBrokerKey,
 ): Promise<PrivateProvisionBrokerArmWithdrawalReceiptV1 | null> {
-    const opened = await openPrivateProvisionBrokerArmV1(key, arm);
-    const seed = opened && await readDelegateSeed(arm, opened.delegateSigningSeed);
+    const signingSeed = await readPrivateProvisionBrokerArmDelegateV1(key, arm);
+    const seed = signingSeed && await readDelegateSeed(arm, signingSeed);
     if (!seed) return null;
     try {
         const { brokerId, homeId, accountId, armId, automationId, templateVersion, triggerId } = arm;
@@ -224,11 +226,11 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                     return PrivateProvisionBrokerOperationCompletionAcceptedV1Schema.parse(await store.settleCompletion(operationId, completed));
                 }
                 const key = operation.leaseExpiresAt === undefined ? undefined : keyOf(arm);
-                const material = key && await openPrivateProvisionBrokerArmV1(key, arm);
-                if (operation.leaseExpiresAt !== undefined && !material) return reply.code(409).send(brokerUnavailable());
+                const delegateSigningSeed = key && await readPrivateProvisionBrokerArmDelegateV1(key, arm);
+                if (operation.leaseExpiresAt !== undefined && !delegateSigningSeed) return reply.code(409).send(brokerUnavailable());
                 const effect = { store, env, arm, operation: persisted, signal: abort.signal, fetchProvider };
-                const lifecycle = operation.leaseExpiresAt !== undefined && material
-                    ? await renewPrivateProvisionBrokerOperation({ ...effect, material, leaseExpiresAt: operation.leaseExpiresAt })
+                const lifecycle = operation.leaseExpiresAt !== undefined && delegateSigningSeed
+                    ? await renewPrivateProvisionBrokerOperation({ ...effect, delegateSigningSeed, leaseExpiresAt: operation.leaseExpiresAt })
                     : await runPrivateProvisionBrokerLifecycle({ ...effect, request: operation });
                 if (!lifecycle) return reply.code(409).send(brokerUnavailable());
                 if (lifecycle.state === 'cleaned') await store.settleCleanup({ brokerId, armId, operationId, outcome: lifecycle, erasure });
@@ -250,7 +252,8 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
             return reply.code(409).send(brokerUnavailable());
         }
         const key = keyOf(arm);
-        const material = key && await openPrivateProvisionBrokerArmV1(key, arm);
+        const material = key && await readPrivateProvisionBrokerArmForStartV1(key, arm);
+        if (material === 'automation_rearm_required') return reply.code(409).send(brokerFailure(material));
         if (!material) return reply.code(409).send(brokerUnavailable());
         const compute = await loadHomeCompute(env).catch(() => null);
         if (!compute) return reply.code(503).send(brokerUncertain());

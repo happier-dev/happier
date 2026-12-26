@@ -5,8 +5,10 @@ import { ArmedWorkflowRunMaterialV1Schema, projectWorkflowMaterializationLaunchF
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import {
@@ -34,6 +36,7 @@ export async function createSignedArm(input: Readonly<{
     privateKey: Uint8Array;
     recoverySecret: Uint8Array;
     invalidEscrow?: boolean;
+    legacyWithoutRunKeySeed?: boolean;
     /** The due time asked for: the only one, unless `schedule` says more. */
     scheduledAt?: number;
     schedule?: PrivateProvisionBrokerArmV1['trigger']['schedule'];
@@ -88,6 +91,7 @@ export async function createSignedArm(input: Readonly<{
                     inlineDefinition: { version: 1, blocks: [{ kind: 'wait', id: 'wait',
                         document: { text: 'Wait', references: [], attachments: [] } }] } },
                 launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+                runKeySeed: encodeBase64(random(32)),
                 runKeyCensus: { ownerAccountId: input.accountId,
                     ownerAccountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'test-content-key' },
                     ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(ownerRecipient.publicKey),
@@ -96,11 +100,26 @@ export async function createSignedArm(input: Readonly<{
             };
             const parsedMaterial = ArmedWorkflowRunMaterialV1Schema.safeParse(material);
             if (!parsedMaterial.success) throw new Error(`Invalid signed-arm material fixture: ${parsedMaterial.error.message}`);
-            envelope = input.invalidEscrow ? { keyId: input.keyId, ciphertext: 'AA' }
-                : await sealPrivateProvisionBrokerArmV1({ keyId: input.keyId, publicKey: input.publicKey }, scope, {
+            if (input.legacyWithoutRunKeySeed) {
+                const { runKeySeed: _removed, ...legacy } = parsedMaterial.data;
+                const encoder = new TextEncoder();
+                const plaintext = encoder.encode(createCanonicalJsonSigningInput({ material: legacy,
+                    delegateSigningSeed: encodeBase64(delegateSeed, 'base64url') }));
+                try {
+                    const sealed = sealXWingBoxV1({ plaintext, recipientPublicKey: input.publicKey,
+                        purpose: 'private-provision-broker', kem: await loadXWingDraft11(), randomBytes: random,
+                        context: encoder.encode(createCanonicalJsonSigningInput({ scope, keyId: input.keyId })) });
+                    envelope = { keyId: input.keyId, ciphertext: encodeBase64(sealed, 'base64url') };
+                } finally {
+                    plaintext.fill(0);
+                }
+            } else {
+                envelope = input.invalidEscrow ? { keyId: input.keyId, ciphertext: 'AA' }
+                    : await sealPrivateProvisionBrokerArmV1({ keyId: input.keyId, publicKey: input.publicKey }, scope, {
                     material: parsedMaterial.data,
                     delegateSigningSeed: encodeBase64(delegateSeed, 'base64url'),
                 }, random);
+            }
         } finally {
             ownerRecipient.secretKey.fill(0);
         }
@@ -109,7 +128,7 @@ export async function createSignedArm(input: Readonly<{
             createPrivateProvisionBrokerArmSigningInputV1(unsigned), input.recoverySecret, random,
         ), 'base64url');
         const arm = PrivateProvisionBrokerArmV1Schema.parse({ ...unsigned, accountSignature });
-        if (!input.invalidEscrow && !await openPrivateProvisionBrokerArmV1({
+        if (!input.invalidEscrow && !input.legacyWithoutRunKeySeed && !await openPrivateProvisionBrokerArmV1({
             keyId: input.keyId, publicKey: input.publicKey, privateKey: input.privateKey,
         }, arm)) throw new Error('Expected the signed test arm to contain readable escrow');
         const { v, brokerId, homeId, accountId, automationId, templateVersion, triggerId } = arm;

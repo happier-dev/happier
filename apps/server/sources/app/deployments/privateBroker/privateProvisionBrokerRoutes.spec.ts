@@ -206,6 +206,10 @@ describe('private provision broker arm route', () => {
                 brokerId, homeId, accountId, keyId: 'private-provision-key', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey, recoverySecret,
                 scheduledAt: Date.now() - 1_000,
             });
+            const { arm: oldArm, scheduledFor: oldDue, operationId: oldOperation, reference: oldReference } = await createSignedArm({
+                brokerId, homeId, accountId, keyId: 'private-provision-key', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey, recoverySecret,
+                scheduledAt: Date.now() - 1_000, legacyWithoutRunKeySeed: true,
+            });
             const { arm: otherHomeArm } = await createSignedArm({
                 brokerId, homeId: otherHomeId, accountId: 'account-b', keyId: 'private-provision-key', publicKey: brokerKey.publicKey,
                 privateKey: brokerKey.secretKey, recoverySecret: accountBRecoverySecret,
@@ -262,6 +266,23 @@ describe('private provision broker arm route', () => {
             });
             expect(afterWithdrawal.statusCode, afterWithdrawal.body).toBe(403);
             expect(afterWithdrawal.json()).toMatchObject({ errorCode: 'broker_operation_unavailable' });
+            const previousPool = new Pool({ connectionString: storage.url });
+            try {
+                const previousStore = await connectPrivateProvisionBrokerStore(previousPool);
+                expect(await previousStore.pinForm({ brokerId, homeId, accountId, armId: oldArm.armId,
+                    serializedArm: JSON.stringify(oldArm) })).toBe(true);
+                const stale = await provision(submissionToken, { armId: oldArm.armId, scheduledFor: oldDue, provider: 'first' });
+                expect(stale.statusCode).toBe(409);
+                expect(stale.json()).toMatchObject({ ok: false, errorCode: 'automation_rearm_required' });
+                await expect(previousStore.readOperation(oldOperation)).resolves.toBeUndefined();
+                const withdrawal = await signPrivateProvisionBrokerArmWithdrawalV1(oldReference, Date.now(), random);
+                const retired = await broker.app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
+                    headers: { authorization: `Bearer ${submissionToken}` }, payload: { withdrawal } });
+                expect(retired.statusCode).toBe(200);
+                await expect(verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(retired.json(), oldReference)).resolves.toBe(true);
+            } finally {
+                await previousPool.end();
+            }
             expect(providerFetch).not.toHaveBeenCalled();
             await closeBroker();
             closeBroker = undefined;

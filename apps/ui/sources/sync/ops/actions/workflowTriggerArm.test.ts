@@ -26,7 +26,8 @@ it('says while saving that a step continues a Session the new computer will not 
             secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url') } });
     const account = await captureLazyActionAccountContext(serverId);
     try {
-        const prepareArm = createUiWorkflowTriggerPrepareArm({ account,
+        const readArmedRunContentRoot = async () => new Uint8Array(32);
+        const prepareArm = createUiWorkflowTriggerPrepareArm({ account, readArmedRunContentRoot,
             runStorage: { execute: async () => { throw new Error('read_after_the_check'); } }, prepareBrokerArm: async () => null });
         const arm = (conversation: { kind: 'fresh' } | { kind: 'existing_session'; sessionId: string; machineId: string }) => prepareArm({
             automationId: 'auto_00000000000000000000000000', templateVersion: 1, armingCustody: 'device', resources: [],
@@ -39,7 +40,7 @@ it('says while saving that a step continues a Session the new computer will not 
         await expect(arm({ kind: 'fresh' })).rejects.not.toMatchObject({ code: 'workflow_conversation_unavailable' });
 
         // Nobody pressed Save, and a library Workflow inside comes without its version: nobody knows who saved it.
-        const renew = createUiWorkflowTriggerPrepareArm({ account, observedPreset: { renewal: true },
+        const renew = createUiWorkflowTriggerPrepareArm({ account, readArmedRunContentRoot, observedPreset: { renewal: true },
             runStorage: { execute: async () => { throw new Error('read_after_the_check'); } }, prepareBrokerArm: async () => null });
         await expect(renew({ automationId: 'auto_00000000000000000000000000', templateVersion: 1, armingCustody: 'device', resources: [],
             presetTarget: { homeId, presetId: 'preset-1' }, context: {}, workflowCopy: { children: {

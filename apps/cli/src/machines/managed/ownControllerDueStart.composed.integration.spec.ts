@@ -101,7 +101,8 @@ import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
-import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveArmedActionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveArmedActionKeyV1, deriveArmedWorkflowRunKeySeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { matchesArmedWorkflowRunKeyV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { attestTeamControllerArmingKeyV1, openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -258,6 +259,7 @@ describe('own-controller cold Restricted enrollment', () => {
       bindingFingerprint: recipient.bindingFingerprint };
     const material = {
       v: 1 as const, scope, definition: recipe.workflow.v,
+      runKeySeed: encodeBase64(deriveArmedWorkflowRunKeySeedV1(contentRoot, scope)),
       launchFacts: projectArmedWorkflowLaunchFactsV1(AccountSettingsSchema.parse({})),
       runKeyCensus: { ownerAccountId: scope.accountId,
         ownerAccountCurrentness: { mode: 'e2ee' as const, version: 2, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
@@ -878,6 +880,8 @@ describe('own-controller cold Restricted enrollment', () => {
       { kind: 'account', authority: 'present_user', signIn: { origin: 'password', deviceLabel: 'Person' } }), machineId: 'phone' });
     const heldStart = readRestrictedWorkflowRunClaimPlaintext((await openMachineSecretGrantBoxV1({ sealedContent: grantOnGuest.sealedContent,
       recipientXWingSeed: guestSeed, context: automationRunGrantXWingContextV1(grantOnGuest) }))!, grantOnGuest)!;
+    expect(matchesArmedWorkflowRunKeyV1(contentRoot, { homeId: scope.homeId, accountId: scope.accountId,
+      automationId: scope.automationId, runId: placement.runId }, heldStart.runDataKey)).toBe(true);
     const personEncryption = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: deviceMaterial.runKeyCensus.ownerAccountCurrentness },
       { runId: placement.runId, birth: { runDataKey: encodeBase64(heldStart.runDataKey),
         dataEncryptionKey: heldStart.recipientKeyEnvelopes[0]!.encryptedDataKey, launchFacts: heldStart.launchFacts } });

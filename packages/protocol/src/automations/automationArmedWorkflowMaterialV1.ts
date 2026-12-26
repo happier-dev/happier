@@ -12,7 +12,7 @@ import { HostedWorkerSecretPinV1Schema } from '../account/settings/savedSecretRe
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { SessionAgentStartAllowListsV1StrictSchema } from '../account/settings/sessionAgentStartAllowListsV1.js';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
-import { deriveArmedWorkflowRunKeySeedV1 } from '../crypto/keyDerivation.js';
+import { deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1 } from '../crypto/keyDerivation.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import type { AccountPqCurrentBindingProof } from '../crypto/accountPqCurrentBinding.js';
@@ -125,6 +125,7 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
   workflowCopy: z.optional(ArmedWorkflowCopyV1Schema),
   launchFacts: WorkflowMaterializationLaunchFactsSchema,
   runKeyCensus: runKeyCensusProjectionSchema,
+  runKeySeed: dataKeySchema,
   scopedPreset: z.optional(z.extend(ManagedMachinePresetRevisionV1Schema, {
     content: ManagedMachinePresetContentV1Schema,
     copyDataKey: z.optional(dataKeySchema),
@@ -162,7 +163,6 @@ export const RetainedArmedWorkflowV1Schema = lazyZodSchema(() => {
   return z.strictObject({ ...kept,
     scope: z.omit(armMaterialScopeSchema, { presetId: true }),
     workflowCopy: ArmedWorkflowCopyV1Schema,
-    runKeySeed: dataKeySchema,
     /** The accounts themselves, as the person's device read them when it saved this: nobody can hand them over when a start is due. */
     signIns: z.optional(WorkflowRunSignInsV1Schema),
     /** The Session the schedule belongs to. */
@@ -269,6 +269,7 @@ export async function openRetainedArmedWorkflowV1(input: Readonly<{
 export type ProjectArmedWorkflowRunMaterialV1Input = Readonly<{
   accountId: string;
   armingGrantId: string;
+  contentRoot: Uint8Array;
   definition: Readonly<{
     automationId: string;
     templateVersion: number;
@@ -295,6 +296,9 @@ export function projectArmedWorkflowRunMaterialV1(input: ProjectArmedWorkflowRun
   if (preset.homeId !== homeId || preset.id !== presetId || preset.archivedAt !== undefined) return null;
   if (scopedPreset && (scopedPreset.revision !== preset.revision || scopedPreset.setupRevision !== preset.setupRevision)) return null;
 
+  const seed = deriveArmedWorkflowRunKeySeedV1(input.contentRoot, { homeId, accountId: input.accountId, automationId: definition.automationId });
+  const runKeySeed = encodeBase64(seed);
+  seed.fill(0);
   const material = ArmedWorkflowRunMaterialV1Schema.safeParse({
     v: 1,
     scope: { homeId, presetId, accountId: input.accountId, armingGrantId: input.armingGrantId,
@@ -302,6 +306,7 @@ export function projectArmedWorkflowRunMaterialV1(input: ProjectArmedWorkflowRun
     definition: definition.content,
     ...(input.workflowCopy ? { workflowCopy: input.workflowCopy } : {}),
     launchFacts: projectArmedWorkflowLaunchFactsV1(input.settings),
+    runKeySeed,
     runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId,
       ownerAccountCurrentness: runKeyCensus.ownerAccountCurrentness, ownerWriteRecipient: runKeyCensus.ownerWriteRecipient },
     ...(scopedPreset ? { scopedPreset } : {}),
@@ -656,21 +661,21 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
   runId: string;
   accountCurrentness: RestrictedWorkflowFirstStart['accountCurrentness'];
   trigger?: ArmedRunTrigger;
-  /** For a start that has to reopen the same Run. Wiped like a new one. */
-  runDataKey?: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
   use: (claim: RestrictedWorkflowFirstStart) => Promise<T>;
 }>): Promise<T | null> {
   const { material, runId, accountCurrentness, trigger, randomBytes } = input;
   const { ownerAccountCurrentness, ownerWriteRecipient } = material.runKeyCensus;
-  const runDataKey = input.runDataKey ?? randomBytes(32);
+  if (ownerWriteRecipient?.kind !== 'other'
+    || !sameAutomationAccountContentIdentityV1(ownerAccountCurrentness, accountCurrentness)) return null;
+  const { homeId, accountId, automationId, templateVersion, armingGrantId } = material.scope;
   const scopedPreset = 'scopedPreset' in material ? material.scopedPreset : undefined;
   const setup = scopedPreset?.content.setup;
   const setsUp = setup && Boolean(setup.toolchain || setup.items?.length || setup.scripts?.some(script => script.body));
+  const seed = decodeBase64(material.runKeySeed);
+  const runDataKey = deriveArmedWorkflowRunKeyV1(seed, { homeId, accountId, automationId, runId });
+  seed.fill(0);
   try {
-    if (ownerWriteRecipient?.kind !== 'other'
-      || !sameAutomationAccountContentIdentityV1(ownerAccountCurrentness, accountCurrentness)) return null;
-    const { accountId, automationId, templateVersion, armingGrantId } = material.scope;
     const owner = await sealAccountRecipientDataKey({
       recipient: { kind: 'other', recipient: { recipientAccountId: accountId,
         publicKey: decodeBase64(ownerWriteRecipient.publicKey), bindingFingerprint: ownerWriteRecipient.bindingFingerprint } },

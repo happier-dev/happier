@@ -1304,6 +1304,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 const hostedMaterial = {
                     v: 1 as const, scope: { ...target, presetId }, definition: recipe.workflow.v,
                     launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+                    runKeySeed: encodeBase64(randomBytes(32)),
                     runKeyCensus: {
                         ownerAccountId: account.accountId,
                         ownerAccountCurrentness: accountCurrentness,
@@ -2083,6 +2084,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     armingGrantId: randomUUID(), presetId },
                     definition: AutomationStoredWorkflowDefinitionV2ReadSchema.parse(readPlainFixtureWorkflowRecipe(presetId, templateVersion, controller.id).workflow.v),
                     launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+                    runKeySeed: encodeBase64(randomBytes(32)),
                     runKeyCensus: { ownerAccountId: account.accountId, ownerAccountCurrentness: accountCurrentness,
                         ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(recipient.publicKey),
                             bindingFingerprint: recipient.bindingFingerprint } } },

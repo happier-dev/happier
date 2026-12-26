@@ -166,6 +166,7 @@ describe('Arming key request to the person\'s own controller', () => {
             scope: { homeId, accountId: actor.accountId, automationId: scope.automationId, templateVersion: scope.templateVersion,
                 armingGrantId: scope.armingGrantId, presetId: scope.presetId },
             launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+            runKeySeed: encodeBase64(randomBytes(32)),
             runKeyCensus: { ownerAccountId: actor.accountId,
                 ownerAccountCurrentness: accountCurrentness,
                 ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(actorRecipient.recipient.publicKey),

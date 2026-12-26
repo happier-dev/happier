@@ -6,11 +6,12 @@ import { randomBytes } from 'node:crypto';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '../auth/accountRecoveryRotation.js';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '../crypto/accountMlDsa65.js';
 import { deriveEd25519KeyPair } from '../crypto/ed25519.js';
-import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveArmedWorkflowRunKeySeedV1 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
 import { attestTeamControllerArmingKeyV1, signRestrictedArmingDelegationV1 } from '../deployments/machineSecretGrantV1.js';
 import { signMachineInstallationBindingV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { resolveVerifiedResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { matchesArmedWorkflowRunKeyV1 } from '../workflows/workflowStepSessionV1.js';
 import {
   openAutomationRunTriggerEvidenceForInstallationV1,
   sealAutomationOccurrenceTriggerEvidenceEnvelopeV1,
@@ -27,6 +28,7 @@ import {
   openTeamControllerArmedWorkflowGrantV1,
   prepareAutomationArmingGrantV1,
   projectWorkflowMaterializationLaunchFacts,
+  useArmedWorkflowRunClaimV1,
   type PrepareAutomationArmingGrantV1Input,
 } from './automationArmedWorkflowMaterialV1.js';
 
@@ -78,6 +80,7 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
     bindingFingerprint: recipient.bindingFingerprint };
   const material = {
     v: 1 as const, scope, definition: { inlineDefinition: definition, workspace: { directory: '/workspace/project' }, executionTarget: { kind: 'session' as const } },
+    runKeySeed: encodeBase64(deriveArmedWorkflowRunKeySeedV1(contentRoot, scope)),
     launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({ memoryUseInNewBots: false })),
     runKeyCensus: { ownerAccountId: scope.accountId,
       ownerAccountCurrentness: { mode: 'e2ee' as const, version: 2, contentKeyFingerprint: 'account-content-root' },
@@ -195,6 +198,15 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
   await expect(openAutomationRunTriggerEvidenceForInstallationV1({ ...openEvidence, envelope: conversationEnvelope,
     occurrence: conversationOccurrence })).resolves.toEqual({ evidence: conversationEvidence, triggerApproval });
   await expect(openAutomationRunTriggerEvidenceForInstallationV1({ ...openEvidence, envelope: conversationEnvelope })).resolves.toBeNull();
+  const runId = 'message-run';
+  await expect(openTeamControllerArmedWorkflowGrantV1({ ...read,
+    trigger: { envelope: conversationEnvelope, occurrence: conversationOccurrence },
+    use: opened => useArmedWorkflowRunClaimV1({ material: opened.material, trigger: opened.trigger, runId,
+      accountCurrentness: material.runKeyCensus.ownerAccountCurrentness, randomBytes,
+      use: async claim => ({ evidence: claim.triggerEvidence,
+        accountMatches: matchesArmedWorkflowRunKeyV1(contentRoot, { ...scope, runId }, claim.runDataKey) }),
+    }),
+  })).resolves.toEqual({ evidence: conversationEvidence, accountMatches: true });
   await expect(openTeamControllerArmedWorkflowGrantV1({ ...read,
     use: ({ delegateSigningSeed }) => sealAutomationRunTriggerEvidenceEnvelopeV1({
       ...sealEvidence, installationRecipient: { ...installationRecipient, accountSigningSeed: delegateSigningSeed },

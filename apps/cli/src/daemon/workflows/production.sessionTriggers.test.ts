@@ -64,7 +64,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { getRandomBytes } from '@/api/encryption';
 
 const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
@@ -320,7 +320,6 @@ describe('scoped workflow claim admission', () => {
       privatePreset, workflow: child, workflowWithPrivatePreset: child, savedWorkflow: [], savedElsewhere: [], otherBranch: wait,
     }[step];
     const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'owner-currentness' };
-    const runDataKey = new Uint8Array(32).fill(5);
     const occurredAt = 1_800_000_000_000;
     const triggerId = AutomationTriggerIdSchema.parse('restricted-automation-attention');
     const evidence = { event: 'userActionRequired', sourceSessionId: 'origin-session', sourceTurnId: 'turn-one',
@@ -349,6 +348,10 @@ describe('scoped workflow claim admission', () => {
     const scope = { homeId: `srv_${'r'.repeat(32)}`, accountId, machineId, installationId: '11c4d65c-d3b7-4868-a416-b18d9ee29c1c',
       managedId: 'allocation', runId, automationRunId: runId, automationId: 'automation-1',
       templateVersion: 4, armingGrantId: 'f4961f70-6fb9-4eab-88dd-e69e934a9ed7' };
+    const recoverySecret = getRandomBytes(32);
+    const runScope = { homeId: scope.homeId, accountId, automationId: scope.automationId };
+    const runKeySeed = deriveArmedWorkflowRunKeySeedV1(deriveAccountContentRootV2(recoverySecret), runScope);
+    const runDataKey = mode === 'hosted' ? deriveArmedWorkflowRunKeyV1(runKeySeed, { ...runScope, runId }) : new Uint8Array(32).fill(5);
     const seed = new Uint8Array(32).fill(13);
     const recipient = await createXWingDraft11Recipient(seed);
     const installationKeys = tweetnacl.sign.keyPair();
@@ -376,7 +379,6 @@ describe('scoped workflow claim admission', () => {
           allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
       })) });
     const hostedGrant = mode === 'hosted' ? await (async () => {
-      const recoverySecret = getRandomBytes(32);
       const delegateSigningSeed = getRandomBytes(32);
       const toKey = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
       try {
@@ -391,9 +393,10 @@ describe('scoped workflow claim admission', () => {
         if (!delegation) throw new Error('Expected the Home arming delegation');
         const delivery = await useArmedWorkflowRunClaimV1({
           material: { v: 1, scope: { homeId, accountId, automationId, templateVersion, armingGrantId, presetId: 'preset' }, definition, ...(workflowCopy ? { workflowCopy } : {}),
+            runKeySeed: encodeBase64(runKeySeed),
             launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
             runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: witness, ownerWriteRecipient } },
-          runId, accountCurrentness: witness, runDataKey: runDataKey.slice(), randomBytes: getRandomBytes,
+          runId, accountCurrentness: witness, randomBytes: getRandomBytes,
           use: claim => sealRestrictedWorkflowRunDeliveryV1({ claim, scope: { ...scope, ...installationPublicFacts },
             delegation, delegateSigningSeed, randomBytes: getRandomBytes }),
         });

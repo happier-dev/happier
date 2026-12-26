@@ -97,11 +97,14 @@ type ArmScope = Omit<PrivateProvisionBrokerArmV1, 'envelope' | 'accountSignature
 
 export const PrivateProvisionBrokerArmAcceptedV1Schema = lazyZodSchema(() => z.strictObject({ state: z.literal('armed') }));
 
-const privateMaterial = lazyZodSchema(() => z.strictObject({
-  material: ArmedWorkflowRunMaterialV1Schema,
+const privateMaterialEnvelope = lazyZodSchema(() => z.strictObject({
+  material: z.unknown(),
   delegateSigningSeed: canonicalKey(32),
 }));
-type PrivateMaterial = z.infer<typeof privateMaterial>;
+type PrivateMaterial = Readonly<{
+  material: z.infer<typeof ArmedWorkflowRunMaterialV1Schema>;
+  delegateSigningSeed: string;
+}>;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
@@ -270,9 +273,9 @@ export async function sealPrivateProvisionBrokerArmV1(
   }
 }
 
-export async function openPrivateProvisionBrokerArmV1(
+async function openPrivateProvisionBrokerArmEnvelope(
   key: PrivateBrokerPublicKeyV1 & Readonly<{ privateKey: Uint8Array }>, arm: PrivateProvisionBrokerArmV1,
-): Promise<PrivateMaterial | null> {
+) {
   const { envelope, accountSignature: _signature, ...scope } = arm;
   if (key.keyId !== envelope.keyId) return null;
   try {
@@ -284,7 +287,7 @@ export async function openPrivateProvisionBrokerArmV1(
     });
     if (!plaintext) return null;
     try {
-      const parsed = privateMaterial.safeParse(JSON.parse(textDecoder.decode(plaintext)));
+      const parsed = privateMaterialEnvelope.safeParse(JSON.parse(textDecoder.decode(plaintext)));
       return parsed.success ? parsed.data : null;
     } finally {
       plaintext.fill(0);
@@ -292,6 +295,33 @@ export async function openPrivateProvisionBrokerArmV1(
   } catch {
     return null;
   }
+}
+
+/** Old arms can still be turned off and their admitted resources can be settled. */
+export async function readPrivateProvisionBrokerArmDelegateV1(
+  ...input: Parameters<typeof openPrivateProvisionBrokerArmEnvelope>
+): Promise<string | null> {
+  return (await openPrivateProvisionBrokerArmEnvelope(...input))?.delegateSigningSeed ?? null;
+}
+
+export async function readPrivateProvisionBrokerArmForStartV1(
+  ...input: Parameters<typeof openPrivateProvisionBrokerArmEnvelope>
+): Promise<PrivateMaterial | 'automation_rearm_required' | null> {
+  const opened = await openPrivateProvisionBrokerArmEnvelope(...input);
+  if (!opened) return null;
+  const material = ArmedWorkflowRunMaterialV1Schema.safeParse(opened.material);
+  if (material.success) return { material: material.data, delegateSigningSeed: opened.delegateSigningSeed };
+  if (opened.material && typeof opened.material === 'object' && !Object.hasOwn(opened.material, 'runKeySeed')) {
+    return 'automation_rearm_required';
+  }
+  return null;
+}
+
+export async function openPrivateProvisionBrokerArmV1(
+  ...input: Parameters<typeof openPrivateProvisionBrokerArmEnvelope>
+): Promise<PrivateMaterial | null> {
+  const opened = await readPrivateProvisionBrokerArmForStartV1(...input);
+  return opened === 'automation_rearm_required' ? null : opened;
 }
 
 /** One time of one arm names the Run, its computer, and the Broker operation. */

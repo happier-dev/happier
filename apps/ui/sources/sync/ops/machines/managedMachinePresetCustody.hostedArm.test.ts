@@ -151,6 +151,7 @@ describe('Hosted Workflow arming through managed preset custody', () => {
                 },
                 material: {
                     accountId, armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae',
+                    contentRoot: deriveAccountContentRootV2(recoverySecret),
                     definition: {
                         automationId: 'auto_00000000000000000000000000', templateVersion: 3,
                         presetTarget: { homeId, presetId },

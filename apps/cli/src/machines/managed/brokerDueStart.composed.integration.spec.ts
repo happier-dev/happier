@@ -42,6 +42,13 @@ import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/mess
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 
+import { installVitestRnShim } from '../../../../ui/sources/dev/vitestRnShim';
+
+installVitestRnShim();
+vi.mock('react-native-unistyles', async () => (await import('../../../../ui/sources/dev/testkit/runtime/unistylesRuntime')).createUnistylesRuntime());
+vi.mock('@shopify/react-native-skia', async () => (await import('../../../../ui/sources/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
+vi.mock('expo-updates', async () => (await import('../../../../ui/sources/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock());
+
 import { ApiMachineClient } from '@/api/apiMachine';
 import axios from '@/api/client/credentialAxios';
 import { createSessionDataKeyCipher } from '@/api/encryption';
@@ -80,6 +87,9 @@ import { createCliWorkflowTriggerActions } from '@/session/actions/workflowTrigg
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { enrollBrokerPermissionAlerts, openBrokerAgentPermission } from './brokerAgentPermission.testkit';
+import { registerAuthPingRoute } from '../../../../server/sources/app/api/routes/auth/registerAuthPingRoute';
+import { registerSessionReadBatchRoute } from '../../../../server/sources/app/api/routes/session/registerSessionReadBatchRoute';
 
 import { accessKeysRoutes } from '../../../../server/sources/app/api/routes/accessKeys/accessKeysRoutes';
 import { accountRoutes } from '../../../../server/sources/app/api/routes/account/accountRoutes';
@@ -97,6 +107,7 @@ import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/
 import { registerSessionCreateOrLoadRoute } from '../../../../server/sources/app/api/routes/session/registerSessionCreateOrLoadRoute';
 import { registerSessionListingRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionListingRoutes';
 import { registerSessionMessageRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionMessageRoutes';
+import { registerSessionPatchRoute } from '../../../../server/sources/app/api/routes/session/registerSessionPatchRoute';
 import { registerSessionSecretGrantRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionSecretGrantRoutes';
 import { registerSessionTurnMutationRoute } from '../../../../server/sources/app/api/routes/session/registerSessionTurnMutationRoute';
 import { encodedMachineEnvelope } from '../../../../server/sources/app/api/socket/machinePublication';
@@ -203,6 +214,9 @@ it('goes on with a Run after the person accepted a step\'s result', () => runOnB
 
 it('goes on with a Run whose computer\'s Happier started again before the person accepted', () => runOnBrokerComputer('status first', 'restarted, then accepted'), 300_000);
 
+it.each(['Agent asks', 'Agent asks while pausing'] as const)('shows and answers a permission when the %s on a Broker computer',
+  course => runOnBrokerComputer('status first', course), 300_000);
+
 it('goes on with a Run that the person paused and continued', () => runOnBrokerComputer('status first', 'paused'), 300_000);
 
 it('goes on with the same step after Continue when the person pauses while it is starting', () => runOnBrokerComputer('status first', 'paused while a step starts'), 300_000);
@@ -223,7 +237,7 @@ it('runs now on a Broker computer before the schedule is due and deletes it', ()
 
 async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'pressed' | 'answers' | 'from the library' | 'from a shared library' | 'shared after saving' | 'for a chosen Team' | 'Team without the share' | 'connection lost' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
   | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'paused while a step starts' | 'stopped while paused' | 'paused while queued' | 'paused while made' | 'paused while installing' | 'action asks'
-  | 'own Provider' | 'own Provider without Allow' | 'own Provider with a Home key'): Promise<void> {
+  | 'own Provider' | 'own Provider without Allow' | 'own Provider with a Home key' | 'Agent asks' | 'Agent asks while pausing'): Promise<void> {
   /** The Teams that share the Workflow. The App saves with the trigger which of them sees the Run. */
   const sharingTeams = course === 'from a shared library' || course === 'shared after saving' ? ['my-team'] : course === 'for a chosen Team' ? ['other-team', 'my-team']
     : course === 'Team without the share' ? ['other-team', 'third-team'] : [];
@@ -231,7 +245,9 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const ownProvider = course === 'own Provider' || course === 'own Provider without Allow' || course === 'own Provider with a Home key';
   const pausesAtStart = course === 'paused while a step starts';
   const pressed = course === 'pressed';
-  const pauses = course === 'paused' || course === 'stopped while paused';
+  const agentAsksWhilePausing = course === 'Agent asks while pausing';
+  const agentAsks = course === 'Agent asks' || agentAsksWhilePausing;
+  const pauses = course === 'paused' || course === 'stopped while paused' || agentAsksWhilePausing;
   const waitsForPerson = course === 'accepted' || course === 'restarted, then accepted';
   const actionAsks = course === 'action asks';
   const agentInstalls = course !== 'no Agent';
@@ -248,7 +264,8 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   // The fixture rotates the recovery seed by twelve before publishing its current key.
   const recoverySecret = new Uint8Array(32).fill(94);
   await db.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: new Date() } });
-  await db.accountPushToken.create({ data: { accountId, token: personsPhone } });
+  if (agentAsks) await enrollBrokerPermissionAlerts(accountId, personsPhone);
+  else await db.accountPushToken.create({ data: { accountId, token: personsPhone } });
   sendPush.mockClear();
   /** The Home tells the person once: this computer may not read their devices. */
   const expectPersonTold = async (title: string | null, updateKind?: string) => {
@@ -263,8 +280,12 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   app.setSerializerCompiler(serializerCompiler);
   enableAuthentication(app);
   for (const register of [machinesRoutes, accountRoutes, registerTeamRoutes, registerAutomationV3Routes, registerWorkflowRunStorageRoutes, registerExternalActionRoutes,
-    registerSessionCreateOrLoadRoute, registerSessionListingRoutes, accessKeysRoutes, registerSessionMessageRoutes, registerPluginAvailabilityRoutes,
+    registerSessionCreateOrLoadRoute, registerSessionListingRoutes, registerSessionPatchRoute, accessKeysRoutes, registerSessionMessageRoutes, registerPluginAvailabilityRoutes,
     homeGovernanceRoutes, featuresRoutes, registerAutomationActionIndexRoutes, registerSessionSecretGrantRoutes, registerSessionTurnMutationRoute, sessionPendingRoutes]) (register as (target: typeof app) => void)(app);
+  if (agentAsks) {
+    registerAuthPingRoute(app);
+    registerSessionReadBatchRoute(app);
+  }
   await app.ready();
   onTestFinished(() => app.close());
   const previousAdapter = axios.defaults.adapter;
@@ -471,7 +492,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     ...(pauses ? [{ kind: 'step', id: 'next', document: { text: 'And then', references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] : [])],
     ...(course === 'usage limit with cleanup' || course === 'dies in cleanup' || course === 'stopped while paused' ? { alwaysAtEnd: [{ kind: 'step', id: 'tidy', document: { text: 'Tidy up', references: [], attachments: [] }, input: [],
       execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] } : {}) });
-  const material = projectArmedWorkflowRunMaterialV1({ accountId, armingGrantId, preset: { id: presetId, homeId, revision, setupRevision },
+  const material = projectArmedWorkflowRunMaterialV1({ accountId, armingGrantId, contentRoot, preset: { id: presetId, homeId, revision, setupRevision },
     settings: AccountSettingsSchema.parse(actionAsks ? {
       actionsSettingsV1: { v: 1, actions: { 'machines.command.run': { approvalRequiredSurfaces: ['cli', 'agent'] } } },
     } : {}), runKeyCensus: census,
@@ -803,6 +824,45 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const early = working.then(async result => { throw new Error(`The Run ended before its task: ${JSON.stringify(result)} ${(await readRun()).errorCode}`); });
   const waiting = await Promise.race([early, vi.waitFor(async () =>
     await db.sessionPendingMessage.findFirstOrThrow({ where: { session: { accountId }, status: 'queued' } }), { timeout: 90_000, interval: 50 })]);
+  if (course === 'answers' && order === 'status first') {
+    const [{ claimWorkflowStepSession }, { Encryption }, { setServerProfileIdentityForUrl, upsertServerProfile },
+      { resolveAccountStoredContentCompatibilityHeaders }, { computeAccountEncryptionMigrateKeyFingerprintV1 }] = await Promise.all([
+      import('../../../../ui/sources/sync/api/session/claimWorkflowStepSession'),
+      import('../../../../ui/sources/sync/encryption/encryption'),
+      import('../../../../ui/sources/sync/domains/server/serverProfiles'),
+      import('../../../../ui/sources/sync/http/accountStoredContentCompatibility'),
+      import('@happier-dev/protocol/account/encryptionKeyFingerprintV1'),
+    ]);
+    const serverUrl = 'https://broker-step-session.test';
+    await upsertServerProfile({ serverUrl, name: 'Broker step Session' });
+    const profile = await setServerProfileIdentityForUrl(serverUrl, homeId);
+    if (!profile) throw new Error('Expected the App to know the Home identity');
+    const scope = { serverId: profile.id, accountId };
+    const credentials = { token: personToken, rotatedContent: { contentRoot: encodeBase64(contentRoot),
+      recoveryLocator: encodeBase64(person.encryption.recoveryLocator) } };
+    const reads: { path: string; status: number }[] = [];
+    const request = async (path: string, init?: RequestInit): Promise<Response> => {
+      const compatibility = resolveAccountStoredContentCompatibilityHeaders(init?.headers);
+      if (compatibility.status !== 'available') throw new Error('Expected the App to support this Home’s content protocol');
+      const { headers } = compatibility;
+      headers.set('Authorization', `Bearer ${personToken}`);
+      const response = await app.inject({ method: init?.method === 'POST' || init?.method === 'PATCH' ? init.method : 'GET',
+        url: path, headers: Object.fromEntries(headers), payload: typeof init?.body === 'string' ? init.body : undefined });
+      reads.push({ path, status: response.statusCode });
+      return new Response(response.payload, { status: response.statusCode });
+    };
+    const before = await db.session.findUniqueOrThrow({ where: { id: waiting.sessionId }, select: { ownerMetadata: true } });
+    const claimedByApp = await claimWorkflowStepSession({ sessionId: waiting.sessionId,
+      authority: { scope, request, release: async () => {}, context: { scope: 'scoped', timeoutMs: 0,
+        targetServerId: scope.serverId, targetServerUrl: serverUrl, targetAccountId: accountId, token: personToken, credentials,
+        encryption: Encryption.createForRotatedAccount({ readContentRoot: async () => contentRoot.slice(),
+          contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(currentRecipient.publicKey) }) } },
+      guard: { signal: new AbortController().signal, activeScope: scope, isCurrent: () => true, check: () => {} },
+    });
+    expect(claimedByApp, JSON.stringify(reads)).toBe(true);
+    const after = await db.session.findUniqueOrThrow({ where: { id: waiting.sessionId }, select: { ownerMetadata: true } });
+    expect(after.ownerMetadata).not.toEqual(before.ownerMetadata);
+  }
   // The Run was given back once: the connection was lost, or the person paused it.
   expect((await readRun()).attempt).toBe(course === 'connection lost' || course === 'paused while installing' || pausesAtStart ? 2 : 1);
   // The start names the Workflow this Run was made for. A Team sees the Run only when the Workflow is shared with it.
@@ -853,8 +913,9 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
       finalContent: SessionStoredMessageContentSchema.parse(waiting.content), validation: { reply: { mode: 'wait', workflow: invocation,
         ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) } } } })).toMatchObject({ ok: true });
     const envelope = await db.sessionDataKeyEnvelope.findFirstOrThrow({ where: { sessionId, recipientAccountId: accountId } });
-    const cipher = createSessionDataKeyCipher((await openResourceDataKeyEnvelope({ credentials: person, purpose: 'session',
-      dataEncryptionKey: encodeBase64(new Uint8Array(envelope.encryptedDataKey)) }))!);
+    const sessionKey = (await openResourceDataKeyEnvelope({ credentials: person, purpose: 'session',
+      dataEncryptionKey: encodeBase64(new Uint8Array(envelope.encryptedDataKey)) }))!;
+    const cipher = createSessionDataKeyCipher(sessionKey);
     const input = await db.sessionMessage.findFirstOrThrow({ where: { sessionId, localId } });
     const turn = { v: 1 as const, sessionId, turnId: `turn-${input.seq}` };
     expect(await applySessionTurnMutation({ actorUserId: accountId, authentication, mutation: { ...turn, mutationId: 'begin', action: 'begin', observedAt: Date.now(),
@@ -872,9 +933,9 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     const reachUsageLimit = async () => expect(await applySessionTurnMutation({ actorUserId: accountId, authentication, mutation: { ...turn, mutationId: 'fail', action: 'fail', observedAt: Date.now() + 1,
       issue: { v: 1, scope: 'primary_session', status: 'failed', code: 'FreeUsageLimitError', source: 'usage_limit', occurredAt: Date.now(),
         sanitizedPreview: 'Usage limit reached' } } })).toMatchObject({ ok: true });
-    return { sessionId, cipher, turn, answer, reachUsageLimit };
+    return { sessionId, sessionKey, cipher, turn, answer, reachUsageLimit };
   };
-  const { sessionId, cipher, turn, answer, reachUsageLimit } = await beginTurn(waiting);
+  const { sessionId, sessionKey, cipher, turn, answer, reachUsageLimit } = await beginTurn(waiting);
   const finishTidyStep = async () => {
     const tidy = await vi.waitFor(async () => await db.sessionPendingMessage.findFirstOrThrow({ where: { session: { accountId, id: { not: sessionId } }, status: 'queued' } }),
       { timeout: 60_000, interval: 100 });
@@ -946,12 +1007,41 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     await vi.waitFor(async () => expect(await readRun()).toMatchObject({ state: 'running', attempt: 2 }), { timeout: 30_000, interval: 100 });
   }
   if (pauses) await personActions.execute({ actionId: 'workflow.run.pause', input: { runId, expectedRevision: (await readRun()).revision }, context: asPerson });
+  if (agentAsks) {
+    const allow = await openBrokerAgentPermission({ app, homeId, accountId, machineId, sessionId, turnId: turn.turnId, sessionKey,
+      personToken, contentRoot, recoveryLocator: decodeBase64(requesterBinding.binding.ed25519Pk, 'base64url') });
+    await vi.waitFor(async () => {
+      expect(await personStorage.execute({ operation: 'get', runId })).toMatchObject({
+        run: { state: agentAsksWhilePausing ? 'pause_requested' : 'running', invocationAttentionRequired: true, attentionRequired: true },
+      });
+      expect((await openSteps()).invocationDetails).toEqual(expect.arrayContaining([
+        expect.objectContaining({ index: expect.objectContaining({ lifecycle: 'waiting_for_approval' }),
+          progress: expect.objectContaining({ sessionPermissionPending: true }) }),
+      ]));
+    }, { timeout: 30_000 });
+    await vi.waitFor(() => {
+      const alerts = sendPush.mock.calls.flatMap(([messages]) => messages).filter(message =>
+        typeof message === 'object' && message !== null && 'channelId' in message && message.channelId === 'happier.permissionRequests.urgent.v1');
+      expect(alerts).toEqual([expect.objectContaining({ to: personsPhone, data: expect.objectContaining({ sessionId }) })]);
+      expect(JSON.stringify(alerts)).not.toContain('private-write.txt');
+    });
+    sendPush.mockClear();
+    await allow();
+    await vi.waitFor(async () => {
+      expect(await personStorage.execute({ operation: 'get', runId })).toMatchObject({ run: { invocationAttentionRequired: false } });
+      expect((await openSteps()).invocations).toEqual(expect.arrayContaining([expect.objectContaining({ lifecycle: 'running' })]));
+    }, { timeout: 30_000 });
+  }
   await answer();
 
   if (pauses) {
     expect(await working).toMatchObject({ state: 'paused' });
     expect(web.sandboxes.size).toBe(1);
     expectResult();
+    if (agentAsksWhilePausing) {
+      await expectPersonTold('Workflow paused', 'paused');
+      sendPush.mockClear();
+    }
     if (course === 'stopped while paused') {
       await personStorage.execute({ operation: 'cancel', runId, expectedRevision: (await readRun()).revision });
       await finishTidyStep();
@@ -964,8 +1054,12 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     await vi.waitFor(async () => expect(await db.sessionPendingMessage.count({ where: { session: { accountId, id: { not: sessionId } } } }),
       JSON.stringify(await readRun())).toBe(1), { timeout: 60_000, interval: 100 });
     expect(await readRun()).toMatchObject({ state: 'running', attempt: 2 });
-    await stopAndExpectDeletion();
-    return;
+    if (agentAsksWhilePausing) {
+      await finishTidyStep();
+    } else {
+      await stopAndExpectDeletion();
+      return;
+    }
   }
   if (waitsForPerson) {
     expect(await working).toMatchObject({ state: 'waiting_for_review' });
@@ -983,7 +1077,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   expect(await working).toMatchObject({ state: 'succeeded' });
   expect(heartbeatRun).toHaveBeenCalled();
   expect(await readRun()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled', errorCode: null });
-  expect(await db.session.count({ where: { accountId } })).toBe(1);
+  expect(await db.session.count({ where: { accountId } })).toBe(agentAsksWhilePausing ? 2 : 1);
   if (ownProvider) {
     // Only the Run read the key: how it is saved and what else the Home may do with it stay as they were.
     expect((await db.savedSecretResource.findUniqueOrThrow({ where: { id: providerKeyId } })).storedContent).toBe(savedProviderKey);
@@ -999,7 +1093,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
       .toEqual({ kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision, payload: { v: 1, values: { token: accountKey } } });
   }
   // The step's start asked the Home for its defaults, as on every other computer.
-  expect(homeDefaultsAnswers).toEqual([200]);
+  expect(homeDefaultsAnswers).toEqual(agentAsksWhilePausing ? [200, 200] : [200]);
   // The task reached the Agent, and the person opens the task and the result with their own key only.
   const stored = SessionStoredMessageContentSchema.parse(waiting.content);
   expect(JSON.stringify(await cipher.open(stored.t === 'encrypted' ? stored.c : ''))).toContain(task);

@@ -132,6 +132,7 @@ async function capturedArm(scenario = 'hosted') {
                 inlineDefinition: { version: 1 as const, blocks: [{ kind: 'wait' as const, id: 'wait',
                     document: { text: 'Wait', references: [], attachments: [] } }] } },
             launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+            runKeySeed: encodeBase64(new Uint8Array(32).fill(42)),
             runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: { mode: 'e2ee' as const,
                 version: currentness.version, contentKeyFingerprint: currentness.contentKeyFingerprint },
                 ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(verified.publicKey),

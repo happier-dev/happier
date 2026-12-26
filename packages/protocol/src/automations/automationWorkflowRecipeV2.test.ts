@@ -98,6 +98,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       bindingFingerprint: recipient.bindingFingerprint };
     const material = {
       v: 1 as const, scope, definition: recipe.workflow.v,
+      runKeySeed: encodeBase64(deriveArmedWorkflowRunKeySeedV1(contentRoot, scope)),
       launchFacts: projectArmedWorkflowLaunchFactsV1(AccountSettingsSchema.parse({})),
       runKeyCensus: { ownerAccountId: scope.accountId,
         ownerAccountCurrentness: { mode: 'e2ee' as const, version: 2, contentKeyFingerprint: 'account-content-root' },
@@ -109,6 +110,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     const projectionInput = {
       accountId: scope.accountId,
       armingGrantId: scope.armingGrantId,
+      contentRoot,
       definition: {
         automationId: scope.automationId, templateVersion: scope.templateVersion,
         presetTarget: { homeId: scope.homeId, presetId: scope.presetId }, content: recipe.workflow.v,
@@ -159,6 +161,15 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
 
     // The Run's key lives as long as its start is being made, also when making it fails.
     const { ownerAccountCurrentness } = material.runKeyCensus;
+    const readRunKey = (runId: string) => armMaterial.useArmedWorkflowRunClaimV1({
+      material, runId, accountCurrentness: ownerAccountCurrentness, randomBytes,
+      use: async claim => Uint8Array.from(claim.runDataKey),
+    });
+    const first = await readRunKey('run-1');
+    const reopened = await readRunKey('run-1');
+    const next = await readRunKey('run-2');
+    expect.soft(first !== null && reopened !== null && first.every((byte, i) => byte === reopened[i])).toBe(true);
+    expect.soft(first !== null && next !== null && first.some((byte, i) => byte !== next[i])).toBe(true);
     let runKey: Uint8Array | undefined;
     const start = { material, runId: 'run-1', accountCurrentness: { ...ownerAccountCurrentness, version: 9 }, randomBytes };
     await expect(armMaterial.useArmedWorkflowRunClaimV1({ ...start, use: async claim => {

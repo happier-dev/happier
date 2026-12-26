@@ -1,8 +1,6 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import { openRetainedArmedWorkflowV1, useArmedWorkflowRunClaimV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveArmedWorkflowRunKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 
 import type { StoredCredentials } from '@/persistence';
@@ -46,11 +44,8 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
   const material = saved?.signIns ? { ...saved, signIns: readKeptSignInsForStart(saved.signIns, Date.now()) } : saved;
   // The Session comes from the person's device; one that only the Home names is not theirs to write into.
   if (!material || (material.session?.id ?? null) !== (claim.scopeSessionId ?? null)) return saveRequired;
-  const seed = decodeBase64(material.runKeySeed);
-  const runDataKey = deriveArmedWorkflowRunKeyV1(seed, { homeId, accountId, automationId, runId });
-  seed.fill(0);
   // `null` when the person's Account key changed since they saved it: their device seals the next copy.
-  return await useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness: claim.accountCurrentness, runDataKey,
+  return await useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness: claim.accountCurrentness,
     randomBytes: length => new Uint8Array(nodeRandomBytes(length)),
     use: async (opened): Promise<T | WorkflowClaimCoordinationResult> => {
       const [session, ...named] = await Promise.all([material.session, ...material.namedSessions ?? []].map(kept =>

@@ -1270,6 +1270,14 @@ goes in instead of the access, with the account's label, and stops the step that
 needs it. So does an access part that ran out before the step began
 (`access_only_expired`).
 
+In v0.3 development, the App also seals a Run key seed into each new encrypted
+arm for a computer to be made later. It derives the seed from the Account content
+root, Home, Account and Automation. The controller, Home escrow or private Broker
+that opens the arm derives a key for the Run ID. The guest receives only that
+Run's key. The App checks the received key against the same derivation before
+recovering the step Session's owner metadata. A saved arm without a seed must
+be renewed before it can start a Run.
+
 On a computer the Home or its Broker makes, no device of the person is there, so the
 Home hands the accounts over (`heldRunSignIns.ts`). The signed `resources` name each
 one without a revision; that means "as it is when the Run is due". When the enrolled

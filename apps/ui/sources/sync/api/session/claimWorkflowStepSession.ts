@@ -1,5 +1,7 @@
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
+import { isMachineRetiredForKeyPreparationV1 } from '@happier-dev/protocol/machines/prepareMachineDataKeyEnvelopesV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionMetadataOwnerPatchV1Schema, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -9,6 +11,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { isAutomationApiErrorCode } from '@/sync/api/automations/apiAutomationHttp';
 import { createWorkflowRunAccountStorage } from '@/sync/api/automations/apiWorkflowRunStorage';
+import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { readStepSessionRunId } from '@/sync/domains/session/readStepSessionRunId';
@@ -16,7 +19,7 @@ import { resolveAccountScopedStorageContext, type AccountScopedStorageContext } 
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { ServedSessionKeyRow } from '@/sync/encryption/readTransferableSessionDataKey';
 import { emitSessionMetadataTuplePatch } from '@/sync/runtime/orchestration/serverScopedRpc/emitSessionMetadataUpdateWithServerScope';
-import { fetchLiveOwnedMachineRows } from '@/sync/engine/machines/syncMachines';
+import { isMachineRowOwnedBy } from '@/sync/engine/machines/syncMachines';
 import type { ServerFetch } from '@/sync/http/client';
 import { readSessionAccessRole } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readServedSessionKeyRow } from './servedSessionKeyRow';
@@ -26,7 +29,7 @@ type StepSessionRow = ServedSessionKeyRow & Readonly<{ origin?: unknown; ownerMe
 
 /**
  * Opens a step Session that a computer without the Account's sign-in started for its own encrypted Run.
- * The Run key is either sealed by the Account's device or comes from the kept start it saved.
+ * The Account's device seals the Run key or authorizes it when saving an armed trigger.
  */
 async function openWorkflowStepSession(params: Readonly<{
     scope: ServerAccountScope;
@@ -69,23 +72,28 @@ async function openWorkflowStepSession(params: Readonly<{
         const current = await resolveAccountScopedStorageContext(credentials, { encryption, request,
             serverId: scope.serverId, usage: 'fresh-authority', signal });
         if (current.mode !== 'e2ee' || !current.material.contentRoot) return null;
-        const runScope = { homeId, accountId: scope.accountId, automationId, machineId, runId };
-        if (!matchesArmedWorkflowRunKeyV1(current.material.contentRoot, runScope, runDataKey)) {
+        const runScope = { homeId, accountId: scope.accountId, automationId, runId };
+        const matchesRunKey = (root: Uint8Array) => matchesArmedWorkflowRunKeyV1(root, { ...runScope, machineId }, runDataKey)
+            || matchesArmedWorkflowRunKeyV1(root, runScope, runDataKey);
+        if (!matchesRunKey(current.material.contentRoot)) {
             const history = createRecoverySelectedResealHistoryReader(current.readPredecessorHistory);
             try {
                 const predecessor = await history.read();
                 check();
-                if (!predecessor?.predecessorContentRoots.some(root => matchesArmedWorkflowRunKeyV1(root, runScope, runDataKey))) return null;
+                if (!predecessor?.predecessorContentRoots.some(matchesRunKey)) return null;
             } finally {
                 history.dispose();
             }
         }
         account = current;
     }
-    // The other computer wrote these facts. They can't make the Session continue on one of the person's own computers.
-    const own = await fetchLiveOwnedMachineRows({ credentials, accountId: scope.accountId, daemonStateScope: 'active', request, signal });
+    const machine = (await readMachineRows({ request, machineIds: [machineId], includeAccessClass: true, signal })).get(machineId);
     check();
-    return own.some(machine => machine.id === machineId) ? null : { ownerMetadata, account };
+    // A scoped or Run-only start carries no Account sign-in, even when the person owns the computer.
+    // The writer's workspace facts must never route the Session onto one of the person's Full computers.
+    if (machine && isPersistentMachine(machine) && !isMachineRetiredForKeyPreparationV1(machine)
+        && isMachineRowOwnedBy(machine, scope.accountId) && machine.access?.sessionStart === undefined) return null;
+    return { ownerMetadata, account };
 }
 
 /**

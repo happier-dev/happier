@@ -110,6 +110,7 @@ function requireStepsStartTheirSessions({ workflowCopy, context: { inlineDefinit
 export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
     account: LazyActionAccountContext;
     runStorage: Pick<ReturnType<typeof createWorkflowRunAccountStorage>, 'execute'>;
+    readArmedRunContentRoot: (signal?: AbortSignal) => Promise<Uint8Array | undefined>;
     prepareBrokerArm: PrepareArm;
     observedPreset?: WorkflowTriggerArmingPreset;
 }>): PrepareArm {
@@ -162,18 +163,20 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
         if (observedPreset && (observedPreset.accountId !== account.accountId || observedPreset.custody !== input.armingCustody
             || observedPreset.preset.homeId !== homeId || observedPreset.preset.id !== presetId)) return null;
         const hostedSettings = input.armingCustody === 'hosted' ? await readHomeSealedArmingSettings(account, signal) : null;
-        const [found, settings, census] = await Promise.all([
+        const [found, settings, census, contentRoot] = await Promise.all([
             observedPreset ? { kind: 'found' as const, preset: observedPreset.preset } : createMachinePresetActionClient({ request: account.request })
                 .execute('machines.presets.get', { homeId, id: presetId }, { signal }),
             hostedSettings ?? account.readSettings(),
             runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null,
                 visibleTeamId: null }, signal ? { signal } : undefined),
+            params.readArmedRunContentRoot(signal),
         ]);
         account.assertCurrent();
-        if (found.kind !== 'found') return null;
+        if (found.kind !== 'found' || !contentRoot) return null;
         const material = {
             accountId: account.accountId,
             armingGrantId: randomUUID(),
+            contentRoot,
             definition: { automationId: input.automationId, templateVersion: input.templateVersion,
                 presetTarget: { homeId, presetId }, content: input.context },
             workflowCopy: input.workflowCopy,

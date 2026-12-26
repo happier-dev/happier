@@ -132,6 +132,7 @@ describe('Private hosted preset enrollment', () => {
                 definition: { workspace: { directory: '/test' }, executionTarget: { kind: 'session' }, inlineDefinition: { version: 1,
                     blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Look at the report', references: [], attachments: [] } }] } },
                 launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+                runKeySeed: encodeBase64(randomBytes(32)),
                 runKeyCensus: { ownerAccountId: accountId,
                     ownerAccountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'test-content-key' },
                     ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(currentRecipient.publicKey),
