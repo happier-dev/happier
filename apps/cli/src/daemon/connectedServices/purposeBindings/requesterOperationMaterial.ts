@@ -55,9 +55,9 @@ export async function prepareRequesterOperationMaterial(input: Readonly<{
   const cleanupFailure = () => new PluginError({ code: 'requester_material_cleanup_failed',
     message: 'Requester material cleanup failed', retryable: false,
     details: { phase: 'requester_material_cleanup' } });
-  const dispose = () => disposal ??= (async () => {
+  const dispose = (reason?: unknown) => disposal ??= (async () => {
     disposed = true;
-    lifetime.abort();
+    lifetime.abort(reason ?? unavailable('requester_account_context_retired'));
     try { await release(); } catch { reportRequesterMaterialCleanupFailure(); throw cleanupFailure(); }
   })();
   const operationSignal = (signal?: AbortSignal) => AbortSignal.any([
@@ -119,7 +119,7 @@ export async function prepareRequesterOperationMaterial(input: Readonly<{
       await assertCurrent(signal);
       return runtime;
     } catch (error) {
-      try { await dispose(); } catch { /* dispose reported its fixed private diagnostic once. */ }
+      try { await dispose(error); } catch { /* dispose reported its fixed private diagnostic once. */ }
       throw error;
     }
   };
@@ -131,15 +131,11 @@ export async function prepareRequesterOperationMaterial(input: Readonly<{
   const runConnectedAccountRead = async <T>(signal: AbortSignal,
     read: (owner: Awaited<ReturnType<typeof readConnectedAccounts>>, signal: AbortSignal) => Promise<T>) => {
     const admittedSignal = operationSignal(signal);
-    try {
-      const owner = await readConnectedAccounts(admittedSignal);
-      const result = await read(owner, admittedSignal);
-      await assertCurrent(admittedSignal);
-      return result;
-    } catch (error) {
-      try { await dispose(); } catch { /* Keep the original owner refusal; dispose reports its fixed diagnostic. */ }
-      throw error;
-    }
+    // A purpose refusal settles this read. Other purposes and binding reads still share the invocation's material.
+    const owner = await readConnectedAccounts(admittedSignal);
+    const result = await read(owner, admittedSignal);
+    await assertCurrent(admittedSignal);
+    return result;
   };
   // Finite SCM consumers require only these three asynchronous methods. A real
   // watch consumer explicitly awaits readConnectedAccounts and receives the
@@ -163,7 +159,7 @@ export async function prepareRequesterOperationMaterial(input: Readonly<{
       catch (error) { selection.dispose(); throw error; }
       return selection;
     } catch (error) {
-      try { await dispose(); } catch { /* Keep the original owner refusal; dispose reports its fixed diagnostic. */ }
+      try { await dispose(error); } catch { /* Keep the original owner refusal; dispose reports its fixed diagnostic. */ }
       throw error;
     }
   };

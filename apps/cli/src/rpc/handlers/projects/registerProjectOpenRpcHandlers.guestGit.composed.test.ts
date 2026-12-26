@@ -1,31 +1,48 @@
 import axios from 'axios';
+import nacl from 'tweetnacl';
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { request as forward } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { PluginConnectedAccountDescriptorContributionV2Schema, ScmHostingProviderContributionSchema,
   type QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
-import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { emptyConnectedAccountCatalogRecordV1, sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import type { ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { GITHUB_SCM_HOSTING_PROVIDER_ID, PLUGIN_MANIFEST as COLD_GITHUB_MANIFEST, githubHostingProviderAdapter,
   githubPullRequestAdapter, githubRepositoryProvisioningAdapter } from '@happier-dev/plugins-scm-github';
 import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { selectHostRequesterWorkspaceIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { prepareRequesterOperationMaterial } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
+import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readDeploymentSourceIntentForHost } from '@/deployments/readDeploymentSourceIntentForHost';
+import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createHostScmHostingProviderRuntimeServices } from '@/scm/hostingProviders/runtimeServices';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { createScmBackendRegistry } from '@/scm/registry';
+import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { startGitSmartHttpFixture } from '@/testkit/scm/gitSmartHttpFixture';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { logger } from '@/ui/logger';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createProjectSetupTrustRowCipher } from '@/workspaces/projectSetup/projectSetupTrust';
@@ -37,6 +54,7 @@ import { registerProjectOpenRpcHandlers } from './registerProjectOpenRpcHandlers
 await import('@/api/api');
 
 const GITHUB = PluginManifestV2Schema.parse(COLD_GITHUB_MANIFEST);
+const SOURCE_ID = 'team-repository';
 const CLONE_URL = 'https://github.com/octocat/selected.git';
 const OWNER_TOKEN = 'fixture-owner-login';
 const GUEST_TOKEN = 'fixture-guest-account';
@@ -63,7 +81,7 @@ function accounts(accountId: string, source: Readonly<{ token?: string; nativeTo
 
 /** One Open through the registered route on a Machine whose owner turned isolation off and is signed in to GitHub. */
 async function open(input: Readonly<{ requester: 'owner' | 'guest'; guestAccount?: true | 'unreadable'; visibility: 'public' | 'private';
-  forgeAccepts?: string; ref?: string; authentication?: 'connected_account' }>) {
+  forgeAccepts?: string; ref?: string; authentication?: 'connected_account'; requesterHomeUnavailable?: true }>) {
   const root = await mkdtemp(join(tmpdir(), 'happier-open-guest-git-'));
   const forge = await startGitSmartHttpFixture(input.forgeAccepts ? { authorization: basic(input.forgeAccepts) } : {});
   onTestFinished(async () => { await forge.close(); await rm(root, { recursive: true, force: true }); });
@@ -90,18 +108,27 @@ async function open(input: Readonly<{ requester: 'owner' | 'guest'; guestAccount
   vi.stubEnv('NO_PROXY', '127.0.0.1');
   vi.stubEnv('https_proxy', 'http://127.0.0.1:9');
   vi.stubEnv('HTTPS_PROXY', 'http://127.0.0.1:9');
+  const useRequesterMaterial = input.requester === 'guest' && !input.guestAccount;
   const relayed: (string | null)[] = [];
   const send = globalThis.fetch;
   vi.stubGlobal('fetch', async (resource: string | URL | Request, init?: RequestInit) => {
     const url = String(resource instanceof Request ? resource.url : resource);
     const authorization = new Headers(init?.headers ?? (resource instanceof Request ? resource.headers : undefined)).get('authorization');
     if (url.startsWith(`${CLONE_URL}/`)) { relayed.push(authorization); return send(url.replace(CLONE_URL, forge.url), init); }
+    if (url === 'https://home.example/v1/features/authenticated') {
+      return Response.json({ features: {}, capabilities: { serverIdentity: {
+        serverIdentityId: input.requesterHomeUnavailable ? 'wrong_home' : 'srv_test_home',
+      } } });
+    }
     if (!url.startsWith('https://api.github.com/')) return send(resource, init);
     if (input.visibility === 'private' && !authorization) return new Response(null, { status: 404 });
     return Response.json({ full_name: 'octocat/selected', html_url: CLONE_URL.slice(0, -4), clone_url: CLONE_URL,
       visibility: input.visibility, default_branch: 'main' });
   });
 
+  const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: input.requester })).toString('base64url')}.signature`,
+    encryption: useRequesterMaterial ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(36) } : null };
+  const mode = useRequesterMaterial ? 'e2ee' : 'plain';
   const used: string[] = [];
   const owner = accounts('owner', { nativeToken: OWNER_TOKEN }, used);
   const guest = accounts('guest', input.guestAccount ? { token: GUEST_TOKEN, unreadable: input.guestAccount === 'unreadable' } : {}, used);
@@ -123,7 +150,7 @@ async function open(input: Readonly<{ requester: 'owner' | 'guest'; guestAccount
       resolveConnectedAccountPurposeBindingOwner: () => owner,
     }) })]);
 
-  // Home's signed admission, reduced to the facets Open reads; Home's HTTP is the only other stand-in.
+  // The other cases supply their established projection. The empty-binding cases exercise real encrypted requester custody.
   const projection = { accountId: input.requester, serverId: 'srv_test_home', accountEncryptionMode: 'plain' as const,
     projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes }),
     resolveProjectTrustRowCipher: async () => createProjectSetupTrustRowCipher({ mode: 'plain', material: null,
@@ -133,41 +160,117 @@ async function open(input: Readonly<{ requester: 'owner' | 'guest'; guestAccount
   Object.defineProperty(projection, requesterActionContext, { value: { accountId: input.requester, savedSecretOperationContext: {} }, enumerable: false });
   const authorization = { v: 1, token: 'admitted-requester-fixture', binding: {
     accountId: input.requester, custodianAccountId: 'owner', serverIdentityId: 'srv_test_home', machineId: 'machine', installationId: 'installation',
-    actionId: 'projects.open', accountEncryptionMode: 'plain', authentication: { kind: 'terminal', tokenEpoch: 0 }, requestId: 'open-guest-git',
+    actionId: 'projects.open', accountEncryptionMode: mode, authentication: { kind: 'terminal', tokenEpoch: 0 }, requestId: 'open-guest-git',
     requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
   }, requesterAccountProjection: projection, requesterHttpProjection: {
     accountId: input.requester, serverId: 'srv_test_home', serverIdentityId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example',
-    accountEncryptionMode: 'plain', isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-requester-proof': input.requester }),
+    accountEncryptionMode: mode, isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-requester-proof': input.requester }),
   } } satisfies ExternalActionExecutionAuthorizationV1;
-  vi.spyOn(axios, 'get').mockImplementation(async url => url.includes('/v1/machines/')
-    ? { status: 200, data: { machine: { id: 'machine', active: true, installationId: 'installation', storageMode: 'plain',
+  const currentness = { mode, updatedAt: 1, version: 1, settingsVersion: 1, accountScopedWriteV2At: null,
+    signingKeyFingerprint: credentials.encryption ? 'fixture-signing-fingerprint' : null,
+    contentKeyFingerprint: credentials.encryption ? computeAccountEncryptionMigrateKeyFingerprintV1(
+      nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(credentials.encryption.secret)).publicKey) : null };
+  const writePolicy = admitAccountWritePolicy(currentness);
+  const settingsContent = prepareAccountSettingsV2Content({ credentials, raw: {}, writePolicy,
+    envelopeKind: credentials.encryption ? 'encrypted' : 'plain', randomBytes });
+  const catalogContent = sealConnectedAccountCatalogContentV1({
+    mode, material: resolveCliAccountScopedCryptoMaterial(credentials), writePolicy,
+    record: emptyConnectedAccountCatalogRecordV1('purposes'),
+  });
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: input.requester } };
+    if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: settingsContent, version: 1 } };
+    if (url.endsWith('/v1/account/entity-rows/connected-accounts/purposes')) {
+      return { status: 200, data: { status: 'present', revision: 1, content: catalogContent } };
+    }
+    if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: currentness };
+    if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 1 } };
+    if (url.includes('/v1/machines/')) return { status: 200, data: { machine: { id: 'machine', active: true, installationId: 'installation', storageMode: 'plain',
+      ...(useRequesterMaterial ? { access: { custodian: { accountId: 'owner', displayName: 'Owner' },
+        role: 'use', resourceMode: 'plain', accessState: 'ready' } } : {}),
       metadataVersion: 1, daemonStateVersion: 0, daemonState: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
       metadata: encodePlainMachineStoredContent({ host: 'machine', platform: 'linux', homeDir: '/home/user', happyCliVersion: 'test',
-        happyHomeDir: '/home/user/.happier' }) } } }
-    : { status: 200, data: { mode: 'plain', updatedAt: 0 } });
+        happyHomeDir: '/home/user/.happier' }) } } };
+    throw new Error(`Unexpected Home GET ${url}`);
+  });
+  const signal = new AbortController().signal;
+  const channel = useRequesterMaterial ? await createRequesterCurrentnessSocketHarness() : null;
+  if (channel) onTestFinished(() => channel.close());
+  const diagnostics = vi.spyOn(logger, 'warnLocalFile');
+  const admit = async (actionId: 'projects.open' | 'deployments.deploy') => {
+    const admitted = await admitRequesterAccountActionContext({
+      authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: authorization.v, token: authorization.token,
+        binding: { ...authorization.binding, actionId } }),
+      credentials,
+      serverId: 'srv_test_home', serverIdentityId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example',
+      isCurrent: async () => true, signal,
+    });
+    if (!admitted) throw new Error(`Requester admission failed for ${actionId}`);
+    onTestFinished(() => admitted.dispose());
+    return { ...admitted.authorization, requesterAccountProjection: admitted.authorization.requesterAccountProjection,
+      requesterHttpProjection: authorization.requesterHttpProjection };
+  };
+  const callerInputAuthorization = useRequesterMaterial ? await admit('projects.open') : authorization;
   const rows: ProjectAccountRowV1[] = [];
   vi.spyOn(axios, 'post').mockImplementation(createProjectAccountRowsHttpBoundary(rows));
-  const context: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'present_user', callerInputAuthorization: authorization,
-    machineAdmission: { actorAccountId: input.requester, custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation',
-      role: input.requester === 'owner' ? 'manage' : 'use', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true };
+  const machineAdmission = { actorAccountId: input.requester, custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation',
+    role: input.requester === 'owner' ? 'manage' as const : 'use' as const, encryptionMode: 'plain' as const };
+  const context: RpcHandlerContext = { signal, callerAuthority: 'present_user', callerInputAuthorization,
+    machineAdmission, verifyMachineAdmissionCurrent: async () => true };
   const handlers = new Map<string, RpcHandler<unknown, unknown>>();
   const registrar: RpcHandlerRegistrar = { registerHandler: (method, handler) => { handlers.set(method, handler as RpcHandler<unknown, unknown>); } };
+  const reloadController = createPluginReloadController();
   registerProjectOpenRpcHandlers(registrar, { serverId: 'srv_test_home', machineId: 'machine', runtime: {
     serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine', accountId: 'owner', registry,
     readCredentials: async () => { throw new Error('An admitted Open must not read the owner’s login'); },
     readAgentIsolation: () => ({ enabled: false }),
-    prepareRequesterCredentials: async () => ({ connectedAccounts: guest, dispose: async () => undefined }),
+    prepareRequesterCredentials: async (requesterAccount, requestSignal) => useRequesterMaterial
+      ? await prepareRequesterOperationMaterial({ requesterAccount, reloadController, signal: requestSignal })
+      : { connectedAccounts: guest, dispose: async () => undefined },
   } });
+  const selector = { provider: { id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+    repository: { nameWithOwner: 'octocat/selected', cloneUrl: CLONE_URL, visibility: input.visibility }, protocol: 'https' };
+  if (useRequesterMaterial) vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: ProjectSourcesReadOutputV1Schema.parse({
+    ok: true, canManage: false, source: { id: SOURCE_ID, revision: 1, name: 'Team app', audience: [],
+      owner: { kind: 'team', teamId: 'team' }, createdByAccountId: 'owner', repository: selector },
+  }) });
   const result = await handlers.get(RPC_METHODS.PROJECTS_OPEN)!({ serverId: 'srv_test_home', machineId: 'machine',
-    source: { kind: 'repository', selector: { provider: { id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
-      repository: { nameWithOwner: 'octocat/selected', visibility: input.visibility }, protocol: 'https' } },
+    source: useRequesterMaterial ? { kind: 'source', id: SOURCE_ID, revision: 1, selector } : { kind: 'repository', selector },
     ...(input.ref ? { ref: input.ref } : {}),
     materialization: { kind: 'clone', destinationParentPath: root, destinationDirectoryName: 'selected',
       ...(input.authentication ? { authentication: input.authentication } : {}) } }, context);
-  return { result, forge,
+  const directory = join(root, 'selected');
+  async function captureDeploymentSource() {
+    const deploymentRuntime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
+    onTestFinished(() => deploymentRuntime.dispose());
+    const environment = createDeploymentEnvironmentDetailV1();
+    environment.content.definition = { kind: 'repository', ref: input.ref ?? 'main' };
+    return await readDeploymentSourceIntentForHost({
+      host: {
+        credentials: { token: 'fixture-owner-home', encryption: null },
+        serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine',
+        assertAuthority: async () => signal.throwIfAborted(),
+        resolveRequesterIdentity: async actionContext => selectHostRequesterWorkspaceIdentity({
+          actionContext, hostHomeServerIdentityId: 'srv_test_home', hostCustodianAccountId: 'owner',
+          hostExecutionTarget: { machineId: 'machine', installationId: 'installation' },
+        }, () => ({ enabled: false })),
+      },
+      request: { environment: { ...environment, environment: { ...environment.environment, projectSourceId: SOURCE_ID } },
+        actionId: 'deployments.deploy', context: {
+          authority: 'present_user', externalActionExecutionAuthorization: await admit('deployments.deploy'),
+          // Deployment source selection requires direct host workspace placement. The Account still differs from the custodian.
+          machineAdmission: { ...machineAdmission, role: 'manage' },
+          verifyMachineAdmissionCurrent: context.verifyMachineAdmissionCurrent, signal,
+        },
+      },
+    });
+  }
+  return { result, forge, directory, captureDeploymentSource,
+    diagnostic: diagnostics.mock.calls.find(([name]) => name === '[Project Open] Settlement failed')?.[1],
     /** Whose account was opened, and which sign-ins reached the forge through the relay or straight from Git. */
     used: [...new Set(used)], relayed: [...new Set(relayed)], direct: [...new Set(direct)],
-    sentinel: () => readFile(join(root, 'selected', 'sentinel.txt'), 'utf8') };
+    sentinel: () => readFile(join(directory, 'sentinel.txt'), 'utf8') };
 }
 
 beforeEach(async () => { await seedTestServerProfile({ id: 'srv_test_home', homeId: 'srv_test_home', serverUrl: 'https://home.example' }); });
@@ -191,16 +294,35 @@ describe('Git sign-in for Project Open where the Machine’s owner turned isolat
     const opened = await open({ requester: 'guest', visibility: 'private', forgeAccepts: OWNER_TOKEN });
     expect(opened.used).toEqual([]);
     expect(opened.forge.requests).toEqual([]);
-    expect(opened.result).toMatchObject({ kind: 'refused', code: 'REMOTE_AUTH_REQUIRED', effectAttempted: false });
+    expect(opened.result).toMatchObject({ kind: 'refused', code: 'REMOTE_AUTH_REQUIRED', effectAttempted: false,
+      remediation: { kind: 'auth_required', action: 'connect_github' } });
+    await expect(stat(opened.directory)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it.each([undefined, 'refs/heads/feature/project-files'])('opens a public repository for a guest without an account and without any sign-in (ref %s)', async ref => {
+  it('preserves the requester admission failure when hosting discovery cannot initialize its material', async () => {
+    const opened = await open({ requester: 'guest', visibility: 'public', requesterHomeUnavailable: true });
+    expect(opened.result, JSON.stringify(opened.diagnostic)).toMatchObject({ kind: 'refused', effectAttempted: false,
+      failureCause: { phase: 'scm.hosting_provider', errorCode: 'agent_isolation_unavailable' } });
+    expect(opened.forge.requests).toEqual([]);
+  });
+
+  it.each([undefined, 'feature/project-files'])('opens a public repository and selects its checkout for the same guest Account’s deployment (ref %s)', async ref => {
     const opened = await open({ requester: 'guest', visibility: 'public', ...(ref ? { ref } : {}) });
     expect(opened.direct).toEqual([]);
+    expect(opened.result, JSON.stringify({ result: opened.result, diagnostic: opened.diagnostic })).toMatchObject({ kind: 'opened' });
     expect(opened.relayed).toEqual([null]);
     expect(opened.used).toEqual([]);
-    expect(opened.result, JSON.stringify(opened.result)).toMatchObject({ kind: 'opened' });
     expect(await opened.sentinel()).toBe(ref ? 'selected branch\n' : 'default branch\n');
+    const gitRequests = opened.forge.requests.length;
+    expect(gitRequests).toBeGreaterThan(0);
+    expect(opened.forge.requests.every(request => !request.hadAuthorizationHeader)).toBe(true);
+    const sha = execFileSync('git', ['rev-parse', `refs/heads/${ref ?? 'main'}`],
+      { cwd: opened.forge.sourceRepositoryPath, encoding: 'utf8' }).trim();
+    await expect(opened.captureDeploymentSource()).resolves.toMatchObject({
+      workspace: { rootPath: opened.directory },
+      sourceIntent: { kind: 'repository', projectSourceId: SOURCE_ID, sourceRevision: 1, sha },
+    });
+    expect(opened.forge.requests).toHaveLength(gitRequests);
   });
 
   it('opens a private repository and a later ref with the guest’s own account only', async () => {
