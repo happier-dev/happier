@@ -57,7 +57,7 @@
   "plugins.telemetry.exceptions.noStackRecorded": "スタックトレースの記録なし",
   "plugins.telemetry.exceptions.noStackRecorded.description": "この発生記録にはスタックトレースが含まれていませんでした。",
   "plugins.telemetry.exceptions.occurrenceHomeUnavailable": "発生履歴を利用できません",
-  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description": "発生履歴やスタックトレースを読み込むには、このイシューを元のホームから開いてください。",
+  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description": "発生履歴やスタックトレースを読み込むには、このイシューを元の Homeから開いてください。",
   "plugins.telemetry.exceptions.occurrencesLabel": "この例外の発生履歴（新しい順）",
   "plugins.telemetry.exceptions.olderOccurrences": "以前の発生履歴",
   "plugins.telemetry.exceptions.readingOccurrences": "コレクターから発生履歴を読み込み中",

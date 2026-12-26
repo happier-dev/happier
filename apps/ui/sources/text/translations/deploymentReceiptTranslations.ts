@@ -908,7 +908,7 @@ export const deploymentReceiptTranslations = {
     cleanupWarningTitle: "クリーンアップが未完了です",
     cleanupWarningBody: ({ machines }) => `${machines} にデプロイの成果物が残っています。対象マシンのストレージを確認してください。`,
     cleanupFirewallBody: ({ machines }) => `Happier が ${machines} のファイアウォールを変更できなかったため、使われなくなったポートが開いたままです。そのマシンでの Happier の管理者アクセスを確認してください。`,
-    homeStorageUnavailable: "このホームは一時的に利用できません。",
+    homeStorageUnavailable: "このHomeは一時的に利用できません。",
     platformDomainRequired: "このデプロイにアクセスするには、環境にドメインを追加してください。",
     restoreAmcheckCreateDenied: "バックアップには PostgreSQL の拡張機能 amcheck が含まれています。このデータベースのロールには、その拡張機能を作成する権限がありません。管理者が amcheck をインストールできる PostgreSQL データベースに復元するか、管理者に必要な権限の付与を依頼してください。",
     restoreSnapshotIncompleteTitle: "復元結果を確認してください",

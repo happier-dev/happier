@@ -2586,7 +2586,7 @@ export const newAppTranslations: Readonly<
     computerNeeded:
       'エージェントが作業するにはコンピューターが必要です。追加しても、ここに書いた内容は失われません。',
     addComputer: 'コンピューターを追加',
-    machineHomeMismatch: "このコンピューターは別のホームに参加しました。そのホームから使用するか、ここにコンピューターを追加してください。",
+    machineHomeMismatch: "このコンピューターは別のHomeに参加しました。そのHomeから使用するか、ここにコンピューターを追加してください。",
     details: '開発者向けの詳細',
     detailStarter: 'スターター',
     detailBuiltWith: '使用技術',
