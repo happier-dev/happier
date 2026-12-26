@@ -103,7 +103,7 @@ describe('Direct Home address outcome', () => {
         await screen.unmount();
     });
 
-    it('only supersedes Connect when the edited transport origin changes', async () => {
+    it('keeps an equivalent address and supersedes Connect when the destination changes', async () => {
         let signal: AbortSignal | null | undefined;
         let finishFeatures!: (response: Response) => void;
         const pendingFeatures = new Promise<Response>(resolve => { finishFeatures = resolve; });
@@ -126,7 +126,7 @@ describe('Direct Home address outcome', () => {
             await vi.waitFor(() => expect(signal?.aborted).toBe(false));
 
             await act(async () => screen.changeTextByTestId(
-                'already-use-happier.home-address', 'https://changing-home.example.test:443/path',
+                'already-use-happier.home-address', 'https://changing-home.example.test:443/',
             ));
             expect(signal?.aborted).toBe(false);
 

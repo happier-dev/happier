@@ -328,3 +328,39 @@ it('carries on to the address as it reads after the certificate password, not th
     await vi.waitFor(() => expect(probes.length).toBeGreaterThan(0));
     expect(probes.every(path => path.startsWith('/b/'))).toBe(true);
 });
+
+it('abandons the pending Home when the address changes to another path at the same origin', async () => {
+    await account.restore({ machines: [], currentAccount: false });
+    const origin = 'https://two-pending-homes.test';
+    const first = `${origin}/a`;
+    const second = `${origin}/b`;
+    let releaseFirst!: () => void;
+    const pending = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const featureProbes: string[] = [];
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin !== origin) return account.home.request(input, init);
+        if (url.pathname.endsWith('/health')) return Response.json({});
+        if (!url.pathname.endsWith('/v1/features')) return new Response(null, { status: 404 });
+        const isFirst = url.pathname.startsWith('/a/');
+        featureProbes.push(url.pathname);
+        if (isFirst) await pending;
+        return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+            server: { canonicalServerUrl: isFirst ? first : second },
+            serverIdentity: { serverIdentityId: isFirst ? 'srv_pending_a' : 'srv_pending_b' },
+        } }));
+    });
+    const onHomeConnected = vi.fn();
+    const screen = await renderScreen(<ModalProvider>
+        <DirectHomePathPane initialAddress={first} onHomeConnected={onHomeConnected} onLeave={() => {}} />
+    </ModalProvider>);
+    const connect = 'already-use-happier.home-connect';
+    await vi.waitFor(() => expect(screen.findHostByTestId(connect)?.props.accessibilityState?.disabled).toBe(false));
+    await screen.pressByTestIdAsync(connect);
+    await vi.waitFor(() => expect(featureProbes).toContain('/a/v1/features'));
+    await act(async () => { screen.changeTextByTestId('already-use-happier.home-address', second); });
+    await act(async () => { releaseFirst(); });
+    expect(onHomeConnected).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync(connect);
+    await vi.waitFor(() => expect(onHomeConnected.mock.calls.map(([, address]) => address)).toEqual([second]));
+});

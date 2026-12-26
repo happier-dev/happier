@@ -46,11 +46,6 @@ import { isAbortError } from '@/sync/http/abortError';
 const LINK_LABEL_ID = 'already-use-happier-home-link-label';
 const ADDRESS_LABEL_ID = 'already-use-happier-home-address-label';
 
-function homeAddressOrigin(address: string): string | null {
-    const canonical = canonicalizeServerUrl(address);
-    return canonical ? new URL(canonical).origin : null;
-}
-
 type AddressState =
     | Readonly<{ kind: 'idle' }>
     | Readonly<{ kind: 'connecting' }>
@@ -94,13 +89,13 @@ export function DirectHomePathPane(props: Readonly<{
     const [address, setAddress] = React.useState(props.initialAddress ?? '');
     const [addressState, setAddressState] = React.useState<AddressState>({ kind: 'idle' });
     const { certificate, connect: connectAddress, ready } = useHomeAddressConnection({ manualCertificateAddress: address });
-    const attemptRef = React.useRef<Readonly<{ controller: AbortController; origin: string | null }> | null>(null);
+    const attemptRef = React.useRef<Readonly<{ controller: AbortController; address: string }> | null>(null);
     React.useEffect(() => () => attemptRef.current?.controller.abort(), []);
 
     const { onLeave, onHomeConnected, onAddressChange } = props;
     const changeAddress = React.useCallback((value: string) => {
         const attempt = attemptRef.current;
-        if (attempt && attempt.origin !== homeAddressOrigin(value)) {
+        if (attempt && attempt.address !== canonicalizeServerUrl(value)) {
             attemptRef.current = null;
             attempt.controller.abort();
             setAddressState({ kind: 'idle' });
@@ -126,7 +121,7 @@ export function DirectHomePathPane(props: Readonly<{
         if (!ready) return;
         attemptRef.current?.controller.abort();
         const controller = new AbortController();
-        attemptRef.current = { controller, origin: homeAddressOrigin(requestedAddress) };
+        attemptRef.current = { controller, address: canonicalizeServerUrl(requestedAddress) };
         setAddressState({ kind: 'connecting' });
         let result: ConnectHomeAtAddressResult;
         try {
