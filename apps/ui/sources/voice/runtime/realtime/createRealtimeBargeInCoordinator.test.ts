@@ -498,7 +498,7 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     expect(conversation.controls()).toEqual(['response.create']);
   });
 
-  it('cancels WebRTC playback for a short Stop in the protected speech head without restarting the reply', async () => {
+  it('cancels a short Stop in the protected head and keeps the next WebRTC reply playing through a late stop', async () => {
     const conversation = await startActualOpenAiConversation();
     conversation.browser.peer.remoteTrack(conversation.browser.micTrack, [conversation.browser.micStream]);
     await conversation.playbackEntered;
@@ -523,6 +523,13 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     conversation.emit({ type: 'output_audio_buffer.started', response_id: 'fresh-response' });
     await vi.advanceTimersByTimeAsync(0);
     expect(conversation.remoteAudio.volume).toBe(1);
+    conversation.stopOutput();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(createVoiceConversationRuntimeMachine().getSnapshot()).toMatchObject({ state: 'speaking' });
+    conversation.advanceClock(100);
+    conversation.startSpeech('fresh-user');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(conversation.remoteAudio.volume).toBeLessThan(1);
   });
 
   it('interrupts playback in the protected head and answers the captured correction', async () => {

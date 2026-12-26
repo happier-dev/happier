@@ -978,6 +978,9 @@ export function createVoiceConversationController(
             }
             continue;
           }
+          // A delayed stop for a previous response cannot end the current playback.
+          if (event.type === 'assistant_output_stopped' && event.responseId
+            && attempt.outputResponseId && event.responseId !== attempt.outputResponseId) continue;
           if (event.type === 'input_speech_stopped') attempt.silentSince = Date.now();
           if (event.type === 'input_speech_started' || event.type === 'assistant_output_started') attempt.silentSince = null;
           // The end of words that the person spoke over: the silence begins only here.

@@ -330,11 +330,7 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
   const turn = createOpenAiRealtimeTurnMapper({
     admitEvent: (eventId) => transcriptLadder.admitProviderEvent(eventId, false),
     hasSdkSocket: input.usesPcm,
-    stopOutput(trigger) {
-      if (trigger !== 'provider') return false;
-      clearOutputIdentity();
-      return true;
-    },
+    stopOutput: trigger => trigger === 'provider',
   });
 
   const transcriptEvent = (
@@ -394,6 +390,11 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
       }
       const turnEvents = turn.decodeControl(candidate, eventId);
       if (turnEvents) {
+        const outputEdge = turnEvents[0];
+        if (outputEdge?.type === 'assistant_output_stopped'
+          && (!outputEdge.responseId || !activeOutputResponseId || outputEdge.responseId === activeOutputResponseId)) {
+          clearOutputIdentity();
+        }
         if (candidate.type !== 'response.done' || !turnEvents.some(event => event.type === 'response_finished')) {
           return Object.freeze(turnEvents);
         }
@@ -439,6 +440,7 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
         });
       } else if (event.type === 'response.output_audio.delta') {
         if (input.usesPcm?.() && activeOutputItemId !== event.item_id) {
+          activeOutputResponseId = event.response_id ?? null;
           activeOutputItemId = event.item_id;
           result.push({ type: 'assistant_output_started', itemId: event.item_id,
             ...(event.response_id ? { responseId: event.response_id } : {}) });

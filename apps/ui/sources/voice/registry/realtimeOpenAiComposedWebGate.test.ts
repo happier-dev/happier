@@ -994,6 +994,35 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           await vi.waitFor(() => expect(sentTypes()).toEqual(expect.arrayContaining(['response.cancel', 'conversation.item.truncate'])));
           emit({ type: 'response.done', event_id: 'interrupted', response: { id: 'response', status: 'cancelled', output: [] } });
           await vi.waitFor(() => expect(requests()).toBe(1));
+
+          stage = 'interrupt the next reply after a late stop for the first reply';
+          emit({ type: 'response.created', event_id: 'next_created', response: { id: 'next_response', status: 'in_progress' } });
+          emit({ type: 'response.output_audio.delta', event_id: 'next_audio', response_id: 'next_response', item_id: 'next_assistant',
+            delta: Buffer.from(voicedOutput.buffer).toString('base64') });
+          const nextSource = await context.sourceCreated(1);
+          await nextSource.started;
+          emit({ type: 'output_audio_buffer.stopped', event_id: 'late_buffer_stop', response_id: 'response' });
+          emit({ type: 'response.done', event_id: 'late_response_done', response: { id: 'response', status: 'cancelled', output: [] } });
+          emit({ type: 'response.output_audio_transcript.done', event_id: 'next_assistant_final', response_id: 'next_response',
+            item_id: 'next_assistant', transcript: 'The updated answer for Tuesday' });
+          await vi.waitFor(() => expect(readReply().at(-1)?.text).toBe('The updated answer for Tuesday'));
+          expect(nextSource.stop).not.toHaveBeenCalled();
+          expect(composed.adapter.getSnapshot()).toMatchObject({ status: 'connected', mode: 'speaking' });
+
+          context.currentTime = 0.625;
+          elapsedMs += 1_500;
+          vad.onSpeechStart();
+          emit({ type: 'input_audio_buffer.speech_started', event_id: 'next_speech', item_id: 'next_user' });
+          elapsedMs += 1_000;
+          emit({ type: 'input_audio_buffer.speech_stopped', event_id: 'next_speech_end', item_id: 'next_user' });
+          emit({ type: 'input_audio_buffer.committed', event_id: 'next_committed', item_id: 'next_user' });
+          emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'next_user_final', item_id: 'next_user',
+            transcript: 'Please stop and answer my new question' });
+          await vi.waitFor(() => expect(socket.sent.map(frame => JSON.parse(frame)).filter(event => event.type === 'conversation.item.truncate'))
+            .toEqual([
+              expect.objectContaining({ item_id: 'assistant', audio_end_ms: 250 }),
+              expect.objectContaining({ item_id: 'next_assistant', audio_end_ms: 375 }),
+            ]));
           return;
         }
 

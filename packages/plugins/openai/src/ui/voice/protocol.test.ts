@@ -486,6 +486,12 @@ describe('OpenAI Realtime protocol adapter', () => {
     })).toEqual([{ type: 'assistant_output_started', responseId: 'response-1' }]);
 
     expect(adapter.decodeControl({
+      type: 'output_audio_buffer.stopped',
+      event_id: 'previous-output-stopped',
+      response_id: 'previous-response',
+    })).toEqual([expect.objectContaining({ type: 'assistant_output_stopped', responseId: 'previous-response' })]);
+
+    expect(adapter.decodeControl({
       type: 'response.output_audio_transcript.done',
       event_id: 'output-transcript',
       response_id: 'response-1',
