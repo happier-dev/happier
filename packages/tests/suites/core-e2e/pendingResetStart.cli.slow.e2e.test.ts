@@ -351,6 +351,7 @@ it('keeps the original Codex hold after an offline reset and HTTP backoff, then 
   expect(backoff?.meters[0]?.remainingPct).toBe(0);
   const refusal = backoff?.diagnostics?.find(row => row.code === 'provider_backoff');
   if (typeof refusal?.retryAtMs !== 'number') throw new Error('Quota refusal has no typed retry time');
+  if (typeof refusal.observedAtMs !== 'number') throw new Error('Quota refusal has no typed observation time');
   const firstRefusedRequest = quotaProxy?.entries().find(row =>
     row.path === '/backend-api/wham/usage' && row.accountHeader === providerAccountId);
   if (!firstRefusedRequest) throw new Error('No recorded upstream quota request for the selected Account');

@@ -222,7 +222,6 @@ it(nativeDockerTest, async () => {
       const accepted = async (actionId: ActionId, input: unknown) => {
         const result = await execute(actionId, input);
         assert.equal(result.ok, true, `${actionId}: ${JSON.stringify(result)}`);
-        if (!result.ok) throw new Error(`${actionId} refused (${result.errorCode})`);
         return result.result;
       };
       const homeInventory = async () => {

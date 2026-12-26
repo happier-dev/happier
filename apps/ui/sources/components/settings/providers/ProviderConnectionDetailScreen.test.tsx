@@ -961,7 +961,7 @@ describe('ProviderConnectionDetailScreen', () => {
         const guest = availability === 'enrolled guest';
         const initialMachines = machines.map(machine => machine.id !== 'machine-a' ? machine
             : guest ? { ...machine, installationId: 'guest-installation', managedMachineRef: { homeId: serverIdentityId, managedId: 'managed-guest' },
-                metadata: { ...machine.metadata!, adminAccess: { version: 1, mode: 'none' } } }
+                metadata: { ...machine.metadata!, adminAccess: { version: 1, mode: 'none' } as const } }
                 : { ...machine, presenceProtocolVersion: 1 as const, active: false, activeAt: 1 });
         await account.restore({ accountId, catalog, machines: initialMachines, serverIdentityId, currentAccount: true,
             waivedActions: ['providers.connections.enabled.set'] });

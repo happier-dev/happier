@@ -1280,7 +1280,9 @@ describe('machine inventory lifecycle boundary', () => {
             await act(async () => { await refreshMachineAgents({ serverId: server.id, machineId: machine.id, accountLifetime: lifetime }); });
             await expectOwnName();
             const acquired = publishDaemonMergedProjectionInputs({ projection });
-            const readAuthentication = () => hook.getCurrent().authentication({ phase: 'ready', inputs: acquired });
+            const readAuthentication = () => hook.getCurrent().authentication(
+                { phase: 'ready', inputs: acquired }, { machineId: machine.id, isShared: false },
+            );
             const parse = vi.spyOn(QualifiedConnectedAccountPurposeV1Schema, 'parse');
             try {
                 for (let index = 0; index < 100; index++) {

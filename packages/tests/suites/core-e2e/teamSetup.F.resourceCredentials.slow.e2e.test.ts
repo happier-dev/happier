@@ -9,7 +9,8 @@ import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema } from '@h
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { prepareCliPrivateLabels } from '../../../../apps/cli/src/api/privateLabels';
 import { teamGroupLabelBinding } from '@happier-dev/protocol/teams/groupLabel';
 import { fetchAccountId } from '../../src/testkit/socialFriends';
@@ -54,8 +55,9 @@ describe('Team setup F: credential and conversation discovery', () => {
     }
     groupId = randomUUID();
     const [groupName] = await prepareCliPrivateLabels({ endpoint: fixture.server.baseUrl,
-      token: owner.credentials.token, accountMode: 'e2ee', owner: { kind: 'team', teamId },
-      recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+      token: owner.credentials.token, accountId, accountMode: 'e2ee', owner: { kind: 'team', teamId },
+      homeId: fixture.serverId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(owner.credentials),
+      recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
       labels: [{ binding: teamGroupLabelBinding(groupId, 'name'), value: 'Restricted group' }] });
     const group = await owner.executeReviewed('teams.groups.create', { v: 1, teamId, groupId,
       requestKey: randomUUID(), name: groupName });
@@ -67,6 +69,11 @@ describe('Team setup F: credential and conversation discovery', () => {
       if (!groupMember.ok) throw new Error(`Group membership refused (${groupMember.errorCode})`);
       expect(groupMember.ok).toBe(true);
     }
+    const contentPublicKey = ({ credentials }: typeof owner) => {
+      const { encryption } = credentials;
+      if (encryption?.type !== 'dataKey') throw new Error('Saved Secret fixture requires Account content keys');
+      return encryption.publicKey;
+    };
     // Team ownership does not make the viewer a member of this Group.
     for (const scope of ['team', 'private', 'group'] as const) {
       const shared = scope === 'team';
@@ -97,15 +104,15 @@ describe('Team setup F: credential and conversation discovery', () => {
         storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
           content: { v: 1, name: displayName, kind: 'token', value: 'F_RESOURCE_SECRET_SENTINEL' }, randomBytes }),
         keyEnvelopes: [{ recipientAccountId: writerId, ...sealSavedSecretResourceRecipientEnvelopeV1({
-          resourceDataKey, recipientContentPublicKey: writer.credentials.encryption.publicKey, randomBytes,
+          resourceDataKey, recipientContentPublicKey: contentPublicKey(writer), randomBytes,
         }) }, ...(shared ? [{ recipientAccountId: authorId, ...sealSavedSecretResourceRecipientEnvelopeV1({
-          resourceDataKey, recipientContentPublicKey: author.credentials.encryption.publicKey, randomBytes,
+          resourceDataKey, recipientContentPublicKey: contentPublicKey(author), randomBytes,
         }) }] : []), ...(scope !== 'private' ? [{ recipientAccountId: groupReaderId,
           ...sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
-            recipientContentPublicKey: groupReader.credentials.encryption.publicKey, randomBytes }),
+            recipientContentPublicKey: contentPublicKey(groupReader), randomBytes }),
         }] : []), ...(shared ? [{ recipientAccountId: teamOnlyReaderId,
           ...sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
-            recipientContentPublicKey: teamOnlyReader.credentials.encryption.publicKey, randomBytes }),
+            recipientContentPublicKey: contentPublicKey(teamOnlyReader), randomBytes }),
         }] : [])],
       });
       if (!secret.ok) throw new Error(`Saved Secret creation refused (${secret.errorCode})`);

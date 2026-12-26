@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { Linking, View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import type { Message } from '@happier-dev/session-core/messages';
@@ -102,22 +104,23 @@ describe('MessageView runtime failure rows', () => {
         const preview = endpointCopy ? `Provider request failed (${endpointCode}). Reload current Provider state and try again.` : undefined;
         const issue = { v: 1, scope: 'primary_session', status: 'failed', code, source: credentialRefused ? 'auth_error' : 'agent_session_error',
             ...(preview ? { sanitizedPreview: preview } : {}),
-            occurredAt: 1_000, ...(providerErrorCode === 'plan_invalid' ? { usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'model', recoverability: 'manual', limitCategory: 'plan_invalid' } } : {}),
-            ...(providerErrorCode === 'access_removed' ? { source: 'team_credential', teamCredential: { v: 1, resourceId: 'removed', reasonCode: 'access_removed' } } : {}),
+            occurredAt: 1_000, ...(providerErrorCode === 'plan_invalid' ? { usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'model', recoverability: 'manual', limitCategory: 'plan_invalid' } } as const : {}),
+            ...(providerErrorCode === 'access_removed' ? { source: 'team_credential', teamCredential: { v: 1, resourceId: 'removed', reasonCode: 'access_removed' } } as const : {}),
             failureCause: credentialRefused
                 ? { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode, httpStatus: 400 }
                 : endpointCause
                   ? { phase: 'turn', failureReason: 'unclassified_provider_error', code: endpointCause }
-                  : { phase: 'turn', failureReason: 'unknown', ...(providerErrorCode === null ? {} : { providerErrorCode }) } } as const;
+                  : { phase: 'turn', failureReason: 'unknown', ...(providerErrorCode === null ? {} : { providerErrorCode }) } } satisfies SessionRuntimeIssueV1;
         const failure = projectPersistedRows([{ id: 'failure', data: { type: 'message', message: preview ? `OpenCode turn failed: ${preview}` : 'Provider failed' },
             meta: { source: 'runtime', runtimeIssueV1: issue } }])[0]!;
         const input: Message = { kind: 'user-text', id: 'committed', seq: 1, localId: 'original', createdAt: 1,
             text: 'Keep my exact committed input' };
         const queued: Message = { ...input, id: 'queued', seq: 2, localId: 'later', text: 'A different queued input' };
+        const accepted = { turnId: 'accepted', status: 'failed', startedAt: 1, updatedAt: 1_000,
+            lastRuntimeIssue: issue, transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1] } } satisfies SessionTurnV1;
         const source = { ...createTestSessionTranscriptSource({ sessionId: 's1', serverId: 'home-a', messages: [input, queued, failure],
             interaction: { canSendMessages: true, canApprovePermissions: true } }),
-            useSessionTurns: () => [{ turnId: 'accepted', status: 'failed' as const, startedAt: 1, updatedAt: 1_000,
-                lastRuntimeIssue: issue, transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1] } }],
+            useSessionTurns: () => [accepted],
         };
         let draft = '';
         const submitted: string[] = [];
@@ -159,7 +162,7 @@ describe('MessageView runtime failure rows', () => {
             expect(submitted).toEqual([input.text]);
             expect(draft).toBe('Also mention the CLI flag rename.\n' + input.text);
             expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
-            const historical = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />, { ...source, useSessionTurns: () => [...source.useSessionTurns(), { ...source.useSessionTurns()[0]!, turnId: 'newer', startedAt: 1_500, updatedAt: 2_000, lastRuntimeIssue: { ...issue, occurredAt: 2_000 } }] });
+            const historical = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />, { ...source, useSessionTurns: () => [...source.useSessionTurns(), { ...accepted, turnId: 'newer', startedAt: 1_500, updatedAt: 2_000, lastRuntimeIssue: { ...issue, occurredAt: 2_000 } }] });
             expect(historical.findByTestId('transcript-turn-failure-retry')).toBeNull();
             // Once a later turn ran, such as the work going on by itself at a limit's reset, sending the old input again would do it twice.
             const wentOn = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />, { ...source, useSessionTurns: () => [...source.useSessionTurns(), { turnId: 'went-on', status: 'completed' as const, startedAt: 1_500, updatedAt: 2_000 }] });

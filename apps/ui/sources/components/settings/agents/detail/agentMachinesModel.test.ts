@@ -175,7 +175,7 @@ describe('buildAgentMachineRows', () => {
     const unsupported = facts({ managed: false });
     const refused = agent(facts({ update: { supported: true, command: null } }), { job: {
       jobId: 'refused-update', intent: 'update', startedAtMs: 1, steps: [], logLine: null,
-      outcome: { kind: 'failed', code: 'update_not_available', stepId: null, message: null },
+      outcome: { kind: 'failed', code: 'update_not_available', stepId: 'cli', message: 'Refused' },
     } });
     const guided = agent(facts({ managed: false, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: 'https://example.test/guide' } }), { job: refused.job });
     expect(rowsFor([[machine('guided'), guided]], '1.54.0')[0]!.actions)

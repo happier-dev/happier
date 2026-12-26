@@ -32,7 +32,7 @@ test('a saved Provider source remains addressable after its plugin is disabled (
     const repoRoot = repoRootDir();
     const cli = (label: string, args: string[], stdin?: string, acceptedExitCodes?: readonly number[]) => runCliJson({
         label, testDir: testInfo.outputDir, cliHomeDir, serverUrl: descriptor.canonicalServerUrl,
-        webappUrl: appUrl, env: { PATH: process.env.PATH, HAPPIER_NO_BROWSER_OPEN: '1' }, stdin, acceptedExitCodes,
+        webappUrl: appUrl, env: { NODE_ENV: 'test', PATH: process.env.PATH, HAPPIER_NO_BROWSER_OPEN: '1' }, stdin, acceptedExitCodes,
         cliLaunchSpec: {
             command: process.execPath, cwd: repoRoot,
             args: ['--conditions=happier-source', '--import', './packages/cli-common/registerSourceRuntime.mjs', './apps/cli/src/index.ts'],

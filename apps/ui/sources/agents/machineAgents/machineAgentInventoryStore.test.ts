@@ -120,7 +120,7 @@ describe('machine agent inventory store', () => {
             ['a required part is still missing', { ...current, dependencies: [{ key: 'helper', installed: false, version: null }] }, 200, 'install'],
             ['the facts are the member\'s own installation and the job was the Machine\'s', { ...current, install: memberOnly }, 200, 'update', 'machine'],
         ];
-        it.each(stays)('stays while %s', (_reason, codex, checkedAt, intent, scope) => {
+        it.for(stays)('stays while %s', ([_reason, codex, checkedAt, intent, scope]) => {
             expect(read(codex, checkedAt, intent, scope)).toBe('failed');
         });
     });

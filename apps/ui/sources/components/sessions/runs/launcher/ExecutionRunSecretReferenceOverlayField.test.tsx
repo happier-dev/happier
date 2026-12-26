@@ -158,6 +158,7 @@ describe('ExecutionRunSecretReferenceOverlayField', () => {
     it('reopens a retained reviewer Secret selection without replacing it with the Profile default', async () => {
         const { entry, screen } = await setup();
         await screen.unmount();
+        if (entry.revision === null) throw new Error('Expected the saved Secret to have a revision');
         const overlay = { v: 1 as const, bindings: { OPENAI_API_KEY: { ref: entry.ref, revision: entry.revision } } };
         const onChange = vi.fn();
         const render = (initialOverlay: typeof overlay | undefined) => <ExecutionRunSecretReferenceOverlayField profile={profile}

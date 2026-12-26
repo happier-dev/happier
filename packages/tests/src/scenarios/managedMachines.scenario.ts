@@ -9,6 +9,7 @@ import { SessionTranscriptGetSemanticSuccessSchema, SESSION_TRANSCRIPT_GET_MAX_L
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ManagedAcceptedV1Schema, ManagedGetOutputV1Schema, ManagedInspectOutputV1Schema,
   ManagedDeleteOutputV1Schema, ManagedResizeOutputV1Schema, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
@@ -158,6 +159,7 @@ export async function runManagedMachineJourney(input: Readonly<{
       }));
       assert.equal(resized.result.kind, 'confirmed', JSON.stringify(resized));
       const inspected = ManagedInspectOutputV1Schema.parse(await action('machines.managed.inspect', { homeId, managedId }));
+      assert(!isManagedOpaquePresetMachineV1(inspected.machine), 'Native resize inspection must expose the resource size');
       assert.equal(inspected.machine.observation?.size?.cpuCores, 2,
         'The offered resize must reach the native resource, not only settle the Action');
       assert.equal((await readMachine()).enrolledMachineId, guestMachineId);
@@ -226,8 +228,9 @@ export async function runManagedMachineJourney(input: Readonly<{
       concurrentResults.map((result, index) => ({ ...concurrentInputs[index],
         ...(result.status === 'fulfilled' ? { result: result.value } : { rejected: String(result.reason) }) })), null, 2));
     for (const result of concurrentResults) {
-      assert.equal(result.status, 'fulfilled', 'Every concurrent wake caller must settle successfully');
-      if (result.status !== 'fulfilled') throw result.reason;
+      if (result.status === 'rejected') {
+        throw new Error('Every concurrent wake caller must settle successfully', { cause: result.reason });
+      }
       assert.equal(result.value.ok, true, JSON.stringify(result.value));
     }
     await until('wake-concurrent-sessions', () => ui.isMachineControlReady(guestMachineId!));
@@ -360,8 +363,8 @@ export async function runManagedMachineJourney(input: Readonly<{
       ...context, serverIdentityId: homeId, actionRequestId: randomUUID(),
       externalActionTarget: { kind: 'machine', machineId: guestMachineId },
     });
-    assert.equal(workspace.ok, true, 'The enrolled guest must accept workspace RPC');
-    if (!workspace.ok) throw new Error(`Guest workspace RPC refused (${workspace.errorCode})`);
+    assert.equal(workspace.ok, true, workspace.ok ? undefined :
+      `The enrolled guest must accept workspace RPC (refused: ${workspace.errorCode})`);
     assert.ok(workspace.result && typeof workspace.result === 'object' && 'success' in workspace.result && workspace.result.success === true,
       'The selected workspace must be readable before power and Send exercise it');
     console.info('MR-R2 native allocation, bootstrap, enrollment, connection and workspace readiness observed');

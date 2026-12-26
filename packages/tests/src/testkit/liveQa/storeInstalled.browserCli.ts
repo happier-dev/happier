@@ -205,10 +205,13 @@ async function replay(config: ReturnType<typeof configuration>) {
                     && target.scope?.accountId === accountId;
             });
             const catalogApp = page.getByTestId(/^store\.kind\.search\.row\.app\|builtin:compose-catalog\|/).filter({ visible: true }).first();
-            const optionIDs = options.options.map(option => `store.kind.search.row.${actionInputOptionValueKey(option.value)}`);
+            const optionIds = options.options.map(option =>
+                `store.kind.search.row.${actionInputOptionValueKey(option.value)}`);
+            const [firstOptionId, ...otherOptionIds] = optionIds;
+            assert(firstOptionId, 'The Machine must offer signed software');
             const rows = page.getByTestId(/^store\.kind\.search\.row\./).filter({ visible: true });
-            const signedSoftware = page.getByTestId(new RegExp(`^(?:${optionIDs.map(id => RegExp.escape(id)).join('|')})$`))
-                .filter({ visible: true }).first();
+            const signedSoftware = otherOptionIds.reduce((locator, id) => locator.or(page.getByTestId(id)),
+                page.getByTestId(firstOptionId)).filter({ visible: true }).first();
             try {
                 step = 'match a native compose-catalog App from the mixed preview';
                 await catalogApp.waitFor();
@@ -222,7 +225,7 @@ async function replay(config: ReturnType<typeof configuration>) {
             const mixedRows = await rows.count();
             const appRowId = await catalogApp.getAttribute('data-testid');
             const softwareRowId = await signedSoftware.getAttribute('data-testid');
-            assert(softwareRowId && optionIDs.includes(softwareRowId));
+            assert(softwareRowId && optionIds.includes(softwareRowId));
             page.off('request', onCatalogRequest);
             step = 'return to the exact Software listing from mixed Search';
             await page.goBack();
@@ -337,7 +340,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                 controllerMachineId: machineId, protection: 'nonProduction', purpose: 'standard',
                 deployerMode: 'managers', definition: { from: 'image', image: 'nginx:1', port: 80 },
             }, ['--machine-id', machineId, '--yes']));
-            assert(created.ok && 'environmentId' in created && created.environmentId);
+            assert('ok' in created && created.ok && 'environmentId' in created && created.environmentId);
             environmentNames.set(created.environmentId, environmentName);
             projectSourceId ??= created.projectSourceId;
             assert.equal(created.projectSourceId, projectSourceId);

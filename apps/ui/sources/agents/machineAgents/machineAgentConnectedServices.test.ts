@@ -29,7 +29,7 @@ it('projects the selected Team delivery readiness instead of borrowing broker li
     });
     const signIn = (binding: typeof direct | typeof brokered, resources = [resource]) => resolveMachineAgentSignIn({
         native: { status: 'signedOut', loginSupport: 'login_terminal' },
-        connectedServices: [{ serviceId: 'acme.agent/account', title: 'Acme account', connected: false, healthy: false }],
+        connectedServices: [{ serviceId: 'acme.agent/account', title: 'Acme account', connected: false, healthy: false, profileLabel: null }],
         credentialBindings: { v: 2, bindingsByServiceId: { 'acme.agent/account': binding } }, teamCredentialResources: resources,
     });
     expect(signIn(direct)).toMatchObject({ status: 'signedIn', via: { kind: 'connected' } });
@@ -49,7 +49,7 @@ it('projects the active share in a selected pool using its exact recipient catal
     });
     const signIn = (resources?: readonly typeof resource[]) => resolveMachineAgentSignIn({
         native: { status: 'signedOut', loginSupport: 'login_terminal' },
-        connectedServices: [{ serviceId, title: 'Acme account', connected: false, healthy: false }],
+        connectedServices: [{ serviceId, title: 'Acme account', connected: false, healthy: false, profileLabel: null }],
         credentialBindings: { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'group', groupId: 'mixed' } } },
         groupOptionsByServiceId: { [serviceId]: [{ groupId: 'mixed', label: 'Mixed', activeProfileId: null,
             activeSharedSource: { teamId: 'team', resourceId: 'resource' }, enabledMemberCount: 2, autoSwitch: false, status: 'ready' }] },

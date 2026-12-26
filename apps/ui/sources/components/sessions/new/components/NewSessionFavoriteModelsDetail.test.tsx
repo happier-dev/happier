@@ -555,13 +555,17 @@ describe('NewSessionFavoriteModelsDetail', () => {
             modelLabel: 'Provider shared model', backendLabel: 'Codex', catalogAgentId: 'codex', builtInAgentId: 'codex',
             reasoningEffort,
         });
+        const providerRef = providerFavorite.selection.ref;
+        if (!('providerConnectionId' in providerRef) || !providerRef.providerConnectionId) {
+            throw new Error('Expected a Provider connection favorite');
+        }
         providerGroupsByTargetKey[agentTargetKey] = [{
-            connectionId: providerFavorite.selection.ref.providerConnectionId,
+            connectionId: providerRef.providerConnectionId,
             providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom',
             connectionRevision: 1, authorization: { authorized: true }, manualModelPolicy: 'allowed', supportsFreeformModelIds: true,
             suppressedConnectedServiceIds: [], modelLoadAction: 'descriptor_absent',
             rows: [{
-                ref: providerFavorite.selection.ref,
+                ref: providerRef,
                 descriptor: { id: 'shared-model', name: 'Provider shared model', description: 'From Work', modelOptions: [{
                     id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: 'low',
                     options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
@@ -613,13 +617,17 @@ describe('NewSessionFavoriteModelsDetail', () => {
             },
             modelLabel: 'Blocked model', backendLabel: 'Codex', catalogAgentId: 'codex', builtInAgentId: 'codex',
         });
+        const providerRef = providerFavorite.selection.ref;
+        if (!('providerConnectionId' in providerRef) || !providerRef.providerConnectionId) {
+            throw new Error('Expected a Provider connection favorite');
+        }
         providerGroupsByTargetKey[agentTargetKey] = [{
-            connectionId: providerFavorite.selection.ref.providerConnectionId,
+            connectionId: providerRef.providerConnectionId,
             providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom',
             connectionRevision: 1, authorization: { authorized: true }, manualModelPolicy: 'allowed', supportsFreeformModelIds: true,
             suppressedConnectedServiceIds: [], modelLoadAction: 'descriptor_absent',
             rows: [{
-                ref: providerFavorite.selection.ref,
+                ref: providerRef,
                 descriptor: { id: 'blocked-model', name: 'Blocked model', description: 'From Work' },
                 sources: { manual: false, static: true, probe: false }, confidence: 'verified_static',
                 compatibility: {
@@ -890,8 +898,12 @@ describe('NewSessionFavoriteModelsDetail', () => {
             catalogAgentId: 'codex',
             builtInAgentId: 'codex',
         });
+        const providerRef = providerFavorite.selection.ref;
+        if (!('providerConnectionId' in providerRef) || !providerRef.providerConnectionId) {
+            throw new Error('Expected a Provider connection favorite');
+        }
         providerGroupsByTargetKey['agent:happier.agent.codex/codex'] = [{
-            connectionId: providerFavorite.selection.ref.providerConnectionId,
+            connectionId: providerRef.providerConnectionId,
             providerName: 'Gateway',
             connectionName: 'Stale cache',
             connectionRole: 'named',
@@ -903,7 +915,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
             suppressedConnectedServiceIds: [],
             modelLoadAction: 'descriptor_absent',
             rows: [{
-                ref: providerFavorite.selection.ref,
+                ref: providerRef,
                 descriptor: { id: 'stale-provider-model', name: 'Stale Provider model' },
                 sources: { manual: false, static: true, probe: false },
                 confidence: 'verified_static',

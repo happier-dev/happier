@@ -22,6 +22,7 @@ import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { commitMachineContentRootToCredentials, readStoredCredentialsForServerId, removeStoredCredentialsForServerId,
   writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -150,7 +151,7 @@ describe('activatePendingInactiveSession', () => {
     })).toString('base64url')}.signature`;
     const ownServerId = `q19-native-${randomUUID()}`;
     let startupCredentials: StoredCredentials = { ...credentials, token };
-    let nativeCredentials = startupCredentials;
+    let nativeCredentials: StoredCredentials = startupCredentials;
     try {
       if (kind === 'paired') {
         const machineKey = new Uint8Array(32).fill(17);
@@ -164,7 +165,8 @@ describe('activatePendingInactiveSession', () => {
         if (!upgraded) throw new Error('Expected durable Q10 credentials');
         nativeCredentials = upgraded;
       }
-      if (!nativeCredentials.encryption) throw new Error('Expected installed encryption material');
+      const material = resolveCliAccountScopedCryptoMaterial(nativeCredentials);
+      if (!material) throw new Error('Expected installed encryption material');
       const key = await createResourceDataKey({ suite: 'self', purpose: 'session', credentials: nativeCredentials, mode: 'e2ee' });
       if (key.mode !== 'e2ee') throw new Error('Expected encrypted Session');
       const session = createSession(false);
@@ -183,9 +185,7 @@ describe('activatePendingInactiveSession', () => {
         metadata: encodeBase64(encrypt(key.dataKey, 'dataKey', { v: 1, agentPresentation: { agentId: 'codex' } })),
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
           writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-          material: nativeCredentials.encryption.type === 'dataKey'
-            ? { type: 'dataKey', machineKey: nativeCredentials.encryption.machineKey }
-            : nativeCredentials.encryption,
+          material,
           ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, sessionId: session.id,
             workspace: { machineId: session.machineId, path: '/repo', flavor: 'codex' },
             nativeSession: { codexSessionId: 'vendor-1', runtimeDescriptorV1: { v: 1, agentId: 'codex',

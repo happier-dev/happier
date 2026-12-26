@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
@@ -28,7 +29,7 @@ const { ModalProvider } = await import('@/modal');
 
 const agentTargetKey = 'agent:happier.agent.codex/codex';
 const machineId = '6a37defb-c9fd-46bd-8b59-5a341cf630a9';
-const ref = { agentTargetKey, providerConnectionId: 'pc_x', modelId: 'v4-flash' } as const;
+const ref = { agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('pc_x'), modelId: 'v4-flash' } as const;
 const optionTestId = `model-picker-overlay-option:${JSON.stringify([agentTargetKey, ref.providerConnectionId, ref.modelId])}`;
 const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{
     v: 1, id: ref.providerConnectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },

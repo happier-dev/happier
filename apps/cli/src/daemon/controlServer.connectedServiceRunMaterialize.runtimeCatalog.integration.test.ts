@@ -183,6 +183,7 @@ describe('createDaemonControlApp connected-service run materialization bridge', 
         const bridge = createExecutionRunConnectedServicesBridge({
             resolveAuthForSpawn: async (input) => await resolveConnectedServiceAuthForSpawn({
                 ...input, activeServerDir: '/unused-server', baseDir: '/unused-materialization',
+                activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot),
                 credentials: { token: 'boundary-token', encryption: null },
                 // No authenticated network call is authorized by this unknown-activation request.
                 api: {} as ApiClient,

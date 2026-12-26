@@ -1,3 +1,4 @@
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { ResourceSubscriptionEvent } from '@happier-dev/plugin-sdk/ui';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import { SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -643,9 +644,9 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
 
     it('reads the model and connection the Session runs on only when asked, and only for its owner', async () => {
         const modelSelection = { v: 1, updatedAt: 7, ref: {
-            agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_own-key', modelId: 'glm-5.3-flash' } } as const;
+            agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: ProviderConnectionIdSchema.parse('pc_own-key'), modelId: 'glm-5.3-flash' } } as const;
         const base = waitingSession();
-        const metadata = { ...base.metadata!, flavor: 'codex', modelSelectionIntentV1: { v: 1, updatedAt: 7, selection: modelSelection.ref } };
+        const metadata = { ...base.metadata!, flavor: 'codex', modelSelectionIntentV1: { v: 1, updatedAt: 7, selection: modelSelection.ref } } satisfies NonNullable<Session['ownerMetadataView']>;
         const shared = SessionSharedMetadataV1Schema.parse({ v: 1, agentPresentation: { agentId: 'codex' } }) as unknown as Session['metadata'];
         storage.getState().applySessions([
             waitingSession({ metadataLayoutVersion: 1, metadata: shared, ownerMetadataView: metadata }),

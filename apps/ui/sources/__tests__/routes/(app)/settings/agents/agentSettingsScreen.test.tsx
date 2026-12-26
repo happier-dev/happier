@@ -785,7 +785,7 @@ vi.mock('@/agents/catalog/catalog', async (importOriginal) => {
 });
 
 // An Agent screen offers its Session defaults only for an Agent that declares Sessions; a mocked entry declares them unless it says otherwise.
-const withDeclaredSessions = vi.hoisted(() => <T extends { capabilities?: unknown }>(entry: T | null) => entry === null ? null : {
+const withDeclaredSessions = vi.hoisted(() => <T extends object>(entry: T | null) => entry === null ? null : {
     capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } }, ...entry,
 });
 vi.mock('@/agents/backendCatalog/agentCatalogProjection', async (importOriginal) => {

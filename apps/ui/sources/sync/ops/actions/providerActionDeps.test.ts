@@ -17,6 +17,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture, createSessionAccessFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { ProviderBatchJobV1Schema } from '@happier-dev/protocol/providers/contributions/v1';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -32,6 +33,7 @@ import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit';
 import type { HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -145,8 +147,8 @@ describe('Provider Account source visibility Action', () => {
     it('reads the selected Provider Connection Batch through its Machine Action', async () => {
         const machine = createMachineFixture({ id: 'batch-machine', activeAt: Date.now() });
         const { serverId } = await account.restore({ catalog: catalogFixture(), machines: [machine] });
-        const batch = { id: 'batch_123', model: 'openai/gpt-oss-20b', endpoint: '/v1/chat/completions', state: 'in_progress',
-            provider: 'OpenAI', cancelAvailable: true, requestCounts: { total: 1, completed: 0, failed: 0 } };
+        const batch = ProviderBatchJobV1Schema.parse({ id: 'batch_123', model: 'openai/gpt-oss-20b', endpoint: '/v1/chat/completions', state: 'in_progress',
+            provider: 'OpenAI', cancelAvailable: true, requestCounts: { total: 1, completed: 0, failed: 0 } });
         providerHarness.setResponse(RPC_METHODS.DAEMON_PROVIDERS_BATCH, { status: 'success', batch });
         const { runProviderBatch } = await import('@/providers/actions/client');
         const input = { machineId: machine.id, connectionId: 'pc_a', batch: { operation: 'status', batchId: batch.id } } as const;
@@ -600,7 +602,7 @@ describe('Provider Account source visibility Action', () => {
             if (!executed) throw new Error('Missing executed approval');
             // A refused Provider result is a failed execution, settled as `failed` and observed as a terminal status.
             expect(executed.status).toBe(outcome === 'success' ? 'executed' : 'failed');
-            const executedArtifact = {
+            const executedArtifact: DecryptedArtifact = {
                 id: 'remote-refresh-approval', title: null, isDecrypted: true,
                 header: buildApprovalRequestArtifactHeaderV1(executed), body: JSON.stringify(executed),
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2,

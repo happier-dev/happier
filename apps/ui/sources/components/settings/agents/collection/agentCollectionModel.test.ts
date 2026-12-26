@@ -269,7 +269,7 @@ describe('resolveAgentRowAttention', () => {
     it('asks for a sign-in whenever the machine reports one, verified trouble or not; updates and failures keep their own state', () => {
         const collection = buildAgentCollection({
             entries: [entry('claude'), entry('opencode'), entry('gemini'), entry('codex'), entry('cursor')],
-            agents: [agent('claude', 'needsSignIn', { signInTrouble: false }), agent('opencode', 'needsSignIn'),
+            agents: [agent('claude', 'needsSignIn', { signInTrouble: undefined }), agent('opencode', 'needsSignIn'),
                 agent('gemini', 'updateAvailable'), agent('codex', 'failed'), agent('cursor', 'ready')],
             query: '',
         });

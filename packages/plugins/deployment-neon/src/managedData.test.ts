@@ -672,7 +672,7 @@ describe('activated Neon managed data target', () => {
         .resolves.toMatchObject({ status: 'provisioned', branchId: recreated.id, connectionSave: { status: 'complete' } });
       expect(h.saved.map(item => {
         const password = new URL(item.value).password;
-        return password === childPassword && password !== parentPassword;
+        return password === childPassword;
       })).toEqual([true, true]);
     } finally { await h.kit.dispose(); }
   });

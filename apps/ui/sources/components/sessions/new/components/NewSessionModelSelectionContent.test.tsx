@@ -1,39 +1,23 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
-import { FavoriteModelSelectionV1Schema } from '@/sync/domains/models/favoriteModelSelections';
+import { FavoriteModelSelectionV1Schema, getFavoriteModelRef } from '@/sync/domains/models/favoriteModelSelections';
 import {
     createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
 import {
     ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
-import {
-    type ProviderBoundModelRef,
-} from '@happier-dev/protocol/providers/selection/v1';
+import type { SessionModelPicker } from '@/components/sessions/modelPicker/SessionModelPicker';
 
 import { createResolvedAgentCatalogEntryFixture } from '@/dev/testkit/fixtures/agentCatalogFixtures';
 import { renderScreen } from '@/dev/testkit';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import type { SessionModelProjectionGroup } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
-import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
+import { sessionModelPickerValueFromRef, sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-type CapturedPickerProps = Readonly<{
-    agentTargetKey: string;
-    nativeModels: readonly unknown[];
-    selected: ProviderBoundModelRef | null;
-    showTitle?: boolean;
-    maxHeight?: number;
-    heightBehavior?: string;
-    autoFocusInputOnWeb?: boolean;
-    onRequestClose?: () => void;
-    onSelect: (ref: ProviderBoundModelRef | null) => void;
-    favoriteEntries?: readonly Readonly<{ ref: ProviderBoundModelRef }>[];
-    favoriteKeys?: ReadonlySet<string>;
-    favoriteActionVisibility?: string;
-    onToggleFavorite?: (ref: ProviderBoundModelRef) => void;
-}>;
+type CapturedPickerProps = React.ComponentProps<typeof SessionModelPicker>;
 
 const captured = vi.hoisted(() => ({
     pickerProps: null as CapturedPickerProps | null,
@@ -47,9 +31,8 @@ installNewSessionComponentsCommonModuleMocks({
 });
 
 vi.mock('@/components/sessions/modelPicker/SessionModelPicker', () => ({
-    SessionModelPicker: (props: Record<string, unknown>) => {
-        // The mock captures only the public picker props exercised by this adapter contract.
-        captured.pickerProps = props as CapturedPickerProps;
+    SessionModelPicker: (props: CapturedPickerProps) => {
+        captured.pickerProps = props;
         return React.createElement('SessionModelPicker', props);
     },
 }));
@@ -94,7 +77,7 @@ function requirePickerProps(): CapturedPickerProps {
 function sameModelProviderGroup(input: Readonly<{
     connectionId: string;
     connectionName: string;
-}>): SessionModelProjectionGroup {
+}>) {
     const connectionId = ProviderConnectionIdSchema.parse(input.connectionId);
     return {
         connectionId,
@@ -134,7 +117,7 @@ function sameModelProviderGroup(input: Readonly<{
             loadState: 'unknown',
             visibility: 'visible',
         }],
-    };
+    } satisfies SessionModelProjectionGroup;
 }
 
 describe('NewSessionModelSelectionContent', () => {
@@ -407,13 +390,14 @@ describe('NewSessionModelSelectionContent', () => {
             />,
         );
 
+        const favorite = getFavoriteModelRef(providerFavorite);
         expect(requirePickerProps().favoriteEntries).toHaveLength(1);
         expect(requirePickerProps().favoriteKeys).toEqual(new Set([
-            sessionModelSelectionKey(providerFavorite.selection.ref),
+            sessionModelSelectionKey(sessionModelPickerValueFromRef(favorite)),
         ]));
         expect(requirePickerProps().favoriteActionVisibility).toBe('all');
 
-        act(() => requirePickerProps().onToggleFavorite?.(providerFavorite.selection.ref));
+        act(() => requirePickerProps().onToggleFavorite?.(favorite));
         expect(onFavoriteModelSelectionsChange).toHaveBeenCalledWith([]);
     });
 });

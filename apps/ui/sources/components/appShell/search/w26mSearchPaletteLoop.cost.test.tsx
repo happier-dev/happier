@@ -86,10 +86,12 @@ describe('W26-M Global Search / Command Palette / Memory UI cost contracts', () 
         const screen = await renderScreen(
             React.createElement(CommandMenu, {
                 open: false,
-                anchor: null,
+                anchor: { kind: 'rect', rect: { left: 0, top: 0, width: 1, height: 1 } },
                 query: '',
                 items,
                 selectedIndex: 0,
+                onMoveUp: () => {},
+                onMoveDown: () => {},
                 onSelect: () => {},
                 onRequestClose: () => {},
             }),
@@ -123,7 +125,7 @@ describe('W26-M Global Search / Command Palette / Memory UI cost contracts', () 
                 placeholder: 'Search',
                 canPop: false,
                 onKeyPress: (event) => {
-                    seenKeys.push(`v0:${event.key ?? ''}`);
+                    seenKeys.push(`v0:${('key' in event ? event.key : event.nativeEvent?.key) ?? ''}`);
                 },
             }),
             {
@@ -140,7 +142,7 @@ describe('W26-M Global Search / Command Palette / Memory UI cost contracts', () 
                     placeholder: 'Search',
                     canPop: false,
                     onKeyPress: (event) => {
-                        seenKeys.push(`v${step}:${event.key ?? ''}`);
+                        seenKeys.push(`v${step}:${('key' in event ? event.key : event.nativeEvent?.key) ?? ''}`);
                     },
                 }),
             );

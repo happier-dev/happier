@@ -38,7 +38,7 @@ const serverId = values['home-id'] ?? '';
 const appSha = values['app-sha'] ?? '';
 assert.match(serverId, /^srv_[A-Za-z0-9_-]+$/);
 assert.match(appSha, /^[a-f0-9]{40}$/i);
-assert(values.opencode?.startsWith('/'));
+assert(values.opencode && values.opencode.startsWith('/'));
 await access(values.opencode, constants.X_OK);
 
 type Row = Record<string, unknown>;
@@ -153,7 +153,7 @@ async function replay() {
                 protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
                 definition: { from: 'image', image: 'nginx:1', port: 80 },
             }));
-            assert(created.ok && 'environmentId' in created && created.environmentId);
+            assert('ok' in created && created.ok && 'environmentId' in created && created.environmentId);
             const environmentId = created.environmentId;
             let retired = false;
             const retire = async () => {

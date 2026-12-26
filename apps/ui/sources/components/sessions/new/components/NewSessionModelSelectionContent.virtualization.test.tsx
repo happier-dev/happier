@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
-import { type SessionModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
+import { createPersonalSessionModelSelection, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { DaemonProviderModelProjectionGroupV1Schema } from '@happier-dev/protocol/rpc';
 
 import { createResolvedAgentCatalogEntryFixture } from '@/dev/testkit/fixtures/agentCatalogFixtures';
@@ -12,7 +12,7 @@ import {
     withPopoverWebGlobals,
 } from '@/dev/testkit';
 import type { SessionModelProjectionGroup } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
-import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
+import { sessionModelPickerValueFromRef, sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import type { SelectionListOption } from '@/components/ui/selectionList';
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
@@ -113,7 +113,7 @@ function expectCompleteModelCatalog() {
 }
 
 function LargeCatalogHarness(props: Readonly<{ count: number }>) {
-    const [selection, setSelection] = React.useState<SessionModelSelectionV1 | null>(null);
+    const [selection, setSelection] = React.useState<SessionModelSelection | null>(null);
     return (
         <>
             <NewSessionModelSelectionContent
@@ -127,11 +127,11 @@ function LargeCatalogHarness(props: Readonly<{ count: number }>) {
                 providerGroups={[providerGroup(props.count)]}
                 onSelectModel={() => {}}
                 onSelectSelection={(ref) => {
-                    setSelection(ref ? { v: 1, updatedAt: 123, ref } : null);
+                    setSelection(ref ? createPersonalSessionModelSelection(ref, 123) : null);
                 }}
             />
             <React.Fragment>
-                {selection ? sessionModelSelectionKey(selection.ref) : 'no-selection'}
+                {selection ? sessionModelSelectionKey(sessionModelPickerValueFromRef(selection.ref)) : 'no-selection'}
             </React.Fragment>
         </>
     );

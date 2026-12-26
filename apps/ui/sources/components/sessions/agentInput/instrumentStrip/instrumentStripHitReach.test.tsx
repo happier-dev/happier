@@ -47,6 +47,8 @@ const QUOTA = {
   primaryValueSemantics: 'remaining',
   valueLabel: '60% left',
   ringValueLabel: '60',
+  ringValueWindowLabel: '5-hour',
+  ringValueText: '60% left',
   badgeLabel: '60% left',
   scopePrefix: null,
   detailRightLabel: 'Resets in 2h',

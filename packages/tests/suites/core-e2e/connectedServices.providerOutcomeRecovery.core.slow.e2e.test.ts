@@ -440,7 +440,9 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     await waitFor(async () => (
       await fetchSessionV2(claudeFixture!.serverBaseUrl, claudeFixture!.auth.token, sessionId)
     ).latestTurnStatus === 'completed', { timeoutMs: 90_000, intervalMs: 1_000, context: 'the continued work is finished' });
-    const recovery = { fixture: claudeFixture, sessionId, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId, groupId };
+    const recovery = {
+      fixture: claudeFixture, sessionId, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId, groupId,
+    } satisfies Parameters<typeof readRuntimeAuthRecoveryIntent>[0];
     await waitFor(async () => (await readRuntimeAuthRecoveryIntent(recovery))?.status === 'recovered',
       { timeoutMs: 30_000, intervalMs: 1_000, context: 'the finished answer closes the recovery' });
     const events = await readFakeClaudeLogEvents(claudeFixture.fakeClaudeLogPath);

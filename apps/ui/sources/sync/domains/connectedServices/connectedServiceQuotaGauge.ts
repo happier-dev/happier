@@ -277,7 +277,8 @@ function buildMeterRow(
  */
 export type ConnectedServiceQuotaGaugeSnapshotInput =
     Omit<ConnectedServiceQuotaSnapshotV1, 'serviceId' | 'profileId'>
-    & Partial<Pick<ConnectedServiceQuotaSnapshotV1, 'serviceId' | 'profileId'>>
+    & Partial<Pick<ConnectedServiceQuotaSnapshotV1, 'profileId'>>
+    & Readonly<{ serviceId?: string }>
     & Partial<Pick<QualifiedConnectedAccountQuotaSnapshotV4, 'ref'>>;
 
 export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{

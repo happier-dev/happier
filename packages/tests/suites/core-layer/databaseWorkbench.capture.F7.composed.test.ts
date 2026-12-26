@@ -425,8 +425,9 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
         });
         if (!handoff.ok) throw new Error(`F7 finding handoff refused (${handoff.errorCode})`);
         const sent = SessionInputHandoffResultV1Schema.parse(handoff.result);
-        if (sent.kind !== 'sendResult' || sent.result.status !== 'accepted') {
-          const code = sent.kind === 'sendResult' && sent.result.status === 'rejected' ? sent.result.code : sent.kind;
+        if (sent.kind !== 'sendResult' || !('status' in sent.result) || sent.result.status !== 'accepted') {
+          const code = sent.kind === 'sendResult' && 'status' in sent.result && sent.result.status === 'rejected'
+            ? sent.result.code : sent.kind;
           throw new Error(`F7 exact finding was not accepted into Pending (${code})`);
         }
         const { localId } = sent.result;

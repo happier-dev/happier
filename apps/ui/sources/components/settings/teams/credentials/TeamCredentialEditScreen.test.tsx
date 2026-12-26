@@ -27,7 +27,7 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 
 const routerBack = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
-const modalConfirm = vi.hoisted(() => vi.fn<typeof import('@/modal')['Modal']['confirm']>(async () => true));
+const modalConfirm = vi.hoisted(() => vi.fn<import('@/modal').IModal['confirm']>(async () => true));
 installSettingsViewCommonModuleMocks({
     router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
         router: { back: routerBack, push: routerPush },

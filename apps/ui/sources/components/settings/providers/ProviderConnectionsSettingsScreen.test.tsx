@@ -1027,7 +1027,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
         await React.act(async () => { findComposite(screen, 'settings-providers-search', 'onChangeText')!.props.onChangeText('Personal'); });
         expect(findConnectionRow(screen, 'pc_other')).toBeNull();
         const editor = () => readMountedCollectionFilter(screen.root, 'settings-providers-filter-open');
-        expect(editor().model.availableFields.find((field: { id: string }) => field.id === 'source').valueOptions)
+        expect(editor().model.availableFields.find((field: { id: string }) => field.id === 'source')?.valueOptions)
             .toEqual(expect.arrayContaining([{ value: 'plugin/acme', label: 'Acme' }, { value: 'plugin/other', label: 'Other' }]));
         // Search narrows visible rows, not the admitted corpus that supplies condition choices/counts.
         await React.act(async () => { findComposite(screen, 'settings-providers-search', 'onChangeText')!.props.onChangeText(''); });

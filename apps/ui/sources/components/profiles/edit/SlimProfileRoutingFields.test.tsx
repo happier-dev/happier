@@ -97,7 +97,9 @@ function renderProfileRouting(fields: React.ReactElement) {
 }
 
 function preferredModelRow(screen: Awaited<ReturnType<typeof renderProfileRouting>>) {
-    return findTestInstanceByTypeWithProps(screen, Item, { title: 'profiles.preferredModel.title' });
+    const row = findTestInstanceByTypeWithProps(screen, Item, { title: 'profiles.preferredModel.title' });
+    if (!row) throw new Error('Expected the preferred model row');
+    return row;
 }
 
 function claudeEntry(): ResolvedBackendCatalogEntry {
@@ -117,7 +119,7 @@ function claudeEntry(): ResolvedBackendCatalogEntry {
     };
 }
 
-function staleProviderGroup(): SessionModelProjectionGroup {
+function staleProviderGroup() {
     const connectionId = ProviderConnectionIdSchema.parse('pc_stale');
     return {
         connectionId,
@@ -154,10 +156,10 @@ function staleProviderGroup(): SessionModelProjectionGroup {
             loadState: 'unknown',
             visibility: 'visible',
         }],
-    };
+    } satisfies SessionModelProjectionGroup;
 }
 
-function experimentalProviderGroup(): SessionModelProjectionGroup {
+function experimentalProviderGroup() {
     const base = staleProviderGroup();
     const row = base.rows[0]!;
     return {
@@ -182,13 +184,13 @@ function experimentalProviderGroup(): SessionModelProjectionGroup {
                 confirmed: false,
             },
         }],
-    };
+    } satisfies SessionModelProjectionGroup;
 }
 
 function sameModelProviderGroup(input: Readonly<{
     connectionId: string;
     connectionName: string;
-}>): SessionModelProjectionGroup {
+}>) {
     const base = staleProviderGroup();
     const connectionId = ProviderConnectionIdSchema.parse(input.connectionId);
     const row = base.rows[0]!;
@@ -208,7 +210,7 @@ function sameModelProviderGroup(input: Readonly<{
                 name: 'Shared Provider model',
             },
         }],
-    };
+    } satisfies SessionModelProjectionGroup;
 }
 
 describe('saved model preference row', () => {

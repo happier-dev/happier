@@ -19,6 +19,7 @@ import { t } from '@/text';
 import { SessionStartFailureBanner } from './SessionStartFailureBanner';
 import { WarningActionBanner } from '@/components/sessions/shell/view/WarningActionBanner';
 import { resolveSessionStartFailureNotice } from './sessionStartFailureNotice';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 const notice = {
@@ -57,7 +58,7 @@ describe('SessionStartFailureBanner', () => {
         const reviewConnection = vi.fn();
         const screen = await renderScreen(<SessionStartFailureBanner
             notice={resolveSessionStartFailureNotice({ issue: failed, sessionActive: false, appliedProviderBinding: {
-                connectionId: 'pc_work', displaySnapshot: { providerName: 'Gateway', connectionName: 'Work',
+                connectionId: ProviderConnectionIdSchema.parse('pc_work'), displaySnapshot: { providerName: 'Gateway', connectionName: 'Work',
                     connectionRole: 'named', connectionDisplayNameMode: 'custom' },
             } })!} retry={{ run: vi.fn(), busy: false }} reviewConnection={reviewConnection} />);
         expect(screen.getTextContent()).toContain('Gateway · Work');
@@ -91,8 +92,10 @@ describe('SessionStartFailureBanner', () => {
         const chooseModel = vi.fn();
         const screen = await renderScreen(<SessionStartFailureBanner notice={refused!}
             retry={{ run: vi.fn(), busy: false }} chooseModel={chooseModel} />);
-        expect(screen.findByTestId('session-start-failure-choose-model').props.accessibilityLabel).toBe(t('session.providerBinding.chooseModelAction'));
-        await pressTestInstanceAsync(screen.findByTestId('session-start-failure-choose-model'));
+        const action = screen.findByTestId('session-start-failure-choose-model');
+        if (!action) throw new Error('Expected the model picker action');
+        expect(action.props.accessibilityLabel).toBe(t('session.providerBinding.chooseModelAction'));
+        await pressTestInstanceAsync(action);
         expect(chooseModel).toHaveBeenCalledOnce();
         expect(screen.findByTestId('session-start-failure-retry')).toBeNull();
         await screen.unmount();

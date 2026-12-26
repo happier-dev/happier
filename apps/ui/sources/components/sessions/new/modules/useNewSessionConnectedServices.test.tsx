@@ -637,24 +637,26 @@ describe('New Session purpose catalog authority', () => {
             expect(line !== null).toBe(!scenario.ready);
             const canRecover = scenario.native === 'signedOut' && scenario.connected && scenario.selected === 'native'
                 && (poolRecovery || duplicateNames);
-            expect(line?.action.testID === 'new-session-agent-blocker.connected').toBe(canRecover);
+            expect(line?.action?.testID === 'new-session-agent-blocker.connected').toBe(canRecover);
             if (status === 'needs_reauth') {
                 expect(line?.text).toBe('connectedServices.diagnostics.status.connected_service_credential_reconnect_required');
                 expect(hook.getCurrent().selectedCredentialMachineAgent?.signIn.connectedAccountFailure).toMatchObject({
                     code: 'connected_service_credential_reconnect_required', profileId: 'work',
                 });
-                expect(line?.action.testID).toBe('new-session-agent-blocker.reconnect');
-                await act(async () => { line?.action.onPress(); });
+                expect(line?.action?.testID).toBe('new-session-agent-blocker.reconnect');
+                await act(async () => { line?.action?.onPress(); });
                 expect(push).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ accountId: 'work' }) }));
             }
             if (line && canRecover) {
+                const action = line.action;
+                if (!action) throw new Error('Expected the connected-service recovery action');
                 if (poolRecovery) {
-                    expect(line.action.label).toContain('Primary pool');
-                    expect(line.action.label).not.toContain('Backup');
+                    expect(action.label).toContain('Primary pool');
+                    expect(action.label).not.toContain('Backup');
                 }
-                if (duplicateNames) expect(line.action.label).toContain('work@example.com');
+                if (duplicateNames) expect(action.label).toContain('work@example.com');
                 expect(line.secondaryAction?.testID).toBe('new-session-agent-blocker.action');
-                await act(async () => { line.action.onPress(); });
+                await act(async () => { action.onPress(); });
                 expect(isMachineAgentReady(hook.getCurrent().selectedCredentialMachineAgent)).toBe(true);
                 expect(hook.getCurrent().agentNewSessionOptions).toMatchObject({ connectedServices: { bindingsByServiceId: {
                     [CLAUDE_SERVICE_KEY]: poolRecovery

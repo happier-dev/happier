@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 import { dispatchProviderRecoveryAction } from './recovery';
 
@@ -7,7 +8,7 @@ describe('dispatchProviderRecoveryAction', () => {
     it('reviews the exact applied connection from Session recovery without inventing a Provider error', async () => {
         const push = vi.fn();
         expect(await dispatchProviderRecoveryAction({ router: { push },
-            recovery: { action: 'review_connection', connectionId: 'pc_applied' },
+            recovery: { action: 'review_connection', connectionId: ProviderConnectionIdSchema.parse('pc_applied') },
         })).toBe(true);
         expect(push).toHaveBeenCalledExactlyOnceWith('/(app)/settings/providers/pc_applied');
     });

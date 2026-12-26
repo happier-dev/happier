@@ -6,7 +6,7 @@ describe('applyHomeIsolationEnv', () => {
   it('sets HOME/XDG/USERPROFILE in env mode', () => {
     const env = applyHomeIsolationEnv({
       cliHome: '/tmp/cli-home',
-      env: { HOME: '/Users/example', XDG_CONFIG_HOME: '/Users/example/.config', USERPROFILE: 'C:\\Users\\example', FOO: 'bar' },
+      env: { NODE_ENV: 'test', HOME: '/Users/example', XDG_CONFIG_HOME: '/Users/example/.config', USERPROFILE: 'C:\\Users\\example', FOO: 'bar' },
       mode: 'env',
     });
 
@@ -19,7 +19,7 @@ describe('applyHomeIsolationEnv', () => {
   it('does not override HOME in host auth mode', () => {
     const env = applyHomeIsolationEnv({
       cliHome: '/tmp/cli-home',
-      env: { HOME: '/Users/example', XDG_CONFIG_HOME: '/Users/example/.config' },
+      env: { NODE_ENV: 'test', HOME: '/Users/example', XDG_CONFIG_HOME: '/Users/example/.config' },
       mode: 'host',
     });
 

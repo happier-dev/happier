@@ -203,7 +203,7 @@ export const managedControllerOutputCases = new Map<ActionId, ControllerCase>([
     size: { diskBytes: (f.launch.diskGiB - 1) * 1024 ** 3 } }), execute: async (f, input) => {
       const output = await f.invoke('machines.managed.resize', input);
       const resize = ManagedMachineActionOutputSchemasV1['machines.managed.resize'].parse(output);
-      if (resize.result.kind !== 'unsupported' || resize.result.dimension !== 'diskBytes'
+      if ('presetContent' in resize || resize.result.kind !== 'unsupported' || resize.result.dimension !== 'diskBytes'
         || resize.result.code !== 'lima_disk_shrink_unsupported') {
         throw new Error('Lima did not reach its native disk-shrink output producer');
       }
@@ -226,10 +226,12 @@ export async function createManagedHomeOutputFixture(options: ManagedHomeOptions
       const action = ManagedMachineActionIdV1Schema.parse(actionId);
       const context = { surface: 'cli' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
         serverId: options.homeId, serverIdentityId: options.homeId, runtimeAccountId: options.ownerAccountId };
-      let execution = await executor.execute(action, ManagedMachineActionInputSchemasV1[action].parse(input),
+      const execution = await executor.execute(action, ManagedMachineActionInputSchemasV1[action].parse(input),
         { ...context, actionRequestId: randomUUID() });
-      const approval = execution.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(execution.result) : null;
-      if (approval?.success) {
+      if (!execution.ok) throw new Error(`Managed Home Action refused: ${execution.errorCode}`);
+      let result = execution.result;
+      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result);
+      if (approval.success) {
         // Explicit fixture consent follows the same public CLI approval path as
         // the enrollment journey; only the settled producer output is inspected.
         const approved = await executor.execute('approval.request.decide', { artifactId: approval.data.artifactId, decision: 'approve' },
@@ -243,10 +245,10 @@ export async function createManagedHomeOutputFixture(options: ManagedHomeOptions
         const stored = outputSchema.parse(read.result);
         if (!stored || typeof stored !== 'object' || !('request' in stored)) throw new Error('Managed Home approval settlement missing');
         const settlement = ApprovalRequestPublicSettlementSchema.parse(stored.request);
-        execution = settlement.execution;
+        if (!settlement.execution.ok) throw new Error(`Managed Home Action refused: ${settlement.execution.errorCode}`);
+        result = settlement.execution.result;
       }
-      if (!execution.ok) throw new Error(`Managed Home Action refused: ${execution.errorCode}`);
-      return ManagedMachineActionOutputSchemasV1[action].parse(execution.result);
+      return ManagedMachineActionOutputSchemasV1[action].parse(result);
     }, async close() {} };
 }
 export type ManagedHomeOutputFixture = Awaited<ReturnType<typeof createManagedHomeOutputFixture>>;

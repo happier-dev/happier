@@ -14,9 +14,13 @@ describe('RefinementsSessionSpecimen', () => {
         const screen = await renderScreen(<RefinementsSessionSpecimen frame="failover" />);
         const source = screen.root.findByType(SessionTranscriptSourceProvider).props.source;
 
+        if (!source) throw new Error('Expected the specimen transcript source');
+
         const ConnectionState = () => <Text testID="connection">{source.useConnectionState()}</Text>;
         const connection = await renderScreen(<ConnectionState />);
-        expect(connection.findByTestId('connection').props.children).toBe('static');
+        const connectionLabel = connection.findByTestId('connection');
+        if (!connectionLabel) throw new Error('Expected the specimen connection label');
+        expect(connectionLabel.props.children).toBe('static');
         expect(source.actions).toBeNull();
         expect(source.history.loadOlder).toBeNull();
         expect(screen.findByTestId('refinements-session-specimen')).not.toBeNull();

@@ -12,7 +12,7 @@ import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/c
 import type { ManagedInventoryFamilies, ManagedInventoryQuery, ManagedInventoryRow } from './inventory/useManagedInventory';
 
 const textState = vi.hoisted(() => ({ language: 'en-US' }));
-const reachCalls = vi.hoisted(() => ({ machineIds: [] as readonly string[][] }));
+const reachCalls = vi.hoisted(() => ({ machineIds: [] as (readonly string[])[] }));
 const agentFactsByMachine = vi.hoisted(() => new Map<string, { agents: readonly any[] }>());
 
 vi.mock('react-native', async () => {

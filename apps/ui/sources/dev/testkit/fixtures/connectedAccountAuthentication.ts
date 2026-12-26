@@ -1,3 +1,4 @@
+import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { ConnectedAccountAttemptTransactionRecord } from '@happier-dev/cli-common/connectedAccounts';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { loadVitestPackageForNodeRequire } from '@/dev/vitestRnShim';
@@ -26,12 +27,12 @@ export async function preparePublicAuthorInventory(packaged: ConnectedAccountAut
     const accountRuntime = includePrivateAction ? materializationAuthentication : portableAuthentication;
     const target = { artifactId: 'portable-auth', exportName: 'activate' };
     const nativeRuntime = {
-        ...accountRuntime,
+        authentication: accountRuntime.authentication,
         async refresh() { return { status: 'connected' as const }; },
         async revoke() { return { status: 'remoteUnsupported' as const }; },
         async status() { return { status: 'connected' as const }; },
         async materialize() { return { kind: 'httpHeaders' as const, headers: { Authorization: 'native' } }; },
-    };
+    } satisfies ConnectedAccountRuntime;
     // Match registrationScope.account.test.ts's public authoring declaration.
     const authored = definePlugin({ id: options.pluginId ?? (includePrivateAction ? 'acme.portable-materialization'
         : options.requireAccountConfiguration ? 'acme.portable-staging-auth'

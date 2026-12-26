@@ -1740,7 +1740,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
                     content: await nativeContent.seal('attempt', await nativeContent.resolveAccountMode('fresh-authority'), null),
                     scope: { machineId: selection.selectedTarget!.machineId,
                         phase: response.status, createdAtMs: Date.now(), intent: 'connect', service, modeId: kind } });
-            } else if (response.status === 'connected' || response.status === 'cancelled' || response.status === 'rejected') {
+            } else if ((response.status === 'connected' || response.status === 'cancelled' || response.status === 'rejected')
+                && response.attemptId !== undefined) {
                 await address.clear(response.attemptId);
             }
             return response;
@@ -3083,7 +3084,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
             connectedServices: { enabled: true }, teams: { enabled: true }, plugins: {
                 enabled: true, webhooks: { enabled: true }, githubChannelsApp: { enabled },
             },
-        }, capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } });
+        }, capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: false } } } });
         const publishAppFeature = (enabled: boolean) => {
             primeServerFeaturesSnapshot({ serverId: account.home.id, snapshot: { status: 'ready', features: featureResponse(enabled) } });
         };

@@ -11,7 +11,8 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { prepareCliPrivateLabels } from '../../../../apps/cli/src/api/privateLabels';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -47,9 +48,13 @@ describe('Team setup F: Machine resource owner filters', () => {
     teamId = await createTeam('Selected Machine resources');
     otherTeamId = await createTeam('Other Machine resources');
     groupId = randomUUID();
-    const [groupName] = await prepareCliPrivateLabels({ endpoint: fixture.server.baseUrl,
-      token: owner.credentials.token, accountMode: 'e2ee', owner: { kind: 'team', teamId },
-      recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+    const labelActor = {
+      endpoint: fixture.server.baseUrl, token: owner.credentials.token, accountMode: 'e2ee',
+      accountId: readAccountIdFromToken(owner.credentials.token), homeId: fixture.serverId,
+      readXWingPublicKey: () => readOwnAccountXWingPublicKey(owner.credentials),
+      recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+    } satisfies Omit<Parameters<typeof prepareCliPrivateLabels>[0], 'labels' | 'owner'>;
+    const [groupName] = await prepareCliPrivateLabels({ ...labelActor, owner: { kind: 'team', teamId },
       labels: [{ binding: teamGroupLabelBinding(groupId, 'name'), value: 'Machine readers' }] });
     expect(await owner.executeReviewed('teams.groups.create', { v: 1, teamId, groupId, name: groupName, requestKey: randomUUID() }))
       .toMatchObject({ ok: true });
@@ -61,9 +66,7 @@ describe('Team setup F: Machine resource owner filters', () => {
     expect(grant).toMatchObject({ ok: true });
     for (const selectedTeamId of [teamId, otherTeamId]) {
       const id = randomUUID();
-      const [name] = await prepareCliPrivateLabels({ endpoint: fixture.server.baseUrl,
-        token: owner.credentials.token, accountMode: 'e2ee', owner: { kind: 'team', teamId: selectedTeamId },
-        recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+      const [name] = await prepareCliPrivateLabels({ ...labelActor, owner: { kind: 'team', teamId: selectedTeamId },
         labels: [{ binding: { entity: 'machine_pool', field: 'name', id }, value: 'Team pool' }] });
       expect(await owner.executeReviewed('machines.pools.create', { poolId: id, name,
         audience: { kind: 'team', teamId: selectedTeamId }, members: [] })).toMatchObject({ ok: true });
@@ -86,8 +89,10 @@ describe('Team setup F: Machine resource owner filters', () => {
     }
     // The public API creates real opaque records. These belong to the viewer,
     // so Team scoping must exclude them before content opening or pagination.
+    const { encryption } = owner.credentials;
+    if (encryption?.type !== 'dataKey') throw new Error('Machine fixture requires an Account content key');
     const wrap = (dataKey: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
-      recipientPublicKey: owner.credentials.encryption.publicKey,
+      recipientPublicKey: encryption.publicKey,
       randomBytes: length => new Uint8Array(randomBytes(length)) })).toString('base64');
     const unrelatedMachines = await runStressTasksWithConcurrencyLimit(Array.from({ length: 100 }, (_, index) => index),
       16, async index => {

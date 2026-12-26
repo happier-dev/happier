@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
 import { createPluginHttpFixture, createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { LocalizedInputHintsSchema, normalizeInputHintsText } from '@happier-dev/protocol/inputs/inputFields';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { validateInputFieldValue } from '@happier-dev/protocol/inputs/runtime';
 import * as entry from '../index.js';
 import { activateAccount } from '../account.js';
@@ -19,6 +20,7 @@ async function host(response: (request: HttpRequest) => unknown, portable = fals
     requests.push(request);
     return { status, headers: {}, body: new TextEncoder().encode(JSON.stringify(response(request))) };
   } });
+  const unusedAccountOperation = () => { throw new Error('Unexpected Connected Account operation'); };
   const kit = await createPluginTestkit({ manifest: entry.manifest,
     module: portable ? { ...entry, activateAccount } : entry, services: { http,
       connectedAccounts: { async getBinding(purpose) {
@@ -29,11 +31,12 @@ async function host(response: (request: HttpRequest) => unknown, portable = fals
         expect(purpose).toBe('deploy.manage');
         expect(request).toEqual({ kind: 'environment', keys: ['VERCEL_TEAM_ID'] });
         return { kind: 'environment', env: { VERCEL_TEAM_ID: 'team_exact' } };
-      } },
+      }, requestSelection: unusedAccountOperation, listAccounts: unusedAccountOperation,
+      materializeListedAccount: unusedAccountOperation, watch: unusedAccountOperation },
     } });
   const resource = kit.registration('resources', 'target-options');
   const invoke = kit.invokeAction.bind(kit);
-  async function read(fieldPath: string, draft: JsonValue = draftInput, query?: string, cursor?: string, signal = new AbortController().signal) {
+  async function read(fieldPath: string, draft: Record<string, unknown> = draftInput, query?: string, cursor?: string, signal = new AbortController().signal) {
     expect(resource, 'registered headless target-options Resource').toBeDefined();
     if (!resource) throw new Error('Missing target-options Resource');
     const options = createTestResourceInvocationContext({ signal, context: { kind: 'global' },
@@ -73,7 +76,8 @@ it.each(['complete-identity', 'native'] as const)('admits cli58 %s Inspect throu
   }, true);
   try {
     const definition = entry.manifest.contributes?.inputTypes?.find(type => type.id === 'provider-environment');
-    const field = targetInputHints.fields.find(field => field.path === 'providerEnvironment');
+    const hints = normalizeInputHintsText(LocalizedInputHintsSchema.parse(targetInputHints), resolvePluginLocalizedStringV2Text);
+    const field = hints.fields.find(field => field.path === 'providerEnvironment');
     if (!definition || !field) throw new Error('Missing declared environment InputType');
     const page = await h.read(field.path, input);
     // CLI admission validates choices before invoking the Action; a handler-only test misses this refusal.

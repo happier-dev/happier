@@ -6,9 +6,9 @@ import type { ConnectedServiceRegistryEntry } from '@/sync/domains/connectedServ
 
 import { projectMachineAgentConnectedServices } from './machineAgentConnectedServices';
 
-function countArrayElementAccesses<T>(items: readonly T[]): { proxy: readonly T[]; getAccessCount: () => number } {
+function countArrayElementAccesses<T extends readonly unknown[]>(items: T): { proxy: T; getAccessCount: () => number } {
     let accesses = 0;
-    const proxy = new Proxy(items as T[], {
+    const proxy = new Proxy(items, {
         get(target, prop, receiver) {
             if (typeof prop === 'string' && /^\d+$/.test(prop)) {
                 accesses += 1;

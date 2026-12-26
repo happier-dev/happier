@@ -19,7 +19,7 @@ import {
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposes';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
-import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installLegacyNativeMmkvBoundaryForTest } from '@/dev/testkit/harness/persistentUiState';
@@ -142,7 +142,7 @@ function observeCommittedTerminal(action: ActionExecuteResult): ActionExecuteRes
 describe('executeSessionSpawnNewAction tracking', () => {
     it.each(['typed', 'team'] as const)('preserves the terminal operation failure through presentation (%s)', async kind => {
         const failureCause = { phase: 'session.start', errorClass: 'Error', errorCode: 'action_failed',
-            nativeErrorReason: 'client_start_failed', httpStatus: null };
+            nativeErrorReason: 'client_start_failed', httpStatus: null } as const;
         const failure = kind === 'team'
             ? { errorCode: 'session_team_credential_binding_rejected', error: 'session_team_credential_binding_rejected' }
             : { errorCode: 'action_failed', error: 'Start failed', requestId: 'start-request', failureCause };
@@ -182,7 +182,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
                 operationProtocolCapabilities, onCommitted,
             })).resolves.toEqual({ ok: true, result });
             expect(frontDoorExecute.mock.calls.map(([actionId, value]) => ({ actionId, value })))
-                .toEqual([{ actionId: 'session.spawn_new', value: projectSessionSpawnNewActionInputV2(input) }]);
+                .toEqual([{ actionId: 'session.spawn_new', value: projectSessionSpawnNewActionAuthoringInputV2(input) }]);
             expect(onCommitted).not.toHaveBeenCalled();
         },
     );
@@ -195,11 +195,11 @@ describe('executeSessionSpawnNewAction tracking', () => {
         });
         expect(frontDoorExecute.mock.calls.map(([actionId, value]) => ({ actionId, value })))
             .toEqual([{ actionId: 'session.spawn_new', value: {
-                ...projectSessionSpawnNewActionInputV2(input), observeSessionCommit: true,
+                ...projectSessionSpawnNewActionAuthoringInputV2(input), observeSessionCommit: true,
             } }]);
         frontDoorExecute.mockClear();
         await executeSessionSpawnNewAction(input, { surface: 'ui' }, undefined, { operationProtocolCapabilities });
-        expect(frontDoorExecute.mock.calls[0]?.[1]).toEqual(projectSessionSpawnNewActionInputV2(input));
+        expect(frontDoorExecute.mock.calls[0]?.[1]).toEqual(projectSessionSpawnNewActionAuthoringInputV2(input));
     });
 
     it('does not inherit another observer\'s flag or present an unsolicited committed field', async () => {
@@ -217,7 +217,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
             })).resolves.toEqual({ ok: true, result });
             expect(onCommitted).not.toHaveBeenCalled();
             expect(frontDoorExecute.mock.calls.map(([actionId]) => actionId)).toEqual(['session.spawn_new', 'action.operations.get']);
-            expect(frontDoorExecute.mock.calls[0]?.[1]).toEqual(projectSessionSpawnNewActionInputV2(input));
+            expect(frontDoorExecute.mock.calls[0]?.[1]).toEqual(projectSessionSpawnNewActionAuthoringInputV2(input));
         } finally {
             actionOperationStore.reset();
         }
@@ -253,7 +253,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
                 expect(settled).toBe(false);
                 expect(onCommitted).toHaveBeenCalledTimes(1);
                 expect(frontDoorExecute.mock.calls).toEqual([
-                    ['session.spawn_new', { ...projectSessionSpawnNewActionInputV2(input), observeSessionCommit: true }, context],
+                    ['session.spawn_new', { ...projectSessionSpawnNewActionAuthoringInputV2(input), observeSessionCommit: true }, context],
                     ['action.operations.get', { ...input.executionTarget, operationId: 'commit-operation', waitForTerminal: true }, context],
                 ]);
                 const failure: ActionExecuteResult = { ok: true, result: { type: 'error', code: 'spawn_failed', retryable: false,
@@ -292,7 +292,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
                 operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } }, onCommitted: () => {},
             })).resolves.toEqual({ ok: true, result: refusal });
             expect(frontDoorExecute.mock.calls.map(([actionId, value]) => ({ actionId, value }))).toEqual([
-                { actionId: 'session.spawn_new', value: { ...projectSessionSpawnNewActionInputV2(input), observeSessionCommit: true } },
+                { actionId: 'session.spawn_new', value: { ...projectSessionSpawnNewActionAuthoringInputV2(input), observeSessionCommit: true } },
                 { actionId: 'action.operations.get', value: { ...address, waitForTerminal: true } },
             ]);
             expect(spawnRequests).toBe(1);
@@ -321,7 +321,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
             operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } }, onCommitted: () => {},
         })).resolves.toEqual(denied);
         expect(frontDoorExecute.mock.calls.map(([actionId, value]) => ({ actionId, value }))).toEqual([
-            { actionId: 'session.spawn_new', value: { ...projectSessionSpawnNewActionInputV2(input), observeSessionCommit: true } },
+            { actionId: 'session.spawn_new', value: { ...projectSessionSpawnNewActionAuthoringInputV2(input), observeSessionCommit: true } },
             { actionId: 'action.operations.get', value: { ...address, waitForTerminal: true } },
         ]);
     });
@@ -619,7 +619,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
         })).resolves.toEqual({ ok: true, result });
 
         expect(frontDoorExecute).toHaveBeenCalledTimes(1);
-        expect(frontDoorExecute).toHaveBeenCalledWith('session.spawn_new', projectSessionSpawnNewActionInputV2(input), {
+        expect(frontDoorExecute).toHaveBeenCalledWith('session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2(input), {
             surface: 'ui',
             actionRequestId: input.creationKey,
         });
@@ -673,7 +673,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
                 createdSessionId: 'session-created',
             },
         });
-        expect(frontDoorExecute).toHaveBeenCalledWith('session.spawn_new', projectSessionSpawnNewActionInputV2(manualInput), {
+        expect(frontDoorExecute).toHaveBeenCalledWith('session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2(manualInput), {
             surface: 'ui',
             actionRequestId: userAttemptId,
             expectedAccountId: 'account-1',

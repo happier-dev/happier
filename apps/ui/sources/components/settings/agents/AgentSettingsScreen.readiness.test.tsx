@@ -350,10 +350,9 @@ it('opens the expired operation account reconnect continuation on the exact Home
         createMachineFixture({ id: 'bot-machine', activeAt: Date.now() }),
     ] });
     const repair = await renderHook(() => useOpenSessionReadinessRepair({ serverId, accountId }));
-    const trigger = { getBoundingClientRect: () => ({ left: 20, top: 30, width: 80, height: 40 }) };
     repair.getCurrent()({ actionId: 'connectedServices.authentication.beginReconnect', input: {
         machineId: 'bot-machine', account: { service: { pluginId: 'acme.external', localId: 'account' }, accountId: 'work' },
-    } }, { currentTarget: trigger });
+    } });
     const { Modal } = await import('@/modal');
     expect(Modal.show).toHaveBeenLastCalledWith(expect.objectContaining({ props: expect.objectContaining({ request: expect.objectContaining({
         scope: { serverId, accountId }, service: { pluginId: 'acme.external', localId: 'account' },

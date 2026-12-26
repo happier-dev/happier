@@ -115,8 +115,9 @@ async function createFiniteExecOutputFixture() {
     const admission = createCliProjectAdmission({ credentials, serverId: target.serverId,
       serverIdentityId: target.serverId, serverHttpBaseUrl }, {
       projectHomeId: target.serverId, actionHomeId: target.serverId, executionRunActionFailure: failure });
+    const fixtureRequestHeaders = () => ({ Authorization: `Bearer ${credentials.token}` });
     const deployment = createCliDeploymentActionDeps({ serverHttpBaseUrl, admitAccount: admission.projectAccountAdmission,
-      resolveRequestHeaders: async () => ({ Authorization: `Bearer ${credentials.token}` }),
+      resolveRequestHeaders: async () => fixtureRequestHeaders(),
       async dispatchReceipt() { throw new Error('Finite service Exec must not dispatch a Deployment'); } });
     const deps = createCliMachineResourceActionDeps({ credentials, token: credentials.token,
       serverIdentityId: target.serverId, serverHttpBaseUrl, isCredentialCurrent: async () => true,
@@ -124,6 +125,7 @@ async function createFiniteExecOutputFixture() {
         async invoke() { throw new Error('Finite service Exec must remain on its native Machine'); } },
     }, { ...admission, projectHomeId: target.serverId, readEnvironmentAccess: deployment.readEnvironmentAccess,
       observeEnvironmentAccessChanges: deployment.observeEnvironmentAccessChanges,
+      resolveServerRequestHeaders: fixtureRequestHeaders,
       async callMachineAction() { throw new Error('Finite service Exec must remain on its native Machine'); },
       executionRunActionFailure: failure });
     const execute = deps.machineServiceExec;
@@ -308,9 +310,9 @@ export async function createServiceOutputFixture() {
     let observation: MachineReachabilityObservationV1 | undefined;
     const reachability = (actionContext: ActionExecutorContext): MachineReachabilityHostDependencies => ({
       target, port, context: actionContext, runtimeRegistry: plugins.registry, isCurrent: async () => true,
-      agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' } }) },
+      agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
       happyHomeDir: directory, elevation, nativeEffects: { userHomeDirectory: directory,
-        hostEnvironment: {}, environmentIo: { run: async () => { throw new Error('Unchanged posture has no native effect'); } } },
+        hostEnvironment: { NODE_ENV: 'test' }, environmentIo: { run: async () => { throw new Error('Unchanged posture has no native effect'); } } },
       publish: async candidate => { observation = projectMachineReachabilityObservation(observation, candidate); return observation; },
     });
     const invoke = async (actionId: ActionId, input: unknown): Promise<unknown> => {
@@ -345,7 +347,10 @@ export async function createServiceOutputFixture() {
         ...inputTarget, change: { kind: 'posture', posture } })); },
       async nativeHandle() { return plugins.registry.projectManagedServices.superviseMachine({ ...inputTarget, watch,
         isCurrent: () => true, releaseObservation: async () => {},
-        lifecycle: { inspect: async () => ({ phase: 'running', readiness: 'not_reported', endpoint: null }) } }); },
+        lifecycle: {
+          inspect: async () => ({ phase: 'running', readiness: 'not_reported', endpoint: null }),
+          stop: async () => ({ kind: 'unsupported', code: 'fixture_stop_unsupported' }),
+        } }); },
       context,
       close: async () => { for (const release of cleanup.splice(0).reverse()) await release(); },
     };

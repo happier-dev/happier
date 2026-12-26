@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { storage } from '@/sync/domains/state/storageStore';
+import { subscribeConnectedAccountCatalogSnapshots } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 
 import { createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
 import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
@@ -107,8 +108,8 @@ describe('ConnectedServicesSettingsView row presentation', () => {
         connectedServicesModuleState.searchParams = { view: 'all' };
         primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
             features: { providers: { enabled: false }, connectedServices: { quotas: { enabled: false }, accountGroups: { enabled: false } },
-                teams: { enabled: false, credentialResources: { enabled: false } } },
-            capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+                teams: { enabled: false, credentialResources: { enabled: false, externalApi: { enabled: false } } } },
+            capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: false } } },
         }) } });
         installConnectedAccountDescriptorProjection(readyRegistry);
         profileState.connectedServicesV2 = [];
@@ -159,8 +160,8 @@ describe('ConnectedServicesSettingsView row presentation', () => {
         const { buildQualifiedConnectedAccountLocalSubjectId } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence');
         primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
             features: { providers: { enabled: false }, connectedServices: { quotas: { enabled: true }, accountGroups: { enabled: false } },
-                teams: { enabled: false, credentialResources: { enabled: false } } },
-            capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+                teams: { enabled: false, credentialResources: { enabled: false, externalApi: { enabled: false } } } },
+            capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: false } } },
         }) } });
         const ref = { service: { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' }, accountId: 'work' };
         profileState.connectedAccountsV4 = [...PROFILES.map(profile => ({ ...profile })), { ...PROFILES[1], ref, status: 'connected' }];
@@ -245,11 +246,12 @@ describe('ConnectedServicesSettingsView row presentation', () => {
         expect(router.push).not.toHaveBeenCalled();
         expect(router.replace).not.toHaveBeenCalled();
         if (ingress === 'collection') expect(router.setParams).toHaveBeenCalledWith({ connect: undefined, service: undefined, view: 'all' });
-        const defaults = structuredClone(storage.getState().settings.connectedServicesDefaultAuthByAgentIdV1);
+        const onCatalogPublication = vi.fn();
+        onTestFinished(subscribeConnectedAccountCatalogSnapshots(onCatalogPublication));
         const accounts = structuredClone(storage.getState().profile.connectedAccountsV4);
         await act(async () => { show.mock.calls.at(-1)![0].props?.onResult({ kind: 'connected', account: PROFILES[0].ref }); });
         expect(tree.findHostByTestId('connected-services-settle')).not.toBeNull();
-        expect(storage.getState().settings.connectedServicesDefaultAuthByAgentIdV1).toEqual(defaults);
+        expect(onCatalogPublication).not.toHaveBeenCalled();
         expect(storage.getState().profile.connectedAccountsV4).toEqual(accounts);
         await act(async () => {
             storage.setState({ profile: AccountProfileSchema.parse({ ...storage.getState().profile,
@@ -289,7 +291,8 @@ describe('ConnectedServicesSettingsView row presentation', () => {
         const show = vi.spyOn(Modal, 'show').mockReturnValue('connect-sheet');
         vi.mocked(router.push).mockClear();
         const tree = await renderView();
-        const defaults = structuredClone(storage.getState().settings.connectedServicesDefaultAuthByAgentIdV1);
+        const onCatalogPublication = vi.fn();
+        onTestFinished(subscribeConnectedAccountCatalogSnapshots(onCatalogPublication));
         const groups = structuredClone(storage.getState().profile.connectedAccountGroupsV4);
         const { tree: actions } = await renderScreen(tree.root.findAll(node => node.props.headerActions && typeof node.props.onAddAccount === 'function')[0].props.headerActions);
         const menu = actions.root.findAll(node => node.props.testID === 'connected-services-index:add-menu' && typeof node.props.onSelect === 'function')[0];
@@ -297,7 +300,7 @@ describe('ConnectedServicesSettingsView row presentation', () => {
         await act(async () => { menu.props.onSelect('account:happier.scm.forge.github/github-account'); });
         await act(async () => { show.mock.calls.at(-1)![0].props?.onResult({ kind: 'connected', account: PROFILES[0].ref }); });
         expect(tree.findHostByTestId('connected-services-settle:add-to-pool')).not.toBeNull();
-        expect(storage.getState().settings.connectedServicesDefaultAuthByAgentIdV1).toEqual(defaults);
+        expect(onCatalogPublication).not.toHaveBeenCalled();
         expect(storage.getState().profile.connectedAccountGroupsV4).toEqual(groups);
         expect(router.push).not.toHaveBeenCalled();
         await act(async () => { tree.findHostByTestId('connected-services-settle:not-now')!.props.onPress(); });
@@ -364,7 +367,7 @@ describe('ConnectedServicesSettingsView row presentation', () => {
     });
 
     it('explains a failed service read instead of claiming there is nothing to connect', async () => {
-        installConnectedAccountDescriptorProjection({ ...emptyRegistry, status: 'error', errorReason: 'daemon_unreachable' });
+        installConnectedAccountDescriptorProjection({ ...emptyRegistry, status: 'error', errorReason: 'transport' });
         profileState.connectedServicesV2 = [];
         profileState.connectedAccountsV4 = [];
 

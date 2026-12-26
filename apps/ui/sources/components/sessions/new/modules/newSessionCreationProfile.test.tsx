@@ -1,9 +1,8 @@
-import { isTeamCredentialProviderModelPickerValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
+import { isTeamCredentialProviderModelPickerValue, type SessionModelPickerValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it } from 'vitest';
 import { ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
-import { type ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
 
 import { renderHook } from '@/dev/testkit';
 import { installNewSessionComponentsCommonModuleMocks } from '@/components/sessions/new/components/newSessionComponentsTestHelpers';
@@ -23,7 +22,7 @@ type ProfilePanel = NewSessionSimplePanelProps & {
     allowedPermissionModes?: readonly PermissionMode[] | null;
 };
 
-function providerGroup(connection: string, modelId: string): SessionModelProjectionGroup {
+function providerGroup(connection: string, modelId: string) {
     const connectionId = ProviderConnectionIdSchema.parse(connection);
     return {
         connectionId, providerName: 'Gateway', connectionName: connection,
@@ -40,7 +39,7 @@ function providerGroup(connection: string, modelId: string): SessionModelProject
             },
             endpointHealth: 'available', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible',
         }],
-    };
+    } satisfies SessionModelProjectionGroup;
 }
 
 // The hook consumes choice fields; layout and submission are supplied by the real screen model.
@@ -68,15 +67,14 @@ describe('new-session creation-profile choices', () => {
         const nativeModels = [{ value: 'default', label: 'Automatic', description: '' }, { value: 'same-model', label: 'Native', description: '' }];
         const profile = { hostBindsMachine: true as const, agentTargetKey, allowedModels: allowed };
         const hook = await renderHook(() => {
-            const [selected, select] = React.useState<ProviderBoundModelRef | null>({ agentTargetKey, providerConnectionId: null, modelId: 'same-model' });
-            const onSelect = React.useCallback((ref: ProviderBoundModelRef | null) => select(ref), []);
+            const [selected, select] = React.useState<SessionModelPickerValue>({ agentTargetKey, providerConnectionId: null, modelId: 'same-model' });
             const panel = useNewSessionPanelPropsForCreationProfile(choicePanel({
                 modelMode: selected?.modelId ?? 'default', setModelMode: () => undefined,
                 modelOptions: nativeModels, permissionMode: 'default', handlePermissionModeChange: () => undefined,
                 modelPickerProps: {
                     agentTargetKey, nativeModels, providerGroups: [work, personal, denied],
                     hiddenNativeModelKeys: new Set(), providerProjectionAuthoritative: true,
-                    selected, onSelect,
+                    selected, onSelect: select,
                 },
             }), profile) as ProfilePanel;
             return { panel, selected };

@@ -16,6 +16,7 @@ import {
     captureServerCredentialAccountScopeLifetime,
     resolveServerCredentialAccountScope,
 } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { settingsParse } from '@/sync/domains/settings/settings';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 const modal = createModalModuleMock({ confirmResult: true });
@@ -57,7 +58,7 @@ function installActionSetting(enabled: boolean) {
         v: 1, actions: { [EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID]: { enabled, approvalRequiredSurfaces: ['ui'] } },
     } });
     homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 1 } });
-    storage.setState({ settings });
+    storage.setState({ settings: settingsParse(settings) });
 }
 
 function installLinkedSession() {

@@ -450,7 +450,7 @@ test.describe('ui e2e: usage dashboard', () => {
         const stored = await request<{ body: string; bodyVersion: number }>(path);
         const body = decodePlainArtifactStoredContent(stored.body);
         const saved = readWidgetSurfaceArtifactV1({ artifactId: artifact.id,
-          header: decodePlainArtifactStoredContent(artifact.header),
+          header: z.record(z.string(), z.unknown()).parse(decodePlainArtifactStoredContent(artifact.header)),
           body: body && typeof body === 'object' && 'body' in body && typeof body.body === 'string' ? body.body : '' });
         if (!saved) throw new Error(`Home did not return the saved layout body for ${name}`);
         const { owner } = saved.surface;

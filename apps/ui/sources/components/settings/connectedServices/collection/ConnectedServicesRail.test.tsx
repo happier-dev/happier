@@ -99,7 +99,7 @@ describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
             renderAccountMeta: () => null,
         };
         const screen = await renderScreen(<ConnectedServicesRailView {...props} />);
-        const rows = () => screen.findByType(VirtualizedList).props.data;
+        const rows = (): readonly unknown[] => screen.findByType(VirtualizedList).props.data;
         const initial = rows();
         expect(initial.length).toBeGreaterThan(0);
         await screen.update(<ConnectedServicesRailView {...props} identitiesHidden />);
@@ -172,7 +172,7 @@ describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
             expect(screen.findByTestId(`connected-services-rail:account:${CLAUDE_KEY}:work`)).toBeNull();
             expect(editor().doneLabel).toBe(t('sessionsList.filterShowCount', { count: 1 }));
             await presentCollectionFilterValues(screen.root, 'connected-services-rail-filter-open', 'status');
-            expect(editor().model.availableFields.find((field: { id: string }) => field.id === 'status').valueOptions)
+            expect(editor().model.availableFields.find((field: { id: string }) => field.id === 'status')?.valueOptions)
                 .toEqual(expect.arrayContaining([expect.objectContaining({ value: 'connected', count: 3 }),
                     expect.objectContaining({ value: 'needs_reauth', count: 1 })]));
         } finally { vi.unstubAllGlobals(); }

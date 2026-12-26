@@ -42,29 +42,29 @@ describe("startServerLight planning helpers", () => {
   });
 
   it("defaults to pglite when HAPPIER_E2E_DB_PROVIDER is unset", () => {
-    expect(resolveTestDbProvider({})).toBe("pglite");
+    expect(resolveTestDbProvider({ NODE_ENV: "test" })).toBe("pglite");
   });
 
   it("accepts sqlite via HAPPIER_E2E_DB_PROVIDER", () => {
-    expect(resolveTestDbProvider({ HAPPIER_E2E_DB_PROVIDER: "sqlite" })).toBe("sqlite");
+    expect(resolveTestDbProvider({ NODE_ENV: "test", HAPPIER_E2E_DB_PROVIDER: "sqlite" })).toBe("sqlite");
   });
 
   it("accepts postgres via HAPPIER_E2E_DB_PROVIDER", () => {
-    expect(resolveTestDbProvider({ HAPPIER_E2E_DB_PROVIDER: "postgres" })).toBe("postgres");
-    expect(resolveTestDbProvider({ HAPPIER_E2E_DB_PROVIDER: "postgresql" })).toBe("postgres");
+    expect(resolveTestDbProvider({ NODE_ENV: "test", HAPPIER_E2E_DB_PROVIDER: "postgres" })).toBe("postgres");
+    expect(resolveTestDbProvider({ NODE_ENV: "test", HAPPIER_E2E_DB_PROVIDER: "postgresql" })).toBe("postgres");
   });
 
   it("accepts mysql via HAPPIER_E2E_DB_PROVIDER", () => {
-    expect(resolveTestDbProvider({ HAPPIER_E2E_DB_PROVIDER: "mysql" })).toBe("mysql");
+    expect(resolveTestDbProvider({ NODE_ENV: "test", HAPPIER_E2E_DB_PROVIDER: "mysql" })).toBe("mysql");
   });
 
   it("allows a suite SQLite fallback without overriding an explicitly selected provider", () => {
     const options = { fallbackProvider: "sqlite" as const };
 
-    expect(resolveTestDbProvider({}, options)).toBe("sqlite");
-    expect(resolveTestDbProvider({ HAPPIER_E2E_DB_PROVIDER: "pglite" }, options)).toBe("pglite");
-    expect(resolveTestDbProvider({ HAPPIER_E2E_DB_PROVIDER: "postgres" }, options)).toBe("postgres");
-    expect(resolveTestDbProvider({ HAPPIER_E2E_DB_PROVIDER: "mysql" }, options)).toBe("mysql");
+    expect(resolveTestDbProvider({ NODE_ENV: "test" }, options)).toBe("sqlite");
+    expect(resolveTestDbProvider({ NODE_ENV: "test", HAPPIER_E2E_DB_PROVIDER: "pglite" }, options)).toBe("pglite");
+    expect(resolveTestDbProvider({ NODE_ENV: "test", HAPPIER_E2E_DB_PROVIDER: "postgres" }, options)).toBe("postgres");
+    expect(resolveTestDbProvider({ NODE_ENV: "test", HAPPIER_E2E_DB_PROVIDER: "mysql" }, options)).toBe("mysql");
   });
 
   it("preserves explicit sqlite DATABASE_URL for server launch env", () => {
@@ -108,7 +108,7 @@ describe("startServerLight planning helpers", () => {
   it("pins TSX_TSCONFIG_PATH for workspace-driven server launches", () => {
     const launch = resolveServerStartLaunchSpec({
       provider: "sqlite",
-      env: {},
+      env: { NODE_ENV: "test" },
     });
 
     expect(launch.command).toMatch(/pnpm(?:\.cmd)?$/);
@@ -352,9 +352,9 @@ describe("startServerLight planning helpers", () => {
   });
 
   it("supports explicit server source-entrypoint mode flags", () => {
-    expect(shouldUseServerSourceEntrypoint({})).toBe(false);
-    expect(shouldUseServerSourceEntrypoint({ HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "1" })).toBe(true);
-    expect(shouldUseServerSourceEntrypoint({ HAPPY_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "yes" })).toBe(true);
+    expect(shouldUseServerSourceEntrypoint({ NODE_ENV: "test" })).toBe(false);
+    expect(shouldUseServerSourceEntrypoint({ NODE_ENV: "test", HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "1" })).toBe(true);
+    expect(shouldUseServerSourceEntrypoint({ NODE_ENV: "test", HAPPY_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "yes" })).toBe(true);
   });
 
   it.each<[
@@ -367,7 +367,7 @@ describe("startServerLight planning helpers", () => {
   ])("uses the direct server source entrypoint for %s when enabled", (provider, expectedEntrypoint) => {
     const launch = resolveServerStartLaunchSpec({
       provider,
-      env: { HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "1" },
+      env: { NODE_ENV: "test", HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "1" },
     });
 
     expect(launch.command).toBe(process.execPath);
@@ -384,7 +384,7 @@ describe("startServerLight planning helpers", () => {
   it("loads server runtime package exports instead of declaration-only modules", () => {
     const launch = resolveServerStartLaunchSpec({
       provider: "sqlite",
-      env: { HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "1" },
+      env: { NODE_ENV: "test", HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "1" },
     });
     const output = execFileSync(launch.command, [
       ...launch.args.slice(0, -1), "--input-type=module", "--eval",
@@ -396,7 +396,7 @@ describe("startServerLight planning helpers", () => {
   it("loads current workspace exports in server source mode", () => {
     const launch = resolveServerStartLaunchSpec({
       provider: "sqlite",
-      env: { HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "1" },
+      env: { NODE_ENV: "test", HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "1" },
     });
     const output = execFileSync(launch.command, [
       ...launch.args.slice(0, -1), "--input-type=module", "--eval",

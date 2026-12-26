@@ -61,6 +61,7 @@ export async function seedDeployPreview(params: Readonly<{
   };
   const features = FeaturesResponseSchema.parse((await fetchJson<unknown>(`${baseUrl}/v1/features`)).data);
   const serverId = features.capabilities.serverIdentity.serverIdentityId;
+  if (!serverId) throw new Error('QA preview requires an identified Home');
   const accountId = readAccountIdFromToken(auth.token);
   const tokenEpochHint = readCredentialEpochFromToken(auth.token);
   if (!accountId || tokenEpochHint === null) throw new Error('QA preview requires its fresh E2EE Account');
@@ -73,7 +74,8 @@ export async function seedDeployPreview(params: Readonly<{
   if (!source.ok) throw new Error(`QA preview Source refused: ${source.error}`);
   const projectSourceId = source.source.id;
   const projectId = randomUUID();
-  const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+  const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+  const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy,
     material: { type: 'dataKey', machineKey: auth.accountMachineKey }, randomBytes });
   const project = ProjectAccountRowMutationResponseV1Schema.parse(await post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`,
     ProjectAccountRowMutationRequestV1Schema.parse({ topologyChange: true, expectedRefs: [], mutations: [
@@ -118,7 +120,7 @@ export async function seedDeployPreview(params: Readonly<{
     name: 'QA preview admission records only', enabled: true, triggers: [], assignments: [{ machineId }], executionRecipe: {
       v: 2, templateVersion: 1, triggerEvidence: null, deploymentEnvironment: {
         serverId, projectSourceId, environmentId: production.environmentId, previewRole: 'preview_admission',
-      }, workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'automation_template_payload',
+      }, workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy, kind: 'automation_template_payload',
         material: { type: 'dataKey', machineKey: auth.accountMachineKey }, payload: workflow, randomBytes }) },
     } }));
   const preview = await environment('Preview PR 17 (records only)', 'preview', { templateEnvironmentId: production.environmentId,
@@ -132,7 +134,8 @@ export async function seedDeployPreview(params: Readonly<{
   const target = { kind: 'machine' as const, machineId };
   const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({ actionId: 'deployments.deploy', input,
     requestId: randomUUID(), target, machineId, accountId, accountEncryptionMode: 'e2ee', tokenEpochHint, token: auth.token,
-    material: { type: 'dataKey', machineKey: auth.accountMachineKey }, serverId, serverIdentityId: serverId, serverHttpBaseUrl: baseUrl,
+    actionCrypto: { writePolicy, material: { type: 'dataKey', machineKey: auth.accountMachineKey } },
+    serverId, serverIdentityId: serverId, serverHttpBaseUrl: baseUrl,
     installationId: installation.installationId, privateKey });
   if (!('authorization' in prepared)) throw new Error(`QA preview Action refused: ${prepared.phase}/${prepared.requiredFact}${'code' in prepared ? `/${prepared.code}` : ''}`);
   const actionOperationId = randomUUID();

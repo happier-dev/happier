@@ -1419,7 +1419,8 @@ function describeSpawnFixtureReply({ statusCode, responseBody }: RecordedHttpPro
   const result = SessionSpawnNewActionResultV1Schema.safeParse(execution.result);
   if (!result.success) return { statusCode, reply: 'invalid_spawn_result' };
   if (result.data.type === 'error') return {
-    statusCode, reply: 'spawn_error', code: result.data.code, cause: describeSpawnFixtureCause(result.data.failureCause),
+    statusCode, reply: 'spawn_error', code: result.data.code,
+    cause: describeSpawnFixtureCause('failureCause' in result.data ? result.data.failureCause : undefined),
   };
   if (result.data.type === 'pending') return { statusCode, reply: 'pending', outcome: result.data.outcome };
   const initialInput = result.data.initialInput;
@@ -1804,10 +1805,13 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
       mkdir(workspaceDir, { recursive: true }),
     ]);
 
-    const liveEnv = buildPreAttestedExternalSessionLiveEnv(sourceRetryMode === 'plain' ? {
-      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
-    } : {});
+    const liveEnv = buildPreAttestedExternalSessionLiveEnv({
+      NODE_ENV: 'test',
+      ...(sourceRetryMode === 'plain' ? {
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+      } : {}),
+    });
     pendingDaemonLaunchSpec = await resolveCliTestLaunchSpec(
       {
         testDir: daemonRuntimeDir,
@@ -1842,7 +1846,7 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
     const { auth, terminal } = await (accountMode === 'plain'
       ? createPlainSourceRetryAccount(server.baseUrl)
       : createPqEnrolledTestAccount(server.baseUrl, homeId));
-    const apiTokenAuthor = { baseUrl: server.baseUrl, homeId, auth, accountMode };
+    const apiTokenAuthor = { baseUrl: server.baseUrl, homeId, auth, accountMode } satisfies ApiTokenAuthor;
     const seeded = await seedCliAuthForTestAccount({
       cliHome: daemonHomeDir,
       serverUrl: server.baseUrl,

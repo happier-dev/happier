@@ -59,14 +59,17 @@ describe('presentConnectSheet result lifecycle', () => {
 
     it('opens every Connect flow as the centred dialog (a phone sheet), whatever control opened it', () => {
         const anchor = { kind: 'rect' as const, rect: { left: 100, top: 200, height: 30 } };
-        const requests = [
-            { service, intent: 'link' as const },
-            { service: { kind: 'key' as const }, intent: 'add' as const },
-            { service: { kind: 'npm-registry-profile' as const } },
+        // A caller holding its trigger's position (an untyped plugin bridge, a stale call) still gets the dialog.
+        const accountRequest = { service, intent: 'link' as const, anchor };
+        const keyRequest = { service: { kind: 'key' as const }, intent: 'add' as const, anchor };
+        const npmRequest = { service: { kind: 'npm-registry-profile' as const }, anchor };
+        const openers = [
+            () => presentConnectSheet(accountRequest),
+            () => presentConnectSheet(keyRequest),
+            () => presentConnectSheet(npmRequest),
         ];
-        for (const request of requests) {
-            // A caller holding its trigger's position (an untyped plugin bridge, a stale call) still gets the dialog.
-            const result = presentConnectSheet({ ...request, anchor } as Parameters<typeof presentConnectSheet>[0]);
+        for (const open of openers) {
+            const result = open();
             const connect = vi.mocked(Modal.show).mock.calls.at(-1)![0];
             expect(connect.chrome).toMatchObject({ kind: 'card', phonePresentation: 'sheet' });
             expect(connect.chrome).not.toHaveProperty('anchor');
@@ -180,11 +183,13 @@ async function withCountedLoginSheet(
                 provenance: 'external', sourceKind: 'installed', authentication, capabilities: [],
                 availability: { state: 'available', reason: 'resolved' }, diagnostics: [] }] }, lifetime);
         const result = presentConnectSheet(request({ scope, service: scopedService, target }));
-        const modal = vi.mocked(Modal.show).mock.calls.at(-1)![0];
         const { ConnectSheetContent } = await import('./ConnectSheetContent');
+        const modal = vi.mocked(Modal.show<typeof ConnectSheetContent>).mock.calls.at(-1)![0];
         const chrome: Readonly<{ title?: unknown; subtitle?: unknown }>[] = [];
+        const props = modal.props;
+        if (!props) throw new Error('Expected Connect sheet props');
         screen = await renderScreen(<InjectedAuthProvider credentials={null}>{React.createElement(ConnectSheetContent,
-            { ...modal.props, onClose: () => modal.onRequestClose?.(),
+            { ...props, onClose: () => modal.onRequestClose?.(),
                 setChrome: (next: Readonly<{ title?: unknown; subtitle?: unknown }> | null) => { if (next) chrome.push(next); } })}</InjectedAuthProvider>);
         await flushHookEffects({ cycles: 10 });
         await run({ screen, nativeCommands, chrome, modal, result, target, service: scopedService });

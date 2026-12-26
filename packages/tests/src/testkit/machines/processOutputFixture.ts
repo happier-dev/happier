@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { MachineGuardActivityUndoInputV1Schema } from '@happier-dev/protocol/actions/specs/machineGuardActivity';
 import type { ProcessCensusDependencies, ProcessCensusRow } from '../../../../../apps/cli/src/processes/census/processCensus';
 import type { HappierProcessRoot } from '../../../../../apps/cli/src/daemon/processes/ownership/types';
 import { createProcessOwnershipRuntime } from '../../../../../apps/cli/src/daemon/processes/ownership/processOwnershipRuntime';
@@ -126,7 +127,8 @@ export async function createProcessOutputFixture() {
           externalActionTarget: { kind: 'machine', machineId: target.machineId }, runtimeAccountId: target.custodianAccountId });
         // Receiving RPC already admitted this request. Invoke its real Guard
         // owner; a recorded restoration would use the canonical Action executor.
-        const result = await guardAction({ actionId: 'machines.guard.activity.undo', input, context: actionContext,
+        const result = await guardAction({ actionId: 'machines.guard.activity.undo',
+          input: MachineGuardActivityUndoInputV1Schema.parse(input), context: actionContext,
           executeCanonicalAction: (id, childInput) => executor.execute(id, childInput, actionContext) });
         return { ok: true, result };
       },

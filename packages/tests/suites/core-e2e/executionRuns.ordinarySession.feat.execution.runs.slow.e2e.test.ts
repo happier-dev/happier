@@ -56,7 +56,7 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 const run = createRunDirs({ runLabel: 'core' });
 let fixture: StartedConnectedServicesClaudeDaemonFixture | undefined;
 let vendor: ConnectedServiceRecoveryTokenServer | undefined;
-let ui: Awaited<ReturnType<typeof connectUiPersonActionClient>> | undefined;
+let ui: Awaited<ReturnType<typeof connectUiActionClient>> | undefined;
 let postgres: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
 
 function object(value: unknown): Record<string, unknown> {

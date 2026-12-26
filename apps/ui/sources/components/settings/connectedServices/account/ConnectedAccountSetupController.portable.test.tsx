@@ -1463,10 +1463,12 @@ it('verifies Replace before rotating the held Vercel token and clearing needs si
     const seal = (kind: 'credential' | 'configuration', payload: unknown) => sealQualifiedConnectedAccountContentEnvelope({
         kind, accountMode: 'plain', payload, randomBytes: size => new Uint8Array(size),
     });
-    let profile = QualifiedConnectedAccountProfileV4Schema.parse({
+    const initialProfile = QualifiedConnectedAccountProfileV4Schema.parse({
         ref: account, authenticationModeId: 'token', revisionSemantics: 'revisioned', status: 'needs_reauth',
         credentialRevision: heldRevision, configurationReady: true, configurationRevision, savedSecretResourceIds: [resourceId],
     });
+    if (initialProfile.revisionSemantics !== 'revisioned') throw new Error('Expected a revisioned Account profile');
+    let profile = initialProfile;
     let health: ReturnType<typeof QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse>['health'] = { v: 1, status: 'needs_reauth', reconnectRequired: true };
     let content = seal('credential', { v: 1, values: {}, secretRefs: { token: ref } });
     let metadata: Record<string, unknown> = { kind: 'token', displayName: 'Fixture team', scopes: [] };

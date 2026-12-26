@@ -4,19 +4,19 @@ import { applyCliDevTsxTsconfigEnv, applyHomeIsolationEnv } from './harnessEnv';
 
 describe('applyHomeIsolationEnv', () => {
   it('forces daemon autostart off for provider harness runs', () => {
-    const env = applyHomeIsolationEnv({ cliHome: '/tmp/cli-home', env: {} });
+    const env = applyHomeIsolationEnv({ cliHome: '/tmp/cli-home', env: { NODE_ENV: 'test' } });
     expect(env.HAPPIER_SESSION_AUTOSTART_DAEMON).toBe('0');
   });
 });
 
 describe('applyCliDevTsxTsconfigEnv', () => {
   it('sets TSX_TSCONFIG_PATH for workspace-driven dev CLI runs', () => {
-    const env = applyCliDevTsxTsconfigEnv({ repoRootDir: '/repo', env: {} });
+    const env = applyCliDevTsxTsconfigEnv({ repoRootDir: '/repo', env: { NODE_ENV: 'test' } });
     expect(env.TSX_TSCONFIG_PATH).toBe('/repo/apps/cli/tsconfig.json');
   });
 
   it('does not override an explicit TSX_TSCONFIG_PATH', () => {
-    const env = applyCliDevTsxTsconfigEnv({ repoRootDir: '/repo', env: { TSX_TSCONFIG_PATH: '/custom/tsconfig.json' } });
+    const env = applyCliDevTsxTsconfigEnv({ repoRootDir: '/repo', env: { NODE_ENV: 'test', TSX_TSCONFIG_PATH: '/custom/tsconfig.json' } });
     expect(env.TSX_TSCONFIG_PATH).toBe('/custom/tsconfig.json');
   });
 });

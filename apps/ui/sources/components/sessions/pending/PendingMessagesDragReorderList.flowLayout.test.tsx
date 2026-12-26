@@ -1,8 +1,8 @@
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
-import { act } from 'react-test-renderer';
-import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { act, type ReactTestInstance } from 'react-test-renderer';
+import { findAllHostTestInstances, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import type { TestGestureChain } from '@/dev/testkit/mocks/gestureHandler';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
@@ -195,8 +195,9 @@ describe('PendingMessagesDragReorderList · shared reorder and flow layout', () 
         const element = (rows: PendingMessage[]) => <PendingMessagesDragReorderList scope={scope} sessionId="session" recipient={recipient} messages={rows} renderItem={renderItem} />;
         const screen = await renderScreen(element(messages));
         const assertFlowRows = () => {
+            const lists = new Set(findAllHostTestInstances(screen.tree.root, node => node.type === 'LegendList'));
             for (const row of screen.tree.root.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('row-'))) {
-                for (let node = row; node && node.type !== 'LegendList'; node = node.parent!) {
+                for (let node: ReactTestInstance | null = row; node && !lists.has(node); node = node.parent) {
                     const style = Array.isArray(node.props.style) ? Object.assign({}, ...node.props.style) : node.props.style ?? {};
                     expect(style).not.toHaveProperty('position', 'absolute');
                     expect(style).not.toHaveProperty('height');

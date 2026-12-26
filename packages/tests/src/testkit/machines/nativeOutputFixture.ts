@@ -60,7 +60,7 @@ export async function createNativeOutputFixture() {
     const sampler = createMachineVitalsSampler({ readers: createLinuxMachineVitalsReader({ root: native.root }),
       historyStore: await createMinuteHistoryStore({ directory: join(directory, 'history') }) });
     cleanup.push(() => sampler.stop()); await sampler.start();
-    registerDaemonMachineVitalsRpcHandlers(manager, { sampler, target: () => target });
+    registerDaemonMachineVitalsRpcHandlers(manager, { sampler, machineId: target.machineId, target: () => target });
 
     const resources = await createStoragePolicyFixture(); cleanup.push(() => resources.stop());
     registerDaemonMachineResourcesPolicyRpcHandlers(manager, { policy: resources, target: () => target });

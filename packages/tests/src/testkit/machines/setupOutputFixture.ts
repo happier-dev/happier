@@ -31,6 +31,7 @@ import {
   MachineSetupUpdatesRolloutInputV1Schema,
   machineSetupApplyTargetFromPlanV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isMachineSetupRecipeItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { MachineAccessRecipientCensusResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { machineSetupItemKeyV1 } from '@happier-dev/protocol';
 import { MachineSetupTargetUnavailableFailureV1Schema } from '@happier-dev/protocol/actions/operations/v1';
@@ -256,8 +257,8 @@ export const setupOutputCases = new Map<ActionId, SetupCase>([
     const settled = await native.operations.handlers.getV2({ operationId: installed.operationId, waitForTerminal: true }, context);
     if (settled.kind !== 'found' || settled.operation.state !== 'succeeded')
       throw new Error('Native removal fixture installation did not succeed');
-    const item = native.sources[0]!.setup.items![0]!;
-    if (item.kind === 'app') throw new Error('Native recipe fixture supplied an App');
+    const item = native.directSource.setup.items?.[0];
+    if (!item || !isMachineSetupRecipeItemV1(item)) throw new Error('Native removal fixture requires a recipe item');
     const key = machineSetupItemKeyV1(item);
     const reviewed = MachineSetupPlanResultV1Schema.parse(await native.machineSetupPlan({
       input: { homeId, machineId: native.machine.id, sources: [{ kind: 'direct', setup: {} }],

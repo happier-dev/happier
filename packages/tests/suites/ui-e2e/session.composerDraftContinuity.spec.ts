@@ -782,7 +782,8 @@ test.describe('ui e2e: session composer draft continuity', () => {
         const pickerPageResult = V2SessionListResponseSchema.safeParse(await pickerPageResponse.json());
         if (!pickerPageResult.success) throw new Error('Invalid ordinary Session picker page response');
         const pickerPage = pickerPageResult.data;
-        const pickerRowA = pickerPage.sessions.find(session => session.id === sessionA.id);
+        const sessionAId = sessionA.id;
+        const pickerRowA = pickerPage.sessions.find(session => session.id === sessionAId);
         expect(pickerRowA).toBeDefined();
         const ownerMetadataTransport = pickerRowA === undefined
             ? 'missing-row'

@@ -3,7 +3,9 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
-import { DatabaseOperationResultV1Schema, DatabaseStatementRunInputV1Schema, DatabaseWorktreeTargetV1Schema, type DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseOperationResultV1Schema, DatabaseStatementRunInputV1Schema, DatabaseWorktreeTargetV1Schema,
+    type DatabaseCellV1, type DatabaseOperationResultV1, type DatabaseStatementRunInputV1,
+    type DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { startDatabaseWorkbenchPostgres } from '../process/databaseWorkbenchPostgres';
@@ -56,19 +58,19 @@ export async function withPagesEntryFixture(
         assert(opened.kind === 'opened' && opened.facts);
         const databases: { variable: string; name: string; target: DatabaseWorktreeTargetV1 }[] = [];
         for (const { variable, url } of sources) {
-            const target = DatabaseWorktreeTargetV1Schema.parse({
+            const target: DatabaseWorktreeTargetV1 = DatabaseWorktreeTargetV1Schema.parse({
                 kind: 'worktree', accountId, installationId, projectKey: opened.facts.projectKey,
                 workspace: opened.workspace, source: { kind: 'env_file', path, variable },
             });
-            const input = DatabaseStatementRunInputV1Schema.parse({
+            const input: DatabaseStatementRunInputV1 = DatabaseStatementRunInputV1Schema.parse({
                 operation: 'statement.run', target, mode: 'read',
                 statement: { sql: SENTINEL_SQL, parameters: [] },
             });
-            const outcome = DatabaseOperationResultV1Schema.parse(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, input));
+            const outcome: DatabaseOperationResultV1 = DatabaseOperationResultV1Schema.parse(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, input));
             assert(outcome.ok && outcome.operation === 'statement.run');
             const name = new URL(url).pathname.slice(1);
-            const cell = outcome.results[0]?.rows[0]?.cells[0];
-            assert.equal(cell?.type, 'text');
+            const cell: DatabaseCellV1 | undefined = outcome.results[0]?.rows[0]?.cells[0];
+            assert(cell?.type === 'text', 'Expected a text cell');
             assert.equal(cell.value, name);
             databases.push({ variable, name, target });
             onNativeRead(name);

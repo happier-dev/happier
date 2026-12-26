@@ -20,12 +20,13 @@ afterAll(() => network.dispose());
 describe('New Session loading target → launch admission → composer status', () => {
     let resolveAgentLaunchBlockedReasonForNewSession: typeof import('./newSessionAgentSelection').resolveAgentLaunchBlockedReasonForNewSession;
     let resolveNewSessionCreateAdmission: typeof import('../hooks/screenModel/newSessionCreateAdmission').resolveNewSessionCreateAdmission;
+    let describeNewSessionStart: typeof import('../hooks/screenModel/newSessionLaunchStatusBadges').describeNewSessionStart;
     let buildNewSessionLaunchStatus: typeof import('../hooks/screenModel/newSessionLaunchStatusBadges').buildNewSessionLaunchStatus;
     let SessionInstrumentStrip: typeof import('@/components/sessions/agentInput/instrumentStrip/SessionInstrumentStrip').SessionInstrumentStrip;
     beforeAll(async () => {
         ({ resolveAgentLaunchBlockedReasonForNewSession } = await import('./newSessionAgentSelection'));
         ({ resolveNewSessionCreateAdmission } = await import('../hooks/screenModel/newSessionCreateAdmission'));
-        ({ buildNewSessionLaunchStatus } = await import('../hooks/screenModel/newSessionLaunchStatusBadges'));
+        ({ buildNewSessionLaunchStatus, describeNewSessionStart } = await import('../hooks/screenModel/newSessionLaunchStatusBadges'));
         ({ SessionInstrumentStrip } = await import('@/components/sessions/agentInput/instrumentStrip/SessionInstrumentStrip'));
     });
 
@@ -42,7 +43,7 @@ describe('New Session loading target → launch admission → composer status', 
         const admission = resolveNewSessionCreateAdmission([{ ready: reason === null, reason: reason ?? '' }]);
         expect(admission.canCreate).toBe(false);
         const status = buildNewSessionLaunchStatus({
-            isCreating: false, disabledReason: admission.disabledReason, translate: key => key,
+            isCreating: false, disabledReason: admission.disabledReason, startingText: describeNewSessionStart(null),
         });
         const strip = await renderScreen(<SessionInstrumentStrip connectionStatus={status.line ? {
             text: status.line.text, color: 'gray', dotColor: 'gray',
@@ -92,7 +93,7 @@ describe('New Session loading target → launch admission → composer status', 
             expect(admission.canCreate).toBe(profileId === 'healthy');
             if (profileId === 'healthy') continue;
             const status = buildNewSessionLaunchStatus({ isCreating: false, disabledReason: admission.disabledReason,
-                agentStartBlock: block, translate: key => key });
+                agentStartBlock: block, startingText: describeNewSessionStart(null) });
             const strip = await renderScreen(<SessionInstrumentStrip connectionStatus={status.line ? {
                 text: status.line.text, color: 'gray', dotColor: 'gray', action: status.line.action,
             } : null} />);

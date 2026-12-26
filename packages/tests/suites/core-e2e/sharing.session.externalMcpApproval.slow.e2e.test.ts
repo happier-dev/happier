@@ -198,6 +198,7 @@ it('holds external MCP Session grants and revocations until the signed CLI owner
         },
       },
     });
+    if (!('actionArgs' in readback.request)) throw new Error('Missing approval Action arguments');
     expect(readback.request.actionArgs).toEqual(input);
     const decision = await invokeApproval(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, artifactId, 'approve');
     expect(decision).toMatchObject({ ok: true, data: { status: 'executed', execution: { ok: true } } });

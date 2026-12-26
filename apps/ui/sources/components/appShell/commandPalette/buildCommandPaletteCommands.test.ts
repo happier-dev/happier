@@ -763,7 +763,7 @@ describe('buildCommandPaletteCommands', () => {
       await build().action();
       expect(create).toHaveBeenCalledOnce();
       expect(fallback).not.toHaveBeenCalled();
-      await screen.update(null);
+      await screen.update(React.createElement(React.Fragment));
       expect(build().title).not.toBe('New workflow');
       await build().action();
       expect(fallback).toHaveBeenCalledOnce();

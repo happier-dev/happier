@@ -675,7 +675,7 @@ type FetchSessionByIdCompatMockResult = {
     encryptionMode: string;
     metadataLayoutVersion?: number;
     ownerMetadata?: SessionOwnerMetadataEnvelopeV1 | null;
-    dataEncryptionKey?: string;
+    dataEncryptionKey?: string | null;
 } | null;
 const fetchSessionByIdMock = vi.hoisted(() => vi.fn(async (): Promise<{ id: string; encryptionMode: string } | null> => ({
     id: 'sess-runtime',

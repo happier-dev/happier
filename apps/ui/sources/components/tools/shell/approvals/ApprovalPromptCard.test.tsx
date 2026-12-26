@@ -3,6 +3,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ApprovalRequestSchema, ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -529,10 +531,10 @@ describe('ApprovalPromptCard', () => {
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         onTestFinished(() => publishAppliedActiveServerSnapshot(previous, available));
         // The Run row as the Run list answers it: a pull request trigger is recorded as a conversation with its trigger.
-        storage.getState().applyWorkflowRunListPage({ windowId: 'library', mode: 'replace', nextCursor: null, metadataByRunId: {},
+        storage.getState().applyWorkflowRunListPage({ windowId: 'all', mode: 'replace', nextCursor: null, metadataByRunId: {},
             runs: [createWorkflowRunSummaryFixture({ id: WORKFLOW_RUN_ID, ownerAccountId, origin: { kind: 'automation',
-                automationId: 'automation-1', cause: { kind: 'conversation', triggerId: 'trigger-1',
-                    occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1_800_000_000_000 } } })] });
+                automationId: 'automation-1', cause: { kind: 'conversation', triggerId: AutomationTriggerIdSchema.parse('trigger-1'),
+                    occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs'), occurredAt: 1_800_000_000_000 } } })] });
         const held = await renderCard(workflowApprovalRequest({ approvalProfileSource: 'trigger' }));
         await vi.waitFor(() => expect(held.getTextContent()).toContain('workflows.triggers.guided.profile.stranger.asking'), { timeout: 10_000 });
         if (!opens) {

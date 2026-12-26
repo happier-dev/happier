@@ -115,6 +115,7 @@ describe('Agent transition divider', () => {
         );
         expect(screen.findByTestId('transcript-agent-transition-divider')).not.toBeNull();
         const chip = screen.findByTestId('transcript-agent-transition-divider-chip');
+        if (!chip) throw new Error('Expected the Agent transition chip');
         expect(chip.props.accessibilityLabel).toBe(sentence('model-a', 'model-b'));
         expect(chip.props.onPress).toBeUndefined();
     });

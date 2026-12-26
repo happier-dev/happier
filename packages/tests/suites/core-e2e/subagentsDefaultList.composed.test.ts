@@ -17,7 +17,7 @@ import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/r
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionInitialTriggerV1Schema, WorkflowTriggerListResultV1Schema, type SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
+import { resolveCliAccountScopedPredecessorMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { readEncryptedAccountSettingsV2OrEmpty, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -50,7 +50,7 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
     const native = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'native'),
       captureEnvironmentKeys: [], logFullStdin: false, captureStartupInstructions: true });
     logPath = native.logPath;
-    fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
+    fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite',
       observeActionRequests: true, advertiseRequestObservationEndpoint: true });
     owner = await fixture.createAccount('default-subagents-author');
     expect((await fixture.claimHomeOwner(owner)).result.status).toBe('claimed');
@@ -249,7 +249,7 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
   it.fails('selects one list at birth and delivers the Project row without an engine operand (Presets and Crews U11 and U3, F12)', async () => {
     const accountList = await createList('Account list', personal);
     const projectList = await createList('Project list', project);
-    const material = resolveCliAccountScopedCryptoMaterial(owner.credentials);
+    const material = resolveCliAccountScopedPredecessorMaterial(owner.credentials);
     if (!material) throw new Error('The signed Account settings require its Account content material');
     const settings = { baseUrl: fixture.server.baseUrl, token: owner.credentials.token, material };
     const current = await readEncryptedAccountSettingsV2OrEmpty(settings);

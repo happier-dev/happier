@@ -1,7 +1,14 @@
 export type ServerLightQueryableDbProvider = 'sqlite' | 'postgres' | 'mysql';
 
+type ServerLightCreateMany = Readonly<{
+  createMany(args: Readonly<{ data: readonly object[] }>): Promise<{ count: number }>;
+}>;
+
 type ServerLightDatabaseTransaction = Readonly<{
   $executeRawUnsafe(query: string, ...values: unknown[]): Promise<unknown>;
+  machine: ServerLightCreateMany;
+  session: ServerLightCreateMany;
+  sessionDataKeyEnvelope: ServerLightCreateMany;
 }>;
 
 type ServerLightDatabaseClient = Readonly<{

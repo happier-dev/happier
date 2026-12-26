@@ -8,7 +8,7 @@ import type { AgentSessionOpenRequest } from './session.js';
 
 const options: AgentAcpRuntimeOptions = { transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'agent' }, args: [] } };
 const profile = { pluginId: 'happier.agent.fixture', localId: 'fixture' };
-const session: AgentSessionOpenRequest = { kind: 'create', cwd: '/repo', profile, sessionId: 'session' };
+const session: AgentSessionOpenRequest = { kind: 'create', cwd: '/repo', sessionId: 'session' };
 const run: AgentExecutionRunOpenRequest = { kind: 'create', runId: 'run', cwd: '/repo', profile, input: { text: 'Work.' } };
 
 /** The host's ACP conversation: frozen, and it answers through live getters. */

@@ -134,7 +134,7 @@ export async function replayProductionReview(fixture: {
     password: SavePassword;
     bind: (set: object[]) => Promise<void>;
     update: (patch: object) => Promise<void>;
-    action: (id: ActionId, input: object, options?: { onMachine?: boolean; wait?: boolean }) => Promise<unknown>;
+    action: (id: ActionId | typeof DATABASE_STATEMENT_RUN_ACTION_ID_V1, input: object, options?: { onMachine?: boolean; wait?: boolean }) => Promise<unknown>;
     mounted: (step: (page: Page, open: OpenPage) => Promise<void>) => Promise<void>;
     report: (step: string, fields: object) => void;
     accessibility?: boolean;

@@ -11,7 +11,8 @@ import { ProjectSourcesListOutputV1Schema, ProjectSourcesReadOutputV1Schema } fr
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { teamGroupLabelBinding } from '@happier-dev/protocol/teams/groupLabel';
-import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { prepareCliPrivateLabels } from '../../../../apps/cli/src/api/privateLabels';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -137,7 +138,9 @@ describe('Team setup F: viewer-scoped resource demand', () => {
     const accountId = TeamMembershipV1Schema.parse(member.result).accountId;
     const groupId = randomUUID();
     const [name] = await prepareCliPrivateLabels({ endpoint: fixture.server.baseUrl,
-      token: owner.credentials.token, accountMode: 'e2ee', recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+      token: owner.credentials.token, accountId: readAccountIdFromToken(owner.credentials.token), accountMode: 'e2ee',
+      homeId: fixture.serverId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(owner.credentials),
+      recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
       owner: { kind: 'team', teamId }, labels: [{ binding: teamGroupLabelBinding(groupId, 'name'), value: 'Source readers' }] });
     const group = await owner.executeReviewed('teams.groups.create', { v: 1, teamId, groupId, name, requestKey: randomUUID() });
     expect(group.ok).toBe(true);

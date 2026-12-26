@@ -29,7 +29,7 @@ it.each(['sqlite', 'postgres'] as const)('reopens the requester’s approved Coa
   const postgres = dbProvider === 'postgres' ? await startDatabaseWorkbenchPostgres({ preloadStatistics: false }) : undefined;
   if (postgres) onTestFinished(() => postgres.stop());
   const fixture = await startTeamSetupFFixture({
-    testDir, dbProvider, personActionSurface: 'coreAction', daemonAuthentication: 'existing-terminal',
+    testDir, dbProvider, daemonAuthentication: 'existing-terminal',
     serverEnv: {
       ...(postgres ? { DATABASE_URL: postgres.homeDatabaseUrl } : {}),
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
@@ -114,8 +114,9 @@ it.each(['sqlite', 'postgres'] as const)('reopens the requester’s approved Coa
       .toMatchObject({ ok: true, result: { status: 'accepted' } });
     await waitFor(async () => {
       const session = await fetchSessionV2(fixture.server.baseUrl, requester.auth.token, sessionId);
-      if (session.latestTurnStatus !== 'completed' || !session.latestTurnId || session.latestTurnId === previousTurn) return false;
-      previousTurn = session.latestTurnId;
+      const turnId = session.latestTurnId;
+      if (session.latestTurnStatus !== 'completed' || typeof turnId !== 'string' || !turnId || turnId === previousTurn) return false;
+      previousTurn = turnId;
       return true;
     }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'requester’s separate native turn reached Home' });
   }

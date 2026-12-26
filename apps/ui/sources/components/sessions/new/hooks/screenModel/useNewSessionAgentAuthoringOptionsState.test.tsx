@@ -358,7 +358,7 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
             } },
             capabilitySelection: { mcp: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } },
         } satisfies NonNullable<Parameters<typeof useNewSessionAgentAuthoringOptionsState>[0]['hydratedPersistedAuthoringDraft']>;
-        const props = (persisted: typeof draft | null) => ({
+        const props = (persisted: Parameters<typeof useNewSessionAgentAuthoringOptionsState>[0]['hydratedPersistedAuthoringDraft']) => ({
             agentType: 'claude', backendTargetKey: agentTargetKey, hydratedTempAuthoringDraft: null,
             hydratedPersistedAuthoringDraft: persisted, rememberedEngineSelection: null,
         });

@@ -80,9 +80,10 @@ async function harness() {
         const tracked = new Map<number, { happySessionId: string | null }>([[runnerPid, { happySessionId: 'runner-session' }]]);
         bridge = createExecutionRunConnectedServicesBridge({
             resolveAuthForSpawn: (input) => resolveConnectedServiceAuthForSpawn({ ...input,
+                activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot),
                 credentials: h.credentials, api: h.api, baseDir, activeServerDir: join(home, 'active'),
                 qualifiedConnectedAccountApi: h.qualifiedApi, credentialRefreshService: h.coordinator,
-                nowMs: () => h.now, processEnv: {} }),
+                nowMs: () => h.now, processEnv: { NODE_ENV: 'test' } }),
             registerRunTargets: (registration) => { registry.registerRunTarget({ ...registration, pid: registration.runnerPid }); },
             unregisterRunTargets: (runKey) => { registry.unregisterRunKey(runKey); },
             getRunRuntimeTarget: (runKey) => registry.getRunTargetByRunKey(runKey),

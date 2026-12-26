@@ -161,8 +161,9 @@ describe('core e2e: socket-first runtime route counts', () => {
       });
 
       const runnerEnv = {
+        NODE_ENV: 'test',
         HAPPIER_SOCKET_TRANSPORTS: 'polling',
-      };
+      } satisfies NodeJS.ProcessEnv;
       const spawn = await spawnConnectedCodexSession(connectedFixture, randomUUID(), {
         environmentVariables: runnerEnv,
       });

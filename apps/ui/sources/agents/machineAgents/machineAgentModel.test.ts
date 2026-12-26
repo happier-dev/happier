@@ -2,7 +2,7 @@ import { reviewReviewersForEngineIdsV1 } from '@happier-dev/protocol/reviews/rev
 import { describe, expect, it } from 'vitest';
 import { projectMachineAgent, projectMachineAgentForCredential, reconcileMachineAgents, resolveMachineAgentSignIn } from './machineAgentModel';
 import type { MachineAgent } from './machineAgentTypes';
-import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { SessionModelRefSchema, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { resolveReviewWalkthroughPlan } from '@/sync/domains/reviews/reviewWalkthroughPlan';
 
@@ -12,10 +12,10 @@ describe('machine agent projection', () => {
             connectedServices: [], facts: { agentId: 'codex', title: 'Codex', installed: true, version: '1', latestVersion: null,
                 update: { supported: false, command: null }, signIn: { status: 'signedOut', loginSupport: 'login_terminal' },
                 platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [] } });
-        const ref: SessionModelRef = source === 'account_provider_connection'
+        const ref = SessionModelRefSchema.parse(source === 'account_provider_connection'
             ? { source, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model-a', providerConnectionId: 'pc_work' }
             : { source, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model-a',
-                teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 0, deliveryMode: 'brokered' };
+                teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 0, deliveryMode: 'brokered' });
         const native: SessionModelRef = {
             source: 'native', agentTargetKey: ref.agentTargetKey, modelId: ref.modelId,
         };

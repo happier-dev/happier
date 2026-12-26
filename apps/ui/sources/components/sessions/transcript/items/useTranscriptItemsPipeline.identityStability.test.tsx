@@ -73,6 +73,7 @@ function createStableMembers() {
         preDecompositionItemsRef: createRef(items),
         renderWindowIndexMapRef: createRef(null),
         resolveThinkingExpanded: vi.fn(() => false),
+        resolveSuggestedRepliesAnswered: () => false,
         targetWindowActiveRef: createRef(false),
     };
 }
@@ -257,7 +258,7 @@ describe('useTranscriptItemsPipeline identity stability', () => {
             ] satisfies readonly Message[];
         }).flat();
         const messageIds = messages.map((message) => message.id);
-        let messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
+        let messagesById: Record<string, Message> = Object.fromEntries(messages.map((message) => [message.id, message]));
         let turnCache = buildTranscriptTurnsCached({ cache: null, messageIdsOldestFirst: messageIds, messagesById,
             groupToolCalls: true, toolCallsGroupStrategy: 'consecutive_tools' });
         const itemsFor = (cache: typeof turnCache) => cache.turns.map((turn) => ({ kind: 'turn' as const, id: turn.id, turn }));

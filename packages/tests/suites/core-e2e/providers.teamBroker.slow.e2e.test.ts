@@ -206,12 +206,15 @@ it.each([
   if (!started.ok) {
     const details = SessionSpawnNewActionResultV1Schema.safeParse(started.details);
     const refusal = details.success && details.data.type === 'error' ? details.data : undefined;
+    const launchError = refusal && 'launchError' in refusal ? refusal.launchError : undefined;
     throw new Error(`Team Session launch refused: ${JSON.stringify({
       actionCode: started.errorCode, actionCause: started.failureCause,
-      spawnCode: refusal?.code, spawnCause: refusal?.failureCause, providerCode: refusal?.providerError?.code,
-      launchCode: refusal?.launchError?.code, launchCause: refusal?.launchError?.failureCause,
-      exitCode: refusal?.launchError?.childExit?.code,
-      committed: refusal?.sessionId !== undefined,
+      spawnCode: refusal?.code,
+      spawnCause: refusal && 'failureCause' in refusal ? refusal.failureCause : undefined,
+      providerCode: refusal && 'providerError' in refusal ? refusal.providerError?.code : undefined,
+      launchCode: launchError?.code, launchCause: launchError?.failureCause,
+      exitCode: launchError?.childExit?.code,
+      committed: refusal && 'sessionId' in refusal ? refusal.sessionId !== undefined : false,
     })}`);
   }
   const launched = SessionSpawnNewActionResultV1Schema.parse(started.result);

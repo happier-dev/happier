@@ -72,6 +72,9 @@ it('E2EE Source audience receives Environment and target-link envelopes at Permi
       viewer: readAccountIdFromToken(viewer.credentials.token),
       outsider: readAccountIdFromToken(outsider.credentials.token),
     };
+    if (!ownerAccountId || !accountIds.member || !accountIds.viewer || !accountIds.outsider) {
+      throw new Error('Team deployment fixture requires all Account IDs');
+    }
     async function invoke(
       account: typeof owner,
       actionId: ActionId,
