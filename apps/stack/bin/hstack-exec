@@ -586,6 +586,8 @@ run_there() {
     exec 7>"$turn"; lock 7
   fi
   while :; do
+    # Only those at the front ask the workers: with 200 runs waiting, their questions alone filled this computer.
+    [ -z "$turn" ] || ! ahead "$(grep -c 'true$' "$own/workers" 2>/dev/null)" || continue
     # name, ssh host, ssh config, places for large and for small runs, PATH, and whether it takes part in the automatic choice. Read again at each
     # try: a worker may be taken off the list while a run waits.
     node -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1])), { targets, target } = c.commandExecution ?? {},
@@ -606,15 +608,7 @@ run_there() {
       # A free place is for one launcher: the one that takes the answer away. Who comes too late asks again.
       free=$(cd "$own" && grep -Ex '[0-9]+' probe.* /dev/null | sort -t: -k2,2rn | sed 's/^probe\.\(.*\):.*/\1/')
       # As many free places are left to those who have waited longer.
-      older=0 count=$(grep -c . <<<"$free")
-      for one in "${turn%/*}"/*; do
-        [ "$older" -lt "$count" ] && [[ "$one" < "$turn" ]] || break
-        if (lock -n 5) 5<"$one"; then rm -f "$one"; else older=$((older + 1)); fi
-      done 2>/dev/null
-      if [ "$older" -gt 0 ] && [ "$older" -ge "$count" ]; then
-        [ -n "${said-}" ] || say 'waiting; the next place is for a run that came earlier'
-        said=turn; sleep 10; continue
-      fi
+      ! ahead "$(grep -c . <<<"$free")" || continue
       while IFS= read -r one; do
         [ -n "$one" ] && mv "$(cat "$own/file.$one")" "$own/taken" 2>/dev/null && cmp -s "$own/taken" "$own/answer.$one" || continue
         name=$one; break
@@ -636,6 +630,18 @@ run_there() {
     esac
     connect "$@" && return "$status"
   done
+}
+
+# Waits ten seconds if at least so many others have waited longer for the same thing.
+ahead() { # places
+  local one older=0
+  for one in "${turn%/*}"/*; do
+    [ "$older" -lt "${1:-0}" ] && [[ "$one" < "$turn" ]] || break
+    if (lock -n 5) 5<"$one"; then rm -f "$one"; else older=$((older + 1)); fi
+  done 2>/dev/null
+  [ "$older" -gt 0 ] && [ "$older" -ge "$1" ] || return 1
+  [ -n "${said-}" ] || say 'waiting; the next place is for a run that came earlier'
+  said=turn; sleep 10
 }
 
 # Asks the worker $one whether it can take this run. All launchers here that wait for the same thing share its answer

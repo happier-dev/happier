@@ -707,7 +707,7 @@ test('launchers that wait for the same worker share its answers, and one of them
     children.push(child); said[name] = '';
     child.stderr.on('data', data => { said[name] += data; });
     ended.push(once(child, 'close'));
-    return until(() => said[name].includes('w: all 1 places for large runs are taken'));
+    return until(() => /w: all 1 places for large runs are taken|came earlier/.test(said[name]));
   };
   // One that is killed while it asks keeps nobody waiting.
   const ssh = readFileSync(join(base, 'bin/ssh'), 'utf8');
@@ -716,6 +716,8 @@ test('launchers that wait for the same worker share its answers, and one of them
   await until(() => existsSync(join(base, 'asks')));
   process.kill(-killed.pid, 'SIGKILL');
   writeFileSync(join(base, 'bin/ssh'), ssh);
+  const node = execFileSync('sh', ['-c', 'command -v node'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'bin/node'), `#!/bin/sh\necho x >>${base}/tries; exec ${node} "$@"\n`, { mode: 0o755 });
   const names = ['a', 'b', 'c', 'd', 'e', 'f'];
   await Promise.all(names.map(name => wait(name)));
   assert.ok(lines('asked').length <= 2, `${lines('asked').length} logins for one question of six launchers`);
@@ -725,7 +727,10 @@ test('launchers that wait for the same worker share its answers, and one of them
   assert.deepEqual(lines('ran'), ['urgent']);
   // The others go on waiting, again with one question for all of them.
   const before = lines('asked').length;
+  // Only the one at the front reads the list of workers and asks; the others start next to nothing.
+  const tries = lines('tries').length;
   await sleep(12_000);
+  assert.ok(lines('tries').length - tries <= 2, `${lines('tries').length - tries} tries while six launchers waited`);
   assert.ok(lines('asked').length - before <= 4, `${lines('asked').length - before} logins while six launchers waited`);
   assert.deepEqual(lines('ran'), ['urgent']);
   rmSync(join(base, 'hold'));
@@ -744,7 +749,7 @@ test('of the runs that wait for a worker, the one that has waited longest goes f
     const child = spawn(command, ['--worker', '--', 'echo', name], { cwd: repo, env, detached: true });
     t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} });
     child.stdout.on('data', data => order.push(String(data).trim()));
-    return { child, ended: once(child, 'close'), full: new Promise(resolve => child.stderr.on('data', data => { if (String(data).includes('places for large runs are taken')) resolve(); })) };
+    return { child, ended: once(child, 'close'), full: new Promise(resolve => child.stderr.on('data', data => { if (/places for large runs are taken|came earlier/.test(data)) resolve(); })) };
   };
   const killed = wait('killed');
   await killed.full;
