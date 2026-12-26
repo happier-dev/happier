@@ -2062,7 +2062,8 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
             || !('artifactId' in requested.result) || typeof requested.result.artifactId !== 'string') throw new Error('parent_approval_not_created');
         const artifactId = requested.result.artifactId;
         const openApproval = await approvalsGet({ artifactId });
-        expect(openApproval).toMatchObject({ status: 'open', actionId: parentActionId });
+        expect(openApproval).toMatchObject({ status: 'open', actionId: parentActionId, actionArgs: input });
+        expect(delivered).toEqual([]);
         if (control === 'retained_permission') expect(openApproval).toMatchObject({
             executionOriginV1: { callerPermissionMode: 'default' } });
         if (control === 'missing_permission') expect(openApproval).not.toHaveProperty('executionOriginV1.callerPermissionMode');
@@ -3200,7 +3201,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(run.prompts).toEqual([]);
     });
     it('runs one setup parent through exact full-list singleton children without replaying a completed target', async () => {
-        const run = await fixture('second_reply_lost', undefined, true);
+        const run = await fixture('exact', undefined, true);
         const accepted = await run.readStoredSnapshot();
         expect(accepted.approvedOperation?.parent.actionId).toBe('machines.setup.apply');
         expect(accepted.approvedOperation?.steps).toHaveLength(2);
@@ -3217,7 +3218,8 @@ describe('server-stored combined Workflow approval across two receiving Action f
         }
         expect(run.effects).toEqual([{ machineId: run.first.id, presetRevision: 1 }, { machineId: run.second.id, presetRevision: 1 }]);
         await run.reconcileInvocations();
-        await run.coordinate();
+        expect(outcome).toMatchObject({ state: 'succeeded' });
+        expect(await run.coordinate()).toMatchObject({ state: 'succeeded' });
         expect(run.effects).toHaveLength(2);
         expect(run.parentPrompts).toHaveLength(1);
         expect(run.prompts).toEqual([]);
@@ -3574,53 +3576,6 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(run.readDeploymentPreparationCalls()).toBe(preparationCalls);
         expect((await run.nativeApp.docker.readInvocations()).filter(call => call.args.includes('up'))).toEqual([]);
     });
-    it('reviews one full-target setup Action before dispatching any Machine child', async () => {
-        const server = await startServer();
-        cleanups.push(server.close);
-        const [host, first, second] = server.machines;
-        if (!host || !first || !second) throw new Error('three_enrolled_machines_required');
-        const credentials = { token: server.token, encryption: null };
-        const approvals = createCliApprovalsArtifactStore({ credentials, serverId: 'test-profile',
-            serverHttpBaseUrl: server.baseUrl, getAccountEncryptionMode: async () => 'plain' });
-        const requested: unknown[] = [];
-        const delivered: unknown[] = [];
-        for (const machine of [first, second]) server.setReceiver(machine.id, async request => {
-            delivered.push(request);
-            throw new Error('setup_child_dispatched_before_parent_confirmation');
-        });
-        const executor = createActionExecutor({
-            ...createCliActionDeps({ token: server.token, credentials, sessionId: '', mode: 'plain', ctx: null,
-                serverId: 'test-profile', serverIdentityId: server.homeId, serverHttpBaseUrl: server.baseUrl,
-                externalActionMachineInstallationId: host.installationId,
-                externalActionMachineRequestPrivateKey: host.keys.secretKey }),
-            approvalsCreate: async args => {
-                requested.push(args.request);
-                return runWithServerHttpBaseUrl(server.baseUrl, () => approvals.approvalsCreate(args));
-            },
-        });
-        const input = { homeId: server.homeId, machineId: host.id,
-            targets: [first, second].map(machine => ({ homeId: server.homeId, machineId: machine.id,
-                sources: [{ kind: 'direct', setup: {}}], desiredRevision: 0, recipePlans: [] })) };
-        const result = await executor.execute('machines.setup.apply', input, {
-            surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
-            actionRequestId: randomUUID(), defaultSessionMachineId: host.id,
-            serverId: 'test-profile', serverIdentityId: server.homeId, runtimeAccountId: server.accountId,
-            callerPermissionMode: 'default', actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {
-                'machines.setup.apply': { approvalRequiredSurfaces: ['cli'] },
-            } }),
-        });
-        if (!result.ok) throw new Error(`combined_setup_review_${result.errorCode}`);
-        expect(result).toMatchObject({ ok: true, result: { artifactId: expect.any(String) } });
-        if (!result.ok || !result.result || typeof result.result !== 'object'
-            || !('artifactId' in result.result) || typeof result.result.artifactId !== 'string') throw new Error('combined_setup_approval_not_created');
-        const artifactId = result.result.artifactId;
-        expect(requested).toHaveLength(1);
-        const stored = await runWithServerHttpBaseUrl(server.baseUrl,
-            () => approvals.approvalsGet({ artifactId }));
-        expect(stored).toMatchObject({ status: 'open', actionId: 'machines.setup.apply', actionArgs: input });
-        expect(delivered).toEqual([]);
-    });
-
     it('resolves Publish host defaults from an authenticated persisted personal Project Environment without conflating Machine roles', async () => {
         const server = await startServer();
         cleanups.push(server.close);
