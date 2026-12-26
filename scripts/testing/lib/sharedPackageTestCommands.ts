@@ -66,6 +66,11 @@ export const SHARED_PACKAGE_TEST_COMMANDS = [
     requiresCiProvisioning: true,
   },
   { id: 'test-harness', args: ['--filter', '@happier-dev/tests', '--silent', 'run', 'test:scripts:self'] },
+  {
+    id: 'test-harness:live-fixtures',
+    args: ['--filter', '@happier-dev/tests', '--silent', 'run', 'test:testkit:self'],
+    requiresCiProvisioning: true,
+  },
   { id: 'relay-server', args: ['--dir', 'packages/relay-server', '--silent', 'run', 'test'] },
   {
     id: 'plugin-ui:browser',
