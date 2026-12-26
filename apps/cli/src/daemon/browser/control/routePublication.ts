@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { invalidateProcessLaunchDiscovery } from "@/processes/launchNotification";
 import { join, resolve } from "node:path";
-import { RPC_ERROR_CODES } from '@happier-dev/protocol';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { ActionExecutorContext } from "@happier-dev/protocol";
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';

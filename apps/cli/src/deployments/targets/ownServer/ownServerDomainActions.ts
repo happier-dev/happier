@@ -7,20 +7,20 @@ import { deploymentOutputValidationFailure } from '../../outputValidation';
 import axios from '@/api/client/credentialAxios';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
-import {
-    DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentDomainDiscoverChildRpcV1Schema,
+import type { ActionExecutorContext, ActionExecutorDeps, DeploymentTeardownInputV1 } from '@happier-dev/protocol';
+import { selectDeploymentTeardownDomainScopeV1 } from '@happier-dev/protocol/deployments/teardownInput';
+import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1,
     isDeploymentDomainChildActionIdV1, isDeploymentDomainAddActionIdV1, isDeploymentDomainRemoveActionIdV1,
-    selectDeploymentTeardownDomainScopeV1,
-    type DeploymentDomainChildActionIdV1, type DeploymentTeardownInputV1,
-    type ActionExecutorContext, type ActionExecutorDeps, type DeploymentDomainChildRpcV1, type DeploymentDomainDiscoverChildRpcV1, type DeploymentDomainDnsChildRpcV1,
-} from '@happier-dev/protocol';
-import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    type DeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
+    DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1,
     DeploymentDomainMutationResultV1Schema, DeploymentDomainObservationV1Schema, DeploymentDomainTransitionInputV1Schema, DeploymentDomainVerifyChildResultV1Schema,
     DeploymentDomainCertificateRenewalObservationV1Schema, type DeploymentDomainCertificateRenewalObservationV1, type DeploymentDomainDnsComparisonV1,
     DeploymentDomainMachineTopologyV1Schema, type DeploymentDomainHeaderV1, type DeploymentDomainTopologyV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentDomainReviewChildRpcV1Schema, DeploymentDomainTemporaryChildRpcV1Schema,
+import { DeploymentDomainDiscoverChildRpcV1Schema, type DeploymentDomainChildRpcV1,
+    type DeploymentDomainDiscoverChildRpcV1, type DeploymentDomainDnsChildRpcV1,
+    DeploymentDomainReviewChildRpcV1Schema, DeploymentDomainTemporaryChildRpcV1Schema,
     DeploymentDomainTemporaryChildResultV1Schema, type DeploymentDomainReviewChildRpcV1,
     type DeploymentDomainTemporaryChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { readDeploymentDomainAddressV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';

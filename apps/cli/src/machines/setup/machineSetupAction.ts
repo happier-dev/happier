@@ -14,9 +14,8 @@ import { createActionExecuteFailureError, projectActionFailureCauseV1, type Acti
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isMachineSetupRecipeItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
-import { machineSetupSourceOriginKeyV1, reviewMachineSetupSourceChangeV1,
-  MachineSetupSourceV1Schema, type MachineSetupDesiredV1, type MachineSetupSourceV1 } from '@happier-dev/protocol';
-import { mutateMachineSetupDesiredV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
+import { machineSetupSourceOriginKeyV1, mutateMachineSetupDesiredV1, reviewMachineSetupSourceChangeV1,
+  MachineSetupSourceV1Schema, type MachineSetupDesiredV1, type MachineSetupSourceV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';

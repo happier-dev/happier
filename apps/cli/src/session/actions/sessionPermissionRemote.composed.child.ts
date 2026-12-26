@@ -11,7 +11,7 @@ import { createMutableApiSessionClientFixture } from '@/testkit/backends/session
 import { createCliActionDeps } from './createCliActionDeps';
 import { encodeSessionSystemRecordRevision } from '../../../../server/sources/app/session/systemRecords/sessionSystemRecordRevision';
 import type { AgentState } from '@/api/types';
-import { accountSettingsParse } from '@happier-dev/protocol';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 const [url, sessionId, accountId] = process.argv.slice(2);

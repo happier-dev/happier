@@ -539,7 +539,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     readApprovalProfileSelection: params.readApprovalProfileSelection,
                     ...(operationContext ? { async executeSkillRead(rawInput, context) {
                         const [{ createActionExecutor }, { createCliActionDeps }] = await Promise.all([
-                            import('@happier-dev/protocol'),
+                            import('@happier-dev/protocol/actions/actionExecutor'),
                             import('@/session/actions/createCliActionDeps'),
                         ]);
                         const { credentials, serverHttpBaseUrl } = operationContext;

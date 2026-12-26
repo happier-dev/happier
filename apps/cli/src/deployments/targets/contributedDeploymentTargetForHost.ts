@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
-import { buildDeploymentTeardownInputV1, DeploymentDeployInputV1Schema, DeploymentObservationGetInputV1Schema, DeploymentObservationGetResultV1Schema, DeploymentReceiptObserveInputV1Schema, DeploymentTeardownDetachInputV1Schema,
-    type ActionExecutorContext } from '@happier-dev/protocol';
+import { buildDeploymentTeardownInputV1 } from '@happier-dev/protocol/deployments/teardownInput';
+import { DeploymentDeployInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import { DeploymentObservationGetInputV1Schema, DeploymentObservationGetResultV1Schema,
+    DeploymentReceiptObserveInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentTeardownDetachInputV1Schema, type DeploymentTeardownRequestInputV1 } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { HostReviewedChildInvocationV1, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecuteFailureError, ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1,
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -15,7 +19,6 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOY
 import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { readDeploymentTargetDisplayNameV1, readPlatformResourceName, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
-import type { DeploymentTeardownRequestInputV1 } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import type { DeploymentExecutionFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { DeploymentTargetFindPreviewInputV1Schema,
     DeploymentTargetRoleCommonInputV1Schema, DeploymentTargetRoleInputSchemasV1,

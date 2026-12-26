@@ -337,7 +337,7 @@ async function runWaitCancel(args: readonly string[], restart: boolean): Promise
     const [sessionId, boundaryPath, resultPath] = args;
     if (!sessionId || !boundaryPath || !resultPath) throw new Error('Missing wait cancellation fixture arguments');
     const { default: axios } = await import('axios');
-    const { FeaturesResponseSchema } = await import('@happier-dev/protocol');
+    const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
     const { createRecoveryIntentFileStore } = await import('@/daemon/connectedServices/recoveryScheduler/recoveryIntentFileStore');
     const { createInactiveUsageLimitRecoveryCheckOwner } = await import('@/daemon/connectedServices/usageLimitRecovery/inactiveUsageLimitRecoveryCheckOwner');
     const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');

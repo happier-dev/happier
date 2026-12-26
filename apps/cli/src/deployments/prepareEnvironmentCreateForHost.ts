@@ -3,8 +3,9 @@ import { storedDeploymentCodeDefinitionV1 } from '@happier-dev/protocol/deployme
 import { projectDeploymentPreviewReferenceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewReferenceV1';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { DeploymentEnvironmentCreateInputV1Schema,
-    type ActionExecutorContext, type DeploymentEnvironmentCreateInputV1,
-    type DeploymentEnvironmentCreateIntentInputV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol';
+    type DeploymentEnvironmentCreateInputV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
+import type { ActionExecutorContext, DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol';
+import type { DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { DeploymentTargetLinkProviderContentV1Schema,
     type DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import type { DeploymentPreviewProvenanceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
