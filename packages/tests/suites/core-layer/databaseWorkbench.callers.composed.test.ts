@@ -355,7 +355,7 @@ describe('encrypted Neon callers', () => {
       const requester = connect({ endpoint, token: formatCredential(token) });
       try {
         await expect.soft(bearerOnly.actions.execute('workflow.trigger.list', selection, { target }))
-          .rejects.toMatchObject({ code: 'content_unavailable' });
+          .rejects.toMatchObject({ code: 'client_required' });
         await expect.soft(requester.actions.execute('workflow.trigger.list', selection, { target }))
           .resolves.toMatchObject({ healthSources: [{ automationId, triggerId, source: { checks: [expect.objectContaining({ checkId })] } }] });
         const update = requester.actions.execute('workflow.trigger.update', mutation, { target });
