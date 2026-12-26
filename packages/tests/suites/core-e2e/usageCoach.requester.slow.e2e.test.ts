@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, onTestFinished } from 'vitest';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { MCP_RULES_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/capabilityRulesActionIdsV1';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { recordRequesterMachineNotice, requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/actionSchemasV1';
@@ -145,7 +146,7 @@ it.each(['sqlite', 'postgres'] as const)('reopens the requester’s approved Coa
   async function approveAndReopen(actionId: typeof USAGE_COACH_APPLY_ACTION_ID | typeof USAGE_COACH_UNDO_ACTION_ID,
     input: unknown, enabledBeforeApproval: boolean) {
     const proposed = await fixture.executeSessionMcpAction(requester, caller, actionId, input);
-    if (!proposed.ok) throw new Error(`Coach Session Action ${actionId} refused (${proposed.errorCode})`);
+    if (!proposed.ok) throw new Error(`Coach Session Action ${actionId} refused (${proposed.errorCode}): ${JSON.stringify(proposed.failureCause)}`);
     const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(proposed.result);
     expect(await readBinding()).toMatchObject({ id: binding.id, enabled: enabledBeforeApproval });
     await act(requester, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, decision: 'approve' });
@@ -160,6 +161,15 @@ it.each(['sqlite', 'postgres'] as const)('reopens the requester’s approved Coa
 
   const applied = UsageCoachApplyResultSchema.parse(await approveAndReopen(USAGE_COACH_APPLY_ACTION_ID, apply, true));
   if (!applied.reversal) throw new Error('Reopened Coach Apply did not retain its reversal');
+  expect(await readBinding()).toMatchObject({ id: binding.id, enabled: false });
+  // A later turn can still ask under its own signed invocation after reopening the Apply receipt.
+  const control = await fixture.executeSessionMcpAction(requester, caller, MCP_RULES_SET_ACTION_ID_V1, {
+    items: [{ serverId: mcpServerId }],
+    change: { kind: 'write', write: { place: binding.target, state: 'on' } },
+  });
+  if (!control.ok) throw new Error(`Session MCP rules control refused (${control.errorCode}): ${JSON.stringify(control.failureCause)}`);
+  const controlApproval = ActionApprovalRequestCreatedResultSchema.parse(control.result);
+  await act(requester, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: controlApproval.artifactId, decision: 'reject' });
   expect(await readBinding()).toMatchObject({ id: binding.id, enabled: false });
   const undone = UsageCoachUndoResultSchema.parse(await approveAndReopen(USAGE_COACH_UNDO_ACTION_ID,
     { ...apply, reversal: applied.reversal }, false));

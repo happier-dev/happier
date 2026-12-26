@@ -2,6 +2,7 @@ import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID, USAGE_COACH_DI
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import type { UsageCoachRemedy } from '../../usage/coach/coachRemedy.js';
 import { reachRulesToDraftsV1, ReachRulesChangeV1Schema } from '../../reach/reachRulesChangeV1.js';
 import { UsageCoachApplyInputSchema, UsageCoachApplyResultSchema, UsageCoachUndoInputSchema, UsageCoachUndoResultSchema,
@@ -74,7 +75,7 @@ type UsageCoachActionSchemas = {
     [USAGE_COACH_SNOOZE_ACTION_ID]: { inputSchema: typeof UsageCoachSnoozeInputSchema; outputSchema: typeof UsageCoachPreferenceResultSchema };
 };
 type UsageCoachActionSpec = {
-    [Id in keyof UsageCoachActionSchemas]: ActionSpecProjectionMetadata & Omit<typeof common, 'safety'> & Pick<PreNormalizedActionSpec, 'safety'> & Readonly<UsageCoachActionSchemas[Id]>
+    [Id in keyof UsageCoachActionSchemas]: ActionSpecProjectionMetadata & Omit<typeof common, 'safety'> & Pick<PreNormalizedActionSpec, 'safety' | 'safetyForInput'> & Readonly<UsageCoachActionSchemas[Id]>
         & Pick<PreNormalizedActionSpec, 'requesterAccountContentDemandForInput' | 'approvalPresentation' | 'executionPlacements' | 'executionPlacementForInput'> & Readonly<{
         id: Id;
     }>;
@@ -105,6 +106,8 @@ export const USAGE_COACH_ACTION_SPECS: readonly UsageCoachActionSpec[] = lazyAct
         inputHints: { ...common.inputHints, description: 'Apply the supported fix for a Usage Coach finding after checking that it is still current.', },
         bindings: { mcpToolName: 'usage_coach_apply' }, inputSchema: UsageCoachApplyInputSchema, outputSchema: UsageCoachApplyResultSchema },
     { ...common, ...apiAccountPlacement, id: USAGE_COACH_UNDO_ACTION_ID, title: 'Undo a Coach remedy',
+        // Restore of MCP access asks under the Undo invocation, before the rules Action receives the effect.
+        safetyForInput: raw => readRecord(readRecord(raw).reversal).kind === 'mcp_binding' ? 'danger' : undefined,
         description: 'Restore an exact captured owner value under its atomic conditional mutation and captured Home/Account authority. Incompatible intervening writes refuse restoration even when the original finding is no longer reported.',
         requesterAccountContentDemandForInput: () => true,
         approvalPresentation: { technicalInputPaths, inputSchema: undoReviewSchema, projectInput: projectUndoReview, retainInputOnSettlement: true,

@@ -10,6 +10,7 @@ import type { McpServerCatalogV1 } from '../mcp/servers/serverRowsV1.js';
 import { buildUsageCoachRemedies } from '../usage/coach/buildUsageCoachRemedies.js';
 import type { UsageCoachRemedy } from '../usage/coach/coachRemedy.js';
 import { evaluateUsageCoach } from '../usage/coach/evaluateUsageCoach.js';
+import { USAGE_COACH_UNDO_ACTION_ID } from '../usage/usageActionIdsV1.js';
 import { UsageMcpBindingUsageSchema } from '../usage/coach/usageMcpBindingUsage.js';
 import { resolveUsagePageAggregation } from '../usage/resolveUsagePageAggregation.js';
 import { bundledUsageModelPriceCatalog } from '../usage/usageModelPriceCatalog.js';
@@ -156,14 +157,17 @@ describe('Coach Apply approved from an agent request', () => {
 });
 
 describe('usage approvals through real storage', () => {
-    it('restores exactly what the stored Undo named', async () => {
+    it('asks for Coach Undo itself and restores exactly what its approval named', async () => {
         const host = createCoachHost();
         await propose(host);
         await approve(host);
         const applied = (host.request().execution as { result: { evidenceKey: string; reversal: unknown } }).result;
         expect(host.enabled('alpha')).toBe(false);
-        expect(await host.executor.execute('usage.coach.undo', { query, evidenceKey: applied.evidenceKey, reversal: applied.reversal },
+        expect(await host.executor.execute(USAGE_COACH_UNDO_ACTION_ID, { query, evidenceKey: applied.evidenceKey, reversal: applied.reversal },
             { ...agent, actionRequestId: 'undo' })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        expect(host.request()).toMatchObject({ actionId: USAGE_COACH_UNDO_ACTION_ID, status: 'open',
+            executionOriginV1: { requestId: 'undo' } });
+        expect(host.enabled('alpha')).toBe(false);
         const named = readable(host.request());
         expect(named[0]).toEqual(['MCP server', 'alpha']);
         await approve(host);

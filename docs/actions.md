@@ -5268,10 +5268,12 @@ Account JSON-KV record at `workspace:usage-coach:suppressions`. The current deve
 admits reversible proposals from real retained evidence. Only Apply queries
 analytics to resolve its evidence key. Undo uses its original mutation receipt;
 dismiss, snooze and restore update the exact evidence key without requiring
-it in current analytics. Dismiss/restore, snooze/unsnooze and Undo are reversible
-own-Account operations with no default approval requirement, including for
-terminal credentials. Apply retains required approval. Another person's request
-in a shared Session is refused for all four. Suppression and
+it in current analytics. Dismiss/restore and snooze/unsnooze have a direct default
+for the requester's own Account. Apply retains its approval policy. Undo that
+restores MCP rules asks under the Coach Undo Action on automation surfaces, so
+the requester can reopen the exact Undo receipt. A person's own App Undo is
+direct by default. Another person's request in a shared Session is refused for
+all four. Suppression and
 Undo remain usable during an analytics outage. Conditional writes protect against
 intervening mutations. MCP advice witnesses
 zero per-binding calls in fully observed successful foreground windows; it does

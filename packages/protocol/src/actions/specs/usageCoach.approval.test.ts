@@ -3,6 +3,8 @@ import { describeApprovalActionFields, type ApprovalActionFieldRow } from '../ac
 import { settleApprovalRequestActionArgs } from '../../approvals/approvalRequestTransition.js';
 import { normalizeUsageQuery } from '../../inputs/usageQuery.js';
 import { getActionSpec } from '../actionSpecs.js';
+import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
+import { USAGE_COACH_UNDO_ACTION_ID } from '../../usage/usageActionIdsV1.js';
 
 const query = normalizeUsageQuery({ session: 'session', period: { startMs: 100, endMs: 200 } });
 const reference = { query, evidenceKey: 'evidence-key' };
@@ -26,6 +28,13 @@ function describeRequest(actionId: string, actionArgs: unknown, status: 'open' |
 }
 
 describe('Coach approval review', () => {
+    it('asks the Agent to review restoration of MCP access and restores a model directly by default', () => {
+        const actionId = USAGE_COACH_UNDO_ACTION_ID;
+        const spec = getActionSpec(actionId);
+        const context = { surface: 'agent', authority: 'account_automation' } as const;
+        expect(resolveActionApprovalRouting({ actionId, spec, context, input: mcpUndo }).required).toBe(true);
+        expect(resolveActionApprovalRouting({ actionId, spec, context, input: modelUndo }).required).toBe(false);
+    });
     it.each(['open', 'executed'] as const)('names the server and the rules an %s MCP Undo restores', status => {
         const described = describeRequest('usage.coach.undo', mcpUndo, status);
         expect(described.unrepresentable).toBeNull();

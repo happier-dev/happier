@@ -409,13 +409,13 @@ describe('evidence-bound Coach Action admission', () => {
             expect(suppressions.suppressions).toEqual([{ kind: 'dismissed', evidenceKey: finding.evidenceKey }]);
         }
     });
-    it('asks before an Agent applies advice, never before it hides, snoozes or undoes it', () => {
+    it('asks before an Agent applies advice and follows the direct default for suppression', () => {
         const settings = normalizeActionsSettingsV1(null);
         const asks = (actionId: ActionId, surface: 'agent' | 'mcp' | 'cli') => resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId),
             settings, input: {}, context: { surface, authority: 'account_automation' } }).required;
         for (const surface of ['agent', 'mcp', 'cli'] as const) {
             expect(asks('usage.coach.apply', surface)).toBe(true);
-            expect((['usage.coach.undo', 'usage.coach.dismiss', 'usage.coach.snooze'] as const).filter(id => asks(id, surface))).toEqual([]);
+            expect((['usage.coach.dismiss', 'usage.coach.snooze'] as const).filter(id => asks(id, surface))).toEqual([]);
         }
     });
     it('admits strict evidence references', async () => {
