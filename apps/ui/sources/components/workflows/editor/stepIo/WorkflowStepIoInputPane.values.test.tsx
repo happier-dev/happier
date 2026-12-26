@@ -442,6 +442,84 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     expect(detail('cause')).toBe(JSON.stringify(failureCause ?? { errorCode }));
   });
 
+  it('reads the chosen earlier loop item in Values after the draft changes its selection', async () => {
+    const authored = {
+      kind: 'result' as const,
+      producer: { blockId: 'generate', scope: { kind: 'item' as const, loopBlockId: 'variants',
+        index: { kind: 'result' as const, producer: { blockId: 'choose', scope: { kind: 'current' as const } }, path: ['index'] } } },
+      path: [],
+    };
+    const definition = createWorkflowDefinitionFixture({ blocks: [
+      { kind: 'loop', id: 'variants', repetition: { kind: 'items', items: { kind: 'literal', value: ['first', 'second'] },
+        execution: 'sequential', failurePolicy: 'collect_outcomes' },
+        body: [{ kind: 'code', id: 'generate', code: 'return item;', input: [] }] },
+      { kind: 'code', id: 'choose', code: 'return { index: 1 };', input: [] },
+      { kind: 'code', id: 'review', code: 'return input;', input: [authored] },
+    ] });
+    const recorded = buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId, name: 'Choose a variant', definition });
+    const edited = updateWorkflowBlock(recorded, 'review', block => block.kind === 'code' ? {
+      ...block, input: [{ ...authored, producer: { ...authored.producer,
+        scope: { ...authored.producer.scope, index: { kind: 'literal', value: 0 } } } }],
+    } : block);
+    const draftStore = createWorkflowEditorReadable(edited);
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', runId, sequence: '0' });
+    const invocation = (id: string, parentRecordId: string, memberOrdinal: string, sequence: string) =>
+      createWorkflowInvocationIndexFixture({ id, runId, parentRecordId, memberOrdinal, sequence, lifecycle: 'completed' });
+    const loop = invocation('loop', root.id, '0', '1');
+    const first = invocation('item-0', loop.id, '0', '2');
+    const second = invocation('item-1', loop.id, '1', '4');
+    const choose = invocation('choose', root.id, '1', '6');
+    const candidates = [
+      { index: loop, blockId: 'variants', scope: [], result: ['first', 'second'] },
+      { index: invocation('generate-0', first.id, '0', '3'), blockId: 'generate',
+        scope: [{ kind: 'iteration' as const, blockId: 'variants', index: 0 }], result: 'Wrong draft variant' },
+      { index: invocation('generate-1', second.id, '0', '5'), blockId: 'generate',
+        scope: [{ kind: 'iteration' as const, blockId: 'variants', index: 1 }], result: 'Recorded selected variant' },
+      { index: choose, blockId: 'choose', scope: [], result: { index: 1 } },
+    ];
+    const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+      runId, ownerAccountId: 'input-values-account', access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null,
+      callerDataEncryptionKey: null, visibleTeamId: null,
+      ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, recipients: [],
+    });
+    const bodyDemands: string[][] = [];
+    home.answer(serverId, route, {
+      select: raw => {
+        const { invocationId, invocationIds } = raw as Readonly<{ invocationId?: string; invocationIds?: readonly string[] }>;
+        const ids = invocationIds ?? (invocationId === undefined ? [] : [invocationId]);
+        if (ids.length === 0) return { body: { invocations: [root, first, second, ...candidates.map(entry => entry.index)], parentRevision: 2 } };
+        bodyDemands.push([...ids]);
+        const selected = candidates.filter(entry => ids.includes(entry.index.id));
+        return { body: { invocations: selected.map(entry => entry.index), parentRevision: 2, keyCensus,
+          progressEnvelopesByInvocationId: Object.fromEntries(selected.map(({ index, blockId, scope, result }) => [
+            index.id, serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+              mode: 'plain',
+              binding: { v: 1, purpose: 'invocation_progress', accountId: 'input-values-account', runId, recordId: index.id,
+                sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+              progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: blockId === 'variants' ? 'loop' : 'code',
+                attempt: index.attempt, logicalInvocationRecordId: index.id, invocationPath: { blockId, scope }, result }),
+            })),
+          ])) } };
+      },
+    });
+    function Pane() {
+      const lifetime = useActiveServerAccountScopeLifetime();
+      const history = useWorkflowRunInvocationHistory(runId, lifetime);
+      return <WorkflowStepIoInputPane draftStore={draftStore} blockId="review" pins={[]} runId={runId}
+        runDefinition={definition} runHistory={history} runLifetime={lifetime} testIDPrefix="editor-step-io" />;
+    }
+    const screen = await renderScreen(<Pane />);
+    expect(bodyDemands).toEqual([]);
+    await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+    await waitForHomeGovernance(() => {
+      const row = screen.findAllByType(Item).find(item => item.props.testID ===
+        `editor-step-io-input-option-${JSON.stringify(authored)}`);
+      expect(row?.props.detail).toBe('Recorded selected variant');
+    });
+    expect(bodyDemands).toEqual([['loop', 'choose'], ['generate-1']]);
+    expect(screen.getTextContent()).not.toContain('Wrong draft variant');
+  });
+
   it('opens the selected and previous producer bodies in one Values request', async () => {
     const scope = { serverId, accountId: 'input-values-account' };
 
@@ -811,7 +889,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       // serializes each requested path once, without re-encoding candidate paths.
       const producerPaths = items.slice(0, 2).map(item => item.producerPath);
       const producerProgress = await renderHook((paths: typeof producerPaths) => useWorkflowInputProducerProgress({
-        enabled: true, runId, definition, producerPaths: paths,
+        enabled: true, runId, definition, visitProducerPaths: read => { paths.forEach(read); },
       }), { initialProps: producerPaths.slice(0, 1) });
       const stringify = JSON.stringify;
       let pathSerializations = 0;

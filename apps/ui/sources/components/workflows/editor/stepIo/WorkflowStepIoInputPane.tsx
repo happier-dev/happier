@@ -90,10 +90,13 @@ function readInputValue(params: Readonly<{
         : value;
     }
     case 'result': {
+      const { scope } = reference.producer;
+      const selectedItemIndex = scope.kind === 'item' ? readInputValue({ ...params, reference: scope.index }) : undefined;
       const producerPath = resolveWorkflowProducerOccurrencePath(
         draft,
         reference.producer,
         consumerOccurrencePath,
+        selectedItemIndex,
       );
       if (producerPath === null) return undefined;
       const pin = findWorkflowPinnedOutput(pins, producerPath);
@@ -202,6 +205,7 @@ export function WorkflowStepIoInputPane(
       optionsDraft === draft ? draftOptions : optionsDraft === null || !findWorkflowBlock(optionsDraft, props.blockId) ? []
         : listWorkflowConditionValueOptions(optionsDraft, props.blockId, undefined, {
         ...props.valueContext,
+        includeAuthoredItemResults: true,
         ...(props.runDefinition == null ? {} : { recordedTriggerEvents: {
           definition: props.runDefinition, values: props.runDetail?.triggerEventValues ?? [],
         } }),
@@ -249,22 +253,16 @@ export function WorkflowStepIoInputPane(
   const runDetail = props.runDetail ?? null;
   const search = query.trim().toLocaleLowerCase();
   const searchingValues = mode === 'values' && search.length > 0;
-  const producerPaths = React.useMemo(() => {
-    if (mode !== 'values' || valuesDraft === null) return [];
-    const paths = new Map<string, WorkflowInvocationPathV1>();
-    const recordProducer = (path: WorkflowInvocationPathV1) => {
-      paths.set(JSON.stringify(path), path);
-      return undefined;
-    };
+  const visitProducerPaths = React.useCallback((readProducerProgress: (path: WorkflowInvocationPathV1) => WorkflowProgressEnvelopeV1 | undefined) => {
+    if (mode !== 'values' || valuesDraft === null) return;
     for (const { group: title, reference } of scopedOptions) {
       // Values search can match the body of a row in a folded group.
       if (!searchingValues && folded.has(title)) continue;
       // Use the same occurrence and pin rules when requesting and displaying a value.
       readInputValue({
-        draft: valuesDraft, reference, consumerOccurrencePath, pins, readProducerProgress: recordProducer, runDetail,
+        draft: valuesDraft, reference, consumerOccurrencePath, pins, readProducerProgress, runDetail,
       });
     }
-    return [...paths.values()];
   }, [consumerOccurrencePath, folded, mode, pins, runDetail, scopedOptions, searchingValues, valuesDraft]);
   const producerProgress = useWorkflowInputProducerProgress({
     enabled: mode === 'values',
@@ -272,7 +270,7 @@ export function WorkflowStepIoInputPane(
     definition: props.runDefinition ?? null,
     history: props.runHistory,
     lifetime: props.runLifetime,
-    producerPaths,
+    visitProducerPaths,
   });
   const readValue = (reference: WorkflowValueReference) => valuesDraft === null ? undefined : readInputValue({
     draft: valuesDraft, reference, consumerOccurrencePath, pins, runDetail,

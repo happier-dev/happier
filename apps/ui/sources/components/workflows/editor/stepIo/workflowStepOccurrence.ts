@@ -8,6 +8,7 @@ import {
   resolveWorkflowExecutionSeedTargetV1,
 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowAuthoredProducerRef } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -95,9 +96,8 @@ export function resolveWorkflowProducerOccurrencePath(
   draft: WorkflowEditorDraft,
   producer: WorkflowAuthoredProducerRef,
   consumerOccurrencePath: WorkflowInvocationPathV1,
+  selectedItemIndex?: JsonValue,
 ): WorkflowInvocationPathV1 | null {
-  // The consumer's visible path cannot identify a different loop's selected item.
-  if (producer.scope.kind === 'item') return null;
   const fallback = resolveWorkflowStepOccurrencePath(draft, producer.blockId);
   const scope = fallback.scope.map((entry) => consumerOccurrencePath.scope.find(
     (candidate) => candidate.kind === entry.kind && candidate.blockId === entry.blockId,
@@ -110,6 +110,13 @@ export function resolveWorkflowProducerOccurrencePath(
     const index = scope.findIndex((entry) => entry.kind === 'iteration' && entry.blockId === loopBlockId);
     if (consumerIteration?.kind !== 'iteration' || consumerIteration.index === 0 || index < 0) return null;
     scope[index] = { ...consumerIteration, index: consumerIteration.index - 1 };
+  }
+  if (producer.scope.kind === 'item') {
+    const { loopBlockId } = producer.scope;
+    const position = scope.findIndex((entry) => entry.kind === 'iteration' && entry.blockId === loopBlockId);
+    if (position < 0 || typeof selectedItemIndex !== 'number' || !Number.isSafeInteger(selectedItemIndex) || selectedItemIndex < 0) return null;
+    // The accepted reference names the source loop. Its counter comes from the consumer's recorded value.
+    scope[position] = { kind: 'iteration', blockId: loopBlockId, index: selectedItemIndex };
   }
   return { blockId: producer.blockId, scope };
 }

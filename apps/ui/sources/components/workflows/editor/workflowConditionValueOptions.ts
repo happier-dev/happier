@@ -1,5 +1,5 @@
 import { WORKFLOW_STEP_FAILURE_FIELDS, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import {
   projectWorkflowBlockResultFields,
@@ -12,6 +12,7 @@ import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contribut
 import { resolveAutomationEventFilterScalarLeafV1 } from '@happier-dev/protocol/automations/automationEventV1';
 
 import { listWorkflowProducerOptions, resolveWorkflowReferenceScopeFacts, type WorkflowProducerOption, type WorkflowReferenceConsumer, type WorkflowReferenceConsumerTarget } from '@/sync/domains/workflows/workflowAuthoring';
+import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
@@ -241,6 +242,7 @@ export function listWorkflowConditionValueOptions(
   consumer?: WorkflowReferenceConsumer,
   presentation?: Readonly<{
     includeUnavailable?: boolean;
+    includeAuthoredItemResults?: boolean;
     recordedTriggerEvents?: Readonly<{ definition: WorkflowDefinitionV1; values: readonly WorkflowTriggerEventValueV1[] }>;
   }> & WorkflowValueContext,
 ): readonly WorkflowConditionValueOption[] {
@@ -378,6 +380,31 @@ export function listWorkflowConditionValueOptions(
       results.push({ id: `${JSON.stringify(whole)}#path`, title: workflowResultFieldText('otherPath'), category, group: stepResults,
         reference: whole, facts: wholeFacts, typeLabel: null, opensPath: true,
         ...(producer.mayNotHaveRun === true ? { mayNotHaveRun: true } : {}) });
+    }
+  }
+  if (presentation?.includeAuthoredItemResults && typeof consumerBlockId === 'string') {
+    const block = blocksById.get(consumerBlockId);
+    if (block !== undefined) {
+      const seen = new Set<string>();
+      rewriteWorkflowBlockReferences(block, {
+        reference: reference => {
+          if (reference.kind !== 'result' || reference.producer.scope.kind !== 'item') return reference;
+          const source = blocksById.get(reference.producer.blockId);
+          const id = JSON.stringify(reference);
+          if (source === undefined || seen.has(id)) return reference;
+          seen.add(id);
+          const label = workflowBlockReferenceLabel(source);
+          const ordinal = ordinals.get(source.id);
+          const category = ordinal == null ? label : `${ordinal} · ${label}`;
+          const title = reference.path.length === 0 ? t('workflows.condition.wholeResult')
+            : reference.path.map(part => formatWorkflowFieldLabel(String(part))).join(' · ');
+          push(results, stepResults, category, title, reference);
+          return reference;
+        },
+        producer: producer => producer,
+        inputName: name => name,
+        child: child => child,
+      });
     }
   }
   const inputsGroup = t('workflows.inputs.title');

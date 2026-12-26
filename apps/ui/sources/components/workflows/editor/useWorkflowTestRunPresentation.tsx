@@ -318,12 +318,12 @@ export function useWorkflowInputProducerProgress(input: Readonly<{
     definition: WorkflowDefinitionV1 | null;
     history?: WorkflowRunInvocationHistoryRead | undefined;
     lifetime?: ServerAccountScopeLifetime | null | undefined;
-    producerPaths: readonly WorkflowInvocationPathV1[];
+    visitProducerPaths: (read: (path: WorkflowInvocationPathV1) => WorkflowProgressEnvelopeV1 | undefined) => void;
 }>): ReadonlyMap<string, WorkflowProgressEnvelopeV1> {
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const lifetime = input.lifetime === undefined ? activeLifetime : input.lifetime;
     const visible = useDestinationVisibility();
-    const { enabled, runId, definition, producerPaths } = input;
+    const { enabled, runId, definition, visitProducerPaths } = input;
     const readAttempt = input.history?.attempt ?? 0;
     const onReadFailure = input.history?.reportFailure;
     const key = enabled && runId !== null && lifetime !== null ? workflowRunStoreKey(runId, lifetime.scope) : null;
@@ -331,35 +331,38 @@ export function useWorkflowInputProducerProgress(input: Readonly<{
         () => key === null ? undefined : ({ workflowRunInvocationsByRunId: [key] as const }),
         [key],
     );
-    const pathKeys = React.useMemo(
-        () => producerPaths.map((path) => ({ path, key: JSON.stringify(path) })),
-        [producerPaths],
-    );
     const invocations = useStorage(
         (state) => key === null ? undefined : state.workflowRunInvocationsByRunId[key],
         subscriptionScope,
     );
     const matched = React.useMemo(() => {
-        if (!enabled || definition === null || invocations === undefined || pathKeys.length === 0) {
+        if (!enabled || definition === null || invocations === undefined) {
             return { progress: EMPTY_PRODUCER_PROGRESS, toOpen: [] as readonly Readonly<{ id: string; contentRevision: string }>[] };
         }
         const progress = new Map<string, WorkflowProgressEnvelopeV1>();
         const toOpen: Array<Readonly<{ id: string; contentRevision: string }>> = [];
         const seenOpen = new Set<string>();
-        for (const entry of pathKeys) {
-            const blockProjection = selectWorkflowTestStepProjection(invocations, definition, entry.path.blockId);
-            const found = blockProjection?.byPathKey.get(entry.key);
-            if (!found) continue;
-            const fact = found.fact;
+        // A producer can supply the index of another read. Walk the visible references again
+        // when an opened body becomes available so only the selected item's body is requested.
+        visitProducerPaths(path => {
+            const key = JSON.stringify(path);
+            const opened = progress.get(key);
+            if (opened !== undefined) return opened;
+            const blockProjection = selectWorkflowTestStepProjection(invocations, definition, path.blockId);
+            const fact = blockProjection?.byPathKey.get(key)?.fact;
+            if (fact === undefined) return undefined;
             if (fact.opened && fact.opened.index.contentRevision === fact.contentRevision) {
-                progress.set(entry.key, fact.opened.progress);
-            } else if (!seenOpen.has(fact.id)) {
+                progress.set(key, fact.opened.progress);
+                return fact.opened.progress;
+            }
+            if (!seenOpen.has(fact.id)) {
                 seenOpen.add(fact.id);
                 toOpen.push({ id: fact.id, contentRevision: fact.contentRevision });
             }
-        }
+            return undefined;
+        });
         return { progress, toOpen };
-    }, [definition, enabled, invocations, pathKeys]);
+    }, [definition, enabled, invocations, visitProducerPaths]);
 
     const openSignature = matched.toOpen.map((item) => `${item.id}:${item.contentRevision}`).join('|');
     const toOpenRef = React.useRef(matched.toOpen);
