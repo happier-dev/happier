@@ -1542,11 +1542,12 @@ type SignedExecutionCurrentness = Readonly<{
 async function readResumedSpawnCredentialInTx(reader: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
     retainedRestrictedSession?: true): Promise<{ signInId?: string } | null> {
     if (!('authentication' in binding) || binding.authentication.kind !== 'account' || binding.actionId !== 'session.spawn_new'
-        || binding.accountEncryptionMode !== 'e2ee' || binding.accountId === binding.custodianAccountId
+        || binding.accountId === binding.custodianAccountId
         || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
         || binding.sessionActionOrigin || binding.sessionActionSource || binding.workflowActionOrigin || binding.enrolledWorkflowRunStep
         || binding.managedContinuation || binding.managedAdmission || binding.handoffContinuation
-        || binding.nativeCredentialSpawnChild || binding.movesSession || !binding.restrictedSessionSpawnCodec) return null;
+        || binding.nativeCredentialSpawnChild || binding.movesSession
+        || (binding.accountEncryptionMode !== 'plain' && !binding.restrictedSessionSpawnCodec)) return null;
     const session = await reader.session.findUnique({
         where: { accountId_tag: { accountId: binding.accountId, tag: deriveRestrictedSpawnSessionCreationTagV1(binding) } },
         select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true, encryptionMode: true },
@@ -1556,11 +1557,11 @@ async function readResumedSpawnCredentialInTx(reader: Tx, binding: ExternalActio
     if (!place || place.homeId !== binding.serverIdentityId || place.machineId !== binding.machineId
         || place.installationId !== binding.installationId) return null;
     // This Session's installed runtime can use its existing placement under Restricted access.
-    if (retainedRestrictedSession && binding.restrictedTarget && binding.sealsRequesterSignIn
+    if (retainedRestrictedSession && binding.restrictedTarget
         && await resolveEffectiveMachineAccessClassInTx(reader, { machineId: place.machineId, actorAccountId: place.accountId }) === 'restricted') {
         return {};
     }
-    if (!await hasFullGuestSignInAccessInTx(reader, place)) return null;
+    if (binding.accountEncryptionMode !== 'e2ee' || !await hasFullGuestSignInAccessInTx(reader, place)) return null;
     const signInId = await readSessionRequesterSignInGrantIdInTx(reader, place);
     return signInId ? { signInId } : null;
 }

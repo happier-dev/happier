@@ -742,6 +742,78 @@ it.each([
     } finally { await j.app.close(); }
 });
 
+it('reopens the exact plain guest Session born under Restricted after Full is lowered again', async () => {
+    const j = await createGuestJourney('full');
+    try {
+        const grant = { actorAccountId: j.owner.id, machineId: j.machineId,
+            principal: { kind: 'account' as const, accountId: j.guest.id } };
+        const setAccess = async (accessClass: 'full' | 'restricted') => {
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, level: 'view', accessClass })))
+                .toMatchObject({ kind: 'saved', grant: { accessClass } });
+        };
+        await setAccess('restricted');
+        const bearer = await auth.createToken(j.guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const machineBearer = await j.machineBearer();
+        const minted = await j.app.inject({
+            method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+            headers: { authorization: `Bearer ${bearer}` },
+            payload: { v: 1, machineId: j.machineId, envelope: { v: 1, requestId: randomUUID(),
+                target: { kind: 'machine', machineId: j.machineId }, input: { directory: { kind: 'path', path: '/workspace' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } },
+        });
+        expect(minted.statusCode, minted.body).toBe(200);
+        const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, ...minted.json() });
+        expect(signed.binding).toMatchObject({ accountEncryptionMode: 'plain', authentication: { kind: 'account' }, restrictedTarget: true });
+        expect(signed.binding.sealsRequesterSignIn).toBeUndefined();
+        const workSignInId = (await auth.verifyExternalActionExecutionAuthorizationClaims(signed.token))?.requesterSignInId;
+        if (!workSignInId) throw new Error('Expected the signed start to name the work sign-in');
+        const born = await j.bear(signed);
+        expect(born.statusCode, born.body).toBe(200);
+        const sessionId: string = born.json().session.id;
+        const sibling = await db.session.create({ data: { accountId: j.guest.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        // The installed runtime records the placement of each Session on this computer.
+        for (const id of [sessionId, sibling.id]) {
+            await db.session.update({ where: { id }, data: { runtimeMachineTarget: {
+                homeId: signed.binding.serverIdentityId, accountId: j.guest.id, sessionId: id,
+                machineId: j.machineId, installationId: signed.binding.installationId,
+            } } });
+            const published = await j.app.inject({
+                method: 'POST', url: `/v1/access-keys/${id}/${j.machineId}`,
+                headers: { authorization: `Bearer ${bearer}` },
+                payload: { data: `session-machine-control:${randomUUID()}` },
+            });
+            expect(published.statusCode, published.body).toBe(200);
+        }
+        const read = (id: string) => {
+            const url = `/v2/sessions/${id}`;
+            return j.app.inject({ method: 'GET', url, headers: { ...currentAccountStoredContentCompatibilityHeaders,
+                authorization: `Bearer ${machineBearer}`, ...j.sign(signed, 'GET', url) } });
+        };
+        const initial = await read(sessionId);
+        expect(initial.statusCode, initial.body).toBe(200);
+
+        await setAccess('full');
+        await setAccess('restricted');
+        await vi.waitFor(async () => expect(await db.accountSignIn.findUnique({ where: { id: workSignInId } })).toBeNull());
+        const reopened = await read(sessionId);
+        expect(reopened.statusCode, reopened.body).toBe(200);
+        expect(reopened.json()).toMatchObject({ session: { id: sessionId } });
+        expect((await read(sibling.id)).statusCode).toBe(403);
+        const birthUrl = '/v1/sessions';
+        const birth = { tag: deriveRestrictedSpawnSessionCreationTagV1(signed.binding), metadataLayoutVersion: 1,
+            sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) }, ownerMetadata: { t: 'plain', v: { v: 1 } },
+            dataEncryptionKey: null, encryptionMode: 'plain' };
+        const repeatedBirth = await j.app.inject({ method: 'POST', url: birthUrl, payload: birth,
+            headers: { authorization: `Bearer ${machineBearer}`, ...j.sign(signed, 'POST', birthUrl, birth) } });
+        expect(repeatedBirth.statusCode, repeatedBirth.body).toBe(403);
+
+        await setAccess('full');
+        expect((await read(sessionId)).statusCode).toBe(403);
+        await inTx(tx => removeMachineAccessGrantInTx(tx, grant));
+        expect((await read(sessionId)).statusCode).toBe(403);
+    } finally { await j.app.close(); }
+});
+
 it('gives an encrypted guest no way to seal a key to a Restricted computer whose plain owner signed nothing', async () => {
     const j = await createUnsignedRestrictedJourney();
     try {
