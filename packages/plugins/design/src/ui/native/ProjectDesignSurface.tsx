@@ -779,10 +779,15 @@ export function ProjectDesignPage({
           }
           return;
         }
+        const unavailable = say('plugins.design.ui.thisProjectIsUnavailable', 'This Project is unavailable.');
         const messages = {
           source_access_denied: say('plugins.design.ui.youNoLongerHavePermission', 'You no longer have permission to change these Project breakpoints.'),
           source_backend_unavailable: say('plugins.design.ui.thisProjectCouldNotBe', 'This Project could not be reached. Try again when its Home is available.'),
-          source_unavailable: say('plugins.design.ui.thisProjectIsUnavailable', 'This Project is unavailable.'),
+          source_unavailable: unavailable,
+          // Only moving a Project answers these; saving its breakpoints does not.
+          source_move_computers_unavailable: unavailable,
+          source_move_documents_unavailable: unavailable,
+          source_move_secrets_unavailable: unavailable,
           source_invalid: say('plugins.design.ui.theseBreakpointsCouldNotBe', 'These breakpoints could not be saved because the Project Source is invalid.'),
           artifact_unavailable: say('plugins.design.ui.theAttachedDesignSystemIs', 'The attached Design system is unavailable.'),
           artifact_wrong_kind: say('plugins.design.ui.theProjectAttachmentIsNo', 'The Project attachment is no longer a Design system.'),
