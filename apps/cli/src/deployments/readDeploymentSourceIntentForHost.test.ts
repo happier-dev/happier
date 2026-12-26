@@ -405,6 +405,30 @@ it('reads restore workspace rows under the signed public root while reading the 
     expect(effects).toEqual(['projects.sources.read', 'deployments.backups.restore']);
 });
 
+it('rolls back to a deployment recorded before its Project source was changed', async () => {
+    const environment = createDeploymentEnvironmentDetailV1();
+    const sourceIntent = createDeploymentReceiptDetailV1().content.sourceIntent;
+    if (sourceIntent.kind !== 'repository') throw new Error('Repository fixture required');
+    const source = ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true, source: {
+        id: sourceIntent.projectSourceId, revision: sourceIntent.sourceRevision + 1, name: 'Renamed app', audience: [],
+        owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', repository: { protocol: 'https', provider: { id: 'github', kind: 'github', displayName: 'GitHub',
+            baseUrl: 'https://github.com' }, repository: { nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } },
+    } });
+    vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: source });
+    const host = { credentials: { token: 'fixture', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+        machineId: 'controller', async assertAuthority() {},
+        async resolveRequesterIdentity() { return { kind: 'unknown' as const, reason: 'requester_authority_unavailable' as const }; } };
+    const read = (actionId: 'deployments.rollback' | 'deployments.deploy') => readDeploymentSourceIntentForHost({ host,
+        request: { environment, sourceIntent, actionId, context: {}, requireWorkspace: false } });
+    await expect(read('deployments.deploy')).rejects.toMatchObject({ code: 'deployment_conflict' });
+    const selected = await read('deployments.rollback');
+    expect(selected.sourceIntent).toEqual(sourceIntent);
+    await expect(selected.assertSourceCurrent()).resolves.toBeUndefined();
+    if (!source.ok) throw new Error('Source fixture required');
+    source.source.revision++;
+    await expect(selected.assertSourceCurrent()).rejects.toMatchObject({ code: 'deployment_conflict' });
+});
+
 it('uses the stored Compose definition for a Use redeploy without acquiring the member workspace', async () => {
     const environment = createDeploymentEnvironmentDetailV1();
     const document = 'services:\n  app:\n    image: nginx:1\n';

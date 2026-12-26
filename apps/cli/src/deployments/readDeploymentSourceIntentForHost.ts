@@ -188,7 +188,9 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
     // Local reads need the scope too: in a partial checkout Git fetches a missing object on demand.
     const runRepositoryGit = <T>(effect: () => T): T => withRepositoryCredentials ? withRepositoryCredentials(effect) : effect();
     const sourceId = intent?.kind === 'repository' ? intent.projectSourceId : environment.environment.projectSourceId;
-    let sourceRevision = intent?.kind === 'repository' ? intent.sourceRevision : undefined;
+    // An earlier deployment keeps the Source revision it was made from; later Source changes don't rule it out.
+    const retained = request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 || request.retainedSourceIntent !== undefined;
+    let sourceRevision = intent?.kind === 'repository' && !retained ? intent.sourceRevision : undefined;
     let sourceRepository: ProjectSourceRepositorySelectorV1 | undefined;
     let sourceDefaults: Pick<ProjectSourceV1, 'defaultRef' | 'subdir'> = {};
     if (intent?.kind === 'repository' && intent.projectSourceId !== environment.environment.projectSourceId) return refuse('target_mismatch');
