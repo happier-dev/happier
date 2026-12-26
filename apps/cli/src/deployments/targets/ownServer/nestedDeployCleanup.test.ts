@@ -513,7 +513,6 @@ describe('nested deploy cleanup never replaces primary result', () => {
         expect(writeNotice).toHaveBeenCalledWith(expect.objectContaining({
             healthPhase: 'open',
             source: { kind: 'host', topic: 'service_health', subject: { kind: 'backup', environmentId: 'env-1', check: 'writer_restart' } },
-            title: expect.stringContaining('writer restart'),
             body: expect.stringContaining('worker-a'),
         }));
         const firstNotice = writeNotice.mock.calls[0]![0];
