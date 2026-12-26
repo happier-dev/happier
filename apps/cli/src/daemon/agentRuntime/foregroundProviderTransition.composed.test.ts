@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { z } from 'zod/mini';
@@ -9,11 +9,10 @@ import {
 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { configuration } from '@/configuration';
 import { readCredentials } from '@/persistence';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
-import { readProcessIdentityByPid } from '../processIdentity';
-import { adoptSessionsFromMarkers } from '../reattach';
-import { readSessionMarker } from '../sessionRegistry';
 import { registerExternalSessionIdentity } from '../sessions/onHappySessionWebhook';
+import { reattachTrackedSessionsFromMarkers } from '../sessions/reattachFromMarkers';
 import type { TrackedSessionMap } from '../sessions/sessionTrackingKey';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { createForegroundAgentRuntimeAdmissionOwner } from './foregroundAdmission';
@@ -21,14 +20,18 @@ import { withForegroundProviderFixture } from './prepareForegroundAdmission.prov
 import { promoteForegroundDaemonServiceAuthority } from './promoteForegroundDaemonServiceAuthority';
 import type { AgentRuntimeDaemonServiceAuthorityExpectedInput } from './sessionBridgeAuthorization';
 
-it.each(['provider', 'default'] as const)('changes Provider models in a terminal Session launched on %s and after daemon reattachment', { timeout: 60_000 }, async (initialModel) => {
-  await withForegroundProviderFixture({ configFileAgent: true, additionalProviderConnection: true,
+it.each([
+  { initialModel: 'provider', agentId: undefined, label: 'config-file Agent' },
+  { initialModel: 'default', agentId: undefined, label: 'config-file Agent' },
+  { initialModel: 'default', agentId: 'pi', label: 'Pi' },
+] as const)('changes Provider models in a terminal Session launched on $initialModel with $label across a daemon restart', { timeout: 60_000 }, async ({ initialModel, agentId }) => {
+  await withForegroundProviderFixture({ ...(agentId ? { agentId } : { configFileAgent: true }), additionalProviderConnection: true,
     settings: { version: 1, providerSecretValue: 'selected-terminal-key' } }, async (fixture) => {
     const trackedSessions: TrackedSessionMap = new Map();
     const registry = new ConnectedServiceRuntimeRegistry();
     const credentials = await readCredentials();
     if (!credentials) throw new Error('Foreground fixture credentials unavailable');
-    const startHost = (tracked: TrackedSessionMap) => createRequesterSessionControlRuntimeFixture({
+    const startHost = (tracked: TrackedSessionMap, controller = fixture.runtime.controller) => createRequesterSessionControlRuntimeFixture({
       happyHomeDir: fixture.home,
       activeServerDir: configuration.activeServerDir,
       serverId: configuration.activeServerId,
@@ -42,7 +45,7 @@ it.each(['provider', 'default'] as const)('changes Provider models in a terminal
       getRequester: () => null,
       resolveQualifiedConnectedAccountV4Support: () => 'advertised',
       startup: {
-        pluginRuntimeController: fixture.runtime.controller,
+        pluginRuntimeController: controller,
         resolveSessionSpawnDirectTargetTransport: undefined,
         resolveCurrentMachineExecutionOriginContext: async () => ({
           machineId: 'machine-1', serverIdentityId: configuration.activeServerId,
@@ -58,6 +61,7 @@ it.each(['provider', 'default'] as const)('changes Provider models in a terminal
     const request = fixture.request(overrides);
     const sessionId = request.sessionId;
     let host = await startHost(trackedSessions);
+    let restoredRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     let authority: AgentRuntimeDaemonServiceAuthorityExpectedInput | undefined;
     const admission = createForegroundAgentRuntimeAdmissionOwner({
       connectedServiceRuntimeRegistry: registry,
@@ -84,12 +88,16 @@ it.each(['provider', 'default'] as const)('changes Provider models in a terminal
       const tracked = await report();
       if (!tracked) throw new Error('Foreground process registration unavailable');
       const { descriptor, admissionFilePath } = admitted.capability;
+      const { nativeHomeSourceEnvironmentKey } = admitted.launchPolicy;
+      const nativeHome = join(fixture.directory, 'foreground-native-home');
+      if (nativeHomeSourceEnvironmentKey) await mkdir(nativeHome);
       const { capability } = z.looseObject({ capability: z.string() }).parse(JSON.parse(await readFile(admissionFilePath, 'utf8')));
       const claimed = await admission.claimEnvironment({
         v: 1, attemptId: request.attemptId, provisionalSessionId: sessionId, canonicalSessionId: sessionId,
         foregroundPid: request.foregroundPid, pluginId: descriptor.pluginId, agentId: descriptor.agentId,
         occurrenceId: descriptor.occurrenceId, sourceCustody: descriptor.sourceCustody, capability,
         foregroundSatisfiedProfileSecretRequirementNames: [],
+        ...(nativeHomeSourceEnvironmentKey ? { nativeHomeSourceEnvironmentValue: nativeHome } : {}),
       });
       if (!claimed.ok || !authority) throw new Error('Foreground claim unavailable');
       const expectedAuthority = authority;
@@ -107,8 +115,14 @@ it.each(['provider', 'default'] as const)('changes Provider models in a terminal
       };
       const open = async (invocationId: string, selection: typeof provider) => {
         await expect(send({ kind: 'plugin_services.prepare_v1', requestId: invocationId, invocationId, providerTransition: selection }))
-          .resolves.toMatchObject({ providerTransition: { handoff: { sessionBindingMetadata: { connectionId: selection.providerConnectionId } },
-            environmentOverlay: expect.arrayContaining([{ name: 'PROVIDER_KEY', value: 'selected-terminal-key', source: 'provider' }]) } });
+          .resolves.toMatchObject({ providerTransition: {
+            handoff: { materialization: { kind: 'configFile' }, sessionBindingMetadata: {
+              connectionId: selection.providerConnectionId, model: { id: selection.modelId },
+            } },
+            ...(!agentId ? { environmentOverlay: expect.arrayContaining([
+              { name: 'PROVIDER_KEY', value: 'selected-terminal-key', source: 'provider' },
+            ]) } : {}),
+          } });
         await authorize(`running-${invocationId}`, selection);
       };
       const close = (invocationId: string) => send({ kind: 'plugin_services.close_v1', requestId: `close-${invocationId}`, invocationId });
@@ -126,29 +140,33 @@ it.each(['provider', 'default'] as const)('changes Provider models in a terminal
       };
       if (initialModel === 'provider') await authorize('original-launch', provider);
       await switchProviders('before');
+      const runningModel = { ...provider, modelId: 'model-b' };
+      await open('still-running', runningModel);
       expect(await report()).toBe(tracked);
-      const marker = await readSessionMarker(tracked.trackingKey);
-      if (!marker) throw new Error('Terminal marker unavailable');
       await host.dispose();
 
-      const process = await readProcessIdentityByPid(request.foregroundPid);
       const reattachedSessions: TrackedSessionMap = new Map();
-      if (!process?.command) throw new Error('Foreground process witness unavailable');
-      await expect(adoptSessionsFromMarkers({
-        markers: [marker], trackedSessionsByKey: reattachedSessions, credentials,
-        happyProcesses: [{ pid: process.pid, command: process.command, type: 'user-session' }],
-        processIdentityByPid: new Map([[process.pid, { ...process, command: process.command }]]),
-      })).resolves.toMatchObject({ adopted: 1 });
+      await reattachTrackedSessionsFromMarkers({ trackedSessionsByKey: reattachedSessions, credentials });
       expect(reattachedSessions.get(tracked.trackingKey)).toMatchObject({
         startedBy: 'terminal', happySessionId: sessionId, pid: request.foregroundPid,
         runnerAgentInvocationContext: { cwd: request.directory },
       });
-      host = await startHost(reattachedSessions);
-      if (initialModel === 'provider') await authorize('restored-launch', provider);
+      restoredRuntime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: fixture.home,
+        runtimeOptions: { contributes: fixture.runtime.registry.contributes } });
+      host = await startHost(reattachedSessions, restoredRuntime.controller);
+      if (agentId === 'pi') {
+        expect(restoredRuntime.registry.agentRuntimesByAgentId.has(agentId)).toBe(false);
+      } else {
+        await authorize('restored-running', provider);
+      }
+      expect(reattachedSessions.get(tracked.trackingKey)?.spawnOptions?.modelSelection?.ref).toEqual(runningModel);
+      await open('after-other-provider', { ...provider, providerConnectionId: fixture.additionalConnectionId });
+      await close('after-other-provider');
       await switchProviders('after');
     } finally {
       await admission.dispose();
       await host.dispose();
+      await restoredRuntime?.dispose();
     }
   });
 });

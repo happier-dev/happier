@@ -10654,7 +10654,6 @@ export async function startDaemonSessionControlRuntime(
     unsubscribeRunnerAgentAuthorityCurrentness = () => {};
     await connectedServiceTurnDeferralQueue.cancelAll('daemon_shutdown');
     providerAccountUsagePersistence.dispose();
-    shutdownCancellationDomains.beginShutdown();
     // Stop recovery timers so a waiting intent cannot fire switch/restart work into a stopped
     // daemon. The next owner re-arms persisted custody after state publication.
     for (const unsubscribe of stopRuntimeAuthQuotaSubscriptions) unsubscribe();
@@ -13652,6 +13651,9 @@ export async function startDaemonSessionControlRuntime(
     // until settlement. Rejection retains recovery custody rather than teardown.
     await onChildExitedBase.awaitPendingExits();
     await sessionRunnerRespawnManager.awaitTerminalSettlement();
+    // Runners can outlive the daemon. Releasing their invocations during shutdown
+    // must preserve the running model binding for reattachment.
+    shutdownCancellationDomains.beginShutdown();
     const failures: unknown[] = [];
     const phases: ReadonlyArray<readonly [string, () => Promise<void>]> = [
       ['runner_plugin_mcp', async () => { await runnerPluginMcp.dispose(); }],

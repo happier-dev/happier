@@ -52,6 +52,7 @@ import { createRunnerDaemonPluginServicesHost, createRunnerDaemonPluginServicesP
 import { materializeRunnerManagedProviderAgentBinding } from "@/daemon/agentRuntime/materializeRunnerManagedProviderAgentBinding";
 import { authorizeTrackedRunnerAgentDaemonServiceOperation } from "@/daemon/agentRuntime/authorizeTrackedRunnerAgentDaemonServiceOperation";
 import { readLeasedAgentProviderBindingAdapter } from "@/plugins/runtime/providerBindings/adapter";
+import { activateAgentRuntimeContributionOnDemand } from '@/agent/runtime/registry/activationDemand';
 import { resolvePluginStorePaths } from "@/plugins/store/paths";
 import { readCurrentPluginHardRevocationRevision, readCurrentPluginImmutableGenerationIntegrityCurrentness, readCurrentPluginRevocationAuthority } from "@/plugins/store/registry/generationStore";
 import { projectRunnerManagedProviderServerLaunchAuthority, type RunnerManagedProviderServerLaunchAuthority } from "@/plugins/runtime/invocation/services/runnerManagedServiceSupervisionAuthorization";
@@ -270,10 +271,41 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           await cleanup?.();
         };
         try {
+          const authorizeOperation = (
+            operationWitness: typeof witness,
+            options?: Readonly<{
+              requireActiveTurn?: boolean;
+              recordRefusal?: boolean;
+            }>,
+          ): boolean =>
+            authorizeTrackedRunnerAgentDaemonServiceOperation({
+              runSnapshotCurrent: !runSnapshot || runnerExecutionRunSnapshots.read(executionRunSnapshotId!, {
+                sessionId, runner, retainedAgent: admittedRunnerAgent }) === runSnapshot,
+              tracked,
+              sessionId,
+              runner,
+              retainedAgent: admittedRunnerAgent,
+              witness: runSnapshot ? undefined : operationWitness,
+              allowIdleCurrentGeneration: runSnapshot ? true : options?.requireActiveTurn !== true,
+              onRefused: options?.recordRefusal ? predicate => logger.debug(
+                '[PluginExec] Native launch runner authority refusal', { predicate, sessionId,
+                  ...(runSnapshot ? { executionRunId: correlationId } : {}) }) : undefined,
+            });
+          preparationStage = 'turn_authority';
+          if (!authorizeOperation(witness)) {
+            throw new PluginError({
+              code: 'plugin_services_turn_authority_unavailable',
+              message: 'Runner PluginServices turn authority is unavailable',
+            });
+          }
           preparationStage = 'current_registration';
-          const registration = lease.registry.agentRuntimesByAgentId.get(
-            retainedAgent.agentId,
-          );
+          let registration = lease.registry.agentRuntimesByAgentId.get(retainedAgent.agentId);
+          if (!registration && providerTransition && !runSnapshot && !managedProviderRetention) {
+            // A reattached runner can request its first replacement before the
+            // new daemon has activated the Agent's current Provider adapter.
+            await activateAgentRuntimeContributionOnDemand(lease.registry, retainedAgent.agentId);
+            registration = lease.registry.agentRuntimesByAgentId.get(retainedAgent.agentId);
+          }
           let isCurrent = false;
           try {
             isCurrent = registration?.isCurrent() === true;
@@ -325,33 +357,6 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               return false;
             }
           };
-          const authorizeOperation = (
-            operationWitness: typeof witness,
-            options?: Readonly<{
-              requireActiveTurn?: boolean;
-              recordRefusal?: boolean;
-            }>,
-          ): boolean =>
-            authorizeTrackedRunnerAgentDaemonServiceOperation({
-              runSnapshotCurrent: !runSnapshot || runnerExecutionRunSnapshots.read(executionRunSnapshotId!, {
-                sessionId, runner, retainedAgent: admittedRunnerAgent }) === runSnapshot,
-              tracked,
-              sessionId,
-              runner,
-              retainedAgent: admittedRunnerAgent,
-              witness: runSnapshot ? undefined : operationWitness,
-              allowIdleCurrentGeneration: runSnapshot ? true : options?.requireActiveTurn !== true,
-              onRefused: options?.recordRefusal ? predicate => logger.debug(
-                '[PluginExec] Native launch runner authority refusal', { predicate, sessionId,
-                  ...(runSnapshot ? { executionRunId: correlationId } : {}) }) : undefined,
-            });
-          preparationStage = 'turn_authority';
-          if (!authorizeOperation(witness)) {
-            throw new PluginError({
-              code: 'plugin_services_turn_authority_unavailable',
-              message: 'Runner PluginServices turn authority is unavailable',
-            });
-          }
           preparationStage = providerTransition ? 'invocation_projection' : 'managed_provider';
           if (providerTransition) {
             // A Connected Account launch keeps no binding record; its gateway ends with the launch it belongs to.
