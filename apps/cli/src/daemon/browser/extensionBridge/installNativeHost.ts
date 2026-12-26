@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
-import { access, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, win32 } from 'node:path';
 import { promisify } from 'node:util';
@@ -334,6 +334,15 @@ async function readWindowsRegistryKeyDefault(registryKey: string): Promise<strin
   }
 }
 
+async function hasWindowsRegistryKeyDefault(registryKey: string): Promise<boolean> {
+  try {
+    await execFileAsync('reg.exe', ['query', registryKey]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 type ReadWindowsRegistryKey = (registryKey: string) => Promise<string | null>;
 
 async function hasExistingChromiumRegistration(
@@ -376,6 +385,7 @@ export async function installNativeHostManifests(input: Readonly<{
   localAppDataDir?: string;
   browsers?: readonly SupportedNativeHostBrowser[];
   onlyExistingBrowserDirs?: boolean;
+  hasWindowsRegistryKey?: (registryKey: string) => Promise<boolean>;
   readWindowsRegistryKey?: ReadWindowsRegistryKey;
   writeWindowsRegistryKey?: (registryKey: string, manifestPath: string) => Promise<void> | void;
 }>): Promise<Readonly<{ written: readonly NativeHostManifestTarget[]; wrapperPath: string }>> {
@@ -408,41 +418,53 @@ export async function installNativeHostManifests(input: Readonly<{
       ? SUPPORTED_FIREFOX_BROWSERS : undefined),
   });
 
-  const hasChromiumTarget = targets.some((target) => target.browser !== 'firefox');
-  const hasFirefoxTarget = targets.some((target) => target.browser === 'firefox');
+  const hasRegistryKey = input.hasWindowsRegistryKey
+    ?? (process.platform === 'win32' ? hasWindowsRegistryKeyDefault : undefined);
+  const detected = !input.browsers || input.onlyExistingBrowserDirs
+    ? (await Promise.all(targets.map(async target => {
+        if (target.browser === 'firefox' && !input.onlyExistingBrowserDirs) return target;
+        if (target.registryKey) {
+          const browserKey = win32.dirname(win32.dirname(target.registryKey));
+          return await hasRegistryKey?.(browserKey) ? target : null;
+        }
+        try {
+          return (await stat(dirname(dirname(target.manifestPath)))).isDirectory() ? target : null;
+        } catch {
+          return null;
+        }
+      }))).filter(target => target !== null)
+    : [];
+  const selected = input.onlyExistingBrowserDirs || detected.length > 0 ? detected : targets;
 
   const chromiumExtensionIds = input.extensionIds.map(id => id.trim()).filter(id => id && !isFirefoxAddonId(id));
-  let repairExistingChromium = false;
-  if (hasChromiumTarget && chromiumExtensionIds.length === 0) {
-    const chromiumTargets = targets.filter(target => target.browser !== 'firefox');
-    const readRegistry = input.readWindowsRegistryKey ?? (process.platform === 'win32' ? readWindowsRegistryKeyDefault : undefined);
-    const registered = await Promise.all(chromiumTargets.map(target => hasExistingChromiumRegistration(target, wrapperPath, readRegistry)));
-    // A Machine already set up keeps the extension it was set up for; otherwise this is the one Happier ships.
-    repairExistingChromium = input.browsers ? registered.every(Boolean) : registered.some(Boolean);
-    if (!repairExistingChromium) chromiumExtensionIds.push(DEFAULT_CHROMIUM_EXTENSION_ID);
-  }
-
-  const chromiumPayload = hasChromiumTarget && !repairExistingChromium
+  const readRegistry = input.readWindowsRegistryKey
+    ?? (process.platform === 'win32' ? readWindowsRegistryKeyDefault : undefined);
+  // Windows uses a shared Chromium manifest. An existing binding in another browser can own its allowlist.
+  const chromiumRegistrationTargets = platform === 'win32' && input.browsers
+    ? resolveNativeHostManifestTargets({ platform, homeDir: input.homeDir, localAppDataDir: input.localAppDataDir })
+    : targets.filter(target => target.browser !== 'firefox');
+  const existing = chromiumExtensionIds.length === 0 && selected.some(target => target.browser !== 'firefox')
+    ? (await Promise.all(chromiumRegistrationTargets.map(async target =>
+        await hasExistingChromiumRegistration(target, wrapperPath, readRegistry) ? target.browser : null,
+      ))).filter(browser => browser !== null)
+    : [];
+  const reuseSharedManifest = platform === 'win32' && existing.length > 0;
+  const eligibleTargets = selected.filter(target => target.browser === 'firefox' || (
+    !existing.includes(target.browser)
+    && (!reuseSharedManifest || Boolean(input.browsers) || detected.length > 0)
+  ));
+  const chromiumPayload = !reuseSharedManifest && eligibleTargets.some(target => target.browser !== 'firefox')
     ? buildNativeHostManifestPayload({
         hostExecutablePath: wrapperPath,
-        extensionIds: chromiumExtensionIds,
+        extensionIds: chromiumExtensionIds.length > 0 ? chromiumExtensionIds : [DEFAULT_CHROMIUM_EXTENSION_ID],
       })
     : null;
-  const firefoxPayload = hasFirefoxTarget
+  const firefoxPayload = eligibleTargets.some(target => target.browser === 'firefox')
     ? buildFirefoxNativeHostManifestPayload({
         hostExecutablePath: wrapperPath,
         extensionIds: input.extensionIds,
       })
     : null;
-
-  const pathExists = async (targetPath: string): Promise<boolean> => {
-    try {
-      await access(targetPath);
-      return true;
-    } catch {
-      return false;
-    }
-  };
 
   await mkdir(dirname(wrapperPath), { recursive: true });
   await writeFile(wrapperPath, wrapperContent, 'utf8');
@@ -455,12 +477,6 @@ export async function installNativeHostManifests(input: Readonly<{
   const writeRegistry =
     input.writeWindowsRegistryKey ?? (platform === 'win32' ? writeWindowsRegistryKeyDefault : undefined);
 
-  const eligibleFlags = input.onlyExistingBrowserDirs
-    ? await Promise.all(targets.map((target) => pathExists(dirname(dirname(target.manifestPath)))))
-    : targets.map(() => true);
-  // Repair the launcher only when reusing local registration. Each browser retains its own allowlist.
-  const eligibleTargets = targets.filter((target, index) => eligibleFlags[index] && (target.browser === 'firefox' || !repairExistingChromium));
-
   for (const target of eligibleTargets) {
     if (target.registryKey && !writeRegistry) {
       throw new Error(`Unable to register Windows native messaging host registry key: ${target.registryKey}`);
@@ -470,6 +486,7 @@ export async function installNativeHostManifests(input: Readonly<{
   // Deduplicate shared manifest files (e.g. win32 Chromium targets share one manifestPath) and write in parallel.
   const uniqueManifestWrites = new Map<string, string>();
   for (const target of eligibleTargets) {
+    if (target.browser !== 'firefox' && reuseSharedManifest) continue;
     if (!uniqueManifestWrites.has(target.manifestPath)) {
       uniqueManifestWrites.set(
         target.manifestPath,

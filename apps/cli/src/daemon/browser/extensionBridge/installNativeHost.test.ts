@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -269,6 +269,55 @@ describe('extensionBridge installNativeHost', () => {
     expect(readFileSync(repaired.wrapperPath, 'utf8')).toContain("'/opt/current/happier' browser native-host");
     const [chrome] = resolveNativeHostManifestTargets({ platform: 'linux', homeDir, browsers: ['chrome'] });
     expect(existsSync(chrome!.manifestPath)).toBe(false);
+  });
+
+  it.each(['linux', 'darwin'] as const)('registers only detected %s profiles and preserves each existing allowlist', async (platform) => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'happier-nm-detected-browser-'));
+    tempDirs.push(homeDir);
+    const base = { platform, homeDir, hostExecutablePath: '/opt/current/happier' };
+    const customId = 'abcdefghijklmnopabcdefghijklmnop';
+    const [chrome, edge] = resolveNativeHostManifestTargets({ platform, homeDir, browsers: ['chrome', 'edge'] });
+    mkdirSync(dirname(dirname(chrome!.manifestPath)), { recursive: true });
+
+    const first = await installNativeHostManifests({ ...base, extensionIds: [customId] });
+    expect(first.written.map(target => target.browser)).toEqual(['chrome']);
+    const chromeManifest = readFileSync(chrome!.manifestPath, 'utf8');
+    expect(JSON.parse(chromeManifest).allowed_origins).toEqual([`chrome-extension://${customId}/`]);
+
+    mkdirSync(dirname(dirname(edge!.manifestPath)), { recursive: true });
+    const second = await installNativeHostManifests({ ...base, extensionIds: [] });
+    expect(second.written.map(target => target.browser)).toEqual(['edge']);
+    expect(readFileSync(chrome!.manifestPath, 'utf8')).toBe(chromeManifest);
+    expect(JSON.parse(readFileSync(edge!.manifestPath, 'utf8')).allowed_origins)
+      .toEqual([`chrome-extension://${DEFAULT_CHROMIUM_EXTENSION_ID}/`]);
+  });
+
+  it('registers a newly detected Windows browser using the existing shared manifest', async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'happier-nm-detected-windows-'));
+    tempDirs.push(homeDir);
+    const registry = new Map<string, string>();
+    const detectedProfiles = new Set<string>();
+    const base = {
+      platform: 'win32' as const, homeDir, localAppDataDir: join(homeDir, 'AppData', 'Local'),
+      hostExecutablePath: 'C:\\current\\happier.exe',
+      extensionIds: [],
+      readWindowsRegistryKey: async (key: string) => registry.get(key) ?? null,
+      writeWindowsRegistryKey: (key: string, value: string) => { registry.set(key, value); },
+      hasWindowsRegistryKey: async (key: string) => detectedProfiles.has(key),
+    };
+    const root = (key: string) => win32.dirname(win32.dirname(key));
+    const [chrome, edge] = resolveNativeHostManifestTargets({ ...base, browsers: ['chrome', 'edge'] });
+    detectedProfiles.add(root(chrome!.registryKey!));
+    const first = await installNativeHostManifests(base);
+    expect([...registry.keys()]).toEqual([chrome!.registryKey]);
+    const manifest = readFileSync(chrome!.manifestPath, 'utf8');
+    expect(first.written.map(target => target.browser)).toEqual(['chrome']);
+
+    detectedProfiles.add(root(edge!.registryKey!));
+    const second = await installNativeHostManifests(base);
+    expect(second.written.map(target => target.browser)).toEqual(['edge']);
+    expect(registry.get(edge!.registryKey!)).toBe(chrome!.manifestPath);
+    expect(readFileSync(chrome!.manifestPath, 'utf8')).toBe(manifest);
   });
 
   it('uses the existing Windows registry binding before repairing its shared launcher', async () => {
