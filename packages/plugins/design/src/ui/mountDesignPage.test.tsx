@@ -518,6 +518,7 @@ it.each(['Panel launch', 'Work route'] as const)('starts Keep improving from Ses
         modelSelection: { v: 1, updatedAt: 7, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_own-key', modelId: 'glm-5.3-flash' } } };
     const { root, artifact, context, discussions } = studioFixture(1440);
     const frameId = 'pricing-page';
+    const panelRunId = 'ef9ecc8b-7f6a-4ce2-995f-b27c6f7a8b7e';
     const starts: unknown[] = [];
     const readSession = vi.fn(async (id: string, options: { includeActivity?: boolean; includeModelSelection?: boolean }) => {
         if (id !== 'session' || options.includeActivity !== false) return null;
@@ -538,7 +539,7 @@ it.each(['Panel launch', 'Work route'] as const)('starts Keep improving from Ses
     await act(() => mountDesignPageFixture({ ...context,
         surface: { ...context.surface, target: { kind: 'session', sessionId: 'session' } },
         ...(entry === 'Panel launch' ? {
-            subPath: undefined, launchInput: { artifactId: 'work', revision: artifact.revision, frameId },
+            subPath: undefined, launchInput: { artifactId: 'work', revision: artifact.revision, frameId, panelRunId },
         } : {}),
         hostApi: { executeAction, readSession },
     }));
@@ -555,6 +556,7 @@ it.each(['Panel launch', 'Work route'] as const)('starts Keep improving from Ses
     await act(async () => sheet?.querySelector<HTMLButtonElement>('button[type=submit]')?.click());
     expect(starts).toEqual([expect.objectContaining({
         sessionId: 'session', engines: [sessionEngine], judgeEngine: sessionEngine,
+        ...(entry === 'Panel launch' ? { previous: { runId: panelRunId, round: 1 } } : { brief: expect.stringMatching(/^Improve /) }),
         improve: { ref: { serverId: 'home', artifactId: 'work' }, revision: artifact.revision, frameId, rounds: 3 },
     })]);
 });

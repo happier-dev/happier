@@ -248,6 +248,7 @@ export type DesignEditorMountInput = Readonly<{
   /** The Session a Details pane belongs to: where Ask agent sends a thread. */
   sessionId?: string | null;
   readSessionEngine?: ReadDesignSessionEngine;
+  improveFrom?: Parameters<typeof designImproveSetup>[0]['from'];
   /** The viewer can edit this work (decides proposals); viewers comment and ask agents only. */
   canEdit?: boolean;
   appearance?: 'light' | 'dark';
@@ -2821,7 +2822,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return designImproveSetup({
       executeAction: input.executeAction, sessionId: input.sessionId!, signal: input.signal,
       presentFailure: input.presentFailure,
-      from: { brief: `Improve ${name}.` },
+      from: input.improveFrom ?? { brief: `Improve ${name}.` },
       target: { ref, frameId, name, async revision() {
         const saved = await savedWork();
         if (!saved?.artifact || !saved.work.frames[frameId]) throw new Error(say('plugins.design.ui.thisFrameIsNoLonger', 'This frame is no longer in the design.'));

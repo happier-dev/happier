@@ -684,6 +684,9 @@ export async function mountDesignPage(context: RenderContext) {
                 opened: opened(),
                 initialDiscussions: basis.initialDiscussions,
                 retainSavedRevision: Boolean(originalRevision || input.refinement),
+                ...(panelRunId && sessionId ? {
+                    improveFrom: { previous: { runId: panelRunId, round: Math.max(1, input.round?.round ?? 1) } },
+                } : {}),
                 ...(!frozen && !signedInLink ? {
                     onSavedRevision: async (saved: ArtifactRevisionV1) => {
                         await displayed.write(ref, saved, { ...options, round: input.round }, 'refined', originalRevision);
