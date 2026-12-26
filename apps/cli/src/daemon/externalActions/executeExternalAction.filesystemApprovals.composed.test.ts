@@ -2235,6 +2235,41 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       expect(h.networkPaths.filter(path => path === 'POST /v1/artifacts')).toHaveLength(1);
     } finally { await h.close(); }
   });
+  it('runs services stop for an encrypted Use guest after the guest answers Ask', async () => {
+    const actionId = 'localServices.actions.stopManaged';
+    const h = await createHarness(actionId, 'ask', false, 'srv_n2', undefined, false, false,
+      { authentication: 'terminal', machineCustodianAccountId: 'host', machineRole: 'use', encryptedGuest: true });
+    try {
+      const seeded = await h.seedMoveService();
+      seeded.finishStop();
+      let asks = 0;
+      const result = await h.runPublicCli({ requestId: 'encrypted-guest-cli-stop', action: 'stop_managed',
+        target: seeded.request.currentTarget, force: false }, actionId, { yes: true, readHomeSettings: true,
+        friendlyStop: true, fromAnotherComputer: true, beforeApproval: () => {
+          asks++;
+          expect(seeded.snapshot().state).toBe('running');
+        } });
+      const failure = result as { error?: { code?: string; failureCause?: { phase?: string; nativeErrorReason?: string } } };
+      expect(result?.ok, JSON.stringify({ code: failure.error?.code, phase: failure.error?.failureCause?.phase,
+        reason: failure.error?.failureCause?.nativeErrorReason, asks, stopCalls: seeded.stopCalls() })).toBe(true);
+      expect(result.data).toMatchObject({ status: 'succeeded' });
+      expect(asks).toBe(1);
+      expect(seeded.snapshot().state).toBe('stopped');
+      expect(seeded.stopCalls()).toBe(1);
+      expect(h.networkPaths.filter(path => path === 'POST /v1/artifacts')).toHaveLength(1);
+      expect(h.rpcOutcomes.some(outcome => {
+        const admission = outcome as { phase?: string; accountId?: string; custodianAccountId?: string;
+          admittedMachineRole?: string; opensRequesterCredentials?: boolean };
+        return admission.phase === 'original.guestAdmission' && admission.accountId === 'account'
+          && admission.custodianAccountId === 'host' && admission.admittedMachineRole === 'use'
+          && admission.opensRequesterCredentials === false;
+      })).toBe(true);
+    } finally {
+      await Promise.all(h.serviceInstances().map(service => service.stop()));
+      await h.close();
+    }
+  });
+
   it.each(['cli', 'mcp'] as const)('approves a fresh cross-Account Stop from %s through its original Account without disclosing a sign-in', async surface => {
     const h = await createHarness('localServices.actions.stopManaged', 'ask', false, 'srv_n2', undefined, false, false,
       { authentication: 'terminal', machineCustodianAccountId: 'host', machineRole: 'manage' });

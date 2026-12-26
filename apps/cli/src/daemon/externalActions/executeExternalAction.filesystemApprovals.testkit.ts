@@ -85,7 +85,8 @@ import { createActiveAccountSettingsConnectedAccountSecrets, createQualifiedConn
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
-import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createArtifactOwnerRecipientFixture, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -389,7 +390,11 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     } : {}),
   });
   const guestMaterial = cliPolicy?.encryptedGuest ? { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) } : undefined;
+  const guestSealRecipient = guestMaterial && await createArtifactOwnerRecipientFixture({
+    homeId, accountId: 'account', accountSecret: guestMaterial.machineKey,
+  });
   const guestCredentials = guestMaterial && { token: uiToken, encryption: { ...guestMaterial,
+    contentRoot: deriveAccountContentRootV2(guestMaterial.machineKey),
     publicKey: new Uint8Array(tweetnacl.box.keyPair.fromSecretKey(guestMaterial.machineKey).publicKey) } };
   if (guestCredentials) protectedMoveContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(guestCredentials.encryption.publicKey);
   /** What the guest's own App reads and sends inside the sealed request, with the App's own Protocol functions. */
@@ -410,7 +415,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     && Reflect.get(headers, 'Authorization') === `Bearer ${token}`) ? guestCredentials : undefined;
   const accountCurrentness = (headers?: unknown) => ({ mode: protectedMoveCredentials || guestAsks(headers) ? 'e2ee' as const : 'plain' as const,
     version: encryptionVersion, updatedAt: encryptionVersion, signingKeyFingerprint: null,
-    contentKeyFingerprint: guestMaterial && !guestAsks(headers) ? null : protectedMoveContentKeyFingerprint });
+    contentKeyFingerprint: guestMaterial && !guestAsks(headers) ? null : protectedMoveContentKeyFingerprint,
+    ...(guestAsks(headers) ? guestSealRecipient : {}) });
   const protectRequester = async () => {
     const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
     const recipientPublicKey = new Uint8Array(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
@@ -628,7 +634,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
           // Home binds an installed Session's verified origin and source into its root.
           ...(request.sessionActionOrigin && request.sessionActionSource ? {
             sessionActionOrigin: request.sessionActionOrigin, sessionActionSource: request.sessionActionSource } : {}),
-          accountEncryptionMode: 'plain', serverIdentityId: homeId, machineId: request.machineId,
+          accountEncryptionMode: guestAsks(options?.headers) ? 'e2ee' : 'plain', serverIdentityId: homeId, machineId: request.machineId,
           installationId: request.machineId === target.machineId ? installation.installationId : 'source-installation', actionId: requestedActionId, requestId: request.envelope.requestId,
           ...(request.envelope.idempotencyKey === undefined ? {} : { idempotencyKey: request.envelope.idempotencyKey }),
           target: request.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
@@ -735,7 +741,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     }
     if (path === '/v1/artifacts') {
       const input = readCarrierMutation(body);
-      artifact = { ...input, ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain',
+      artifact = { ...input, ownerAccountId: 'account', access: 'owner', encryptionMode: guestAsks(options?.headers) ? 'e2ee' : 'plain',
         publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
       announceArtifact(String(artifact.id));
       return { status: 200, data: { ...artifact, created: true } };
@@ -1564,7 +1570,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   const issuerParams = { ...params, ...(features ? { resolveServerFeaturesSnapshot: () => features } : {}) };
   // The production CLI composer supplies Account Actions used by placement,
   // including worker preferences; the low-level harness omits those ports.
-  const cliCredentials = { ...credentials, token: cliPolicy?.authentication === 'account' ? uiToken : cliToken };
+  const cliCredentials = { ...credentials, ...(guestCredentials ? { encryption: guestCredentials.encryption } : {}),
+    token: cliPolicy?.authentication === 'account' ? uiToken : cliToken };
   const originalCliSettings = cliPolicy?.hostOnlyAsk ? { ...settings,
       getAccountSettings: cliPolicy.hostOnlyAsk === 'unavailable' ? () => null : settings.getAccountSettings,
       getActionsSettings: () => normalizeActionsSettingsV1({
@@ -1732,7 +1739,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     },
     async runPublicCli(input: unknown, requestedActionId: ActionId,
       options?: Readonly<{ yes: true; beforeApproval?: () => void; machineId?: string; requestId?: string; fromAnotherComputer?: true;
-        readHomeSettings?: true }>) {
+        readHomeSettings?: true; friendlyStop?: true }>) {
       if (options?.readHomeSettings) resetInMemoryAccountSettingsContextForTests();
       writeDaemonState({ pid: process.pid, startedAt: Date.now(), startedWithCliVersion: 'test',
         httpPort: runtime.controlPort, controlToken: runtime.controlToken,
@@ -1740,13 +1747,10 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       const output = captureConsoleJsonOutput();
       const previousExitCode = process.exitCode;
       try {
-        await handleActionsCommand(['invoke', requestedActionId, '--input-json', JSON.stringify(input),
-          ...(options?.machineId ? ['--machine-id', options.machineId, '--server-id', homeId] : []),
-          ...(options?.requestId ? ['--request-id', options.requestId] : []),
-          ...(options?.yes ? ['--yes'] : []), '--json'], {
+        const deps = {
           readCredentialsFn: async () => cliCredentials,
           readCredentialsForServerIdFn: async () => cliCredentials,
-          createExecutorFn: executorParams => {
+          createExecutorFn: (executorParams: Parameters<typeof createCliActionExecutorFromCredentials>[0]) => {
             const onApprovalRequested = executorParams.onApprovalRequested;
             return createCliActionExecutorFromCredentials({ ...executorParams,
               ...(options?.readHomeSettings ? {} : { actionsSettingsProvider: originalCliSettings }),
@@ -1756,7 +1760,23 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
               } } : {}),
             });
           },
-        });
+        };
+        if (options?.friendlyStop) {
+          const { findCompiledActionCliCommandAsync } = await import('@/cli/actions/compiledCommands');
+          const { runCompiledActionCliCommand } = await import('@/cli/actions/executeCommand');
+          const { LocalServiceActionRequestV1Schema } = await import('@happier-dev/protocol/local/services/actions/v1');
+          const command = await findCompiledActionCliCommandAsync(['services', 'stop']);
+          if (!command) throw new Error('Missing services stop');
+          const request = LocalServiceActionRequestV1Schema.parse(input);
+          await runCompiledActionCliCommand({ command, argv: ['services', 'stop',
+            '--request-id', request.requestId, '--target-json', JSON.stringify(request.target),
+            '--json'], confirmedByPerson: options.yes, deps });
+        } else {
+          await handleActionsCommand(['invoke', requestedActionId, '--input-json', JSON.stringify(input),
+            ...(options?.machineId ? ['--machine-id', options.machineId, '--server-id', homeId] : []),
+            ...(options?.requestId ? ['--request-id', options.requestId] : []),
+            ...(options?.yes ? ['--yes'] : []), '--json'], deps);
+        }
         return output.json();
       } finally { output.restore(); process.exitCode = previousExitCode; }
     },

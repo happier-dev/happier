@@ -1432,7 +1432,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     const routeHostChildAction = (credentials: StoredCredentials): NonNullable<ActionExecutorDeps['routeHostChildAction']> =>
       async ({ actionId, input, context, admittedTerminalMachineEffect }) => {
         const root = context.externalActionExecutionAuthorization?.binding;
-        const target = context.externalActionTarget;
+        // A terminal Stop replay can carry its reviewed Service handle without a CLI Machine selector.
+        const stop = admittedTerminalMachineEffect && !context.externalActionTarget && isLocalServiceStopActionIdV1(actionId)
+          ? readLocalServiceControlActionRequest(actionId, input) : null;
+        const target = context.externalActionTarget ?? (stop ? { kind: 'machine' as const, machineId: stop.target.machineId } : undefined);
         if (admittedTerminalMachineEffect) {
           if (!isOriginalCliActionContext(context) || target?.kind !== 'machine' || !context.actionRequestId
             || context.authenticatedLocalRootCustody || context.machineAdmission
