@@ -42,7 +42,9 @@ export function projectHistoricalLinkReviewMessages(
     discussionId: string,
     messages: readonly HistoricalReviewMessageInput[],
 ): DesignCommentThread[] {
-    const byId = new Map(messages.map(message => [message.id, message]));
+    const reviewMessages = messages.filter(message => message.producer?.kind === 'public_share_guest'
+        || (message.replyTo && message.content?.publicReview));
+    const byId = new Map(reviewMessages.map(message => [message.id, message]));
     const rootOf = (message: HistoricalReviewMessageInput) => {
         if (!message.replyTo || !byId.has(message.replyTo)) return message;
         let current = message;
@@ -54,7 +56,7 @@ export function projectHistoricalLinkReviewMessages(
         return current;
     };
     const grouped = new Map<string, HistoricalReviewMessageInput[]>();
-    for (const message of [...messages].sort((left, right) => left.createdAt - right.createdAt)) {
+    for (const message of reviewMessages.sort((left, right) => left.createdAt - right.createdAt)) {
         const root = rootOf(message);
         const bucket = grouped.get(root.id);
         if (bucket) bucket.push(message);

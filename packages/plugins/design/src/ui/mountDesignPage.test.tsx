@@ -1037,7 +1037,7 @@ it('wires fetchPublicReviewDiscussions through owner-admitted discussion.list so
     expect(executeAction).toHaveBeenCalledWith('discussion.read', expect.objectContaining({ discussionId: 'disc-revoked-1' }), expect.anything());
 });
 
-it('scopes fetchPublicReviewDiscussions strictly to the requested preview artifactId so comments from Work B never appear under Work A', async () => {
+it.each(['internal note', 'guest post'] as const)('shows only outward messages for the revoked link of Work A when the latest message is a %s', async (latest) => {
     const { root, artifact, context, discussions } = studioFixture(1440);
     const makeDiscussion = (id: string, shareId: string, text: string, reviewer: string) => ({
         id,
@@ -1076,7 +1076,23 @@ it('scopes fetchPublicReviewDiscussions strictly to the requested preview artifa
             leave: false,
         },
     });
-    const workADiscussion = makeDiscussion('disc-work-a', 'share-a', 'Work A feedback', 'Alice');
+    const workABase = makeDiscussion('disc-work-a', 'share-a', 'Work A feedback', 'Alice');
+    const guest = workABase.latestMessage;
+    const outward = {
+        ...guest, id: 'public-answer', seq: 2, producerV1: null, authorAccountId: 'owner',
+        createdAt: guest.createdAt + 1,
+        content: { v: 1, parts: [{ t: 'text', text: 'Public answer from the owner' }], publicReview: { name: 'Owner' } },
+    };
+    const internal = {
+        ...outward, id: 'private-note', seq: 3, createdAt: guest.createdAt + 2,
+        content: { v: 1, parts: [{ t: 'text', text: 'Private note from the owner' }] },
+    };
+    const otherGuest = {
+        ...guest, id: 'second-guest', seq: 4, createdAt: guest.createdAt + 3,
+        content: { v: 1, parts: [{ t: 'text', text: 'Last guest feedback' }], publicReview: { name: 'Chris' } },
+    };
+    const latestMessage = latest === 'internal note' ? internal : otherGuest;
+    const workADiscussion = { ...workABase, latestMessage, messageSeq: latestMessage.seq };
     const workBDiscussion = makeDiscussion('disc-work-b', 'share-b', 'Work B feedback', 'Bob');
     const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
         if (id === 'artifact.get') return { artifact };
@@ -1100,6 +1116,20 @@ it('scopes fetchPublicReviewDiscussions strictly to the requested preview artifa
         }
         if (id === 'discussion.read' && (input.discussionId === 'disc-work-a' || input.discussionId === 'disc-work-b')) {
             const isWorkA = input.discussionId === 'disc-work-a';
+            if (isWorkA) {
+                const readPage = input.beforeSeq === undefined
+                    ? (latest === 'internal note' ? [outward, internal] : [outward, internal, otherGuest])
+                    : [guest];
+                return {
+                    v: 1, serverId: 'home', discussionId: workADiscussion.id, messageSeq: latestMessage.seq,
+                    hasMoreOlder: input.beforeSeq === undefined, incomplete: false,
+                    messages: readPage.map(row => ({
+                        ...row, discussionId: workADiscussion.id, mentionedAccountIds: [],
+                        messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId: workADiscussion.id }, messageId: row.id },
+                        ...(row.authorAccountId ? { replyTarget: { kind: 'message', messageId: guest.id } } : {}),
+                    })),
+                };
+            }
             return {
                 v: 1,
                 serverId: 'home',
@@ -1134,6 +1164,11 @@ it('scopes fetchPublicReviewDiscussions strictly to the requested preview artifa
     await vi.waitFor(() => {
         expect(root.textContent).toContain('Work A feedback');
     });
+    const previousReview = [...root.querySelectorAll<HTMLButtonElement>('[data-previous-link-thread]')]
+        .find(button => button.textContent?.includes('Work A feedback'))!;
+    await act(async () => previousReview.click());
+    expect(root.textContent).toContain('Public answer from the owner');
+    expect(root.textContent).not.toContain('Private note from the owner');
     expect(root.textContent).not.toContain('Work B feedback');
     expect(executeAction).toHaveBeenCalledWith(
         'discussion.list',

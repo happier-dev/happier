@@ -207,14 +207,7 @@ export async function mountDesignPage(context: RenderContext) {
         if (fetchOptions.signal.aborted) return { discussions: [], next: null };
         const parsed = DiscussionListResultV1Schema.safeParse(listed);
         if (!parsed.success) return { discussions: [], next: null };
-        const discussions = parsed.data.discussions
-            .filter((discussion) => {
-                if (discussion.anchor !== null) return false;
-                if (discussion.latestMessage.producerV1?.kind === 'public_share_guest') return true;
-                const content = discussion.latestMessage.content;
-                return content !== null && content !== undefined && 'publicReview' in content && content.publicReview !== undefined;
-            })
-            .map((discussion) => ({ id: discussion.id }));
+        const discussions = parsed.data.discussions.map(({ id }) => ({ id }));
         return { discussions, next: parsed.data.nextCursor ?? null };
     };
     const readSessionEngine = sessionId && typeof hostApi.readSession === 'function'
