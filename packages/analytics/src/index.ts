@@ -71,6 +71,10 @@ const DEFAULT_BATCH_SIZE = 50;
 export const HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS = 20 * DEFAULT_BATCH_SIZE;
 const DEFAULT_FLUSH_DELAY_MS = 1000;
 const DEFAULT_TIMEOUT_MS = 3000;
+/** The receiver refuses a larger request (ANALYTICS_INGEST_LIMITS_V1.bodyBytes). */
+const MAX_REQUEST_BYTES = 256 * 1024;
+/** Browsers refuse a larger body that has to outlive the page. */
+const MAX_UNLOAD_BYTES = 64 * 1024;
 
 function extractScalars(input: AnalyticsProperties): Record<string, AnalyticsScalar> | undefined {
   const scalars: Record<string, AnalyticsScalar> = {};
@@ -229,8 +233,8 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
         method: 'POST',
         headers: { authorization: `Bearer ${options.key}`, 'content-type': 'application/json' },
         body,
-        // Finish sending after the visitor leaves. Browsers refuse such bodies above 64 KiB (at most 3 bytes per character).
-        keepalive: body.length * 3 <= 64 * 1024,
+        // Finish sending after the visitor leaves. At most 3 bytes per character.
+        keepalive: body.length * 3 <= MAX_UNLOAD_BYTES,
         credentials: 'omit',
         signal,
       });
@@ -241,6 +245,18 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     }
   }
 
+  /** Take the next events that fit one request, at most 3 bytes per character. A single event always goes. */
+  function takeBatch(maxBytes: number): AnalyticsEventPayload[] {
+    let characters = '{"events":[]}'.length;
+    let count = 0;
+    while (count < queue.length && count < batchSize) {
+      characters += JSON.stringify(queue[count]).length + 1;
+      if (count > 0 && characters * 3 > maxBytes) break;
+      count += 1;
+    }
+    return queue.splice(0, count);
+  }
+
   function flush(): Promise<void> {
     clearTimer();
     if (inFlight) return inFlight;
@@ -248,7 +264,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     if (!queue.length) return Promise.resolve();
     inFlight = Promise.resolve().then(async () => {
       try {
-        while (queue.length && !trackingDisabled()) await send(queue.splice(0, batchSize));
+        while (queue.length && !trackingDisabled()) await send(takeBatch(MAX_REQUEST_BYTES));
         if (trackingDisabled()) queue.length = 0;
       } finally {
         inFlight = undefined;
@@ -269,7 +285,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     }
     const beaconUrl = buildPublicWriteUrl(options.url, options.key);
     while (queue.length) {
-      const batch = queue.splice(0, batchSize);
+      const batch = takeBatch(MAX_UNLOAD_BYTES);
       try {
         beacon(beaconUrl, JSON.stringify({ events: batch }));
       } catch {

@@ -195,6 +195,39 @@ describe('browser analytics', () => {
     } finally { client.dispose(); vi.unstubAllGlobals(); }
   });
 
+  it('splits visits with much text into requests the receiver and the browser accept', async () => {
+    const { window } = browser();
+    const received: string[] = [];
+    // The receiver refuses a body above 256 KiB, a browser refuses a beacon above 64 KiB.
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      const body = String(init?.body);
+      if (Buffer.byteLength(body) > 256 * 1024) return new Response(null, { status: 413 });
+      received.push(...(JSON.parse(body) as { events: { name: string }[] }).events.map(event => event.name));
+      return new Response();
+    });
+    const sendBeacon = vi.fn((_url: string, body: string) => {
+      if (Buffer.byteLength(body) > 64 * 1024) return false;
+      received.push(...(JSON.parse(body) as { events: { name: string }[] }).events.map(event => event.name));
+      return true;
+    });
+    vi.stubGlobal('navigator', { ...globalThis.navigator, sendBeacon });
+    const client = createAnalyticsClient({ ...options, fetch, captureWebVitals: false, batchSize: 100 });
+    const capture = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => {
+      const name = `${prefix}-${index}`;
+      client.capture(name, Object.fromEntries(Array.from({ length: 6 }, (_, key) => [`note${key}`, (index % 2 ? '\u20ac' : 'a').repeat(index % 2 ? 200 : 450)])));
+      return name;
+    });
+    try {
+      const sent = capture('sent', 99);
+      await client.flush();
+      expect(received).toEqual(sent);
+      const leaving = capture('leaving', 30);
+      window.dispatchEvent(new Event('pagehide'));
+      await client.flush();
+      expect(received).toEqual([...sent, ...leaving]);
+    } finally { client.dispose(); vi.unstubAllGlobals(); }
+  });
+
   it('preserves the five campaign parameters and sends the document referrer only with the entry pageview', async () => {
     const { events, fetch, location } = browser();
     const client = createAnalyticsClient({ ...options, fetch });
