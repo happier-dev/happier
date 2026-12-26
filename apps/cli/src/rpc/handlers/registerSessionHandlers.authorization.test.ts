@@ -179,7 +179,6 @@ describe('Session RPC registration authorization coverage', () => {
       getSessionMetadata: null,
       isUsageLimitRecoveryEnabled: null,
       sessionRuntimeControls: null,
-      notifyUsageLimitWaitResumeCancelled: null,
     });
     registerActionSpecRpcHandlers({
       rpcHandlerManager: registrar,

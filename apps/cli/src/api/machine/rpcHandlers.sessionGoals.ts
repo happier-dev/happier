@@ -314,8 +314,9 @@ function resolveLocalUsageLimitContext(params: Readonly<{
     rawSession: transport.rawSession,
   });
   const daemonOwnedCheck = params.operation === 'checkNow' && readRuntimeAuthUsageLimitRecoveryAttemptId(metadata, readLatestUsageLimitFailureIssue(transport.rawSession)) !== null;
-  // A live runner keeps its own wait. The pool is this daemon's to move, so a switch never belongs to the runner.
-  if (transport.rawSession.active === true && params.operation !== 'switchAccountNow' && !daemonOwnedCheck
+  // The wait routers pick the owner for enable and cancel. Only this daemon can move the pool.
+  if (transport.rawSession.active === true && params.operation !== 'enable' && params.operation !== 'cancel'
+    && params.operation !== 'switchAccountNow' && !daemonOwnedCheck
     && !params.custody.ownsActiveRecovery) {
     return {
       ok: false,

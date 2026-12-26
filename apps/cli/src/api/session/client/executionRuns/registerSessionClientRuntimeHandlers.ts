@@ -18,7 +18,6 @@ import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/re
 import type { AccountSettings, ActionExecutorDeps, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
-import { notifyDaemonConnectedServiceUsageLimitWaitResumeCancel } from '@/daemon/controlClient';
 import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
@@ -1335,8 +1334,6 @@ export function registerSessionClientRuntimeHandlers(
             recipient?: import('@happier-dev/protocol').ParticipantRecipientV1;
         }>) => params.enqueueSessionUserMessage(request),
         transcriptActionExecutor,
-        notifyUsageLimitWaitResumeCancelled: async (request) =>
-            await notifyDaemonConnectedServiceUsageLimitWaitResumeCancel(request),
         readCurrentUsageLimitRecoveryIssue: async (sessionId) => {
             const credentials = await readOwnerAccountCredentials();
             if (!credentials || !await ownerAccountIsCurrent()) throw new Error('usage_limit_recovery_account_unavailable');

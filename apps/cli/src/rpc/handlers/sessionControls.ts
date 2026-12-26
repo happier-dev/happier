@@ -306,10 +306,6 @@ export function registerSessionControlHandlers(
     isUsageLimitRecoveryEnabled?: (() => Promise<boolean> | boolean) | null;
     checkRuntimeAuthUsageLimitRecovery?: CheckRuntimeAuthUsageLimitRecovery | null;
     readCurrentUsageLimitRecoveryIssue?: ReadCurrentUsageLimitRecoveryIssue | null;
-    notifyUsageLimitWaitResumeCancelled?: ((request: Readonly<{
-      sessionId: string;
-      attemptId: string;
-    }>) => Promise<unknown> | unknown) | null;
   }>,
 ): void {
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_MANAGED_HOOKS, async (raw: unknown, context) => {
@@ -747,36 +743,16 @@ export function registerSessionControlHandlers(
         ? { runtimeAuthRecoveryAttemptId: request.runtimeAuthRecoveryAttemptId }
         : {}),
     };
-    const propagateCancelToDaemon = async <T>(result: T): Promise<T> => {
-      if (
-        !result
-        || typeof result !== 'object'
-        || (result as { ok?: unknown }).ok !== true
-        || typeof opts.notifyUsageLimitWaitResumeCancelled !== 'function'
-        || typeof exactRequest.runtimeAuthRecoveryAttemptId !== 'string'
-      ) {
-        return result;
-      }
-      try {
-        await opts.notifyUsageLimitWaitResumeCancelled({
-          sessionId: exactRequest.sessionId,
-          attemptId: exactRequest.runtimeAuthRecoveryAttemptId,
-        });
-      } catch {
-        // Best-effort propagation must not turn a successful user cancel into a failure.
-      }
-      return result;
-    };
     if (typeof opts.sessionRuntimeControls?.cancelUsageLimitWaitResume !== 'function') {
       return normalizeUsageLimitRecoveryOperationResult(
         unsupported(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL),
         { sessionId: request.sessionId },
       );
     }
-    return await propagateCancelToDaemon(normalizeUsageLimitRecoveryOperationResult(
+    return normalizeUsageLimitRecoveryOperationResult(
       await opts.sessionRuntimeControls.cancelUsageLimitWaitResume(exactRequest),
       { sessionId: request.sessionId },
-    ));
+    );
   });
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW, async (raw: unknown) => {

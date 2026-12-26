@@ -457,9 +457,10 @@ eligible for another read after backoff.
 
 Development-only usage-limit recovery lets a waiting session continue after a
 reported usage-limit reset, including sessions using a native provider login.
-It requires usage-limit recovery support on the relay and automatic resume to be
-enabled. Checks from an active session, the CLI and MCP use the same recovery
-attempt; changing how you check does not start a separate recovery loop.
+It requires usage-limit recovery support on the relay. When the Session card
+offers **Resume when limit resets**, choose it to start a wait. You can use it
+again after choosing **Cancel wait**. Checks from an active session, the CLI
+and MCP use the same recovery attempt.
 
 Happier manages the wait even when the Agent has no separate quota-check command.
 A reported reset or retry-after determines when it can try to continue. When

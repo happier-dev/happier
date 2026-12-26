@@ -792,7 +792,6 @@ describe('registerSessionHandlers session controls', () => {
     const enableUsageLimitWaitResume = vi.fn(async () => ({ ok: true, recovery: { status: 'waiting' } }));
     const cancelUsageLimitWaitResume = vi.fn(async () => ({ ok: true, recovery: { status: 'cancelled' } }));
     const checkUsageLimitRecoveryNow = vi.fn(async () => ({ ok: true, status: 'waiting' }));
-    const notifyUsageLimitWaitResumeCancelled = vi.fn(async () => ({ ok: true }));
 
     registerSessionHandlers(registrar, process.cwd(), {
       isUsageLimitRecoveryEnabled: async () => true,
@@ -801,7 +800,6 @@ describe('registerSessionHandlers session controls', () => {
         cancelUsageLimitWaitResume,
         checkUsageLimitRecoveryNow,
       },
-      notifyUsageLimitWaitResumeCancelled,
     });
 
     await expect(handlers.get(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE)?.({
@@ -833,10 +831,6 @@ describe('registerSessionHandlers session controls', () => {
       issueFingerprint: 'usage-limit:sess_1:reset',
       armedAtMs: 1_700_000_000_000,
       runtimeAuthRecoveryAttemptId: 'runtime-auth-attempt:exact-1',
-    });
-    expect(notifyUsageLimitWaitResumeCancelled).toHaveBeenCalledWith({
-      sessionId: 'sess_1',
-      attemptId: 'runtime-auth-attempt:exact-1',
     });
     expect(checkUsageLimitRecoveryNow).toHaveBeenCalledWith({
       sessionId: 'sess_1',

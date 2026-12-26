@@ -20,7 +20,7 @@ import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happi
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -39,9 +39,10 @@ import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { resolveCliFeatureDecisionForServer } from '@/features/featureDecisionService';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
-import { bindRequesterSessionCredentialScope } from '@/persistence';
+import { bindRequesterSessionCredentialScope, type StoredCredentials } from '@/persistence';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
-import { sealSessionMessageContent, tryOpenSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import { sealSessionMessageContent, tryDecryptSessionOwnerMetadataView, tryOpenSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import { buildRecoveryIntentFromUsageLimitIssue } from '@/session/usageLimitRecoveryControls/buildUsageLimitRecoveryIntent';
 import {
   createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub,
   createSessionTurnMutationAppliedSocketAck, resolveApiSessionSocketDefaultAck,
@@ -86,10 +87,12 @@ const protectedFeatures = FeaturesResponseSchema.parse({
       publisherAuthority: { protocolVersion: 1 } } },
 });
 
-async function createProtectedRecoveryHome() {
+async function createProtectedRecoveryHome(ownMachine = false, accountSettings = protectedSettings) {
   resetServerFeaturesClientForTests();
   onTestFinished(resetServerFeaturesClientForTests);
-  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`;
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester',
+    ...(ownMachine ? { provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } } : {}),
+  })).toString('base64url')}.fixture`;
   const machineKey = nacl.box.keyPair();
   const contentRoot = nacl.randomBytes(32);
   const credentials = { token, encryption: {
@@ -102,7 +105,7 @@ async function createProtectedRecoveryHome() {
   });
   const settings = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
     writePolicy, kind: 'account_settings', material: { type: 'contentRoot', contentRoot },
-    payload: protectedSettings, randomBytes: nacl.randomBytes,
+    payload: accountSettings, randomBytes: nacl.randomBytes,
   }) };
   const material = await createResourceDataKey({ credentials, mode: 'e2ee', suite: 'self', purpose: 'session' });
   if (material.mode !== 'e2ee') throw new Error('Expected the requester Session key');
@@ -129,9 +132,10 @@ async function createProtectedRecoveryHome() {
     undefined, true, createFirstConversationAgentFixture('quota fixture', {
       nativeSession: { providerSessionId: 'protected-native-child' },
     }), undefined, {
-      credentials: { token: custodianToken, encryption: null },
+      credentials: ownMachine ? credentials : { token: custodianToken, encryption: null },
+      ...(ownMachine ? { accountActionCredentials: credentials } : {}),
       requesterCredentials: credentials, freshRequesterCustody: true,
-      machineAccess: { custodianAccountId: 'custodian', role: 'use', admitted: true },
+      machineAccess: { custodianAccountId: ownMachine ? 'requester' : 'custodian', role: 'use', admitted: true },
       homeServerIdentityId: protectedHomeIdentity,
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: protectedHomeIdentity }),
       resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: protectedFeatures }),
@@ -194,7 +198,7 @@ async function createProtectedRecoveryHome() {
     }) };
   });
   const { tracked, daemon } = h;
-  tracked.hostedSession = hostedSessionFixture();
+  if (!ownMachine) tracked.hostedSession = hostedSessionFixture();
   const checkOwner = createInactiveUsageLimitRecoveryCheckOwner();
   const scheduler = checkOwner.createScheduler({ nowMs: Date.now });
   onTestFinished(() => scheduler.dispose());
@@ -204,10 +208,11 @@ async function createProtectedRecoveryHome() {
     settleLostRuntimeAuthUsageLimitWait: daemon.settleLostRuntimeAuthUsageLimitWait,
     checkRuntimeAuthUsageLimitRecovery: daemon.checkRuntimeAuthUsageLimitRecovery,
     cancelConnectedServiceRuntimeAuthRecovery: daemon.cancelConnectedServiceRuntimeAuthRecovery,
+    ...(ownMachine ? { stageUsageLimitRecoveryMutation: h.requester.daemonSessionMutationCustody.stage } : {}),
     scheduleInactiveSessionUsageLimitRecoveryCheck: input => checkOwner.schedule({ ...input, scheduler }),
     ...(daemon.externalActionIngressOwner ? { externalActionIngressOwner: daemon.externalActionIngressOwner } : {}),
   });
-  expect(h.requester.bootstrap.allowNativeAccountCredentials).toBe(false);
+  if (!ownMachine) expect(h.requester.bootstrap.allowNativeAccountCredentials).toBe(false);
   const sealAccountCredential = (values: Readonly<Record<string, string>>) => sealQualifiedConnectedAccountContentEnvelope({
     writePolicy, kind: 'credential', accountMode: 'e2ee', material: { type: 'contentRoot', contentRoot },
     payload: { v: 1, values }, randomBytes: nacl.randomBytes,
@@ -224,7 +229,7 @@ async function createProtectedRecoveryHome() {
     wait = { status: 'armed', dueAtMs: recovery.nextCheckAtMs };
   };
   return { h, row, reads, writes, scheduler, registration, readRecovery, readWait: () => wait,
-    metadata, material, machineKey, token, storeMetadata, seedLinkedWaitOnPredecessor, sealAccountCredential };
+    metadata, material, machineKey, token, credentials, accountSettings, storeMetadata, seedLinkedWaitOnPredecessor, sealAccountCredential };
 }
 
 function makeUsageLimitIssue(now: number, turnId: string): SessionRuntimeIssueV1 {
@@ -235,14 +240,9 @@ function makeUsageLimitIssue(now: number, turnId: string): SessionRuntimeIssueV1
 
 type ProtectedRecoveryHome = Awaited<ReturnType<typeof createProtectedRecoveryHome>>;
 
-/** The real protected runner: it holds the Session key, not the requester's Account key. */
-async function startProtectedRunner(home: ProtectedRecoveryHome) {
-  const { h, row, metadata, material, machineKey, token } = home;
+function createWaitRunnerClient(home: ProtectedRecoveryHome, credentials: StoredCredentials, metadata = home.metadata) {
+  const { h, row, material, token } = home;
   const { serverHttpBaseUrl: serverUrl, attribution } = h.requester.bootstrap;
-  const credentials = bindRequesterSessionCredentialScope({
-    token, encryption: { type: 'dataKey', machineKey: machineKey.secretKey, publicKey: machineKey.publicKey },
-  }, { serverId: attribution.serverId, serverHttpBaseUrl: serverUrl,
-    requesterSession: { sessionId: h.sessionId, attribution, homeServerIdentityId: protectedHomeIdentity } });
   const activity = createSessionRuntimeActivityHomeStub({ machineId: 'machine' });
   const transcript = createSessionTranscriptHomeStub();
   const committedTurns = new Set<string>();
@@ -262,7 +262,7 @@ async function startProtectedRunner(home: ProtectedRecoveryHome) {
     }
     return createSessionTurnMutationAppliedSocketAck(turn);
   } });
-  const client = new ApiSessionClient(token, { ...createPlainSessionFixture({ id: h.sessionId }), metadata,
+  return new ApiSessionClient(token, { ...createPlainSessionFixture({ id: h.sessionId }), metadata,
     encryptionMode: 'e2ee', encryptionKey: material.dataKey, encryptionVariant: 'dataKey',
     metadataLayoutVersion: 1, ownerMetadata: row.ownerMetadata,
     metadataVersion: row.metadataVersion, agentStateVersion: row.agentStateVersion,
@@ -272,7 +272,7 @@ async function startProtectedRunner(home: ProtectedRecoveryHome) {
     })],
     durableMutationDeliveryInitiallyActive: false,
     getServerFeaturesSnapshot: () => ({ status: 'ready', features: protectedFeatures }),
-    actionsSettingsProvider: { getActionsSettings: () => protectedSettings.actionsSettingsV1, getAccountSettings: () => protectedSettings },
+    actionsSettingsProvider: { getActionsSettings: () => home.accountSettings.actionsSettingsV1, getAccountSettings: () => home.accountSettings },
     transport: { serverId: attribution.serverId, serverUrl,
       createSessionSocketTransport: () => ({
         socket: socket as unknown as ReturnType<SessionClientTransport['createSessionSocketTransport']>['socket'],
@@ -287,6 +287,42 @@ async function startProtectedRunner(home: ProtectedRecoveryHome) {
       createAccountUpdatesSocket: () => createApiSessionSocketStub({ connected: true }),
     },
   });
+}
+
+function startOwnWaitRunner(home: ProtectedRecoveryHome) {
+  const currentMetadata = tryDecryptSessionOwnerMetadataView({
+    credentials: home.credentials, accountEncryptionMode: 'e2ee', rawSession: home.row,
+  });
+  const runner = createWaitRunnerClient(home, home.credentials, { ...home.metadata, ...currentMetadata });
+  onTestFinished(() => runner.close());
+  expect(runner.canWriteOwnerMetadata()).toBe(true);
+  return runner;
+}
+
+function invokeWaitMachine({ h }: ProtectedRecoveryHome, method: typeof RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE
+  | typeof RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, input: object) {
+  return runWithServerHttpBaseUrl(h.requester.bootstrap.serverHttpBaseUrl, () => h.rpc.invokeLocal(method, input));
+}
+
+function connectedWaitPress(home: ProtectedRecoveryHome, runner: ApiSessionClient, issue: SessionRuntimeIssueV1) {
+  return async () => {
+    const request = { sessionId: home.h.sessionId, issueFingerprint: buildUsageLimitIssueFingerprint(issue), resumePromptMode: 'standard' };
+    await expect(runner.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, request))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_session_runtime_method' });
+    const result = await invokeWaitMachine(home, RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, request);
+    expect(result, `Machine wait reply: ${JSON.stringify(result)}`).toMatchObject({ ok: true, status: 'waiting' });
+  };
+}
+
+/** The real protected runner holds the Session key. */
+async function startProtectedRunner(home: ProtectedRecoveryHome) {
+  const { h, metadata, machineKey, token } = home;
+  const { serverHttpBaseUrl: serverUrl, attribution } = h.requester.bootstrap;
+  const credentials = bindRequesterSessionCredentialScope({
+    token, encryption: { type: 'dataKey', machineKey: machineKey.secretKey, publicKey: machineKey.publicKey },
+  }, { serverId: attribution.serverId, serverHttpBaseUrl: serverUrl,
+    requesterSession: { sessionId: h.sessionId, attribution, homeServerIdentityId: protectedHomeIdentity } });
+  const client = createWaitRunnerClient(home, credentials);
   const published: string[] = [];
   let lastSupersession: Extract<Parameters<typeof h.dispatch>[0], { kind: 'session.open.attest' }> | undefined;
   const runtime = await runInstalledFirstConversationRuntime({ fixture: h, homeServerIdentityId: protectedHomeIdentity,
@@ -583,8 +619,8 @@ it("keeps an account's wait without a reset time while this computer cannot read
   expect(scheduler.readForSession(h.sessionId)).toEqual([expect.objectContaining({ status: 'waiting' })]);
 }, 30_000);
 
-it("waits for a connected account's reset again when 'wait and resume' is pressed after Cancel, and goes on once", async () => {
-  const home = await createProtectedRecoveryHome();
+it.each(['running', 'stopped'] as const)("waits for a connected account's reset again when 'wait and resume' is pressed after Cancel in a %s Session", async activity => {
+  const home = await createProtectedRecoveryHome(true);
   const { h, readRecovery, readWait } = home;
   const resetAtMs = Date.now() + 60_000;
   const { issue, scheduler, report } = seedAccountLimit(home, resetAtMs);
@@ -600,24 +636,34 @@ it("waits for a connected account's reset again when 'wait and resume' is presse
     if (path !== `/v2/sessions/${h.sessionId}/messages`) return await answerPost(url, body, request);
     return { status: 200, data: { didWrite: true, message: { id: localId, seq: 1, localId, createdAt: Date.now() } } };
   });
-  const invoke = createSignedControls(home, issue.agentTurnId!);
   const issueFingerprint = buildUsageLimitIssueFingerprint(issue);
   const { attemptId } = await report();
-  const pressWait = () => invoke(waitResumeEnable, { sessionId: h.sessionId, issueFingerprint, resumePromptMode: 'standard' });
   const readWaits = () => scheduler.readForSession(h.sessionId);
   await scheduler.wake({ sessionId: h.sessionId, reason: 'manual', attemptId: attemptId! });
   await expect.poll(readRecovery, { timeout: 5_000 }).toMatchObject({ status: 'waiting', runtimeAuthRecoveryAttemptId: attemptId, nextCheckAtMs: resetAtMs });
 
-  await expect(invoke(waitResumeCancel, { sessionId: h.sessionId, issueFingerprint,
-    armedAtMs: readRecovery()!.armedAtMs, runtimeAuthRecoveryAttemptId: attemptId })).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+  home.row.active = activity === 'running';
+  const runner = home.row.active ? startOwnWaitRunner(home) : null;
+  const cancel = { sessionId: h.sessionId, issueFingerprint, armedAtMs: readRecovery()!.armedAtMs, runtimeAuthRecoveryAttemptId: attemptId };
+  if (runner) {
+    const runnerCancel = await runner.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, cancel);
+    expect(runnerCancel).toMatchObject({ ok: false, errorCode: 'unsupported_session_runtime_method' });
+  }
+  await expect(invokeWaitMachine(home, RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, cancel))
+    .resolves.toMatchObject({ ok: true, status: 'cancelled' });
   await expect.poll(readRecovery, { timeout: 5_000 }).toMatchObject({ status: 'cancelled' });
   expect(readWaits()).toEqual([expect.objectContaining({ status: 'cancelled' })]);
 
-  await expect(pressWait()).resolves.toMatchObject({ ok: true, status: 'waiting' });
+  const pressWait = runner ? connectedWaitPress(home, runner, issue) : async () => {
+    const request = { sessionId: h.sessionId, issueFingerprint, resumePromptMode: 'standard' };
+    await expect(invokeWaitMachine(home, RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, request))
+      .resolves.toMatchObject({ ok: true, status: 'waiting' });
+  };
+  await pressWait();
   await expect.poll(readRecovery, { timeout: 5_000 }).toMatchObject({ status: 'waiting', nextCheckAtMs: resetAtMs });
   expect(readWait()).toMatchObject({ status: 'armed', dueAtMs: resetAtMs });
   expect(readWaits()).toEqual([expect.objectContaining({ status: 'waiting', nextRetryAtMs: resetAtMs })]);
-  await expect(pressWait()).resolves.toMatchObject({ ok: true, status: 'waiting' });
+  await pressWait();
   expect(readWaits()).toEqual([expect.objectContaining({ status: 'waiting', nextRetryAtMs: resetAtMs })]);
   expect(sentToSession).toEqual([]);
 
@@ -626,4 +672,28 @@ it("waits for a connected account's reset again when 'wait and resume' is presse
   await scheduler.wake({ sessionId: h.sessionId, reason: 'timer' });
   expect(sentToSession).toHaveLength(1);
   expect(readWaits()).toEqual([expect.objectContaining({ status: 'resumed_awaiting_proof' })]);
+}, 30_000);
+
+it("starts a wait for the provider's own sign-in after an earlier connected wait was cancelled", async () => {
+  const home = await createProtectedRecoveryHome(true, accountSettingsParse({ usageLimitRecoverySettingsV1: { v: 1, mode: 'ask' } }));
+  const { h, row, storeMetadata } = home;
+  const now = Date.now();
+  const nativeIssue = makeUsageLimitIssue(now, 'native-turn');
+  const earlierIssue = makeUsageLimitIssue(now - 1_000, 'earlier-connected-turn');
+  earlierIssue.usageLimit = { ...earlierIssue.usageLimit!, connectedService: {
+    serviceId: 'happier.agent.codex/openai-codex', profileId: 'work', groupId: null,
+  } };
+  const earlierIntent = buildRecoveryIntentFromUsageLimitIssue({ issue: earlierIssue, resumePromptMode: 'standard' })!;
+  storeMetadata({ sessionUsageLimitRecoveryV1: {
+    ...earlierIntent, status: 'cancelled', nextCheckAtMs: null, runtimeAuthRecoveryAttemptId: 'earlier-connected-attempt',
+  } });
+  Object.assign(row, { latestTurnId: nativeIssue.agentTurnId, latestTurnStatus: 'failed',
+    latestTurnStatusObservedAt: now, lastRuntimeIssue: nativeIssue });
+  const runner = startOwnWaitRunner(home);
+  const request = { sessionId: h.sessionId, issueFingerprint: buildUsageLimitIssueFingerprint(nativeIssue) };
+  await expect(runner.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, request))
+    .resolves.toMatchObject({ ok: true, status: 'waiting' });
+  expect(runner.getMetadataSnapshot()?.sessionUsageLimitRecoveryV1).toMatchObject({
+    issueFingerprint: request.issueFingerprint, status: 'waiting', selectedAuth: { kind: 'native' },
+  });
 }, 30_000);

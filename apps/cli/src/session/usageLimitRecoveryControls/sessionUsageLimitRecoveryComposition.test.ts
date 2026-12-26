@@ -307,7 +307,7 @@ describe('native usage-limit recovery composition', () => {
     } finally { recovery.dispose(); rpc.clearHandlers(); }
   });
 
-  it.each(['current-attempt', 'stale-attempt'])('cancels only the exact runtime-auth-owned recovery (%s)', async attemptId => {
+  it('leaves ending a connected account\'s wait to the daemon that keeps it', async () => {
     const sessionId = 'auth-owned-quota-session';
     const intent: SessionUsageLimitRecoveryV1 = { v: 1, status: 'waiting', issueFingerprint: 'quota-failure',
       runtimeAuthRecoveryAttemptId: 'current-attempt', armedAtMs: 100, resetAtMs: 200, nextCheckAtMs: 200,
@@ -319,14 +319,9 @@ describe('native usage-limit recovery composition', () => {
     });
     try {
       const result = await recovery.controls.cancelUsageLimitWaitResume({ sessionId, issueFingerprint: intent.issueFingerprint,
-        armedAtMs: intent.armedAtMs, runtimeAuthRecoveryAttemptId: attemptId });
-      if (attemptId === 'current-attempt') {
-        expect(result).toMatchObject({ ok: true });
-        expect(metadata.sessionUsageLimitRecoveryV1).toEqual({ ...intent, status: 'cancelled', nextCheckAtMs: null });
-      } else {
-        expect(result).toMatchObject({ ok: false, errorCode: 'usage_limit_recovery_attempt_superseded' });
-        expect(metadata.sessionUsageLimitRecoveryV1).toEqual(intent);
-      }
+        armedAtMs: intent.armedAtMs, runtimeAuthRecoveryAttemptId: 'current-attempt' });
+      expect(result).toMatchObject({ ok: false, errorCode: 'unsupported_session_runtime_method' });
+      expect(metadata.sessionUsageLimitRecoveryV1).toEqual(intent);
     } finally { recovery.dispose(); }
   });
 

@@ -21,8 +21,9 @@ import { isAccountSettingsMutationSuccess, updateAccountSettingsV2WithRetry } fr
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { logger } from '@/ui/logger';
 import { routeSessionUsageLimitRecoveryCheckNow } from './sessionUsageLimitRecoveryControlRouter';
-import { buildRecoveryIntentFromLatestUsageLimitIssue, buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
+import { buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
 import { readLatestUsageLimitFailureIssue } from './readLatestUsageLimitFailureIssue';
+import { readRuntimeAuthUsageLimitRecoveryAttemptId } from './runtimeAuthUsageLimitRecoveryControl';
 import { hasSameUsageLimitRecoveryIdentity, isPendingUsageLimitRecoveryStatus, mergeUsageLimitRecoveryExplicitRearm } from './mergeUsageLimitRecoveryIntent';
 import { mergeUsageLimitRecoveryFieldIntoMetadata } from './mergeUsageLimitRecoveryFieldIntoMetadata';
 
@@ -149,11 +150,13 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
     if (deps.daemonOwner?.keepsWait()) return daemonOwned;
     const context = await readContext();
     if (!context) return { ok: false, errorCode: 'usage_limit_recovery_session_unavailable' };
+    const currentIssue = readLatestUsageLimitFailureIssue(context.rawSession);
+    if (!currentIssue) return { ok: false, errorCode: 'usage_limit_issue_unavailable' };
+    if (readRuntimeAuthUsageLimitRecoveryAttemptId(context.metadata, currentIssue)) return daemonOwned;
     const existing = read();
-    if (existing?.runtimeAuthRecoveryAttemptId) return { ok: false, errorCode: 'unsupported_session_runtime_method' };
     const resumePromptMode = await resolveRoutedUsageLimitRecoveryResumePromptMode({ explicit: request.resumePromptMode,
       existingIntent: existing, accountSettings: deps.getAccountSettings() });
-    const intent = buildRecoveryIntentFromLatestUsageLimitIssue({ rawSession: context.rawSession,
+    const intent = buildRecoveryIntentFromUsageLimitIssue({ issue: currentIssue,
       connectedServices: context.metadata.connectedServices, resumePromptMode,
       ...(request.issueFingerprint ? { issueFingerprint: request.issueFingerprint } : {}) });
     if (!intent) return { ok: false, errorCode: 'usage_limit_issue_unavailable' };
@@ -185,21 +188,7 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
     cancelUsageLimitWaitResume: async (request) => {
       if (request.sessionId !== deps.sessionId) return { ok: false, errorCode: 'invalid_input' };
       if (deps.daemonOwner?.keepsWait()) return daemonOwned;
-      const linked = read();
-      if (linked?.runtimeAuthRecoveryAttemptId) {
-        let settled = false;
-        await deps.updateMetadata(metadata => {
-          settled = false;
-          const current = storedUsageLimitRecoverySchema.safeParse(metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);
-          if (!current.success || !hasSameUsageLimitRecoveryIdentity(current.data, request)) return metadata;
-          settled = true;
-          return { ...metadata, [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: {
-            ...current.data, status: 'cancelled', nextCheckAtMs: null,
-          } };
-        });
-        return settled ? { ok: true, status: 'cancelled' }
-          : { ok: false, errorCode: 'usage_limit_recovery_attempt_superseded' };
-      }
+      if (request.runtimeAuthRecoveryAttemptId) return daemonOwned;
       const cancelled = await scheduler.cancelExact(request);
       return cancelled.status === 'cancelled' ? { ok: true, status: 'cancelled', recovery: cancelled.intent }
         : { ok: false, errorCode: 'usage_limit_recovery_attempt_superseded' };

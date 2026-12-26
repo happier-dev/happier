@@ -523,13 +523,6 @@ export async function notifyDaemonMemoryCommittedRows(body: Readonly<{
   await daemonPost('/memory/session-committed-rows', body);
 }
 
-export async function notifyDaemonConnectedServiceUsageLimitWaitResumeCancel(
-  body: Readonly<{ sessionId: string; attemptId: string }>,
-  options: DaemonControlRequestOptions = {},
-): Promise<{ error?: string } | any> {
-  return await daemonPost('/connected-service-usage-limit/wait-resume-cancel', body, options);
-}
-
 export async function notifyDaemonConnectedServiceQuotaRecoveryCreditConsume(
   body: Readonly<{
     serviceId: ConnectedAccountServiceKey;

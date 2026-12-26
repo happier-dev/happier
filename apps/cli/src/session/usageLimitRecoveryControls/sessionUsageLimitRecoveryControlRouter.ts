@@ -387,9 +387,6 @@ async function ensureLocalInactiveControlContext(
 export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
   params: RouteSessionUsageLimitRecoveryWaitResumeEnableParams,
 ): Promise<unknown> {
-  if (isRetryableTemporaryThrottleIssue(params.rawSession) || parseRecoveryIntent(params.metadata ?? {}, readLatestUsageLimitFailureIssue(params.rawSession))?.issueFingerprint.startsWith('temporary-throttle:')) {
-    return await routeSessionUsageLimitRecoveryCheckNow({ ...params, request: { sessionId: params.sessionId } });
-  }
   const currentIssue = readLatestUsageLimitFailureIssue(params.rawSession);
   if (currentIssue && readRuntimeAuthUsageLimitRecoveryAttemptId(params.metadata, currentIssue)) {
     // The daemon owns this wait, so only the daemon can start it again; a mark in the Session alone would never go on.
@@ -408,6 +405,10 @@ export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
     if (!shouldFallbackFromLiveSessionUsageLimitRpc(liveResult)) {
       return liveResult;
     }
+  }
+
+  if (isRetryableTemporaryThrottleIssue(params.rawSession) || parseRecoveryIntent(params.metadata ?? {}, currentIssue)?.issueFingerprint.startsWith('temporary-throttle:')) {
+    return await routeSessionUsageLimitRecoveryCheckNow({ ...params, request: { sessionId: params.sessionId } });
   }
 
   const context = await ensureLocalInactiveControlContext(params);
@@ -431,6 +432,16 @@ export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
 export async function routeSessionUsageLimitRecoveryWaitResumeCancel(
   params: RouteSessionUsageLimitRecoveryWaitResumeCancelParams,
 ): Promise<unknown> {
+  const existing = parseRecoveryIntent(params.metadata ?? {});
+  if (params.rawSession.active === true && !existing?.runtimeAuthRecoveryAttemptId) {
+    const liveResult = normalizeUsageLimitRecoveryOperationResult(await params.callLiveSessionRpc(), {
+      sessionId: params.sessionId,
+    });
+    if (!shouldFallbackFromLiveSessionUsageLimitRpc(liveResult)) {
+      return liveResult;
+    }
+  }
+
   if (params.request.issueFingerprint?.startsWith('temporary-throttle:') || isRetryableTemporaryThrottleIssue(params.rawSession)) {
     const context = await ensureLocalInactiveControlContext(params);
     if (!context.ok) return context.result;
@@ -449,19 +460,9 @@ export async function routeSessionUsageLimitRecoveryWaitResumeCancel(
     if (!cancelled) return stableError('session_usage_limit_recovery_control_inactive', params.sessionId);
     return buildUsageLimitRecoveryOperationSuccess({ sessionId: params.sessionId, status: 'cancelled' });
   }
-  if (params.rawSession.active === true) {
-    const liveResult = normalizeUsageLimitRecoveryOperationResult(await params.callLiveSessionRpc(), {
-      sessionId: params.sessionId,
-    });
-    if (!shouldFallbackFromLiveSessionUsageLimitRpc(liveResult)) {
-      return liveResult;
-    }
-  }
-
   const context = await ensureLocalInactiveControlContext(params);
   if (!context.ok) return context.result;
 
-  const existing = parseRecoveryIntent(context.metadata);
   const requestedFingerprint = params.request.issueFingerprint;
   const requestedArmedAtMs = params.request.armedAtMs;
   if (

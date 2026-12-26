@@ -139,10 +139,6 @@ export function registerSessionHandlers(
         isUsageLimitRecoveryEnabled?: (() => Promise<boolean> | boolean) | null;
         checkRuntimeAuthUsageLimitRecovery?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').CheckRuntimeAuthUsageLimitRecovery | null;
         readCurrentUsageLimitRecoveryIssue?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').ReadCurrentUsageLimitRecoveryIssue | null;
-        notifyUsageLimitWaitResumeCancelled?: ((request: Readonly<{
-            sessionId: string;
-            attemptId: string;
-        }>) => Promise<unknown> | unknown) | null;
         enqueueSessionUserMessage?: ((request: {
             callerInputAuthorization?: import('@happier-dev/protocol').ExternalActionExecutionAuthorizationV1;
             text: string;
@@ -341,7 +337,6 @@ export function registerSessionHandlers(
         readCurrentUsageLimitRecoveryIssue: opts?.readCurrentUsageLimitRecoveryIssue ?? null,
         sessionRuntimeControls: opts?.sessionRuntimeControls ?? null,
         waitForSessionRuntimeControls: opts?.waitForSessionRuntimeControls,
-        notifyUsageLimitWaitResumeCancelled: opts?.notifyUsageLimitWaitResumeCancelled ?? null,
     });
     if (opts?.sessionId) registerSessionAgentTerminalHandlers(authorizedSessionRpcHandlerManager, {
         sessionId: opts.sessionId,
