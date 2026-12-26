@@ -28,6 +28,7 @@ import { deriveAgentIsolationMemberIdentity } from './provisioning';
 
 const publicationFailure = vi.hoisted(() => ({
   destination: '', previouslyPublished: '', observedBytes: undefined as Uint8Array | undefined,
+  firstPublished: Promise.withResolvers<void>(),
   custodianTools: '',
 }));
 // Fail only the final OS publication of the second file. The first selected
@@ -41,10 +42,12 @@ vi.mock('node:fs/promises', async importOriginal => {
     return actual.mkdir(...args);
   }, rename: async (...args: Parameters<typeof actual.rename>) => {
     if (String(args[1]) === publicationFailure.destination) {
+      await publicationFailure.firstPublished.promise;
       publicationFailure.observedBytes = await actual.readFile(publicationFailure.previouslyPublished);
       throw Object.assign(new Error('publication failed'), { code: 'EIO' });
     }
-    return actual.rename(...args);
+    await actual.rename(...args);
+    if (String(args[1]) === publicationFailure.previouslyPublished) publicationFailure.firstPublished.resolve();
   } };
 });
 
@@ -55,6 +58,7 @@ async function home(): Promise<string> {
   return root;
 }
 afterEach(async () => {
+  publicationFailure.firstPublished = Promise.withResolvers<void>();
   publicationFailure.destination = '';
   publicationFailure.previouslyPublished = '';
   publicationFailure.observedBytes = undefined;
