@@ -9,5 +9,8 @@ export function resolveSshSignInFailureCopy(code: unknown): string | undefined {
             return t('settings.accessEndpoints.limitation.host-key-mismatch');
         case 'ssh_host_key_unverified':
             return t('settings.accessEndpoints.limitation.host-key-untrusted');
+        // The server's key couldn't be read, so it never got as far as a sign-in.
+        case 'native_ssh_host_key_unavailable':
+            return t('pluginSurfaces.state.unreachable.title');
     }
 }

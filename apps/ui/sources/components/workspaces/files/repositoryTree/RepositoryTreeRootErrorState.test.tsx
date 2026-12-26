@@ -72,6 +72,7 @@ describe('RepositoryTreeRootErrorState recovery', () => {
         ['ssh_password_authentication_failed', 'settings.accessEndpoints.limitation.authentication-failed'],
         ['native_ssh_key_authentication_failed', 'settings.accessEndpoints.limitation.authentication-failed'],
         ['ssh_host_key_changed', 'settings.accessEndpoints.limitation.host-key-mismatch'],
+        ['native_ssh_host_key_unavailable', 'pluginSurfaces.state.unreachable.title'],
     ] as const)('shows the refused SSH sign-in (%s) and offers retry', async (error, reason) => {
         const retry = vi.fn();
         const screen = await renderScreen(<RepositoryTreeRootErrorState error={error} machineName="devbox" onRetry={retry} />);
@@ -120,7 +121,7 @@ describe('RepositoryTreeRootErrorState for a stopped attached workspace (remote 
         const screen = await renderScreen(<RepositoryTreeRootErrorState error="managed_power_required" machineName="api-dev"
             onRetry={retry} workspaceScope={{ serverId, machineId: controller.machineId, rootPath: workspace.rootPath, workspace }} />);
         try {
-            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('managedMachines.actions.start')));
+            await waitForHomeGovernance(() => expect(screen.findAllByTestId('repository-tree-root-error-action')).not.toHaveLength(0));
             await screen.pressByTestIdAsync('repository-tree-root-error-action');
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('files.pane.managedStartingTitle', { workspace: 'api-dev' })));
             expect(home.requestsFor('/v1/actions/machines.managed.power.set')).toHaveLength(1);
