@@ -75,7 +75,7 @@ async function retainSourcePluginUiInputGraph({ repoRoot, directory, manifest, r
  * package dist or compiler projections. Callers publish a consumer-owned inventory
  * beside retained input roots, never the shared source-tree projection. A caller
  * supplying an input cache serializes its preparation against other writers. */
-export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, artifactStoreDir, inputCacheDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath, cacheOnly = false }) {
+export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, retainedArtifactOutputDirs = {}, artifactStoreDir, inputCacheDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath, cacheOnly = false }) {
   const artifactRoots = {};
   const pluginManifests = {};
   /** @type {Map<string, Awaited<ReturnType<typeof collectBundledPluginUiArtifactSources>>>} */
@@ -103,6 +103,11 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
       if (entries.length) retainedRecords.set(localRoot,
         await readJsonIfExists(join(cache, entries[0], WORKSPACE_PACKAGE_BUILD_INPUT_RECORD)));
     }
+  }
+  for (const [directory, root] of Object.entries(retainedArtifactOutputDirs)) {
+    const record = retainedRecords.get(root) ?? await readJsonIfExists(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
+    artifactRoots[directory] = root;
+    pluginManifests[directory] = record?.manifest;
   }
   const retainedCompilerInputs = [...retainedRecords.values()].find(record => record?.compilerInputs)?.compilerInputs;
   const { compilerInputs, identity: compilerIdentity } = await readSourcePluginUiCompilerIdentity({ retainedCompilerInputs });
@@ -242,8 +247,10 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
   const result = await generateBundledPluginUiArtifacts({
     repoRoot, outputPath, artifactRoots, artifactOutputDirs: outputDirs, artifactStoreDir,
     pluginManifests, compilationFailures, admittedPluginArtifacts, publicationMode: 'source',
+    retainedArtifactDirectories: new Set(Object.keys(retainedArtifactOutputDirs)),
   });
   const publicationPackageInputs = new Map();
+  const reusedInputRecords = [];
   for (const [directory, input] of successfulInputs) {
     if (result.pluginFailures.some((failure) => failure.packageName === `@happier-dev/plugins-${directory}`)) continue;
     const root = result.artifactRoots[directory] ?? artifactOutputDirs[directory] ?? artifactRoots[directory];
@@ -256,7 +263,8 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
       packageInputs: publicationPackageInputs, resolveSourceImport: buildOptions.resolveSourceImport,
       retainedInputs: input.sourceInputs, inputOptions: conditions });
     const reusable = await readSourcePluginUiInputIdentity({ sourceDir: repoRoot, files, options: input.options }) === input.inputFingerprint;
-    const record = await readJsonIfExists(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
+    const recordPath = join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD);
+    const record = await readJsonIfExists(recordPath);
     const manifestDigest = await attestBuildInputRecordManifest(pluginManifests[directory]);
     const buildRecord = { version: 2, packageName: `@happier-dev/plugins-${directory}`,
       manifest: pluginManifests[directory], ...(manifestDigest ? { manifestDigest } : {}),
@@ -266,8 +274,9 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
       && record.sourceInputs?.identity === input.sourceInputs.identity && record.compilerInputs?.identity === compilerInputs.identity
       && record.manifestDigest === manifestDigest
       && JSON.stringify(record.protocolExternals) === JSON.stringify(input.protocolExternals))) {
-      await writeJsonAtomic(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), buildRecord);
+      await writeJsonAtomic(recordPath, buildRecord);
     }
+    if (reusable && input.reusedRoot) reusedInputRecords.push(recordPath);
     const cacheRoot = inputCacheDir && join(inputCacheDir, directory, input.inputFingerprint);
     if (reusable && cacheRoot && input.reusedRoot !== cacheRoot) {
       await retainSourcePluginUiInputGraph({ repoRoot, directory, manifest: pluginManifests[directory],
@@ -280,7 +289,7 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
   }
   const reused = [...successfulInputs.values()].filter(input => input.reusedRoot).length;
   console.error(`[source-ui] phase=plugin-ui-input-reuse visited=${plugins.length} compiled=${successfulInputs.size - reused} reused=${reused} failed=${compilationFailures.length}`);
-  return result;
+  return { ...result, reusedInputRecords };
 }
 
 // Native construction invokes this same compiler/inventory owner as source QA,

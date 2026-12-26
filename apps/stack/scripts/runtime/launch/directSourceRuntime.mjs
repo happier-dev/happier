@@ -32,11 +32,23 @@ export async function directSourceEditsReach(launch, readChangedFiles, daemonRep
   const [changed, loaded] = await Promise.all([readChangedFiles(launch.loadedSource.preparedAtMs),
     readFile(launch.loadedSource.path, 'utf8').catch(() => null)]);
   if (!changed || !loaded) return true;
+  if (daemonRepoDir && await daemonPreparationInputsReach(daemonRepoDir, changed.map(path => relative(daemonRepoDir, path)))) {
+    return true;
+  }
   const files = new Set(loaded.split('\n'));
   return changed.some(path => {
-    if (!SOURCE_FILE.test(path) || (daemonRepoDir && isDaemonNativeBuildInput(relative(daemonRepoDir, path).replaceAll('\\', '/')))) return true;
+    if (!SOURCE_FILE.test(path)) return true;
     try { return files.has(realpathSync(path)); } catch { return files.has(path); }
   });
+}
+
+/** Daemon preparation reads files outside its loaded JavaScript graph. */
+export async function daemonPreparationInputsReach(repoDir, changed) {
+  const paths = changed.map(path => path.replaceAll('\\', '/'));
+  if (paths.some(isDaemonNativeBuildInput)) return true;
+  if (!paths.length || !existsSync(join(repoDir, 'packages/plugins'))) return false;
+  const { sourceCliPluginUiInputsReach } = await import('../../../../cli/scripts/prepareSourcePluginUiArtifacts.mjs');
+  return sourceCliPluginUiInputsReach(repoDir, paths);
 }
 
 /** The launch record a bundled source runtime would supply, pointing at the checkout. Each
@@ -66,7 +78,7 @@ export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBase
       HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: join(stackBaseDir, 'cache', 'direct-source-tsx') } } };
 }
 
-/** Build the required host Session executables before a launch can replace a running daemon. */
+/** Prepare host Session executables and bundled plugin screens before launching the daemon. */
 export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, env = process.env, signal }) {
   // Source-runtime fixtures can omit the entire native source closure.
   if (existsSync(join(repoDir, PROCESS_CUSTODY_ROOT)) || existsSync(join(repoDir, IROH_NATIVE_ROOT, 'rust'))) {
@@ -90,6 +102,20 @@ export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, e
         ? `${error.message.split('\n')[0]}: ${stderr.trim().split(/\r?\n/u).join(' ')}`
         : error.message.split('\n')[0];
       throw new Error(redactFailureDiagnostic(reason, env), { cause: error });
+    }
+  }
+  if (existsSync(join(repoDir, 'packages/plugins'))) {
+    try {
+      const [{ prepareSourceCliPluginUiArtifacts }, { sourceRevisionTreesRoot, withSourcePluginUiInputCache }] = await Promise.all([
+        import('../../../../cli/scripts/prepareSourcePluginUiArtifacts.mjs'), import('../../build/source_revision_install.mjs'),
+      ]);
+      await withSourcePluginUiInputCache(sourceRevisionTreesRoot(stackBaseDir), inputCacheDir =>
+        prepareSourceCliPluginUiArtifacts({ repoRoot: repoDir, inputCacheDir, changedOnly: true }));
+    } catch (error) {
+      // The publisher reports individual plugin failures. Its own failure is
+      // optional too: a Computer still has to accept ordinary Sessions.
+      const { redactFailureDiagnostic } = await import('../../utils/proc/proc.mjs');
+      console.error(redactFailureDiagnostic(`[source-ui] Unable to prepare bundled plugin screens: ${error.message}`, env));
     }
   }
   return resolveDirectSourceRuntimeLaunch({ repoDir, stackBaseDir, component: 'daemon' });

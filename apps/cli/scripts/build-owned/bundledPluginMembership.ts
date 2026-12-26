@@ -48,19 +48,31 @@ export function pluginPackageNameToPackageId(packageName: string): string {
  * diagnostic boundary; publication validates source membership by default. */
 export function readBundledPluginPackageNames(
   repoRoot: string,
-  { requireManifestSource = true }: Readonly<{ requireManifestSource?: boolean }> = {},
+  options?: Readonly<{ requireManifestSource?: boolean }>,
 ): readonly string[] {
+  return readBundledPluginPackages(repoRoot, options).map(({ name }) => name);
+}
+
+export function readBundledPluginPackages(
+  repoRoot: string,
+  { requireManifestSource = true, includeMissingPackageJson = false }:
+    Readonly<{ requireManifestSource?: boolean; includeMissingPackageJson?: boolean }> = {},
+): readonly Readonly<{ name: string; packageJson: unknown }>[] {
   const pluginsRoot = resolve(repoRoot, 'packages', 'plugins');
   if (!existsSync(pluginsRoot)) return [];
 
-  const out: string[] = [];
+  const out: { name: string; packageJson: unknown }[] = [];
   for (const dirent of readdirSync(pluginsRoot, { withFileTypes: true })) {
     if (!dirent.isDirectory()) continue;
     const pluginPackageId = dirent.name;
     if (pluginPackageId.startsWith('_')) continue;
     const pkgJsonPath = resolve(pluginsRoot, pluginPackageId, 'package.json');
-    if (!existsSync(pkgJsonPath)) continue;
-    const name = bundledPluginPackageName(pluginPackageId, readJson(pkgJsonPath));
+    if (!existsSync(pkgJsonPath)) {
+      if (includeMissingPackageJson) out.push({ name: `${PLUGIN_PACKAGE_PREFIX}${pluginPackageId}`, packageJson: null });
+      continue;
+    }
+    const packageJson = readJson(pkgJsonPath);
+    const name = bundledPluginPackageName(pluginPackageId, packageJson);
     if (!name) continue;
 
     const manifestPath = resolve(pluginsRoot, pluginPackageId, 'src/manifest.ts');
@@ -70,10 +82,10 @@ export function readBundledPluginPackageNames(
       );
     }
 
-    out.push(name);
+    out.push({ name, packageJson });
   }
 
-  out.sort((a, b) => a.localeCompare(b));
+  out.sort((a, b) => a.name.localeCompare(b.name));
   return out;
 }
 

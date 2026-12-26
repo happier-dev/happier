@@ -6,6 +6,7 @@ export function digestBuildInputRecordManifest(manifest: unknown): string;
 export const PLUGIN_UI_DIST_DIRECTORY: 'happier-plugin-ui';
 export const PLUGIN_UI_PACKAGED_RESOURCES_DIRECTORY: 'packaged-resources';
 export const SOURCE_PLUGIN_UI_PUBLISHER_ENTRIES: readonly string[];
+export function listBundledPluginUiArtifactExports(packageJson: unknown): string[];
 
 export type ResolvePackageBuildOutputTargetPathOptions = Readonly<{
   packageDir: string;

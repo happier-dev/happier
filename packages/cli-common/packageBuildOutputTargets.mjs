@@ -19,6 +19,12 @@ export const PLUGIN_UI_DIST_DIRECTORY = 'happier-plugin-ui';
 export const PLUGIN_UI_PACKAGED_RESOURCES_DIRECTORY = 'packaged-resources';
 export const SOURCE_PLUGIN_UI_PUBLISHER_ENTRIES = Object.freeze([PLUGIN_UI_PACKAGED_RESOURCES_DIRECTORY, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD]);
 
+export function listBundledPluginUiArtifactExports(packageJson) {
+  return packageJson?.exports && typeof packageJson.exports === 'object'
+    // The SDK compiler owns manifest references and conditional exports.
+    ? Object.keys(packageJson.exports).filter(key => key.startsWith('./happier-plugin-ui/')) : [];
+}
+
 function collectTargetStrings(value, targets) {
   if (typeof value === 'string') {
     targets.push(value);

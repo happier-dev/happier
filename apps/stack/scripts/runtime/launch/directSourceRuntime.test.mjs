@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
+import fs, { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -129,6 +131,137 @@ test('stack daemon start in direct mode launches the checkout CLI instead of a s
   const loadedFiles = context.cliLaunchSpec.env.HAPPIER_SOURCE_RUNTIME_LOADED_FILES;
   assert.ok(loadedFiles, 'a direct Stack computer must record the files it loads for seat refresh');
   assert.equal(loadedFiles, context.sourceRuntimeLaunchUpdate.launch.loadedSource.path);
+});
+
+test('direct daemon launch publishes screens, admits screen-only refreshes and survives a broken screen', async t => {
+  const { renderIndexedBundledDeclaration } = await import(
+    '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
+  const { computersLoadChange } = await import('../../qa/app-seat-computers.mjs');
+  const fixture = await createCheckout(t, 'hstack-direct-daemon-screens-');
+  const write = async (path, content) => {
+    await mkdir(fixture.path(path, '..'), { recursive: true });
+    await writeFile(fixture.path(path), content);
+  };
+  const manifest = { schemaVersion: 2, id: 'happier.example', version: '0.0.0', displayName: 'Example',
+    runtime: { apiVersion: 1 }, contributes: { ui: {
+      renderers: [{ id: 'panel', kind: 'reactNative', artifact: 'panel' }],
+      views: [{ id: 'panel', container: 'appPage', target: { kind: 'app' }, renderer: 'panel', title: 'Example' }],
+    } } };
+  const current = 'packages/plugins/example/src/panel.ts';
+  const neighbor = 'packages/shared/src/label.ts';
+  const output = 'packages/plugins/example/dist/happier-plugin-ui/react-native/panel/entry.cjs.bundle';
+  await write('pnpm-workspace.yaml', "packages: ['packages/*', 'packages/plugins/*']");
+  await write('apps/cli/package.json', '{"name":"@happier-dev/cli"}');
+  await write('apps/ui/package.json', '{"name":"@happier-dev/app"}');
+  await write('node_modules/.modules.yaml', 'packageManager: pnpm'.trimEnd());
+  await write('packages/shared/package.json', JSON.stringify({ name: '@fixture/shared',
+    exports: { '.': { 'happier-source': './src/label.ts' } } }));
+  await write(neighbor, 'export const label = "screen-first";');
+  await write('packages/plugins/example/package.json', JSON.stringify({ name: '@happier-dev/plugins-example',
+    version: manifest.version, exports: { './happier-plugin-ui/panel': { 'happier-source': './src/panel.ts' } } }));
+  await write(current,
+    'import { label } from "@fixture/shared"; export function renderSurface() { return label; }');
+  await write('apps/cli/assets/bundled-plugin-manifests/example.json', renderIndexedBundledDeclaration({
+    summary: { v: 1, manifest, inputHintsByActionId: {}, declarationDigest: 'example', canonicalDeclarationDigest: 'example' }, inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
+  }));
+
+  const otherOutput = output.replace('/example/', '/another/');
+  await write('packages/plugins/another/package.json', JSON.stringify({ name: '@happier-dev/plugins-another',
+    version: manifest.version, exports: { './happier-plugin-ui/panel': { 'happier-source': './src/panel.ts' } } }));
+  await write('packages/plugins/another/src/panel.ts', 'export function renderSurface() { return "other-screen"; }');
+  await write('apps/cli/assets/bundled-plugin-manifests/another.json', renderIndexedBundledDeclaration({
+    summary: { v: 1, manifest: { ...manifest, id: 'happier.another' }, inputHintsByActionId: {},
+      declarationDigest: 'another', canonicalDeclarationDigest: 'another' },
+    inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
+  }));
+
+  const env = { HAPPIER_STACK_STACK: 'direct-screens', HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
+    HAPPIER_STACK_REPO_DIR: fixture.root, HAPPIER_STACK_RUNTIME_MODE: 'direct' };
+  const start = () => resolveStackRuntimeLaunchContext({ env, purpose: 'daemon-start' });
+  const first = await start();
+  assert.match(await readFile(fixture.path(output), 'utf8'), /screen-first/);
+  const loaded = first.sourceRuntimeLaunchUpdate.launch.loadedSource.path;
+  await writeFile(loaded, fixture.path('apps/cli/src/index.ts') + '\n');
+  const stackBaseDir = fixture.path('stacks', 'direct-screens');
+  for (const changed of [current, neighbor]) {
+    assert.equal(await computersLoadChange({ repoDir: fixture.root, stackBaseDir, changed: [changed] }), true, changed);
+  }
+  assert.equal(await computersLoadChange({ repoDir: fixture.root, stackBaseDir, changed: ['docs/testing.md'] }), false);
+
+  const inventory = fixture.path('.project/tmp/source-cli-plugin-ui/inventory.js');
+  const firstInode = (await stat(fixture.path(output))).ino;
+  const otherInode = (await stat(fixture.path(otherOutput))).ino;
+  const sourceLoader = new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url);
+  const freshProcessStart = () => execFileSync(process.execPath, [
+    '--conditions=happier-source', '--import', sourceLoader.href, '--input-type=module', '-e', `
+    import { registerHooks } from 'node:module';
+    registerHooks({ load(url, context, next) {
+      if (/apps[/]ui[/]scripts[/](prepareSourcePluginUiArtifacts|generateBundledPluginUiArtifacts)[.]mjs$/.test(url)) {
+        console.log(url);
+      }
+      return next(url, context);
+    } });
+    const { resolveStackRuntimeLaunchContext } = await import(${JSON.stringify(new URL('./resolveStackRuntimeLaunchContext.mjs', import.meta.url).href)});
+    await resolveStackRuntimeLaunchContext({ env: ${JSON.stringify(env)}, purpose: 'daemon-start' });
+  `], { encoding: 'utf8' });
+  assert.doesNotMatch(freshProcessStart(), /apps[/]ui[/]scripts[/].*PluginUiArtifacts/, 'an unchanged process loads neither compiler nor publisher');
+  assert.equal((await stat(fixture.path(output))).ino, firstInode);
+
+  const visits = [];
+  let duringCheck;
+  const diagnostics = t.mock.method(console, 'error', (...args) => {
+    const visit = /phase=plugin-ui-input-reuse visited=(\d+) compiled=(\d+) reused=(\d+)/u.exec(args.join(' '));
+    if (visit) {
+      visits.push(visit.slice(1).map(Number));
+      duringCheck?.();
+    }
+  });
+  const record = fixture.path('packages/plugins/example/dist/happier-plugin-ui/.happier-build-inputs.json');
+  const touchSource = async () => {
+    const old = new Date((await stat(record)).mtimeMs - 1000);
+    await utimes(fixture.path(neighbor), old, old);
+    assert.ok((await stat(fixture.path(neighbor))).ctimeMs > (await stat(record)).mtimeMs);
+  };
+
+  await touchSource();
+  await start();
+  assert.deepEqual(visits.splice(0), [[1, 0, 1]], 'unchanged bytes with a newer ctime are checked once');
+  await start();
+  assert.deepEqual(visits.splice(0), [], 'an accepted date-only change is remembered');
+
+  await touchSource();
+  duringCheck = () => writeFileSync(fixture.path(neighbor), 'export const label = "screen-second";');
+  await start();
+  duringCheck = undefined;
+  assert.deepEqual(visits.splice(0), [[1, 0, 1]]);
+  const readPublishedFile = fs.readFile;
+  const guard = t.mock.method(fs, 'readFile', async (path, ...args) => {
+    assert.notEqual(path, fixture.path(otherOutput), 'partial publication reuses the unselected graph without reading its bundle');
+    return await readPublishedFile(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await start();
+  } finally {
+    guard.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(visits.splice(0), [[1, 1, 0]], 'the next start sees an edit made during the prior check');
+  assert.match(await readFile(fixture.path(output), 'utf8'), /screen-second/);
+  const { readBundledPluginUiArtifactsRetainedInventory } = await import('../../../../ui/scripts/generateBundledPluginUiArtifacts.mjs');
+  const { roots } = readBundledPluginUiArtifactsRetainedInventory(inventory);
+  assert.equal(roots.get('happier.another'), fixture.path('packages/plugins/another/dist/happier-plugin-ui'),
+    'partial publication retains the other screen in the inventory');
+  assert.equal((await stat(fixture.path(otherOutput))).ino, otherInode);
+  assert.match(await readFile(fixture.path(otherOutput), 'utf8'), /other-screen/);
+
+  await write(current, 'export function renderSurface() {');
+  const beforeFailure = (await stat(record)).mtimeMs;
+  const broken = await start();
+  assert.equal(broken.cliLaunchSpec.entrypoint, fixture.path('apps/cli/src/index.ts'));
+  assert.ok(diagnostics.mock.calls.some(call => call.arguments.join(' ').includes('happier.example')));
+  assert.equal((await stat(record)).mtimeMs, beforeFailure, 'a failed plugin retains its previous check time');
+  assert.match(await readFile(fixture.path(output), 'utf8'), /screen-second/);
 });
 
 test('a direct daemon prepares missing and stale native custody before launch', { skip: process.platform !== 'linux' }, async t => {

@@ -2,6 +2,7 @@
 // Preparation imports authored SDK TypeScript, as the source child does.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { listBundledPluginUiArtifactExports } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
 import { execFile } from 'node:child_process';
 import fs, { writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
@@ -37,7 +38,6 @@ const { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha
   await import('@happier-dev/protocol/plugins/ui');
 const {
   generateBundledPluginUiArtifacts,
-  listBundledPluginUiArtifactExports,
   reapBundledPluginUiArtifactStore,
   retainBundledPluginUiArtifactsInventory,
   resolveBundledPluginUiArtifactsInputPaths,

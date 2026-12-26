@@ -1,17 +1,16 @@
-import { isDaemonNativeBuildInput } from '../build/sourceRuntimeNativeInputs.mjs';
 /** After a seat's checkout moved: restart its running test computers, but only when they load
  * one of the changed files. Each keeps its identity, its sign-in and its Sessions. */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { directSourceEditsReach } from '../runtime/launch/directSourceRuntime.mjs';
+import { daemonPreparationInputsReach, directSourceEditsReach } from '../runtime/launch/directSourceRuntime.mjs';
 import { isDevRuntimeReloadIgnoredPath } from '../utils/dev/watchSignature.mjs';
 import { resolveStackEnvPath } from '../utils/paths/paths.mjs';
 import { resolveHappyCliRuntimeInputGroups } from '../utils/proc/cli_runtime_inputs.mjs';
 
 export async function computersLoadChange({ repoDir, stackBaseDir, changed }) {
-  if (changed.some(path => isDaemonNativeBuildInput(path.replaceAll('\\', '/')))) return true;
+  if (await daemonPreparationInputsReach(repoDir, changed)) return true;
   const inputs = resolveHappyCliRuntimeInputGroups({ cliDir: join(repoDir, 'apps/cli') }).flatMap(group => group.paths);
   const relevant = changed.map(path => resolve(repoDir, path)).filter(path => !isDevRuntimeReloadIgnoredPath(path)
     && inputs.some(input => path === input || path.startsWith(input + sep)));

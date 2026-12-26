@@ -3,7 +3,7 @@ import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'no
 import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PLUGIN_UI_PACKAGED_RESOURCES_DIRECTORY } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
+import { listBundledPluginUiArtifactExports, PLUGIN_UI_PACKAGED_RESOURCES_DIRECTORY } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
 import {
   projectBundledPluginUiDeclaration, projectBundledPluginUiTargetDeclarations, projectBundledPluginUiFirstPaintDeclaration,
 } from '../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
@@ -316,11 +316,8 @@ async function materializeArtifactGraph(destination, files, reuseContent) {
   }
 }
 
-export function listBundledPluginUiArtifactExports(packageJson) {
-  return packageJson?.exports && typeof packageJson.exports === 'object'
-    // The SDK compiler owns manifest references and conditional export
-    // resolution, including authored happier-source Account entries.
-    ? Object.keys(packageJson.exports).filter(key => key.startsWith('./happier-plugin-ui/')) : [];
+function bundledDataAssetPath(store, directory, digest, relativePath) {
+  return resolve(store, directory, digest.slice('sha256:'.length), relativePath);
 }
 
 function artifactCoordinate({ pluginId, artifactId, tier, packageVersion }) {
@@ -328,7 +325,7 @@ function artifactCoordinate({ pluginId, artifactId, tier, packageVersion }) {
 }
 
 export async function collectBundledPluginUiArtifactSources(repoRoot, initialPluginFailures = [], artifactRoots, pluginManifests = {}, artifactOutputDirs = {}, artifactStoreDir, writePackagedResources = false, {
-  retainedRootOnly = false, admittedPluginArtifacts,
+  retainedRootOnly = false, admittedPluginArtifacts, retainedArtifactDirectories, dataAssetStore,
 } = {}) {
   const {
     PluginUiArtifactsManifestV2Schema,
@@ -501,6 +498,27 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
     }
     if (!artifactsRoot && pluginResources.length === 0) break;
     for (const entry of entries) {
+      const source = { packageName, packageVersion, pluginId, artifactId: entry.artifactId,
+        tier: entry.tier, digest: entry.digest, artifactGraph: entry };
+      if (retainedArtifactDirectories?.has(pluginDirectory)) {
+        const files = entry.files.map(file => ({
+          relativePath: file.relativePath,
+          specifier: entry.tier === 'hostedWeb'
+            ? bundledDataAssetPath(dataAssetStore, 'hosted-ui-files', file.digest, 'asset.bundle')
+            : assertArtifactPath(artifactsRoot, file.relativePath, packageName),
+        })).sort((left, right) => left.relativePath.localeCompare(right.relativePath));
+        const retained = await Promise.all(files.map(({ specifier }) => lstat(specifier)
+          .then(info => info.isFile(), error => {
+            if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+            throw error;
+          })));
+        // A previous publication owns these content addresses. Only a
+        // missing published asset needs the full verification path below.
+        if (retained.every(Boolean)) {
+          pluginSources.push({ ...source, files });
+          continue;
+        }
+      }
       const verifiedFiles = [];
       for (const file of entry.files) {
         const absolutePath = assertArtifactPath(artifactsRoot, file.relativePath, packageName);
@@ -533,13 +551,7 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
       if (artifactStoreDir || (destination && destination !== artifactsRoot)) pluginFiles.push(...verifiedFiles);
 
       pluginSources.push({
-        packageName,
-        packageVersion,
-        pluginId,
-        artifactId: entry.artifactId,
-        tier: entry.tier,
-        digest: entry.digest,
-        artifactGraph: entry,
+        ...source,
         files: [...verifiedFiles]
           .sort((left, right) => left.relativePath.localeCompare(right.relativePath))
           // The compiler manifest owns byte paths for both built and source
@@ -804,6 +816,7 @@ export async function generateBundledPluginUiArtifacts({
   artifactStoreDir,
   pluginManifests = {},
   admittedPluginArtifacts,
+  retainedArtifactDirectories,
 } = {}) {
   if (mode !== 'write' && mode !== 'check') {
     throw new Error(`Unsupported bundled Plugin UI artifact generation mode '${String(mode)}'`);
@@ -819,9 +832,12 @@ export async function generateBundledPluginUiArtifacts({
   const initialFailures = [...new Map(
     [...inheritedCliFailures, ...pluginFailures].map((failure) => [failure.packageName, failure]),
   ).values()];
+  const sourceWrite = mode === 'write' && publicationMode === 'source';
+  const dataAssetStore = artifactStoreDir ?? dirname(outputPath);
   const collected = await collectBundledPluginUiArtifactSources(repoRoot, initialFailures, artifactRoots, pluginManifests,
     mode === 'write' ? artifactOutputDirs : {}, mode === 'write' ? artifactStoreDir : undefined, mode === 'write',
-    { admittedPluginArtifacts: mode === 'write' && publicationMode === 'source' ? admittedPluginArtifacts : undefined });
+    { admittedPluginArtifacts: sourceWrite ? admittedPluginArtifacts : undefined,
+      retainedArtifactDirectories: sourceWrite ? retainedArtifactDirectories : undefined, dataAssetStore });
   // A compiler failure can still have a validated retained byte graph. Only
   // unavailable graphs enter the existing failure set; every error is reported.
   const compilationFailureByPackage = new Map(compilationFailures.map((failure) => [failure.packageName, failure]));
@@ -848,10 +864,9 @@ export async function generateBundledPluginUiArtifacts({
   }));
   const { computePluginUiArtifactSha256DigestV1 } = await import('@happier-dev/protocol/plugins/ui');
   const publishBundledDataAsset = async (directory, relativePath, bytes) => {
-    const digest = computePluginUiArtifactSha256DigestV1(bytes).slice('sha256:'.length);
-    const root = resolve(artifactStoreDir ?? dirname(outputPath), directory, digest);
-    const path = join(root, relativePath);
-    if (mode === 'write') await materializeArtifactGraph(root, [{ relativePath, bytes }], Boolean(artifactStoreDir));
+    const digest = computePluginUiArtifactSha256DigestV1(bytes);
+    const path = bundledDataAssetPath(dataAssetStore, directory, digest, relativePath);
+    if (mode === 'write') await materializeArtifactGraph(dirname(path), [{ relativePath, bytes }], Boolean(artifactStoreDir));
     else if (!(await readFile(path)).equals(bytes)) throw new Error(`Bundled Plugin UI data asset is out of date: ${path}`);
     return path;
   };

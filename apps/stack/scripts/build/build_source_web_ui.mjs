@@ -19,7 +19,7 @@ import { buildStackWebExportEnv } from '../utils/ui/ui_export_env.mjs';
 import { SOURCE_RUNNER_PUBLIC_KEY_EXPO_ENV, readSourceRunnerPublicKey } from '../../../../scripts/pipeline/release/lib/source-runner-trust-root.mjs';
 import { assertWebArtifactPayload } from '../runtime/shared/web_payload.mjs';
 import { precompressUiWebAssets } from './precompress_ui_web_assets.mjs';
-import { listBundledPluginUiArtifactExports } from '../../../ui/scripts/generateBundledPluginUiArtifacts.mjs';
+import { listBundledPluginUiArtifactExports } from '../../../../packages/cli-common/packageBuildOutputTargets.mjs';
 import { buildIntoTempThenReplace } from '../utils/fs/atomic_dir_swap.mjs';
 import { readSourceComponentBuildInputs } from '../utils/fs/workspaceBuildInputs.mjs';
 import { assertBuildInputDependencies, buildInputDependencyIdentityMatches, readBuildInputDependencies, readBuildInputIdentity, readTerminalBuildFailure, serializeTerminalBuildFailure, withBuildInputDependencies, withSingleTrailingBuildPass } from '../../../../scripts/workspaces/buildInputConvergence.mjs';

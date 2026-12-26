@@ -3,7 +3,7 @@ import { isBuiltin } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { packageNameOfSpecifier, resolveWorkspaceSource } from '../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { sourcePluginUiBuildOptions } from '../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs';
-import { listBundledPluginUiArtifactExports } from './generateBundledPluginUiArtifacts.mjs';
+import { listBundledPluginUiArtifactExports } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
 
 const CONTRIBUTION_CATALOG = '@happier-dev/protocol/plugins/contributions/catalog';
 
