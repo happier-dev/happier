@@ -71,6 +71,67 @@ describe('Codex provider failure previews', () => {
   const failed = (error: object) => ({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'failed', error } } });
   const unauthorized = 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header';
 
+  // Lost reasons in the Codex 0.177.3 v2/CodexErrorInfo audit replay.
+  const lostReasons = [
+    'sessionBudgetExceeded',
+    'apiKeySpendLimitExceeded',
+    'projectSpendLimitExceeded',
+    'organizationSpendLimitExceeded',
+    'rateLimitExceeded',
+    'flexUnavailable',
+    'policyCapacityUnavailable',
+    'inferenceHookDenied',
+    'bioPolicy',
+    'misalignmentPolicyViolation',
+    'tooManyDenials',
+    { responseStreamConnectionFailed: { httpStatusCode: null } },
+    'internalServerError',
+    'badRequest',
+    'sandboxError',
+    { responseStreamDisconnected: { httpStatusCode: null } },
+    null,
+  ] as const;
+
+  describe.each([['Session', openSession], ['Run', startRun]] as const)('%s', (_surface, start) => {
+    it.each(lostReasons.map(codexErrorInfo => ({ codexErrorInfo })))(
+      'shows the cleaned terminal reason for $codexErrorInfo', ({ codexErrorInfo }) => withCodexEngine(async engine => {
+        const conversation = await start(engine, 'First message');
+        try {
+          await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+          await engine.vendor.replay!([failed({
+            codexErrorInfo,
+            message: 'Codex explains the refusal; Bearer fixture-private-token at /home/another-user/private\nprivate transcript excerpt',
+            additionalDetails: 'private upstream diagnostic',
+            misalignment: null,
+          })]);
+          const outcome = await conversation.outcome();
+          expect(outcome).toMatchObject({ status: 'failed', reason: expect.stringContaining('Codex explains the refusal') });
+          const privateText = /fixture-private-token|another-user|private transcript excerpt|private upstream diagnostic/;
+          expect(outcome.reason).not.toMatch(privateText);
+          expect(conversation.shown()).not.toMatch(privateText);
+        } finally { await conversation.dispose(); }
+      }),
+    );
+  });
+
+  it('settles a Run after its host resumes an overloaded turn', () => withCodexEngine(async engine => {
+    const conversation = await startRun(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      // The audit sent a terminal failure without any preceding error/willRetry.
+      await engine.vendor.replay!([failed({
+        codexErrorInfo: 'serverOverloaded', message: 'The model is at capacity.',
+        additionalDetails: null, misalignment: null,
+      })]);
+      // The Run host starts the continuation. The replay must answer that new turn.
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 5_000 });
+      await engine.vendor.say('Recovered after overload.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+      expect(conversation.shown()).toContain('Recovered after overload.');
+    } finally { await conversation.dispose(); }
+  }), 15_000);
+
   it('uses the 401 from the retry when Codex gives up with Other', () => withCodexEngine(async engine => {
     const conversation = await startRun(engine, 'First message');
     try {
