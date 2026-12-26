@@ -8,6 +8,7 @@ export type PiBlockingExtensionUiRequest = Readonly<{
   message: string | null;
   placeholder: string | null;
   prefill: string | null;
+  timeoutMs: number | null;
 }>;
 
 export type PiExtensionUiResponse = Readonly<{
@@ -69,6 +70,8 @@ export function parsePiBlockingExtensionUiRequest(value: unknown): PiBlockingExt
     message,
     placeholder: readString(value.placeholder),
     prefill: readString(value.prefill),
+    timeoutMs: typeof value.timeout === 'number' && Number.isFinite(value.timeout) && value.timeout !== 0
+      ? value.timeout : null,
   };
 }
 

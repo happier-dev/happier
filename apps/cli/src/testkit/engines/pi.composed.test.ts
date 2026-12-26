@@ -133,3 +133,19 @@ it.each([['Session', openSession], ['background Run', startRun]] as const)('ends
     } finally { await conversation.dispose(); }
   });
 });
+
+it.each([['Session', openSession], ['background Run', startRun]] as const)('retires a Pi dialog at its native deadline in a %s', (_surface, start) => withPiEngine(async engine => {
+  const conversation = await start(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    // Recorded Pi 1.8.0 confirm before the local model starts, excluding the native ID.
+    await engine.vendor.replay!([
+      { type: 'extension_ui_request', id: 'confirm-with-deadline', method: 'confirm', title: 'Continue?', message: 'The dialog will expire', timeout: 200 },
+    ]);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(0));
+    await engine.vendor.say('Local model answered.');
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await conversation.dispose(); }
+}));

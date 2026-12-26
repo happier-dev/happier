@@ -1941,6 +1941,8 @@ async function createPiConversationRuntimeOperations(
   const handleBlockingExtensionUiRequest = (request: PiBlockingExtensionUiRequest): void => {
     if (blockingExtensionUiRequests.has(request.id)) return;
     const controller = new AbortController();
+    // Pi expires the native dialog without sending a dismissal over RPC.
+    const deadline = request.timeoutMs === null ? null : setTimeout(() => controller.abort(), request.timeoutMs);
     const task = (async (): Promise<void> => {
       let response: PiExtensionUiResponse | undefined;
       let stoppedTurnId: string | undefined;
@@ -1979,9 +1981,10 @@ async function createPiConversationRuntimeOperations(
             response = { type: 'extension_ui_response', id: request.id, confirmed: false };
           }
         } else {
+          // A timed dialog ends with its requester, including when Pi continues the turn.
           response = buildPiExtensionUiResponse(request, await params.services.interactions.askQuestions(
             buildPiExtensionUiQuestionRequest(request),
-            { signal: controller.signal },
+            { signal: controller.signal, ...(deadline !== null ? { lifetime: 'occurrence' } : {}) },
           ));
         }
       } catch (error) {
@@ -1990,6 +1993,8 @@ async function createPiConversationRuntimeOperations(
             error: error instanceof Error ? error.message : String(error),
           });
         }
+      } finally {
+        if (deadline !== null) clearTimeout(deadline);
       }
       try {
         await rpc.write(response ?? { type: 'extension_ui_response', id: request.id, cancelled: true });
@@ -2086,7 +2091,6 @@ async function createPiConversationRuntimeOperations(
       }
       const blockingExtensionUiRequest = parsePiBlockingExtensionUiRequest(record);
       if (blockingExtensionUiRequest) {
-        operations?.handleRuntimeRecord(record);
         handleBlockingExtensionUiRequest(blockingExtensionUiRequest);
         return;
       }

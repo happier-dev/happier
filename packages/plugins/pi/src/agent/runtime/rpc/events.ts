@@ -5,8 +5,6 @@ import type {
 import { AgentRuntimeJsonValueSchema, readAgentSessionRuntimeRetryAttempt } from '@happier-dev/plugin-sdk/agents/runtime';
 import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 
-import { parsePiBlockingExtensionUiRequest } from './extensionUi.js';
-
 type WithoutHostEnvelope<T> = T extends { sequence: number; sessionId: string; emittedAtMs: number }
   ? Omit<T, 'sequence' | 'sessionId' | 'emittedAtMs'> & Readonly<{ emittedAtMs?: number }>
   : never;
@@ -514,7 +512,6 @@ export function createPiRuntimeEventProjector(onUnreadEvent?: (type: string) => 
       if (!raw || (type !== 'compaction_start' && type !== 'compaction_end')) {
         const events = projectPiRuntimeEvents(record, context);
         if (events !== null) return events;
-        if (type === 'extension_ui_request' && parsePiBlockingExtensionUiRequest(record) !== null) return [];
         if (type) onUnreadEvent?.(type);
         return [];
       }
