@@ -6,7 +6,7 @@ import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1
 import type { ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
 import type { WorkflowActionIdV1, WorkflowIngressContextV1 } from '../../workflows/index.js';
 import type { WorkflowTriggerActions } from './workflowTriggerActions.js';
-import { readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
+import { AUTOMATION_ASSIGNMENT_REQUIRED, readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { AutomationSessionLifecycleRegistrationErrorCodeSchema } from '../../automations/automationTriggerDefinition.js';
@@ -69,6 +69,10 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   const rawCode = preEffect && (thrownCode === 'ERR_CANCELED'
     || (error !== null && typeof error === 'object' && 'name' in error && error.name === 'AbortError'))
     ? 'cancelled' : thrownCode;
+  // Older Homes returned only this validation sentence in the error field.
+  const assignmentRequired = rawCode === AUTOMATION_ASSIGNMENT_REQUIRED
+    || (thrown && 'status' in thrown && thrown.status === 400
+      && rawCode === 'An enabled Automation requires at least one enabled execution assignment');
   // The template codec's reasons also drive locked-row listing inside the
   // trigger owner. At the Action boundary they describe unreadable content,
   // not a failure to reach storage.
@@ -82,7 +86,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   const code = sourceTurnReason !== undefined ? 'ineligible_state'
     : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' || pluginPlacementUnavailable ? 'target_unavailable'
     : rawCode === 'action_home_signed_out' ? 'not_authenticated'
-    : rawCode === 'invalid_parameters' ? 'invalid_input'
+    : rawCode === 'invalid_parameters' || assignmentRequired ? 'invalid_input'
     : rawCode === 'automation_disabled' ? 'ineligible_state'
     : rawCode === 'automation_not_found' || rawCode === 'artifact_not_found' || rawCode === 'not_found'
       || rawCode === 'automation_stored_content_unavailable' ? 'content_unavailable'
@@ -100,7 +104,8 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   const actionInputIssues = rawCode === 'invalid_parameters'
     ? z.object({ issues: z.array(ActionInputIssueSchema) }).safeParse(thrown && 'details' in thrown ? thrown.details : undefined)
     : undefined;
-  const details = rawCode === 'invalid_parameters'
+  const details = assignmentRequired ? { code: AUTOMATION_ASSIGNMENT_REQUIRED }
+    : rawCode === 'invalid_parameters'
     ? actionInputIssues?.success ? { issues: workflowInputIssues(actionInputIssues.data.issues) } : undefined
     : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE'
     ? { code: 'target_unavailable', reason: 'requester_runtime_unavailable', errorCode: rawCode }
@@ -145,7 +150,8 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
       failureCause: sourceCause ?? projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true }) };
   if (result.errorCode === 'client_required' || result.errorCode === 'e2ee_machine_required'
     || result.errorCode === 'saved_secret_unavailable' || result.errorCode === 'artifact_encryption_material_unavailable') return result;
-  if (result.errorCode === 'github_webhook_home_unreachable' || result.error === result.errorCode || result.error === rawCode) {
+  if (result.errorCode === 'github_webhook_home_unreachable' || result.error === result.errorCode || result.error === rawCode
+    || (result.errorCode === 'invalid_input' && result.details?.code === AUTOMATION_ASSIGNMENT_REQUIRED)) {
     result.error = result.errorCode === 'cancelled' ? 'The Workflow request was cancelled.'
       : readWorkflowOperationProblemCopyV1(result.errorCode, 'details' in result ? result.details : undefined).text;
   }

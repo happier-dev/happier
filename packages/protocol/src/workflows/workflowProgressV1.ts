@@ -1184,6 +1184,8 @@ export type WorkflowOperationErrorCodeV1 = z.infer<typeof WorkflowOperationError
 export const WORKFLOW_RUN_RECIPIENT_KEY_NEXT_STEP_V1 = 'restore_account_recipient_then_start_new_run';
 
 // The same closed meaning selects localized app copy and the Action's plain-text explanation.
+export const AUTOMATION_ASSIGNMENT_REQUIRED = 'automation_assignment_required';
+
 const workflowProblemCopy = {
   installationKeyRefused: { key: 'deploymentRecovery.remedy.installation_key_unbound', text: installationKeyRefusedMessage('that computer') },
   approvalWantedBody: { key: 'workflows.run.approvalWantedBody', text: "This Action needs approval before it can continue." },
@@ -1255,6 +1257,10 @@ const workflowProblemCopy = {
   triggerPlacementMismatch: {
     key: 'workflows.problem.triggerPlacementMismatch',
     text: 'This Workflow already has triggers with a different placement. Choose the same placement, or change the existing triggers first.',
+  },
+  automationAssignmentRequired: {
+    key: 'workflows.problem.automationAssignmentRequired',
+    text: 'This schedule has no computer assigned, so choose a computer for the schedule before turning it on.',
   },
   armRenewalRequired: { key: 'workflows.triggers.custody.refusals.rearmRequired', text: "This workflow’s unattended access is out of date. Save the trigger again to renew it." },
   armControllerOnlineRequired: { key: 'workflows.triggers.custody.refusals.controllerOnlineRequired', text: "The computer that runs this workflow must be online to set up unattended runs. Open Happier on it, then save again." },
@@ -1357,6 +1363,10 @@ export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorC
     return { key: 'errors.pqAccountForeignMachine', text: PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } as const;
   }
   if (code === 'invalid_input' && details && typeof details === 'object' && 'code' in details
+    && details.code === AUTOMATION_ASSIGNMENT_REQUIRED) {
+    return workflowProblemCopy.automationAssignmentRequired;
+  }
+  if (code === 'invalid_input' && details && typeof details === 'object' && 'code' in details
     && details.code === 'workflow_trigger_placement_mismatch') {
     return workflowProblemCopy.triggerPlacementMismatch;
   }
@@ -1381,7 +1391,7 @@ export const WorkflowHttpErrorDetailsV1Schema = lazyZodSchema(() => z.strictObje
   status: z.number().check(z.int(), z.minimum(100), z.maximum(599)),
   code: z.optional(z.union([WorkflowOperationErrorCodeV1Schema, z.enum([
     'FST_ERR_VALIDATION', 'credential_scope_denied',
-    'automation_create_conflict', 'automation_disabled', 'automation_not_found',
+    AUTOMATION_ASSIGNMENT_REQUIRED, 'automation_create_conflict', 'automation_disabled', 'automation_not_found',
     'automation_stored_content_unavailable', 'automation_template_version_conflict',
     'automation_trigger_create_conflict', 'automation_trigger_revision_conflict', 'version_mismatch',
     'event_contribution_not_current',
@@ -1496,7 +1506,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
       code: z.optional(z.union([WorkflowDocumentParseFailureV1Schema.shape.code, z.enum(['invalid_input', 'invalid_trigger_target',
         'session_trigger_scope_required', 'session_trigger_kind_unsupported', 'session_trigger_source_mismatch', 'session_trigger_project_mismatch', 'session_trigger_current_turn_requires_session',
         'trigger_definition_envelope_not_allowed', 'legacy_conversion_review_invalid',
-        'workflow_trigger_target_mismatch', 'workflow_trigger_placement_mismatch', 'inline_trigger_team_not_allowed',
+        'workflow_trigger_target_mismatch', 'workflow_trigger_placement_mismatch', 'inline_trigger_team_not_allowed', AUTOMATION_ASSIGNMENT_REQUIRED,
         'workflow_schedule_sharing_conflict', 'trigger_approval_profile_choice_required', 'trigger_stranger_choice_required'])])), blockId: zMini.optional(WorkflowBlockIdSchema),
       scheduleSharing: z.optional(z.enum(['personal', 'already_shared', 'another_environment', 'incompatible_placement'])),
       issues: z.optional(z.array(z.union([WorkflowValidationIssueV1Schema, z.strictObject({

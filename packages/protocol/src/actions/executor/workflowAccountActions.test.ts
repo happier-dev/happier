@@ -79,6 +79,28 @@ describe('workflow Action refusal classification', () => {
         phase: 'workflow.run.get', errorClass: expect.any(String), errorCode: null, httpStatus: null,
       } });
   });
+  it.each([
+    ['older Home', { error: 'An enabled Automation requires at least one enabled execution assignment' }],
+    ['typed Home', { error: 'automation_assignment_required' }],
+  ])('retains the missing execution assignment from the HTTP 400 when turning a schedule on (%s)', (_home, body) => {
+    const refusal = Object.assign(new Error(body.error), { code: body.error, status: 400 });
+    const failure = normalizeWorkflowActionThrownError(refusal, undefined, false, 'workflow.trigger.update');
+
+    expect(failure).toMatchObject({
+      ok: false, errorCode: 'invalid_input', details: { code: 'automation_assignment_required' },
+      error: 'This schedule has no computer assigned, so choose a computer for the schedule before turning it on.',
+    });
+  });
+  it('uses the assignment refusal as the message even after the HTTP adapter wraps it', () => {
+    const refusal = Object.assign(new Error('Workflow request failed (HTTP 400; automation_assignment_required)'), {
+      code: 'invalid_input', details: { code: 'automation_assignment_required' },
+    });
+
+    expect(normalizeWorkflowActionThrownError(refusal, undefined, false, 'workflow.trigger.update')).toMatchObject({
+      ok: false, errorCode: 'invalid_input', details: { code: 'automation_assignment_required' },
+      error: 'This schedule has no computer assigned, so choose a computer for the schedule before turning it on.',
+    });
+  });
   it('retains the original code and class of an unclassified trigger failure', () => {
     const error = Object.assign(new TypeError('Failed to open trigger material'), { code: 'unclassified_trigger_failure' });
     const result = normalizeWorkflowActionThrownError(error, undefined, false, 'workflow.trigger.update');

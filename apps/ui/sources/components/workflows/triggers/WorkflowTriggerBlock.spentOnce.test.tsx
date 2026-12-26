@@ -46,6 +46,34 @@ it.each(['sentence', 'card'] as const)('says a missed occurrence in the resting 
   }
 });
 
+it.each([
+  { placement: [], missingComputer: true },
+  { placement: undefined, missingComputer: false },
+  { placement: [{ machineId: 'other', directory: '/workspace' }], missingComputer: false },
+])('shows the trigger as off and uses the loaded assignment evidence ($placement)', async ({ placement, missingComputer }) => {
+  const saved = WorkflowTriggerSetV1Schema.parse({
+    automationId: 'schedule', revision: 1, enabled: false, health: 'available',
+    executionPlacement: 'machine', placements: placement,
+    context: { workspace: { directory: '/workspace' }, executionTarget: { kind: 'session' } },
+    triggers: [{ ...daily, id: 'daily', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+      nextRunAt: null, remainingOccurrences: null, triggerDefinitionEnvelope: null }],
+  });
+  const screen = await renderScreen(<WorkflowTriggerSection
+    testIDPrefix="off-schedule" presentation="card" set={saved}
+    status="ready" draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={vi.fn()} onRetry={vi.fn()}
+    stepsUnsaved={false} whereTarget={null} whereSummary={null} inputs={[]} />);
+  try {
+    expect(screen.findByTestId('off-schedule-trigger:saved:daily-toggle')?.props).toMatchObject({
+      value: false, disabled: true,
+    });
+    expect(screen.findByTestId('off-schedule-triggers-off-turn-on')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t(missingComputer
+      ? 'workflows.problem.automationAssignmentRequired' : 'automations.list.noNextRun'));
+  } finally {
+    await screen.unmount();
+  }
+});
+
 // The saved trigger as the set read returns it; the block reads only the presenter's result.
 function block(
   trigger: Parameters<typeof presentSpentOnceSchedule>[0],

@@ -20,6 +20,7 @@ import { automationAssignmentMatches, automationAssignmentsMatch, normalizeAutom
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
+import { AUTOMATION_ASSIGNMENT_REQUIRED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { admitAutomationDeploymentAssignmentsInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import {
@@ -289,9 +290,7 @@ export function assertAutomationAssignmentLiveness(params: Readonly<{
     const normalized = normalizeAutomationAssignments(params.assignments) ?? [];
     const hasEnabledAssignment = normalized.some((assignment) => assignment.enabled ?? true);
     if (!hasEnabledAssignment) {
-        throw new AutomationValidationError(
-            "An enabled Automation requires at least one enabled execution assignment",
-        );
+        throw new AutomationValidationError(AUTOMATION_ASSIGNMENT_REQUIRED);
     }
 }
 

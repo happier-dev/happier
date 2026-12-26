@@ -422,11 +422,11 @@ describe("assertAutomationAssignmentLiveness", () => {
         expect(() => assertAutomationAssignmentLiveness({
             enabled: true,
             assignments: [],
-        })).toThrow(AutomationValidationError);
+        })).toThrow(/^automation_assignment_required$/);
         expect(() => assertAutomationAssignmentLiveness({
             enabled: true,
             assignments: [{ machineId: "m1", enabled: false }],
-        })).toThrow(AutomationValidationError);
+        })).toThrow(/^automation_assignment_required$/);
     });
 
     it("accepts enabled Automation with an enabled assignment and disabled drafts with none", () => {

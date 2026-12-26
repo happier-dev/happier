@@ -320,12 +320,13 @@ export function WorkflowTriggerBlock(
       </>)}
     />
   ) : null;
+  const effectivelyEnabled = props.enabled && !props.scheduleSetOff;
   const controls = (
     <View style={[styles.actions, hostedStep ? styles.actionsRow : null]}>
       {props.spentOnce ? null : <Switch
         testID={`${props.testID}-toggle`}
-        value={props.enabled && !props.incomplete}
-        disabled={props.onToggleEnabled === undefined}
+        value={effectivelyEnabled && !props.incomplete}
+        disabled={props.scheduleSetOff || props.onToggleEnabled === undefined}
         onValueChange={() => props.onToggleEnabled?.()}
         accessibilityLabel={title}
       />}
@@ -392,7 +393,7 @@ export function WorkflowTriggerBlock(
           testID={props.testID}
           when={when}
           onChange={props.onChangeWhen}
-          enabled={props.enabled && !props.scheduleSetOff}
+          enabled={effectivelyEnabled}
           savedNextRunAt={props.savedNextRunAt}
           savedScheduleHold={props.savedScheduleHold}
           accountLifetime={props.accountLifetime}

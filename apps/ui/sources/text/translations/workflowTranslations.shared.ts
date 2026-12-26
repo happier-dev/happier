@@ -1320,6 +1320,7 @@ export const en = {
         generic: 'Happier could not finish that workflow request. Your work is unaffected.',
         needsRepair: 'This workflow has settings that need repairing before it can run.',
         triggerPlacementMismatch: 'This Workflow already has triggers with a different placement. Choose the same placement, or change the existing triggers first.',
+        automationAssignmentRequired: 'This schedule has no computer assigned, so choose a computer for the schedule before turning it on.',
         targetUnavailable: 'The machine or agent needed here isn’t available right now.',
         requesterMachineAccessReduced: 'Your access to this computer was reduced while the Workflow was running, so the Run stopped.',
         requesterCustodyUnavailable: 'This computer didn’t have your sign-in, so nothing started. A schedule says what it needs. Work you started yourself, start again.',
