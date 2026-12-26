@@ -1,8 +1,13 @@
 import type { WorkspaceActionId } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import type { AdmittedClientActionContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { workspaceActionFailure, type WorkspaceActionOutcome } from './workspaceActions';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { captureActiveServerAccountScopeCurrentness, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import type { Href } from 'expo-router';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
@@ -47,8 +52,26 @@ export function resolveWorkspaceUiActionOutcome(result: Readonly<{ ok: true } | 
 /** Human menus and shortcuts enter Action policy before reaching the admitted mounted transport. */
 export async function executeWorkspaceUiAction(request: Readonly<{ actionId: WorkspaceActionId | 'session.open' | 'desktop.windows.open'; input: unknown; signal?: AbortSignal }>, openApproval: (href: Href) => void): Promise<ActionExecuteResult> {
     const lifetime = captureActiveServerAccountScopeCurrentness();
-    const scope = getActiveServerAccountScope();
+    let scope = getActiveServerAccountScope();
     try {
+        const sessionHome = request.actionId === SESSION_OPEN_ACTION_ID_V1
+            ? getActionSpec(SESSION_OPEN_ACTION_ID_V1).invocationServerIdForInput?.(request.input) : undefined;
+        if (sessionHome) {
+            const target = await resolveServerCredentialAccountScope(sessionHome);
+            if (target.kind !== 'bound') {
+                if (lifetime.isCurrent()) {
+                    if (target.kind === 'signed_out') {
+                        const name = resolveHomeSentenceLabel(getServerProfileById(sessionHome), sessionHome);
+                        await Modal.alertAsync(t('server.homes.signInAgainTitle', { name }), t('server.homes.signInAgainDescription'));
+                    } else {
+                        await Modal.alertAsync(t('common.error'), t('common.unavailable'));
+                    }
+                }
+                const errorCode = target.kind === 'signed_out' ? 'not_authenticated' : 'workspace_destination_unavailable';
+                return { ok: false, errorCode, error: errorCode };
+            }
+            scope = target.scope;
+        }
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         const result = await createFrontDoorActionExecute()(request.actionId, request.input, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },

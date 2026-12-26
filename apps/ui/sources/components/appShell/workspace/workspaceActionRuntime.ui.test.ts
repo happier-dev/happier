@@ -5,9 +5,11 @@ import { standardCleanup } from '@/dev/testkit';
 import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 // Dialog presentation is the external boundary; the real Action decision remains in-process.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -24,16 +26,20 @@ const { resolveCompactAppDestinations } = await import('../destinations/compactA
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { readRecentPlaces } = await import('./recentPlacesProjection');
+const { storage } = await import('@/sync/domains/state/storage');
+const { buildServerScopedSessionKey } = await import('@/sync/domains/session/navigation/sessionNavigationOrder');
+const { rememberSessionVisit, sessionMruState } = await import('@/sync/domains/session/navigation/recentSessions');
 let unregister: (() => void) | undefined;
 const connections: Awaited<ReturnType<typeof restoreServerAccountForTest>>[] = [];
 
-async function activateApprovalHome(name: string, accountId: string) {
+async function activateApprovalHome(name: string, accountId: string, additionalRequestOrigins?: readonly string[]) {
     const serverId = await homes.addHome({ name, accountId, serverUrl: `https://${name}.test`, currentAccount: true });
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const credentials = await TokenStorage.getCredentialsForServerUrl(`https://${name}.test`, { serverId });
     if (!credentials) throw new Error('Expected the saved Home credentials');
     connections.push(await restoreServerAccountForTest({ serverUrl: `https://${name}.test`, accountId,
-        credentials, request: homes.request }));
+        credentials, request: homes.request, additionalRequestOrigins }));
     await homes.requireUiApproval(serverId, 'workspace.tabs.close_all');
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     const scope = getActiveServerAccountScope();
@@ -57,7 +63,7 @@ function mountWorkspace(serverId: string) {
     return { state: () => state, hrefs, openApproval: (href: Href) => { navigation.openHref(href as string, { mode: 'newTab' }); } };
 }
 
-describe('workspace UI Action approval presentation', () => {
+describe('workspace UI Actions', () => {
     beforeEach(async () => { await homes.reset(); });
 
     it.each(['client_required', 'action_failed'])('presents the workspace refusal %s with its existing copy', async code => {
@@ -72,10 +78,61 @@ describe('workspace UI Action approval presentation', () => {
     });
     afterEach(async () => {
         unregister?.(); unregister = undefined;
+        sessionMruState.set('order', []);
         standardCleanup();
         for (const connection of connections.reverse()) await connection.dispose();
         connections.length = 0;
         publishAppliedActiveServerRuntimeAvailability(false);
+    });
+
+    it.each([
+        { foreground: 'work', foregroundAccount: 'alice', chosen: 'private', chosenAccount: 'bob' },
+        { foreground: 'private', foregroundAccount: 'bob', chosen: 'work', chosenAccount: 'alice' },
+    ])('opens the destination Account’s recent Session from $foreground to $chosen', async ({
+        foreground, foregroundAccount, chosen, chosenAccount,
+    }) => {
+        const chosenUrl = `https://${chosen}.test`;
+        const { serverId: foregroundId } = await activateApprovalHome(foreground, foregroundAccount, [chosenUrl]);
+        const chosenId = await homes.addHome({ name: chosen, serverUrl: chosenUrl, accountId: chosenAccount, active: false });
+        const sessionId = 'recent-session';
+        const session = createSessionListRenderableSessionFixture({ id: sessionId });
+        storage.setState({
+            ordinarySessionListMembershipByServerId: { [foregroundId]: [sessionId], [chosenId]: [sessionId] },
+            sessionListRowsByServerId: { [foregroundId]: { [sessionId]: session }, [chosenId]: { [sessionId]: session } },
+        });
+        const chosenKey = buildServerScopedSessionKey(sessionId, chosenId);
+        rememberSessionVisit(chosenKey);
+        const workspace = mountWorkspace(foregroundId);
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+        const place = readRecentPlaces(workspace.state(), catalog).find(row => row.id === `session:${chosenKey}`);
+        if (!place) throw new Error('Expected the addressed Recent place');
+
+        const result = await executeWorkspaceUiAction(place.request, workspace.openApproval);
+        if (!result.ok) throw new Error(`Session did not open: ${result.errorCode}`);
+        expect(result).toMatchObject({
+            ok: true, result: { status: 'opened', address: { sessionId, serverId: chosenId } },
+        });
+        const { router } = await import('expo-router');
+        expect(router.navigate).toHaveBeenCalledWith(
+            expect.stringContaining(`/session/${sessionId}?serverId=${chosenId}`), expect.anything(),
+        );
+    });
+
+    it('refuses an addressed Session open when the chosen Home is signed out', async () => {
+        const { serverId: foregroundId } = await activateApprovalHome('work', 'alice');
+        const chosenId = await homes.addHome({ name: 'Private', serverUrl: 'https://private.test', accountId: null, active: false });
+        const workspace = mountWorkspace(foregroundId);
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+
+        expect(await executeWorkspaceUiAction({ actionId: 'session.open',
+            input: { sessionId: 'recent-session', serverId: chosenId } }, workspace.openApproval))
+            .toMatchObject({ ok: false, errorCode: 'not_authenticated' });
+        expect(workspace.hrefs).toEqual([]);
+        expect(Modal.alertAsync).toHaveBeenCalledWith(
+            t('server.homes.signInAgainTitle', { name: 'Private' }),
+            t('server.homes.signInAgainDescription'),
+        );
     });
 
     it.each(['workspace_navigation_cancelled', 'action_cancelled', 'workspace_destination_unavailable'] as const)(
