@@ -469,9 +469,9 @@ export type WidgetsActionResultById = {
             bodyKind: 'builtin' | 'declarative' | 'html' | 'installed';
             resources: ActionDtoShape_ced0351403049665[];
             description?: string | undefined;
-            connectedAccountPurposeBindings?: ActionDtoShape_9c09a8e66768188e;
             sessionInputPath?: string | undefined;
             publicPresentation?: ActionDtoShape_7e1460abd89ac8f8;
+            connectedAccountPurposeBindings?: ActionDtoShape_9c09a8e66768188e;
             networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
             author?: ActionDtoShape_effa6f255aef4879;
             createdAt?: number | undefined;
