@@ -180,15 +180,15 @@ describe('Claude plugin SDK provider transport boundary', () => {
             // Native ingress may read ahead of the ordered runtime result consumer.
             await transport.emit(earlier);
             await transport.emit(latest);
-            expect(sdkQuery.shouldRetainForegroundForResult(earlier)).toBe(true);
-            expect(sdkQuery.shouldRetainForegroundForResult(earlier)).toBe(true);
-            expect(sdkQuery.shouldRetainForegroundForResult(latest)).toBe(false);
+            expect(sdkQuery.settleForegroundResult(earlier)).toBe('queued');
+            expect(sdkQuery.settleForegroundResult(earlier)).toBe('queued');
+            expect(sdkQuery.settleForegroundResult(latest)).toBe('complete');
             const next = sdkQuery.sendUserMessage('next turn', 'next-prompt');
             await new Promise<void>(resolve => setImmediate(resolve));
             await transport.emit({ type: 'user', uuid: 'next-prompt' });
             await next;
-            expect(sdkQuery.shouldRetainForegroundForResult(latest)).toBe(true);
-            expect(sdkQuery.shouldRetainForegroundForResult({ ...latest, user_message_uuids: ['next-prompt'] })).toBe(false);
+            expect(sdkQuery.settleForegroundResult(latest)).toBe('queued');
+            expect(sdkQuery.settleForegroundResult({ ...latest, user_message_uuids: ['next-prompt'] })).toBe('complete');
         } finally {
             await sdkQuery.dispose();
         }
@@ -206,8 +206,8 @@ describe('Claude plugin SDK provider transport boundary', () => {
             await new Promise<void>(resolve => setImmediate(resolve));
             await transport.emit({ type: 'user', uuid: 'latest-prompt' });
             await steer;
-            expect(sdkQuery.shouldRetainForegroundForResult({ type: 'result', user_message_uuid: 'latest-prompt', queued_turn_count: 1 })).toBe(true);
-            expect(sdkQuery.shouldRetainForegroundForResult({ type: 'result', user_message_uuid: 'unrelated', queued_turn_count: 0 })).toBe(false);
+            expect(sdkQuery.settleForegroundResult({ type: 'result', user_message_uuid: 'latest-prompt', queued_turn_count: 1 })).toBe('queued');
+            expect(sdkQuery.settleForegroundResult({ type: 'result', user_message_uuid: 'unrelated', queued_turn_count: 0 })).toBe('complete');
         } finally {
             await sdkQuery.dispose();
         }
@@ -225,10 +225,10 @@ describe('Claude plugin SDK provider transport boundary', () => {
             await new Promise<void>(resolve => setImmediate(resolve));
             await transport.emit({ type: 'user', uuid: 'accepted-steer' });
             await firstSteer;
-            expect(sdkQuery.shouldRetainForegroundForResult({ type: 'result', user_message_uuid: 'accepted-steer', queued_turn_count: 1 })).toBe(true);
+            expect(sdkQuery.settleForegroundResult({ type: 'result', user_message_uuid: 'accepted-steer', queued_turn_count: 1 })).toBe('queued');
             transport.rejectNextWrite(new Error('frame rejected before write'));
             await expect(sdkQuery.sendUserMessage('rejected', 'rejected-steer')).resolves.toMatchObject({ kind: 'rejected_before_effect' });
-            expect(sdkQuery.shouldRetainForegroundForResult({ type: 'result', user_message_uuid: 'unrelated', queued_turn_count: 0 })).toBe(false);
+            expect(sdkQuery.settleForegroundResult({ type: 'result', user_message_uuid: 'unrelated', queued_turn_count: 0 })).toBe('complete');
         } finally {
             await sdkQuery.dispose();
         }

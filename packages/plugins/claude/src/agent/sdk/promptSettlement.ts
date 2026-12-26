@@ -19,12 +19,16 @@ function readUserMessageUuids(message: SDKMessage): readonly string[] {
         : [];
 }
 
+function readOriginKind(message: SDKMessage): unknown {
+    const origin = message.origin;
+    return origin && typeof origin === 'object' && 'kind' in origin ? origin.kind : undefined;
+}
+
 /** Claude emits empty acknowledgements for background task notifications, including at resume. */
 export function isClaudeEmptyTaskNotificationResult(message: SDKMessage): boolean {
-    const origin = message.origin;
     return message.type === 'result' && message.subtype === 'success' && message.is_error === false
         && message.num_turns === 0 && message.result === ''
-        && !!origin && typeof origin === 'object' && 'kind' in origin && origin.kind === 'task-notification'
+        && readOriginKind(message) === 'task-notification'
         && readResultUserMessageUuids(message).length === 0;
 }
 
@@ -104,15 +108,18 @@ export function createClaudePromptSettlementTracker() {
             }
         },
         // Consume in runtime order: raw receipt ingress can read ahead of an earlier result.
-        shouldRetainForegroundForResult(message: SDKMessage): boolean {
+        settleForegroundResult(message: SDKMessage): 'complete' | 'queued' | 'foreign' {
             const count = message.queued_turn_count;
             const hasQueuedTurns = typeof count === 'number' && Number.isSafeInteger(count) && count > 0;
             const uuids = readResultUserMessageUuids(message);
             if (uuids.length === 0) {
+                // A background or peer result can report an empty queue before Claude starts a submitted prompt.
+                const origin = readOriginKind(message);
+                if (submitted.size > 0 && (origin === 'task-notification' || origin === 'peer')) return 'foreign';
                 if (!hasQueuedTurns) clearResults();
-                return hasQueuedTurns;
+                return hasQueuedTurns ? 'queued' : 'complete';
             }
-            if (submitted.size === 0) return hasQueuedTurns;
+            if (submitted.size === 0) return hasQueuedTurns ? 'queued' : 'complete';
             for (const uuid of uuids) {
                 if (submitted.has(uuid)) submitted.set(uuid, true);
             }
@@ -120,13 +127,13 @@ export function createClaudePromptSettlementTracker() {
             // omitted older IDs only after the latest submitted input has an answer.
             if (!hasQueuedTurns && latestSubmittedUuid !== null && submitted.get(latestSubmittedUuid) === true) {
                 clearResults();
-                return false;
+                return 'complete';
             }
             for (const answered of submitted.values()) {
-                if (!answered) return true;
+                if (!answered) return 'queued';
             }
             clearResults();
-            return false;
+            return 'complete';
         },
     };
 }

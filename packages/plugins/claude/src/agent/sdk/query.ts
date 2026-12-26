@@ -469,8 +469,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         return this.messages.next();
     }
 
-    shouldRetainForegroundForResult(message: SDKMessage): boolean {
-        return this.promptSettlement.shouldRetainForegroundForResult(message);
+    settleForegroundResult(message: SDKMessage) {
+        return this.promptSettlement.settleForegroundResult(message);
     }
 
     /** What this query's launch attached to (`none` unless the host adopted a held Agent for it). */

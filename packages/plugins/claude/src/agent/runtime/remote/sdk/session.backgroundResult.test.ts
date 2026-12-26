@@ -110,6 +110,44 @@ async function runTurnWithCommand(claude: ReturnType<typeof openClaude>, turnId:
 }
 
 describe('Claude answers the end of its own background work', () => {
+    it('keeps the person’s turn open across results Claude attributes to other work', async () => {
+        const claude = openClaude();
+        // The recorded Claude Code background wake and peer turns finish without
+        // a user message UUID, even when the reported queue count is zero.
+        const otherResult = (kind: 'task-notification' | 'peer') => claude.emit({
+            type: 'result', subtype: 'success', is_error: false, num_turns: 1,
+            result: 'Other work finished.', queued_turn_count: 0, origin: { kind },
+        });
+        try {
+            const sent = claude.send('person-turn');
+            await claude.emit({ type: 'system', subtype: 'init' });
+            await claude.hasSent(1);
+            await otherResult('task-notification');
+            await claude.reachesMessage();
+            await expect(sent).resolves.toEqual({ status: 'admitted' });
+            await otherResult('peer');
+            await claude.says('The person’s answer.');
+            await claude.ends();
+            await vi.waitFor(() => expect(claude.story().slice(-2)).toEqual([
+                'person-turn: The person’s answer.', 'person-turn: turn-complete',
+            ]));
+
+            await otherResult('task-notification');
+            const next = claude.send('next-turn');
+            await claude.hasSent(2);
+            await claude.reachesMessage();
+            await expect(next).resolves.toEqual({ status: 'admitted' });
+            await claude.says('The next answer.');
+            await claude.ends();
+            await vi.waitFor(() => expect(claude.story().slice(-2)).toEqual([
+                'next-turn: The next answer.', 'next-turn: turn-complete',
+            ]));
+            expect(claude.story().filter(line => line.endsWith(': turn-complete'))).toEqual([
+                'person-turn: turn-complete', 'next-turn: turn-complete',
+            ]);
+        } finally { await claude.dispose(); }
+    });
+
     it('finishes its own turn before the turn of a message that came in meanwhile', async () => {
         const claude = openClaude();
         try {

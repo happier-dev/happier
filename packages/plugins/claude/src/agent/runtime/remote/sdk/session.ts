@@ -2801,26 +2801,27 @@ export function createClaudeAgentSdkTurnOperations(
                 // Drain any pending workflow activity at turn end so durable records + headline
                 // land promptly (best-effort; a publish failure must not affect turn completion).
                 if (workflowRuntime) void workflowRuntime.flush().catch(() => undefined);
+                // Query owns native prompt attribution; this ordered consumer owns turn lifecycle.
+                const settlement = turnQuery.settleForegroundResult(message);
                 const resultTurn = {
                     completion,
                     message,
                     messageSequence,
                     publishedTranscriptText,
                     turnQuery,
-                    turnId,
+                    turnId: settlement === 'foreign' ? null : turnId,
                     modelId: resultModelId,
                 };
-                // Query owns native prompt attribution; this ordered consumer owns turn lifecycle.
-                const retainForeground = turnQuery.shouldRetainForegroundForResult(message);
                 answered = true;
                 if (
                     !foregroundCompleted
                     && !cancelledQueries.has(turnQuery)
-                    && retainForeground
+                    && settlement !== 'complete'
                 ) {
                     const failure = isSuccessfulResultMessage ? null : buildResultFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
                     awaitedAgents = null;
-                    publishResultEvidence(resultTurn, failure?.preview !== null);
+                    publishResultEvidence(resultTurn, failure?.preview !== null
+                        && (settlement !== 'foreign' || params.publishTranscriptMessages === true));
                     completedMessageCandidate = null;
                     if (failure) {
                         params.ctx.logger.warn('[ClaudeAgentSdk] Earlier result failed while user turns remain queued', {
