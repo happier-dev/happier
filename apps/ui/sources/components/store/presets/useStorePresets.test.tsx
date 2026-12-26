@@ -3,6 +3,7 @@ import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { MachinePresetActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 
 const home = createHomeGovernanceHarness();
@@ -26,7 +27,7 @@ it('reads a shelf once, counts saved items, reads one editor without history, an
     home.answer(serverId, '/v1/machines/presets/update', { select: value => {
         const input = MachinePresetActionInputSchemasV1['machines.presets.update'].parse(value);
         expect(input.expectedRevision).toBe(3);
-        const nextName = input.patch.content?.t === 'plain' ? input.patch.content.v.name : preset.name;
+        const nextName = input.patch.content?.t === 'plain' ? ManagedMachinePresetContentV1Schema.parse(input.patch.content.v).name : preset.name;
         wire = createPlainManagedMachinePresetFixture({ homeId: preset.homeId, id: preset.id, revision: 4,
             name: nextName, owner: preset.owner, setup: preset.setup });
         preset = wire.opened;

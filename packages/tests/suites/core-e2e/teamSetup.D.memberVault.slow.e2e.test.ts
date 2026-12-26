@@ -138,9 +138,9 @@ describe('Team setup member-local vault references', () => {
       }
       if (!launched.ok || spawn?.type !== 'success') {
         const code = launched.ok ? spawn?.type : launched.errorCode;
-        const launchCode = spawn?.type === 'error' ? spawn.launchError?.code : undefined;
-        const providerCode = spawn?.type === 'error' ? spawn.providerError?.code : undefined;
-        const secretReason = spawn?.type === 'error' ? spawn.providerError?.savedSecretReason : undefined;
+        const launchCode = spawn?.type === 'error' && 'launchError' in spawn ? spawn.launchError?.code : undefined;
+        const providerCode = spawn?.type === 'error' && 'providerError' in spawn ? spawn.providerError?.code : undefined;
+        const secretReason = spawn?.type === 'error' && 'providerError' in spawn ? spawn.providerError?.savedSecretReason : undefined;
         throw new Error(`Member vault launch refused (${[code, launchCode, providerCode, secretReason].filter(Boolean).join(', ')})`,
           { cause: launched.ok ? undefined : launched.failureCause });
       }

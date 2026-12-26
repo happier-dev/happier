@@ -53,7 +53,7 @@ it('P01.F3 observes a native backup failure before its first snapshot from a sec
     if (!configured.ok) throw new Error(configured.errorCode);
     const source = PluginEventAutomationSetupResultV1Schema.parse(configured.result);
     expect(source.sourceConfig).toEqual({ v: 1, serverId: fixture.serverId });
-    const linked = [];
+    const linked: ReturnType<typeof WorkflowTriggerWriteResultV1Schema.parse>[] = [];
     for (const selector of [undefined, { kind: 'backup', serverId: fixture.serverId, environmentId: deployInput.environmentId }] as const) {
         const result = await actor.executeAsPerson('workflow.trigger.add', {
             target: { kind: 'inline', definition: { version: 1,
