@@ -214,12 +214,13 @@ export async function executeCapturedScopeContributedAction(
         ...(request.context.surface === 'plugin' && resolved?.action.execution.target === 'account' && resolved.action.execution.requestDataFor
             ? { invocationSurface: 'plugin' as const, originSurface: 'ui' as const } : { invocationSurface: 'ui' as const }), hostAction, actionAccountLifetime: accountLifetime, pluginUiProjection: readProjection(),
         ...(followsAccountPublication ? { readPluginUiProjection: readProjection } : {}),
-        ...(resolved || capturedClientDeclaration ? { resolveContributedAction: readCurrentAction } : {
+        ...(resolved || capturedClientDeclaration ? { resolveContributedAction: readCurrentAction } : {}),
+        ...(followsAccountPublication || (!resolved && !capturedClientDeclaration) ? {
             settleAcquiredAccountClientAction: async expectedAction => {
                 await acquireCurrentContributedAction({ readProjection, identity: request.action, expectedAction, waitForExpectedDeclaration: true,
                     admission: readCommittedAppShellClientActionAdmission(), callerLifetime: accountLifetime, scope, signal: request.signal, isCurrent });
             },
-        }),
+        } : {}),
         requiredDangerLevel: request.requiredDangerLevel,
         expectedContributorOccurrenceId: expectedOccurrenceId,
         clientAction: { ...(sessionId ? { sessionId } : {}),

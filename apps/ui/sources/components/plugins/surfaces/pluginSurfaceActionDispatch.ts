@@ -3090,6 +3090,7 @@ export async function preparePluginSurfaceHostRead(input: DispatchPluginSurfaceA
 
 async function executeContributedAction(
     input: DispatchPluginSurfaceActionInput,
+    accountSuccessor?: PluginUiActionProjection,
 ): Promise<PluginSurfaceActionDispatchOutcome> {
     const identity = resolveContributedActionIdentity(input);
     if (!identity) return failure('invalid_payload', 'plugin_surface_action_reference_invalid');
@@ -3141,8 +3142,13 @@ async function executeContributedAction(
     let accountExecution: SettledPluginAccountExecution | undefined;
     const accountLifetime = input.actionAccountLifetime;
     const initialAction = input.resolveContributedAction?.(identity);
+    if (accountSuccessor && !arePluginSurfaceContributedActionExecutionsEqual(accountSuccessor, initialAction)) {
+        return clientActionFailure('plugin_action_generation_retired', { actionHandlerInvocation: 'notStarted' });
+    }
     const machineClientOrigin = initialAction?.execution.target === 'client'
         && !readPluginUiAccountExecutableOrigin(initialAction) ? initialAction.executionOrigin : null;
+    const handoffInput = !accountSuccessor && machineClientOrigin && input.readPluginUiProjection
+        && !isPluginSurfaceClientActionOccurrencePinned(input) ? input : undefined;
     // A Machine-projected client executable belongs to that exact occurrence,
     // regardless of which adapter invokes it. Home scope remains Account-owned.
     if (machineClientOrigin && accountLifetime) {
@@ -3396,7 +3402,21 @@ async function executeContributedAction(
     let invocationAuthority: ActionRequiredAuthority;
     if (projectedAction.execution.target !== 'daemon') {
         const prepared = await prepareClientContributedAction(input, identity, projectedAction, settlement.input, accountExecution);
-        if (!('kind' in prepared)) return prepared;
+        if (!('kind' in prepared)) {
+            // The lazy Account declaration can take custody while the Machine
+            // answers its schema read. Only an unbound, unstarted call can move.
+            if (handoffInput && accountLifetime?.isCurrent() && !preflightFailure(handoffInput)
+                && prepared.reason === 'plugin_action_generation_retired' && prepared.actionHandlerInvocation === 'notStarted') {
+                const successor = resolveProjectedContributedAction(handoffInput, identity);
+                const origin = successor?.execution.target === 'client' ? readPluginUiAccountExecutableOrigin(successor) : null;
+                if (successor && origin && areServerAccountScopesEqual(accountLifetime.scope, origin)) {
+                    await handoffInput.settleAcquiredAccountClientAction?.(successor);
+                    const stopped = preflightFailure(handoffInput);
+                    return stopped ?? executeContributedAction(handoffInput, successor);
+                }
+            }
+            return prepared;
+        }
         clientPreparation = prepared;
         normalizedInput = prepared.preparedInput.input;
         invocationAuthority = prepared.invocationAuthority;
