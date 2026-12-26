@@ -59,6 +59,10 @@ export function createManagedBootstrapCredentialByteService(input: Readonly<{
             } catch (error) {
                 bytes?.fill(0);
                 if (isPluginError(error)) throw error;
+                const { ManagedMachineControllerError } = await import('./controllerErrors.js');
+                if (error instanceof ManagedMachineControllerError && error.details?.kind === 'managedNative') {
+                    throw new PluginError({ code: error.code, details: error.details, failureCause: error.failureCause });
+                }
                 const { readUnexpectedActionErrorDiagnosticV1 } = await loadActionExecutionResult();
                 const { errorCode } = readUnexpectedActionErrorDiagnosticV1(error);
                 throw new PluginError({ code: errorCode ?? 'plugin_service_unavailable' });

@@ -249,6 +249,19 @@ describe('bootstrap credential failure Action settlement', () => {
         } finally { await runtime.lifetime.complete(); }
     });
 
+    it('reports the SSH host key scan refusal through Action settlement before the handler effect', async () => {
+        const code = 'native_ssh_host_key_unavailable';
+        const nativeCause = { localCause: 'ssh_keyscan_failed', resultClass: 'command_failed' } as const;
+        const runtime = invocation(new ManagedMachineControllerError(code, undefined, { kind: 'managedNative', nativeCause },
+            undefined, new Error('private-keyscan-stderr')));
+        try {
+            const result = await runtime.invoke();
+            expect(result).toMatchObject({ status: 'failed', code, data: { name: 'PluginError', code, details: { nativeCause } } });
+            expect(runtime.effectAttempted()).toBe(false);
+            expect(JSON.stringify(result)).not.toContain('private-keyscan-stderr');
+        } finally { await runtime.lifetime.complete(); }
+    });
+
     it('preserves canonical credential PluginError identity and native detail through Action settlement', async () => {
         const error = new PluginError({ code: 'native_request_failed', details: {
             nativeCause: { httpStatusClass: '4xx', code: 'invalid_input', fields: ['image'] },
