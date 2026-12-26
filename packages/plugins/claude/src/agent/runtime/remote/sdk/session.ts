@@ -1940,11 +1940,12 @@ export function createClaudeAgentSdkTurnOperations(
         } : null;
     }
 
-    function observeProviderTaskActivity(message: unknown, contextualSessionId?: string, ownerScope?: object): boolean {
-        const event = normalizeClaudeProviderTaskEvent(
-            message,
-            contextualSessionId ?? providerSessionId ?? undefined,
-        );
+    function observeProviderTaskActivity(
+        message: unknown,
+        contextualSessionId?: string,
+        ownerScope?: object,
+        event = normalizeClaudeProviderTaskEvent(message, contextualSessionId ?? providerSessionId ?? undefined),
+    ): boolean {
         if (event.activity && ownerScope === undefined && isRecord(message)
             && readString(message.hook_event_name ?? message.hookEventName ?? message.eventName)) {
             const toolUseId = readString(message.tool_use_id ?? message.toolUseId);
@@ -2494,7 +2495,9 @@ export function createClaudeAgentSdkTurnOperations(
                 openingMessage = null;
                 if (isClaudeEmptyTaskNotificationResult(message)) continue;
                 if (beginWaitingTurn(message) || beginSelfStartedTurn(message)) return;
-                if (isSdkSystemMessage(message) && message.subtype === 'init') {
+                const systemSubtype = isSdkSystemMessage(message) ? readString(message.subtype) : null;
+                const isInit = systemSubtype === 'init';
+                if (isInit) {
                     runNamesMessage = readClaudeStartedUserMessageUuids(message).length > 0;
                 }
                 if (answered && !runNamesMessage && startsClaudeRun(message)) {
@@ -2560,7 +2563,8 @@ export function createClaudeAgentSdkTurnOperations(
                         unpublishedLaunchEffort = null;
                     }
                 }
-                if (isClaudeProviderActivityHookObservationLoss(message, providerSessionId)) {
+                const hookObservationLost = isClaudeProviderActivityHookObservationLoss(message, providerSessionId);
+                if (hookObservationLost) {
                     providerActivityLedger.noteObservationLost(turnQuery);
                     reconcileProviderTaskRuntimeActivityForCurrentQuery('hook-response-observation-lost');
                 }
@@ -2576,7 +2580,8 @@ export function createClaudeAgentSdkTurnOperations(
                 const providerRetryAuthFailure = currentProviderModel && readForegroundTurnId()
                     ? readClaudeAgentSdkBoundProviderRetryAuthFailure(message)
                     : undefined;
-                if (message.type === 'rate_limit_event' && readForegroundTurnId() && isClaudePrimaryNativeActivity(message)) {
+                const isRateLimitEvent = message.type === 'rate_limit_event';
+                if (isRateLimitEvent && readForegroundTurnId() && isClaudePrimaryNativeActivity(message)) {
                     const nativeSessionId = readClaudeProviderIdentityValue(message.session_id);
                     if (!nativeSessionId || !providerSessionId || nativeSessionId === providerSessionId) {
                         // The quota event describes availability. Only the same turn's failed
@@ -2591,7 +2596,9 @@ export function createClaudeAgentSdkTurnOperations(
                     ? { ...providerRetryAuthFailure, preview: providerRetryAuthFailure.sanitizedPreview ?? null }
                     : readProviderFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
                 observeSessionWorkStateMessage(message);
-                if (isSdkSystemMessage(message) && !isReplayClaudeAgentSdkMessage(message)
+                const isSessionNotice = (systemSubtype === 'informational' || systemSubtype === 'session_writes_lost')
+                    && isSdkSystemMessage(message);
+                if (isSessionNotice && !isReplayClaudeAgentSdkMessage(message)
                     && 'transcripts' in params.ctx.agentRuntime) {
                     let warning: string | null = null;
                     if (message.subtype === 'informational' && message.level === 'warning') {
@@ -2606,7 +2613,8 @@ export function createClaudeAgentSdkTurnOperations(
                             .catch(() => params.ctx.logger.warn('Claude SDK Session notice publication failed', { subtype: message.subtype }));
                     }
                 }
-                if (isSdkSystemMessage(message) && message.subtype === 'compact_boundary'
+                const isCompaction = systemSubtype === 'compact_boundary' && isSdkSystemMessage(message);
+                if (isCompaction
                     && !isReplayClaudeAgentSdkMessage(message)) {
                     const compactMetadata = isRecord(message.compact_metadata) ? message.compact_metadata : null;
                     publishRuntimeEvent(ClaudeProviderEventSchema.parse({
@@ -2618,7 +2626,8 @@ export function createClaudeAgentSdkTurnOperations(
                         ...(readForegroundTurnId() ? { turnId: readForegroundTurnId() } : {}),
                     }));
                 }
-                const completedBackgroundTasks = observeProviderTaskActivity(message, undefined, turnQuery)
+                const taskEvent = normalizeClaudeProviderTaskEvent(message, providerSessionId ?? undefined);
+                const completedBackgroundTasks = observeProviderTaskActivity(message, undefined, turnQuery, taskEvent)
                     && sawResult
                     && !providerActivityLedger.hasUnsettledProviderTasks(turnQuery);
                 if (params.enableSessionWorkState === true && message.type === 'user'
@@ -2763,8 +2772,12 @@ export function createClaudeAgentSdkTurnOperations(
                     continue;
                 }
                 if (!isSdkResultMessage(message)) {
-                    if (isSdkSystemMessage(message) && (message.subtype === 'thinking_tokens' || message.subtype === 'status')) {
-                        params.ctx.logger.debug('Unread Claude SDK event', { type: `system/${message.subtype}` });
+                    const type = readString(message.type);
+                    if (type && type !== 'assistant' && type !== 'user' && type !== 'stream_event'
+                        && !isRateLimitEvent && !isInit && !isSessionNotice && !isCompaction
+                        && !retryProgress && commands === null && !hookObservationLost
+                        && !taskEvent.activity && !taskEvent.interruptTarget) {
+                        params.ctx.logger.debug('Unread Claude SDK event', { type: systemSubtype ? `${type}/${systemSubtype}` : type });
                     }
                     continue;
                 }
