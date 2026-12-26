@@ -2,18 +2,24 @@ import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { HOSTED_SANDBOX_DELETE_AFTER_MS } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
+import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
+import { readManagedAdmissionState } from '@/app/machines/managed/managedRows';
+import { readHomeCompute } from '@/app/sandboxes/homeComputeAdministration';
+import { reopenHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
 import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
-import { startHostedPresetWorker } from './hostedPresetWorker';
+import { startHostedPresetWorker, type HostedPresetSandboxProvisioner } from './hostedPresetWorker';
 
 const homeId = `srv_${'m'.repeat(32)}`;
 const initialEnv = snapshotEnv();
@@ -469,13 +475,27 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         }
     });
 
-    it('stops and settles a running computer when its person has no time left', async () => {
+    it.each([
+        ['personal hours', 'unassigned'],
+        ['provider spend', 'unassigned'],
+        ['personal hours', 'assigned'],
+        ['provider spend', 'assigned'],
+    ] as const)('stops and settles a running computer when it exhausts %s with a queued %s Run', async (limit, placement) => {
+        const spendCapped = limit === 'provider spend';
+        if (spendCapped) {
+            const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+            process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify([
+                { id: 'main', provider, state: 'active', standardHourUsd: 1, monthlySpendUsd: 0.5 },
+                { id: 'backup', provider, state: 'active' },
+            ]);
+            process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify({ main: 'key', backup: 'backup-key' });
+        }
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         await inTx(tx => recordSandboxCreditEntryInTx(tx, {
             key: `grant:${account.id}`,
             accountId: account.id,
             kind: 'included',
-            credits: 500,
+            credits: spendCapped ? 10_000 : 500,
         }));
 
         const presetId = randomUUID();
@@ -483,25 +503,60 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         const { run } = await admitRunForPreset(account.id, presetId);
 
         let clockMs = Date.now();
-        const stopSpy = vi.fn(async () => undefined);
-        const destroySpy = vi.fn(async (row: { id: string }) => {
-            await db.managedMachine.update({
-                where: { id: row.id },
-                data: { archivedAt: new Date(), allocation: 'confirmed-absent' },
+        const provision = vi.fn<HostedPresetSandboxProvisioner>(async ({ managed, job, presetContent }) => {
+            const nativeResource = { sandboxId: `sbx-${managed.id}`, managedId: managed.id };
+            const enrollment = { nativeResource, installationPublicKey: tweetnacl.sign.keyPair().publicKey };
+            if (placement === 'unassigned') return enrollment;
+
+            const content = ManagedMachinePresetStoredContentV1Schema.parse(presetContent?.content);
+            if (content.t !== 'plain') throw new Error('Expected a plain preset');
+            const correlation = { homeId, managedId: managed.id, requestId: job.requestId, expectedIntentRevision: managed.intentRevision };
+            await submitManagedAcquire(correlation);
+            await reportManagedAcquire({
+                ...correlation,
+                result: { kind: 'bound' },
+                presetContent: { t: 'plain', v: { ...content.v, nativeResult: { kind: 'bound', resource: {
+                    contributionRef: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1,
+                    origin: 'created', value: nativeResource,
+                } } } },
+                observation: { availability: 'present', power: 'running', observedAt: clockMs },
             });
-            return true;
+            return enrollment;
         });
+        const stopSpy = vi.fn(async () => undefined);
+        let deleted = false;
+        const providerFetch: typeof fetch = async (url, init) => {
+            const location = new URL(String(url));
+            expect(location.origin).toBe('https://api.e2b.app');
+            if (location.pathname === '/v2/sandboxes' && init?.method === 'GET') return Response.json([]);
+            if (/^\/sandboxes\/sbx-[^/]+\/timeout$/.test(location.pathname) && init?.method === 'POST') {
+                return new Response(null, { status: 204 });
+            }
+            expect(location.pathname).toMatch(/^\/sandboxes\/sbx-[^/]+$/);
+            const sandboxId = location.pathname.slice('/sandboxes/'.length);
+            if (init?.method === 'DELETE') {
+                deleted = true;
+                return new Response(null, { status: 204 });
+            }
+            expect(init?.method).toBe('GET');
+            if (deleted) return new Response(null, { status: 404 });
+            return Response.json({
+                sandboxID: sandboxId,
+                state: stopSpy.mock.calls.length ? 'paused' : 'running',
+                endAt: new Date(clockMs + 3_600_000).toISOString(),
+                envdAccessToken: 'guest-token',
+                metadata: { 'happier-managed-id': sandboxId.slice('sbx-'.length) },
+            });
+        };
+        const onError = vi.fn();
 
         const worker = startHostedPresetWorker({
             redisEnabled: false,
             now: () => new Date(clockMs),
-            provisionSandbox: async ({ managed }) => ({
-                nativeResource: { sandboxId: `sbx-${managed.id}` },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
-            }),
+            provisionSandbox: provision,
             stopHostedMachine: stopSpy,
-            destroyHostedMachine: destroySpy,
-            onError: error => { throw error; },
+            fetch: providerFetch,
+            onError,
         });
 
         try {
@@ -517,17 +572,31 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
                 data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'busy', managedActivityIdleSince: null },
             });
 
-            // Advance clock past lease.expiresAt (1 hour + 1 second)
-            clockMs = lease.expiresAt.getTime() + 1000;
+            if (placement === 'assigned') {
+                clockMs = lease.expiresAt.getTime() - 1_000;
+                worker.wake();
+                await worker.settled();
+                expect(await db.automationRunAssignment.findFirst({ where: { runId: run.id } }))
+                    .toMatchObject({ machineId: managed.enrolledMachineId });
+                expect(stopSpy).not.toHaveBeenCalled();
+            } else {
+                expect(await db.automationRunAssignment.findFirst({ where: { runId: run.id } })).toBeNull();
+            }
+
+            clockMs = lease.expiresAt.getTime();
             worker.wake();
             await worker.settled();
 
             // Decision 1D: expired running lease triggers a stop (never delete), settles compute immediately
             expect(stopSpy).toHaveBeenCalledTimes(1);
-            expect(destroySpy).not.toHaveBeenCalled();
+            expect(deleted).toBe(false);
+            expect(provision).toHaveBeenCalledTimes(1);
             const settled = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
             expect(settled).toMatchObject({
                 status: 'hibernated',
+                provider: 'main',
+                providerResourceId: lease.providerResourceId,
+                expiresAt: lease.expiresAt,
                 endedAt: new Date(clockMs),
             });
             expect(settled.settledCredits).toBeGreaterThanOrEqual(500);
@@ -535,9 +604,47 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             expect(debits).toHaveLength(1);
             expect(debits[0]!.credits).toBe(-500);
 
-            // W19B-L-02: queued unassigned Run is settled cleanly as lease_unavailable
-            const failedRun = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
-            expect(failedRun).toMatchObject({ state: 'failed', errorCode: 'lease_unavailable' });
+            const stopped = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+            expect(stopped.observation).toMatchObject({ availability: 'present', power: 'stopped', storage: 'retained' });
+            expect(readManagedAdmissionState(stopped.admittedInput).hostedLifecycle).toMatchObject({
+                state: 'stopped', deleteAt: clockMs + HOSTED_SANDBOX_DELETE_AFTER_MS,
+            });
+            if (spendCapped) {
+                const { id: actorAccountId } = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+                const readout = await readHomeCompute({ env: process.env, revision: 0, actorAccountId, now: new Date(clockMs) });
+                expect(readout).toMatchObject({
+                    ok: true, result: { providers: [
+                        { entry: { id: 'main', monthlySpendUsd: 0.5 }, running: 0, stopped: 1,
+                            lastStart: { result: 'started' } },
+                        { entry: { id: 'backup' }, running: 0, stopped: 0, standardHoursThisMonth: 0 },
+                    ] },
+                });
+                if (readout.ok) expect(readout.result.providers[0]?.standardHoursThisMonth).toBeGreaterThanOrEqual(0.5);
+                await expect(inTx(tx => reopenHomeComputerInTx(tx, { accountId: account.id, managedMachineId: managed.id, now: new Date(clockMs) })))
+                    .rejects.toMatchObject({ code: 'spend_limit_reached' });
+            }
+
+            const readRun = () => db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+            if (placement === 'unassigned') {
+                expect(await readRun()).toMatchObject({ state: 'failed', errorCode: 'lease_unavailable' });
+            } else {
+                // This assigned Run can continue on a restarted computer until its files expire.
+                expect(await readRun()).toMatchObject({ state: 'queued' });
+                clockMs += HOSTED_SANDBOX_DELETE_AFTER_MS;
+                // Native delete reports use the wall clock for the observation timestamp.
+                vi.setSystemTime(clockMs);
+                try {
+                    worker.wake();
+                    await worker.settled();
+                } finally {
+                    vi.useRealTimers();
+                }
+                expect(onError.mock.calls.map(([error]) => String(error))).toEqual([]);
+                expect(deleted).toBe(true);
+                expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } }))
+                    .toMatchObject({ allocation: 'confirmed-absent' });
+                expect(await readRun()).toMatchObject({ state: 'cancelled', finishedAt: new Date(clockMs) });
+            }
         } finally {
             await worker.stop();
         }

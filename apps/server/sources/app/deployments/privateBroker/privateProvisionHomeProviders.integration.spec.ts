@@ -394,6 +394,39 @@ it('says that the hours are used up when that ends the Run', async () => {
     await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, soon);
 }, 120_000);
 
+it('ends a Broker Run at the existing hold when the Home reaches its provider spending limit', async () => {
+    const ids = ['first', 'backup'];
+    const { web, run, runGoesOn, lease, start, endsAt, asked, why } = await openHomeAndBroker(
+        { home: ids, broker: ids }, undefined, undefined, undefined, undefined, { maxLeaseSeconds: 24 * 60 * 60 });
+    const provider = { pluginId: 'happier.machine.boat', localId: 'boat' };
+    process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify([
+        { id: 'first', provider, state: 'active', standardHourUsd: 1, monthlySpendUsd: 0.3 },
+        { id: 'backup', provider, state: 'active' },
+    ]);
+    let worker = start();
+    await vi.waitFor(async () => { expect(await lease(), why()).toMatchObject({ status: 'running', provider: 'first' }); }, soon);
+    await runGoesOn();
+    const end = (await lease())!.expiresAt;
+
+    await worker.stop();
+    worker = start(() => new Date(end.getTime() - 20 * 60_000));
+    await worker.settled();
+    expect(await lease(), why()).toMatchObject({ status: 'running', expiresAt: end, provider: 'first' });
+    expect(await endsAt()).toBe(end.getTime());
+    expect(asked()).not.toContain('managed.lifecycle renew');
+    expect(await run()).toMatchObject({ state: 'running' });
+    expect(web.sandboxes.size).toBe(1);
+
+    await worker.stop();
+    start(() => end);
+    await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({
+        state: 'outcome_uncertain', errorCode: 'workflow_machine_ended',
+    }); }, soon);
+    // The Broker's existing Run-scoped allocation ends in deletion, like when personal hours run out.
+    await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, soon);
+    expect(web.state.created).toBe(1);
+}, 120_000);
+
 it('keeps nothing of an erased Account whose computer was just getting its next hour', async () => {
     const { web, vendor, lease, askBrokerToRenew, eraseAtBroker, keptByBroker, start, why } = await openHomeAndBroker(
         { home: ['first'], broker: ['first'] }, undefined, undefined, undefined, undefined, { maxLeaseSeconds: 24 * 60 * 60, credits: 167 });

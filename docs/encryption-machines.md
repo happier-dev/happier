@@ -1511,8 +1511,10 @@ the computer reports in, Home holds the next hour when half an hour is left and 
 `managed.lifecycle` and the intent `renew`. The Broker moves the provider's own delete
 time first, then signs the same receipt again with the new deadline. That deadline never goes past the due time plus the
 signed longest time, 24 hours at most. Home takes no other change in that receipt, and no
-key or content is part of the request. A repeated request gets the present receipt. If the
-hours are used up or the longest time is reached, Home ends the Run with
+key or content is part of the request. A repeated request gets the present receipt. At the provider
+spending limit, a Home computer with retained storage stops at the end of its current hour and keeps its
+files, and a Run-scoped Broker computer is deleted at its existing deadline. If the hours are used up or the
+longest time is reached, Home ends the Run with
 `workflow_machine_hours_used` or `workflow_machine_time_limit` and deletes the computer. Customer
 metering begins after the Broker confirms guest setup. Managed Machines Stop
 and plan lapse suspend the sandbox through the Broker. Home deletes the computer once

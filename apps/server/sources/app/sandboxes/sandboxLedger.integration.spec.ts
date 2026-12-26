@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import {
     beginHostedSandboxLeaseInTx,
     extendHostedSandboxLeaseInTx,
@@ -221,4 +222,31 @@ it('counts a stay over the end of a month in each month for what was used in it'
     expect(await left('2029-06-01T01:00:00Z')).toBe(9_000);
     const debits = await db.sandboxCreditEntry.findMany({ where: { accountId: account.id, kind: 'adjustment' }, orderBy: { createdAt: 'asc' } });
     expect(debits.map(({ credits, createdAt }) => [createdAt.toISOString().slice(0, 7), credits])).toEqual([['2029-05', -500], ['2029-06', -1_000]]);
+});
+
+it.each([
+    { scenario: 'below the spend limit', state: 'active', monthlySpendUsd: 1.01, startedAt: '2029-05-30T12:00:00Z' },
+    { scenario: 'at the concurrent machine limit', state: 'active', machinesAtOnce: 1, monthlySpendUsd: 1.01, startedAt: '2029-05-30T12:00:00Z' },
+    { scenario: 'without a spend limit', state: 'active', startedAt: '2029-05-30T12:00:00Z' },
+    { scenario: 'at a draining provider', state: 'draining', monthlySpendUsd: 1.01, startedAt: '2029-05-30T12:00:00Z' },
+    { scenario: 'at a paused provider', state: 'paused', monthlySpendUsd: 1.01, startedAt: '2029-05-30T12:00:00Z' },
+    { scenario: 'after entering a new UTC month', state: 'active', monthlySpendUsd: 1, startedAt: '2029-05-31T23:00:00Z' },
+] as const)('extends a running hold $scenario', async ({ scenario, startedAt: start, ...limits }) => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const startedAt = new Date(start);
+    const entry = {
+        id: 'renewal', provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, standardHourUsd: 1, ...limits,
+    } satisfies HomeComputeProviderV1;
+    const env = {
+        ...process.env,
+        HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'everyone', standardHoursPerPersonPerMonth: 10 }),
+        HAPPIER_COMPUTE_PROVIDERS: JSON.stringify([entry]),
+    };
+    const lease = await reserveHostedSandboxLease({
+        accountId: account.id, managedMachineId: randomUUID(), provider: entry.id, resourceTier: 'large_4vcpu_8gb', now: startedAt, env,
+    });
+    await inTx(tx => beginHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+        providerResourceId: 'one', resource: { machineId: 'one' }, startedAt }));
+    await expect(inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: lease.managedMachineId, now: lease.expiresAt, env })))
+        .resolves.toEqual({ expiresAt: new Date(lease.expiresAt.getTime() + 3600_000) });
 });

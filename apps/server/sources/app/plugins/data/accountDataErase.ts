@@ -35,6 +35,7 @@ import { deleteErasedAccountMachinesInTx, deleteErasedAccountRows, type StoppedE
 import { withdrawErasedAccountAccessInTx } from '@/app/account/erasure/withdrawErasedAccountAccess';
 import { eraseSessionRetentionNoticeInTx } from '@/app/retention/sessionRetentionNoticeDelivery';
 import { anonymizeAccountDailyCostsInTx } from '@/app/economics/operatorCosts';
+import { anonymizeAccountProviderSpendInTx } from '@/app/sandboxes/sandboxLedger';
 import { clearManagedServerEnrollmentsInTx } from '@/app/plans/accountPlanEntitlement';
 import { eraseMachineMaintenancePoliciesForAccountInTx } from '@/app/machines/machineMaintenancePolicy';
 import { readMachineAudienceAccountIdsForMachinesInTx } from "@/app/machines/machineRecipientWork";
@@ -1235,6 +1236,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await releaseErasedAccountCloudGrowthUsageInTx(publicationTx, deletedAccountId);
             await publicationTx.hostedUsageBucket.deleteMany({ where: { ownerKind: 'account', ownerId: deletedAccountId } });
             await anonymizeAccountDailyCostsInTx(publicationTx, deletedAccountId);
+            await anonymizeAccountProviderSpendInTx(publicationTx, deletedAccountId, input.now ?? new Date());
             await eraseSessionRetentionNoticeInTx(publicationTx, deletedAccountId);
             // Commit the minimum outside custody atomically with the physical purge.
             await publicationTx.simpleCache.deleteMany({ where: { key: { in: pendingKeys, not: marker.key } } });

@@ -1,6 +1,5 @@
 import type { HomeComputeProviderV1, HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { invalidateManagedMachineInTx, ManagedMachineError, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch,
     type StoredManagedMachine } from '@/app/machines/managed/managedRows';
@@ -9,7 +8,8 @@ import { hostedMachineProvisionerTargets, readHostedMachineProvisionerSizes,
     readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import type { Tx } from '@/storage/inTx';
 import { readHomeComputeProviderKeys, readHomeComputeProviders } from './homeComputeSettings';
-import { readHomeProviderUsageInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx } from './sandboxLedger';
+import { readHomeProviderUsageInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx,
+    withinHomeProviderMonthlySpend } from './sandboxLedger';
 
 type Launch = NonNullable<ManagedMachinePresetContentV1['launch']>;
 /** What a computer is made from, without the name its owner gave it. */
@@ -45,8 +45,7 @@ export function readHomeComputerLaunch({ entry, schemaVersion }: LoadedProvider,
 
 function withinLimits(entry: HomeComputeProviderV1, usage: Readonly<{ on: number; millicredits: number }>): boolean {
     return (entry.machinesAtOnce === undefined || usage.on < entry.machinesAtOnce)
-        && (entry.monthlySpendUsd === undefined || entry.standardHourUsd === undefined
-            || usage.millicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * entry.standardHourUsd < entry.monthlySpendUsd);
+        && withinHomeProviderMonthlySpend(entry, usage.millicredits);
 }
 
 /**
