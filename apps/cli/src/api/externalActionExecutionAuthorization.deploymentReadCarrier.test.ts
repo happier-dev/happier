@@ -12,9 +12,11 @@ import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployme
 import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { StoredCredentials } from '@/persistence';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { dispatchOriginalAccountAction } from './externalActionExecutionAuthorization';
 
 afterEach(() => vi.restoreAllMocks());
@@ -37,7 +39,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
     return {
       credentials: {
         token,
-        encryption: { type: 'dataKey', machineKey, publicKey: x25519.getPublicKey(machineKey) },
+        encryption: { type: 'dataKey', machineKey, publicKey: x25519.getPublicKey(machineKey), contentRoot: deriveAccountContentRootV2(machineKey) },
       },
     };
   }
@@ -48,6 +50,12 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
     if (url.endsWith('/v1/account/encryption/currentness')) return createAccountEncryptionCurrentnessRequestFixture(credentials)();
     if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 0 } };
     return null;
+  }
+
+  function readGuestProjectRows(url: unknown) {
+    return String(url).endsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`)
+      ? { status: 200, data: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }) }
+      : null;
   }
 
   function makeDatabaseStatementInput() {
@@ -91,6 +99,8 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
     });
 
     vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      const rows = readGuestProjectRows(url);
+      if (rows) return rows;
       const targetUrl = String(url);
       const otherComputerSignIn = answerOtherComputerSignIn(targetUrl, body, config);
       if (otherComputerSignIn) return otherComputerSignIn;
@@ -177,7 +187,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
       isCurrent: async () => true,
     });
 
-    expect(mintedCount).toBe(1);
+    expect(mintedCount, JSON.stringify(result)).toBe(1);
     expect(result).toEqual({ ok: true, result: { rows: [[1]] } });
     expect(relayedRequest).not.toBeNull();
   });
@@ -222,7 +232,11 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
       throw new Error(`Unexpected GET ${targetUrl}`);
     });
 
-    const postSpy = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    const postSpy = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      const rows = readGuestProjectRows(url);
+      if (rows) return rows;
+      const otherComputerSignIn = answerOtherComputerSignIn(String(url), body, config);
+      if (otherComputerSignIn) return otherComputerSignIn;
       if (String(url).endsWith('/v1/actions/action.invoke/execution-authorization')) {
         const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         return {
@@ -264,7 +278,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
       isCurrent: async () => true,
     });
 
-    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(postSpy.mock.calls.filter(([url]) => String(url).endsWith('/v1/actions/action.invoke/execution-authorization'))).toHaveLength(1);
     expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
   });
 
@@ -287,6 +301,8 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
     let mintHeaders: Record<string, unknown> | undefined;
     let relayed: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse> | undefined;
     const postSpy = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      const rows = readGuestProjectRows(url);
+      if (rows) return rows;
       if (String(url).endsWith('/v1/actions/action.invoke/execution-authorization')) {
         mintHeaders = (config?.headers ?? {}) as Record<string, unknown>;
         const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -334,10 +350,10 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
       isCurrent: async () => true,
     });
 
-    expect(mintHeaders?.['x-happier-authority-ceiling']).toBe('account_automation');
+    expect(mintHeaders?.['x-happier-authority-ceiling'], JSON.stringify(result)).toBe('account_automation');
     if (caller === 'api token') {
       // An API token has no sign-in to seal, so nothing reaches the other person's Machine.
-      expect(postSpy).toHaveBeenCalledTimes(1);
+      expect(postSpy.mock.calls.filter(([url]) => String(url).endsWith('/v1/actions/action.invoke/execution-authorization'))).toHaveLength(1);
       expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
       return;
     }
