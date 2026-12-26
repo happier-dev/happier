@@ -40,7 +40,7 @@ export function resolveSessionListProjectHeaderIndex(
         const item = items[index];
         if (item.type !== 'header' || item.headerKind !== 'project' || item.groupKey !== projectGroupKey) continue;
         // A split list files a project once per activity section; an undivided list files it once for all.
-        if (item.section === undefined || item.section === 'sessions' || item.section === row.section) return index;
+        if (item.projectSection === undefined || item.projectSection === 'sessions' || item.projectSection === row.section) return index;
         if (otherSectionIndex === null) otherSectionIndex = index;
     }
     return otherSectionIndex;

@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import type { SessionListViewItem } from '@/sync/domains/session/listing/sessionListViewData';
 
-type SessionListHeaderIdentity = Pick<Extract<SessionListViewItem, { type: 'header' }>, 'groupKey' | 'section'>;
+type SessionListHeaderIdentity = Pick<Extract<SessionListViewItem, { type: 'header' }>, 'groupKey' | 'projectSection'>;
 
 const FLASH_COUNT = 3;
 const FLASH_PHASE_MS = 120;
@@ -14,7 +14,7 @@ export type SessionListHeaderBlink = Readonly<{
 
 /** A project has one header per activity section, so the section is part of which header this is. */
 function headerBlinkKey(header: SessionListHeaderIdentity): string {
-    return `${header.groupKey ?? ''}:${header.section ?? ''}`;
+    return `${header.groupKey ?? ''}:${header.projectSection ?? ''}`;
 }
 
 /**

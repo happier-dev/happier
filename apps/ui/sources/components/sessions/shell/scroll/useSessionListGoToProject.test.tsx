@@ -36,8 +36,8 @@ function sectionHeader(headerKind: 'active' | 'inactive'): HeaderItem {
     return { type: 'header', title: headerKind, headerKind, serverId: 'server-a' };
 }
 
-function projectHeader(groupKey: string, section: HeaderItem['section']): HeaderItem {
-    return { type: 'header', title: groupKey, headerKind: 'project', groupKey, section, serverId: 'server-a' };
+function projectHeader(groupKey: string, section: HeaderItem['projectSection']): HeaderItem {
+    return { type: 'header', title: groupKey, headerKind: 'project', groupKey, projectSection: section, serverId: 'server-a' };
 }
 
 function sessionRow(id: string, overrides: Partial<SessionRow> = {}): SessionRow {

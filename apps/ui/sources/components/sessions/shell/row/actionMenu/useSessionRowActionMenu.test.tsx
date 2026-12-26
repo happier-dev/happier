@@ -154,8 +154,7 @@ describe('useSessionRowActionMenu', () => {
             knownTags: [],
             tagsEnabled: false,
             onGoToProject,
-            isNativeMobile: false,
-            isMobileLayout: true,
+            isNativeMobile: true,
             setContextMenuOpen,
             openTagsMenuFromContext: vi.fn(),
         }));

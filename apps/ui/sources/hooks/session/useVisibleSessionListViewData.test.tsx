@@ -400,7 +400,7 @@ describe('useVisibleSessionListViewData', () => {
         function buildProjectSource(groupKey: string): SessionListViewItem[] {
             return [
                 { type: 'header', title: 'Active', headerKind: 'active', serverId: 'server-a' },
-                { type: 'header', title: '~/repo', headerKind: 'project', groupKey, section: 'active', serverId: 'server-a' },
+                { type: 'header', title: '~/repo', headerKind: 'project', groupKey, projectSection: 'active', serverId: 'server-a' },
                 {
                     type: 'session',
                     session: makeRenderableSession('pinned-one', { active: true }),

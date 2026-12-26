@@ -740,7 +740,7 @@ describe('SessionsList pinning + per-group ordering', () => {
             title: '~/repoA',
             headerKind: 'project',
             groupKey: projectGroupKey,
-            section,
+            projectSection: section,
             serverId: 'server_a',
             serverName: 'Server A',
         });

@@ -41,8 +41,8 @@ function sectionHeader(headerKind: 'active' | 'inactive'): HeaderItem {
     return { type: 'header', title: headerKind, headerKind, serverId: 'server-a' };
 }
 
-function projectHeader(groupKey: string, section: HeaderItem['section']): HeaderItem {
-    return { type: 'header', title: groupKey, headerKind: 'project', groupKey, section, serverId: 'server-a' };
+function projectHeader(groupKey: string, section: HeaderItem['projectSection']): HeaderItem {
+    return { type: 'header', title: groupKey, headerKind: 'project', groupKey, projectSection: section, serverId: 'server-a' };
 }
 
 function sessionRow(id: string, overrides: Partial<SessionRow> = {}): SessionRow {
@@ -133,7 +133,7 @@ describe('resolveSessionListProjectHeaderIndex', () => {
 
     it('only treats project headers as targets', () => {
         const items: SessionListViewItem[] = [
-            { type: 'header', title: 'Folder', headerKind: 'folder', groupKey: PROJECT_KEY, section: 'active', serverId: 'server-a' },
+            { type: 'header', title: 'Folder', headerKind: 'folder', groupKey: PROJECT_KEY, projectSection: 'active', serverId: 'server-a' },
             sessionRow('a1'),
         ];
 
