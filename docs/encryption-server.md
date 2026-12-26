@@ -169,6 +169,10 @@ analytics Data Views.
    `HAPPIER_COMPUTE_PROVIDERS` and `HAPPIER_COMPUTE_PROVIDER_KEYS` on the worker
    with the same entry ids as on the Home. All entries must belong to the same
    operator. The Home sends only an id. The Broker uses its own key for it.
+   The console's state and order apply to these starts too, but a provider
+   connected or a key replaced in the console reaches only the Home. Add a new
+   entry on the worker and restart it before you turn the entry on in the console.
+   When you replace a key, do the same with the new one before you revoke the old one.
    This is all an encrypted Workflow with every device off needs. Steps 4 to 6 are
    for deployments and Data Views.
 4. Verify the Account recovery public key, tenant and Project owner with the
