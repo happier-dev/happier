@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { AcpBackend } from '../AcpBackend';
 import { ACP_SESSION_HOLDER_HANDSHAKE } from '../acpSessionHolderHandshake';
+import { AcpReplayCapture } from '../history/acpReplayCapture';
 
 function backendWithPeer(input: Readonly<{
   capabilities?: Readonly<{
@@ -158,8 +159,7 @@ describe('AcpBackend negotiated session lifecycle', () => {
     expect(resumeSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'acp-1', cwd: '/workspace' }));
     expect(loadSession).not.toHaveBeenCalled();
 
-    (backend as any).replayCapture = {};
-    await (backend as any).loadSessionOnCurrentConnection('acp-1', 1_000);
+    await (backend as any).loadSessionOnCurrentConnection('acp-1', 1_000, undefined, new AcpReplayCapture());
     expect(loadSession).toHaveBeenCalledTimes(1);
     expect(resumeSession).toHaveBeenCalledTimes(1);
   });

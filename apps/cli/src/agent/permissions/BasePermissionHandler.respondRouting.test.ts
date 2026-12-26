@@ -13,6 +13,7 @@ import { abortPendingAcpPermissionRequests } from '@/agent/acp/permissions/permi
 import { SessionActionConfirmationsV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
 import { listPendingPermissionRequests, readSharedMetadataActionConfirmationState } from '@happier-dev/session-core/pending';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
+import type { AgentState } from '@/api/types';
 import { createDeferred } from '@/testkit/async/deferred';
 import { registerSessionPermissionRpcHandlers } from '@/rpc/handlers/sessionPermissions';
 import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -69,6 +70,10 @@ class FakeSession {
     }
     this.agentState = nextState;
     return this.agentState;
+  }
+
+  async updateAgentStateRequestSettlement(updater: (state: AgentState) => AgentState) {
+    this.updateAgentState(updater);
   }
 
   getMetadataSnapshot() {

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 
 const { codexHandlerSpy, resolveMergedContributionRegistryMock, providerHandlerSpy } = vi.hoisted(() => ({
   providerHandlerSpy: vi.fn(async () => {}),
@@ -12,7 +13,8 @@ vi.mock('@/configuration', () => ({
   },
 }));
 
-vi.mock('@/plugins/projection/registry/createResolvedContributionRegistry', () => ({
+vi.mock('@/plugins/projection/registry/createResolvedContributionRegistry', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/plugins/projection/registry/createResolvedContributionRegistry')>(),
   resolveMergedContributionRegistry: resolveMergedContributionRegistryMock,
 }));
 
@@ -29,7 +31,7 @@ describe('commandRegistry reserved command-surface collisions', () => {
     providerHandlerSpy.mockClear();
     resolveMergedContributionRegistryMock.mockReset();
     resolveMergedContributionRegistryMock.mockResolvedValue({
-      commands: [],
+      ...createResolvedContributionRegistry({}),
       catalogEntriesById: {
         codex: {
           id: 'codex',
@@ -43,7 +45,6 @@ describe('commandRegistry reserved command-surface collisions', () => {
           getCliCommandHandler: async () => providerHandlerSpy,
         },
       },
-      agentDefinitionsById: new Map(),
     });
   });
 

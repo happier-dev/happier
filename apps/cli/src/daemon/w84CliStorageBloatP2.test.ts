@@ -129,7 +129,7 @@ describe("W84-STORAGE-BLOAT-100K-P2: CLI local SQLite & disk write efficiency", 
       const bytes = Buffer.byteLength(raw, "utf8");
       console.info("W84_CLI_VOICE_META_BYTES", JSON.stringify({ bytes, hasNewlineIndent: raw.includes("\n  ") }));
       expect(raw.includes("\n  ")).toBe(false);
-      expect(JSON.parse(raw)).toMatchObject({ direction: "stt_input", format: "pcm", durationMs: 250, byteLength: 4 });
+      expect(JSON.parse(raw)).toMatchObject({ direction: "stt_input", format: "pcm16", durationMs: 250, byteLength: 4 });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
