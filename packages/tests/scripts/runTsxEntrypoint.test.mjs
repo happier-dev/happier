@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { globSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,9 +75,13 @@ test('packages/tests stress compose scripts use the node-safe tsx entrypoint run
     assert.doesNotMatch(String(packageJson?.scripts?.[key] ?? ''), /\btsx\b/);
   }
 
-  assert.match(
-    String(packageJson?.scripts?.['test:scripts:self'] ?? ''),
-    /\bnode --test\b.*\bscripts\/runTsxEntrypoint\.test\.mjs\b/,
+  const nodeTestCommand = packageJson?.scripts?.['test:scripts:self']
+    ?.split(' && ').find((command) => command.startsWith('node --test '));
+  assert.ok(nodeTestCommand, 'expected a Node script self-test command');
+  const nodeTestTargets = nodeTestCommand.slice('node --test '.length).split(' ')
+    .map((target) => target.replaceAll('"', ''));
+  assert.ok(
+    globSync(nodeTestTargets, { cwd: packageRoot }).includes('scripts/runTsxEntrypoint.test.mjs'),
     'expected the script self-test lane to include runTsxEntrypoint.test.mjs',
   );
   assert.match(

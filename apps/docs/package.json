@@ -8,7 +8,7 @@
     "check:content": "node scripts/checkContent.mjs",
     "generate:reference": "node scripts/generateReference.mjs",
     "test": "../stack/bin/hstack-exec --script=test:local",
-    "test:local": "node --test \"scripts/**/*.test.mjs\" \"src/**/*.test.mjs\"",
+    "test:local": "node --test \"scripts/**/*.test.mjs\" \"src/**/*.test.mjs\" \"worker/**/*.test.mjs\"",
     "dev": "next dev",
     "start": "next start",
     "types:check": "node scripts/prepareNextTypegen.mjs && next typegen && node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit"
