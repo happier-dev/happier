@@ -1434,7 +1434,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         kind: 'failed', band, lead: railpackFix?.text ?? lead, steps: latest?.steps ?? NO_RUN_STEPS, startedAtMs: null,
         title: words.title,
         action: railpackFix?.action ?? (fix ? { label: fix.label, testID: 'project-deployments.environment.run.fix', onPress: () => banner.openRecovery?.(fix.destination,
-          fix.openProject ? { openProject: fix.openProject } : { deploymentId: runId, statefulService: fix.statefulService }) } : openRun),
+          { deploymentId: runId, statefulService: fix.statefulService }) } : openRun),
         secondaryAction: railpackFix?.action || fix ? openRun : null,
         recovery: railpackFix?.editor,
       };
@@ -2357,8 +2357,7 @@ export function DeployOutcomeBanner(
         ? { action: { label: recovery.nextAction.label, onPress: controller.retry } }
         : recovery && openRecovery ? { action: { label: recovery.nextAction.label,
           onPress: () => openRecovery(recovery.nextAction.destination,
-            recovery.nextAction.openProject ? { openProject: recovery.nextAction.openProject }
-              : recovery.nextAction.statefulService ? { statefulService: recovery.nextAction.statefulService }
+            recovery.nextAction.statefulService ? { statefulService: recovery.nextAction.statefulService }
               : failedDeploymentId ? { deploymentId: failedDeploymentId }
                 : recoveryMachineId ? { machineId: recoveryMachineId } : undefined) } } : {})}
       // The typed code is for support; the sentence says what it left. When the typed remedy is the sentence, the

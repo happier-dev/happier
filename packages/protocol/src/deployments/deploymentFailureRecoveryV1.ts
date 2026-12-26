@@ -57,7 +57,6 @@ export type DeploymentFailureRecoveryDestinationV1 =
     | 'databaseRecovery' | 'previewParent' | 'backupSetup' | 'restoreInCopy';
 export type DeploymentFailureRecoveryNextActionV1 = Readonly<{
     kind: 'navigate'; destination: DeploymentFailureRecoveryDestinationV1; label: string; machineId?: string;
-    openProject?: OpenProjectInputV1;
     statefulService?: string;
 }>;
 export type DeploymentFailureRecoveryPresentationV1 = Readonly<{
@@ -482,11 +481,6 @@ function readDomainAdminRecoveryMachineId(details: Record<string, unknown>, erro
     return DeploymentIdentifierV1Schema.safeParse(details.machineId).data;
 }
 
-const occupiedCheckoutRecovery = recovery(
-    'The suggested checkout location is already in use. Choose another location to open this Source, then deploy again.',
-    'source', 'Choose checkout location',
-);
-
 export const DEPLOYMENT_COLLECTOR_PRIVATE_BINDING_FAILURE_PHASE_V1 = 'deployment.telemetry.collector.private_binding';
 
 export const deploymentDomainIdInUseV1 = {
@@ -502,7 +496,6 @@ const cases = {
     native_service_ambiguous: nativeConflictRecovery,
     pull_request_head_unavailable: pullRequestHeadRecovery,
     preview_parent_required: previewParentRecovery,
-    checkout_destination_occupied: occupiedCheckoutRecovery,
     domain_id_in_use: recovery(deploymentDomainIdInUseV1.remedy, 'domains', 'Open Domains'),
     environment_project_needs_sharing: recovery('This computer belongs to somebody else and can’t open your encrypted Environment. Share the Project with its owner, then deploy again.', 'project', 'Open Project'),
     environment_deploy_needs_owner: recovery('Your Team can make changes here, but the encrypted Environment can’t be opened for you yet. Ask its owner to do this. To let you deploy, they can also choose again who may deploy here.', 'permissions', 'View permissions'),
@@ -540,12 +533,6 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     const replacement = readDeploymentInstallationReplacementRefusalV1(errorCode, details);
     if (replacement) return recovery(replacement.remedy, 'reinstall', 'Reinstall on this Machine', replacement.machineId);
     if (details.kind === 'refused') {
-        if (errorCode === 'destination_exists' && details.code === errorCode && details.effectAttempted === false) {
-            const input = OpenProjectInputV1Schema.safeParse(details.checkoutDraft);
-            if (input.success && input.data.source.kind === 'source' && input.data.materialization.kind === 'clone') {
-                return { ...occupiedCheckoutRecovery, nextAction: { ...occupiedCheckoutRecovery.nextAction, openProject: input.data } };
-            }
-        }
         const open = OpenProjectRefusalV1Schema.safeParse(details);
         if (open.success && open.data.remediation?.kind === 'unsupported_provider') {
             return unsupportedCloneProviderRecovery(open.data.remediation.providerDisplayName);
@@ -708,16 +695,6 @@ export function projectDeploymentSourceCheckoutRequiredV1(target: OpenProjectInp
         ? { kind: 'action', actionId: 'projects.open', input: input.data } : undefined;
     return projectDeploymentFailureRecoveryV1({ reason: 'deployment_source_checkout_required', ...(nextAction ? { nextAction } : {}) },
         'deployment_source_checkout_required');
-}
-
-/** Recover a refused automatic checkout through the same Projects Open review. */
-export function projectDeploymentCheckoutDestinationOccupiedV1(
-    target: OpenProjectInputV1,
-    refusal: z.infer<typeof OpenProjectRefusalV1Schema>,
-) {
-    if (refusal.code !== 'destination_exists' || refusal.effectAttempted !== false
-        || target.source.kind !== 'source' || target.materialization.kind !== 'clone') return refusal;
-    return projectDeploymentFailureRecoveryV1({ ...refusal, checkoutDraft: target }, refusal.code);
 }
 
 const sentences = { ...recoveries, ...missingFacts, ...cases } as const;

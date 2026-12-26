@@ -380,7 +380,7 @@ it('reuses a checkout registered on another client before its row hint reaches t
   }
 });
 
-it.each(['opened', 'refused', 'unsupported-forge', 'declined'] as const)('prepares a fresh first deploy through reviewed Open checkout (%s)', async openResult => {
+it.each(['opened', 'occupied', 'unsupported-forge', 'declined'] as const)('prepares a fresh first deploy through reviewed Open checkout (%s)', async openResult => {
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
   const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
   const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
@@ -388,7 +388,6 @@ it.each(['opened', 'refused', 'unsupported-forge', 'declined'] as const)('prepar
   const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
   const { OpenProjectInputV1Schema } = await import('@happier-dev/protocol/projects/openProjectV1');
   const { createDeploymentActions } = await import('./deploymentActions');
-  const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
   const { Modal, ModalProvider } = await import('@/modal');
   const account = await captureLazyActionAccountContext(scope.serverId);
   const base = environmentDetailForHome();
@@ -407,7 +406,7 @@ it.each(['opened', 'refused', 'unsupported-forge', 'declined'] as const)('prepar
     body: { ok: true, source: { ...source, revision: 2 }, canManage: true } });
   const effects: string[] = [];
   const sourceRevisions: number[] = [];
-  let checkoutRequestId: string | undefined;
+  const attemptedDestinations: string[] = [];
   const reviewDigest = 'R'.repeat(43);
   await answerExternalActionAccountForHome(homes, scope.serverId, { machineId, installationId, actionId: 'projects.open', tokenEpoch: 0, requesterInvocation: 'optional',
     failure: result => typeof result === 'object' && result !== null && 'reviewRequired' in result
@@ -415,19 +414,21 @@ it.each(['opened', 'refused', 'unsupported-forge', 'declined'] as const)('prepar
           details: { review: { actionArgs: result.reviewRequired, preview: { summary: `Clone /home/me/src/app on ${machineId}` } }, reviewDigest } } : null,
     execute: (raw, context) => {
       const input = OpenProjectInputV1Schema.parse(raw);
-      if (context.invocation?.presentUserConfirmation?.reviewDigest === reviewDigest) checkoutRequestId = context.requestId;
       if (input.source.kind === 'source') sourceRevisions.push(input.source.revision);
       expect(input).toMatchObject({ machineId, source: { kind: 'source', id: source.id },
-        materialization: { kind: 'clone', destinationParentPath: '/home/me/src', destinationDirectoryName: 'app' } });
+        materialization: { kind: 'clone', destinationParentPath: '/home/me/src' } });
+      if (input.materialization.kind !== 'clone') throw new Error('Expected checkout clone');
+      const directory = input.materialization.destinationDirectoryName;
       // The native receiver requires its destination review, exactly as manual Open does.
-      if (context.invocation?.presentUserConfirmation?.reviewDigest !== reviewDigest) return { reviewRequired: input };
+      if (directory === 'app' && context.invocation?.presentUserConfirmation?.reviewDigest !== reviewDigest) return { reviewRequired: input };
+      attemptedDestinations.push(directory);
       effects.push('open');
       if (openResult === 'unsupported-forge') return { kind: 'refused', code: 'INVALID_REQUEST', effectAttempted: false,
         remediation: { kind: 'unsupported_provider', providerDisplayName: 'QA fixture forge' },
         failureCause: { phase: 'projects.open', errorClass: 'Error', errorCode: 'INVALID_REQUEST', httpStatus: null } };
-      return openResult === 'refused' ? { kind: 'refused', code: 'destination_exists', effectAttempted: false } : {
-        kind: 'opened', workspace: { serverId: scope.serverId, machineId, workspaceId: 'checkout', rootPath: '/home/me/src/app' },
-        directory: '/home/me/src/app', setup: 'approvalRequired' };
+      return openResult === 'occupied' && directory !== 'app-3' ? { kind: 'refused', code: 'destination_exists', effectAttempted: false } : {
+        kind: 'opened', workspace: { serverId: scope.serverId, machineId, workspaceId: 'checkout', rootPath: `/home/me/src/${directory}` },
+        directory: `/home/me/src/${directory}`, setup: 'approvalRequired' };
     } });
   await answerExternalActionAccountForHome(homes, scope.serverId, { machineId, installationId,
     deploymentSource: { id: source.id, revision: 2 }, actionId: 'deployments.deploy', tokenEpoch: 0,
@@ -440,12 +441,10 @@ it.each(['opened', 'refused', 'unsupported-forge', 'declined'] as const)('prepar
   const { controller } = controllerFor({ detail, history: [] });
   const actions = createDeploymentActions(account.accountLifetime, source.id);
   const openedReceipts: string[] = [];
-  const recoveries: unknown[][] = [];
-  const review = { ...noReview, openRecovery: (...args: unknown[]) => { recoveries.push(args); } };
   try {
     const screen = await renderScreen(<ModalProvider>
       <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
-        accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={actions.deploy} review={review}
+        accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={actions.deploy} review={noReview}
         onOpenReceipt={id => openedReceipts.push(id)} lifetime={account.accountLifetime} />
     </ModalProvider>);
     await waitForContent(screen, 'project-deployments.environment.deploy');
@@ -460,15 +459,11 @@ it.each(['opened', 'refused', 'unsupported-forge', 'declined'] as const)('prepar
     await screen.pressByTestIdAsync(openResult === 'declined' ? 'actions.confirmation-review.decision-reject' : 'actions.confirmation-review.decision-approve');
     await waitForHomeGovernance(() => {
       expect(effects, JSON.stringify(screen.findAllByType(DeployOutcomeBanner).map(node => node.props.controller?.outcome)))
-        .toEqual(openResult === 'opened' ? ['open', 'deploy'] : openResult === 'declined' ? [] : ['open']);
-      if (openResult === 'refused') {
-        expect(checkoutRequestId).toEqual(expect.any(String));
-        expect(screen.findAllByType(DeployOutcomeBanner)[0]?.props.controller.outcome.failure).toMatchObject({
-          errorCode: 'destination_exists', effectAttempted: false, requestId: checkoutRequestId,
-        });
-      }
+        .toEqual(openResult === 'occupied' ? ['open', 'open', 'open', 'deploy']
+          : openResult === 'opened' ? ['open', 'deploy'] : openResult === 'declined' ? [] : ['open']);
+      if (openResult === 'occupied') expect(attemptedDestinations).toEqual(['app', 'app-2', 'app-3']);
       // The Overview stays where the person is: its banner offers the receipt, the page never jumps there (R17-D7).
-      if (openResult === 'opened') expect(openedReceipts).toEqual([]);
+      if (openResult === 'opened' || openResult === 'occupied') expect(openedReceipts).toEqual([]);
       // Cancel on the review is the person's answer, not a failed deploy.
       else if (openResult === 'declined') expect(screen.findByTestId('project-deployments.outcome.refused.other')).toBeNull();
       else expect(screen.findByTestId('project-deployments.outcome.refused.other')).not.toBeNull();
@@ -481,18 +476,6 @@ it.each(['opened', 'refused', 'unsupported-forge', 'declined'] as const)('prepar
         expect(screen.getTextContent()).toMatch(/could not clone.*QA fixture forge/i);
       }
     });
-    if (openResult === 'refused') {
-      const banner = screen.findAllByType(AttentionBanner)
-        .find(node => node.props.testID === 'project-deployments.outcome.refused.other');
-      expect(banner?.props.action?.label).toBe('Choose checkout location');
-      expect(banner?.props.secondaryAction).toBeUndefined();
-      await act(async () => { banner?.props.action?.onPress(); });
-      expect(recoveries).toEqual([['source', { openProject: expect.objectContaining({
-        machineId, serverId: scope.serverId, source: expect.objectContaining({ id: source.id, revision: 2 }), ref: 'main',
-        materialization: { kind: 'clone', destinationParentPath: '/home/me/src', destinationDirectoryName: 'app' },
-      }) }]]);
-      expect(effects).toEqual(['open']);
-    }
   } finally { account.dispose(); await act(async () => { controller.retire(); }); }
 });
 

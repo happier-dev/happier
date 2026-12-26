@@ -4,9 +4,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { OpenProjectInputV1Schema, OpenProjectRefusalV1Schema, OpenProjectResultV1Schema, projectOpenProjectRefusalV1, type OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
-import { projectDeploymentCheckoutDestinationOccupiedV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
-import { readDeploymentRefusalRecoveryText } from './deploymentRecoveryText';
+import { OpenProjectInputV1Schema, OpenProjectRefusalV1Schema, OpenProjectResultV1Schema, projectOpenProjectRefusalV1, suggestProjectOpenCloneDestinationV1, type OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
@@ -18,17 +16,6 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
 import { buildProjectOpenDraft, buildProjectOpenInput, suggestProjectOpenDestination, type ProjectOpenChoiceState } from '../activation/projectOpenChoices';
-
-export type DeploymentCheckoutLocationRequest = Readonly<{
-  input: OpenProjectInputV1;
-  title: string;
-  createdResourceName?: string;
-}>;
-type CheckoutInteraction = Readonly<{
-  confirm: NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
-  chooseLocation: (request: DeploymentCheckoutLocationRequest) => Promise<OpenProjectInputV1 | null>;
-  createdResourceName?: string;
-}>;
 
 /** The app's Deploy gesture prepares its Source through Open's ordinary destination review, never deploy authority. */
 /**
@@ -51,7 +38,7 @@ export async function prepareDeploymentSourceCheckout(
   detail: DeploymentSourceCheckoutSubject,
   resolveSource: () => Promise<ProjectSourceV1 | null>,
   sourceMethod?: DeploymentSourceMethodV1,
-  interaction?: CheckoutInteraction,
+  confirm?: ActionExecutorDeps['presentUserActionConfirmation'],
 ): Promise<void> {
   if (detail.content?.definition.kind !== 'repository') return;
   const machineId = detail.environment.controllerMachineId;
@@ -80,7 +67,7 @@ export async function prepareDeploymentSourceCheckout(
     };
     const input = buildProjectOpenInput(buildProjectOpenDraft({ ...choice, destination: suggestProjectOpenDestination(choice) }), checkouts);
     if (!input) throw new HappyError('invalid_parameters', false, { code: 'invalid_parameters' });
-    await openRepositoryCheckout(lifetime, input, interaction);
+    await openRepositoryCheckout(lifetime, input, confirm, checkouts);
   } finally { account.dispose(); }
 }
 
@@ -102,7 +89,7 @@ export async function openDeploymentSourceCheckoutAfterRefusal(
   lifetime: ServerAccountScopeLifetime,
   failure: ActionExecuteFailure,
   controllerMachineId: string,
-  interaction: CheckoutInteraction,
+  confirm: ActionExecutorDeps['presentUserActionConfirmation'],
 ): Promise<boolean> {
   if (failure.errorCode !== 'deployment_source_checkout_required' || failure.effectAttempted === true) return false;
   const action = readRecord(readRecord(failure.details).nextAction);
@@ -110,26 +97,34 @@ export async function openDeploymentSourceCheckoutAfterRefusal(
   const parsed = OpenProjectInputV1Schema.safeParse(action.input);
   if (!parsed.success || parsed.data.machineId !== controllerMachineId
     || parsed.data.source.kind !== 'source' || parsed.data.materialization.kind !== 'clone') return false;
-  await openRepositoryCheckout(lifetime, parsed.data, interaction);
+  await openRepositoryCheckout(lifetime, parsed.data, confirm);
   return true;
 }
 
-async function openRepositoryCheckout(lifetime: ServerAccountScopeLifetime, initial: OpenProjectInputV1,
-  interaction?: CheckoutInteraction): Promise<void> {
-  let input = initial;
+async function openRepositoryCheckout(
+  lifetime: ServerAccountScopeLifetime,
+  initial: OpenProjectInputV1,
+  confirm?: ActionExecutorDeps['presentUserActionConfirmation'],
+  checkouts: readonly WorkspaceRefV1[] = [],
+): Promise<void> {
+  const { materialization, source } = initial;
+  if (materialization.kind !== 'clone' || source.kind !== 'source') {
+    throw new HappyError('invalid_parameters', false, { code: 'invalid_parameters' });
+  }
+  const { destinationParentPath } = materialization;
+  const name = source.selector.repository.nameWithOwner.split('/').pop() ?? '';
+  const occupiedPaths: string[] = [];
+  let destinationDirectoryName = materialization.destinationDirectoryName;
   for (;;) {
     try {
-      await openThroughProjectOpen(lifetime, input, interaction?.confirm);
+      await openThroughProjectOpen(lifetime, { ...initial, materialization: { ...materialization, destinationDirectoryName } }, confirm);
       return;
     } catch (error) {
-      if (!interaction || !(error instanceof HappyError) || !error.code) throw error;
-      const recovery = readDeploymentRefusalRecoveryText(error.code, error.details);
-      const checkout = recovery?.nextAction.openProject;
-      if (!checkout) throw error;
-      const replacement = await interaction.chooseLocation({ input: checkout, title: recovery.nextAction.label,
-        ...(interaction.createdResourceName ? { createdResourceName: interaction.createdResourceName } : {}) });
-      if (!replacement) throw new HappyError('approval_canceled', false, { code: 'approval_canceled', effectAttempted: false });
-      input = replacement;
+      if (!(error instanceof HappyError) || error.code !== 'destination_exists' || error.effectAttempted !== false) throw error;
+      occupiedPaths.push(`${destinationParentPath}/${destinationDirectoryName}`);
+      ({ destinationDirectoryName } = suggestProjectOpenCloneDestinationV1({
+        machineId: initial.machineId, destinationParentPath, name, checkouts, occupiedPaths,
+      }));
     }
   }
 }
@@ -143,8 +138,7 @@ async function openThroughProjectOpen(lifetime: ServerAccountScopeLifetime, inpu
   if (refused.success) {
     const failure = projectOpenProjectRefusalV1(refused.data);
     const code = refused.data.remediation?.kind === 'unsupported_provider' ? 'deployment_source_clone_failed' : failure.errorCode;
-    const details = projectDeploymentCheckoutDestinationOccupiedV1(input, refused.data);
-    throw new HappyError(code, false, { code, details, failureCause: failure.failureCause,
+    throw new HappyError(code, false, { code, details: failure.details, failureCause: failure.failureCause,
       effectAttempted: failure.effectAttempted, ...(!executed.ok && executed.requestId ? { requestId: executed.requestId } : {}) });
   }
   requireActionSuccess(executed, 'projects.open');

@@ -10,8 +10,6 @@ import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { openAccountSettingsRoute } from '@/components/settings/shell/openAccountSettingsRoute';
 import { PLUGINS_APP_ROUTE } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
-import { buildProjectOpenRoute } from '../activation/projectOpenRoute.mjs';
-import { useNavigateToProjectOpen } from '../activation/projectOpenPresentation';
 import { projectSourceRoute } from '../sources/projectSourceNavigation';
 import type { DeploymentRecoveryTarget } from './deploymentActionOutcome';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
@@ -32,7 +30,6 @@ export function useOpenDeploymentRecoveryDestination(input: Readonly<{
 }>) {
   const { serverId, sourceId, storedDefinition, openEnvironmentTab, openReceipt } = input;
   const router = useRouter();
-  const navigateToProjectOpen = useNavigateToProjectOpen();
   return React.useCallback((destination: DeploymentFailureRecoveryDestinationV1, at?: DeploymentRecoveryTarget) => {
     const machineId = at?.machineId;
     switch (destination) {
@@ -48,8 +45,7 @@ export function useOpenDeploymentRecoveryDestination(input: Readonly<{
       case 'review': case 'deploy': case 'reinstall':
         openEnvironmentTab({ tab: 'overview', section: null }); return;
       case 'source':
-        if (at?.openProject) navigateToProjectOpen(buildProjectOpenRoute(at.openProject, 'clone'));
-        else if (at?.storedDefinition ?? storedDefinition) openEnvironmentTab({ tab: 'settings', section: null });
+        if (at?.storedDefinition ?? storedDefinition) openEnvironmentTab({ tab: 'settings', section: null });
         else router.push(projectSourceRoute(sourceId));
         return;
       case 'project': router.push(projectSourceRoute(sourceId)); return;
@@ -63,7 +59,7 @@ export function useOpenDeploymentRecoveryDestination(input: Readonly<{
         void openAccountSettingsRoute(serverId, () => router.push(SETTINGS_ROUTES.connectedServices)); return;
       case 'store': router.push(PLUGINS_APP_ROUTE); return;
     }
-  }, [navigateToProjectOpen, openEnvironmentTab, openReceipt, router, serverId, sourceId, storedDefinition]);
+  }, [openEnvironmentTab, openReceipt, router, serverId, sourceId, storedDefinition]);
 }
 
 type OperationRecoveryProps = Readonly<{

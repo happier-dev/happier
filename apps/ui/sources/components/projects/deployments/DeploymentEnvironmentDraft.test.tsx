@@ -2186,11 +2186,11 @@ describe('Environment draft Machine Home', () => {
           if (destinationOccupied && parsed.materialization.kind === 'clone' && parsed.materialization.destinationDirectoryName === 'app') {
             return { kind: 'refused', code: 'destination_exists', effectAttempted: false };
           }
-          const directory = destinationOccupied ? 'app-recovery' : 'app';
+          const directory = destinationOccupied ? 'app-2' : 'app';
           expect(input).toMatchObject({ ...expectedCheckout, materialization: {
             ...expectedCheckout.materialization, destinationDirectoryName: directory,
           } });
-          if (!checkoutNotice && context.invocation?.presentUserConfirmation?.reviewDigest !== 'R'.repeat(43)) return { reviewRequired: input };
+          if (context.invocation?.presentUserConfirmation?.reviewDigest !== 'R'.repeat(43)) return { reviewRequired: input };
           attempts.push('open');
           return { kind: 'opened', directory: `/work/${directory}`, setup: 'notRequired',
             workspace: { serverId, machineId: 'runtime', workspaceId: 'checkout', rootPath: `/work/${directory}` } };
@@ -2355,14 +2355,7 @@ describe('Environment draft Machine Home', () => {
         }
         expect(creates).toBe(0);
         await act(async () => { void frame().press(); });
-        if (checkoutNotice) {
-          const location = 'project-deployments.draft.checkoutLocation';
-          await settle(() => expect(screen.findHostByTestId(location)).not.toBeNull());
-          expect(frame().primary.title).toBe(t('newApp.deploy.deploy'));
-          await act(async () => screen.changeTextByTestId(location, '~/app-recovery'));
-        } else {
-          await settle(() => expect(frame().primary.title).toBe(t('projects.open.submit')));
-        }
+        await settle(() => expect(frame().primary.title).toBe(t('projects.open.submit')));
         expect(attempts).toEqual(['checkout-required']);
         expect(screen.getTextContent()).toContain(reviewNotice);
         await act(async () => frame().press());
@@ -2449,28 +2442,6 @@ describe('Environment draft Machine Home', () => {
       expect(frame().step).toBe('configure');
       if (checkout) {
         await settle(() => expect(attempts).toEqual(['deploy']));
-        if (checkout === 'occupied') {
-          const location = 'project-deployments.draft.checkoutLocation';
-          await settle(() => expect(screen.findByTestId(location)).not.toBeNull());
-          expect(screen.getTextContent()).toMatch(/Deploys .* to acknowledged-service/);
-          // The press clones elsewhere and deploys: it says Deploy, never a name that reads as the folder; the taken folder
-          // is named in its own row, where a phone shows it too, so the footer does not repeat it (R5 E4).
-          expect(frame().primary.title).toBe(t('newApp.deploy.deploy'));
-          // A free sibling is suggested, so one press continues; the row says why it is not the taken folder (R6 D15).
-          expect(screen.findByTestId(location)?.props.value).toBe('~/app-2');
-          expect(frame().primary.disabled).toBe(false);
-          expect(frame().waitingFor).toBeNull();
-          expect(screen.getTextContent()).toContain(`~/app · ${t('projects.open.destinationExists')}`);
-          await act(async () => screen.changeTextByTestId(location, 'app-recovery'));
-          expect(frame().primary.disabled).toBe(true);
-          expect(frame().waitingFor).toBe(t('errors.invalidFormat'));
-          expect(screen.getTextContent()).toContain(`~/app · ${t('projects.open.destinationExists')}`);
-          await act(async () => screen.changeTextByTestId(location, '~/app-recovery'));
-          expect(frame().primary.disabled).toBe(false);
-          // A path of the person's own that can be used ends the conflict line.
-          expect(screen.getTextContent()).not.toContain(t('projects.open.destinationExists'));
-          await act(async () => frame().press());
-        }
         await settle(() => expect(frame().primary.title).toBe(t('projects.open.submit')));
         expect(screen.getTextContent()).toContain('/work');
         expect(attempts).toEqual(['deploy']);

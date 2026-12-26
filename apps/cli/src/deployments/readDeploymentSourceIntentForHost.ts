@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { normalizeWorkspacePath } from '@/scm/workspace/workspaceExportPackaging/normalizeWorkspacePath';
 import { reviewComposeCopyStorage } from '@/workspaces/projectSetup/nativeComposeSource';
 import { rethrowDeploymentSourceAcquisitionFailure } from './deploymentFailure';
@@ -248,12 +249,21 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         intent = captured.sourceIntent;
         folderExport = captured.captured;
     }
-    const refuseMissingCheckout = (): never => {
+    const refuseMissingCheckout = async (): Promise<never> => {
         if (sourceRevision === undefined || !sourceRepository) return refuse('deployment_source_unavailable');
         // The person or agent opens this Source's checkout through projects.open (its own review), then deploys again.
         const code = 'deployment_source_checkout_required';
-        const destination = suggestProjectOpenCloneDestinationV1({ machineId: host.machineId, homeDir: resolveHomeDirFromEnvironment(),
-            name: sourceRepository.repository.nameWithOwner.split('/').pop() ?? '', checkouts: rows?.snapshot.workspaceRefs ?? [] });
+        const occupiedPaths: string[] = [];
+        const suggestion = { machineId: host.machineId, homeDir: resolveHomeDirFromEnvironment(), occupiedPaths,
+            name: sourceRepository.repository.nameWithOwner.split('/').pop() ?? '', checkouts: rows?.snapshot.workspaceRefs ?? [] };
+        let destination = suggestProjectOpenCloneDestinationV1(suggestion);
+        for (;;) {
+            signal?.throwIfAborted();
+            const path = join(destination.destinationParentPath, destination.destinationDirectoryName);
+            if (!await stat(path).then(() => true, () => false)) break;
+            occupiedPaths.push(path);
+            destination = suggestProjectOpenCloneDestinationV1(suggestion);
+        }
         const definition = environment.content.definition;
         const failure = { ok: false as const, errorCode: code, error: code, details: projectDeploymentSourceCheckoutRequiredV1({
             serverId: host.serverId, machineId: host.machineId,

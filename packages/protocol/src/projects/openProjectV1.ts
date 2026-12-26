@@ -104,13 +104,14 @@ export function projectCheckoutParentPath(homeDir: string): string {
 /** Known checkout rows guide the suggestion. Open checks destination availability at execution. */
 export function suggestProjectOpenCloneDestinationV1(input: Readonly<{
   machineId: string | null;
-  homeDir: string;
   name: string;
   checkouts: readonly Pick<WorkspaceRefV1, 'machineId' | 'rootPath'>[];
-}>): Pick<Extract<WorkspaceActivationRequestV1, { kind: 'clone' }>, 'destinationParentPath' | 'destinationDirectoryName'> {
+  occupiedPaths?: readonly string[];
+}> & ({ homeDir: string; destinationParentPath?: never } | { destinationParentPath: string; homeDir?: never })): Pick<Extract<WorkspaceActivationRequestV1, { kind: 'clone' }>, 'destinationParentPath' | 'destinationDirectoryName'> {
   const comparable = (path: string) => path.replace(/\\/gu, '/').replace(/\/+$/u, '');
   const taken = new Set(input.checkouts.filter(ref => ref.machineId === input.machineId).map(ref => comparable(ref.rootPath)));
-  const destinationParentPath = projectCheckoutParentPath(input.homeDir);
+  for (const path of input.occupiedPaths ?? []) taken.add(comparable(path));
+  const destinationParentPath = input.homeDir === undefined ? input.destinationParentPath : projectCheckoutParentPath(input.homeDir);
   let destinationDirectoryName = input.name;
   for (let suffix = 2; taken.has(comparable(`${destinationParentPath}/${destinationDirectoryName}`)); suffix += 1) {
     destinationDirectoryName = `${input.name}-${suffix}`;

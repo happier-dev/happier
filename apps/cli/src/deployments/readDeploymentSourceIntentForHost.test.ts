@@ -509,6 +509,7 @@ it.each([
     ['Upload', 'no checkout row'], ['Upload', 'removed checkout'], ['Upload', 'non-Git checkout'],
     ['pinned Upload', 'no checkout row'], ['pinned Upload', 'removed checkout'], ['pinned Upload', 'non-Git checkout'],
     ['published Git', 'no checkout row'], ['published Git', 'removed checkout'], ['published Git', 'non-Git checkout'],
+    ['pinned Upload', 'folders outside the requester rows'], ['published Git', 'folders outside the requester rows'],
 ] as const)('offers to check out a repository for %s with %s', async (method, observation) => {
     const environment = createDeploymentEnvironmentDetailV1();
     environment.content.definition = { kind: 'repository', ref: 'release' };
@@ -518,7 +519,15 @@ it.each([
     onTestFinished(() => rm(directory, { recursive: true, force: true }));
     const runtime = await mountReviewedCheckoutGit();
     onTestFinished(() => runtime.dispose());
-    mockProjectAccountRowsHttpBoundary(observation !== 'no checkout row' ? [createPlainProjectAccountRefRow({
+    const occupied = observation === 'folders outside the requester rows';
+    if (occupied) {
+        vi.stubEnv('HOME', directory);
+        vi.stubEnv('USERPROFILE', directory);
+        onTestFinished(() => { vi.unstubAllEnvs(); });
+        await mkdir(join(directory, 'src', 'app'), { recursive: true });
+        await mkdir(join(directory, 'src', 'app-2'));
+    }
+    mockProjectAccountRowsHttpBoundary(observation !== 'no checkout row' && !occupied ? [createPlainProjectAccountRefRow({
         id: 'checkout', serverId: 'home', machineId: 'controller',
         rootPath: observation === 'removed checkout' ? join(directory, 'removed') : directory,
         createdAtMs: 1, source: { sourceId: sourceIntent.projectSourceId, revision: sourceIntent.sourceRevision },
@@ -564,7 +573,7 @@ it.each([
             protocol: 'https', provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub',
                 baseUrl: 'https://github.com' },
             repository: { nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } } } } });
-    expect(open.materialization).toMatchObject({ kind: 'clone', destinationDirectoryName: 'app' });
+    expect(open.materialization).toMatchObject({ kind: 'clone', destinationDirectoryName: occupied ? 'app-3' : 'app' });
     if (open.source.kind !== 'source') throw new Error('Projects Open must use the recorded Source');
     expect(open.source.defaultRef).toBe('main');
     await expect(admitProjectSourceSelectionV1({ serverId: open.serverId, sourceId: open.source.id,

@@ -16,8 +16,6 @@ import { deploymentStateLabel, readDeploymentRefusalRecovery } from './deploymen
 import { DeploymentStepStrip } from './DeploymentStepStrip';
 import { DEPLOYMENT_LOG_ERROR_LINE } from './DeploymentStepLogs';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
-import { buildProjectOpenRoute } from '../activation/projectOpenRoute.mjs';
-import { useNavigateToProjectOpen } from '../activation/projectOpenPresentation';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { GROUPED_SURFACE_RADIUS_PX, PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -59,12 +57,10 @@ export function DeploymentPartialProgress(props: Readonly<{
   onOpenRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void;
 }>) {
   const { progress, testID } = props;
-  const navigateToProjectOpen = useNavigateToProjectOpen();
   const outcome = presentActionFailureOutcome(props.failure, 'deployment');
   const recovery = readDeploymentRefusalRecovery(props.failure.errorCode, props.failure.details, undefined, undefined,
     { failureCause: props.failure.failureCause, machine: props.machine });
   const registry = recovery?.nextAction.destination === 'registryCredentials' ? recovery : null;
-  const openProject = recovery?.nextAction.openProject;
   // The person's own Cancel on the deploy's review: nothing failed, the Environment is saved and deploys when they say.
   if (progress.phase === 'deploy' && isActionApprovalDeclinedErrorCode(props.failure.errorCode)) {
     // The same unboxed stop line as every other stop (R5 E7), with a calm stop glyph: it is said, never boxed like a field.
@@ -207,9 +203,7 @@ export function DeploymentPartialProgress(props: Readonly<{
     ...progress.savedSecrets.map(secret => <Item key={`${secret.phase}:${secret.name}`}
       title={secret.name} subtitle={t('projects.deployments.variablesTitle')} showChevron={false} />),
   ].filter(Boolean);
-  const nextStep = recovery && openProject ? { label: recovery.nextAction.label, testID: `${testID}.failed.action`,
-    onPress: () => navigateToProjectOpen(buildProjectOpenRoute(openProject, 'clone')) }
-    : registry && props.onOpenRecovery ? { label: registry.nextAction.label, testID: `${testID}.recovery`,
+  const nextStep = registry && props.onOpenRecovery ? { label: registry.nextAction.label, testID: `${testID}.recovery`,
       onPress: () => props.onOpenRecovery?.(registry.nextAction.destination) } : undefined;
   // One stop look (R5 E7): the shared state line stands unboxed, as name taken and Git access do; only what the producer
   // made is a sheet of rows under it.

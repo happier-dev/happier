@@ -206,23 +206,20 @@ The app's Environment Deploy gesture joins the pending read of its exact Source
 before preparing a local checkout. When the controller has no matching checkout,
 the gesture runs the existing `projects.open` Action before dispatching
 `deployments.deploy`. It uses Open's destination suggestion and input builders
-and the person's ordinary destination review. An Open refusal or uncertain
-outcome stops the sequence. When the typed Projects Open refusal names an
+and the person's ordinary destination review. If Projects Open finds an
+occupied destination before making changes, Deploy tries the next suggested
+name (`app-2`, `app-3`, and so on). Other refusals and uncertain outcomes stop
+the sequence. When the typed Projects Open refusal names an
 unsupported hosting provider, the Deploy panel includes its display name.
 The app skips automatic checkout for stored definitions and provider Git
 integration. The published Git path still requires a clean checkout of the
 revision on the controller so it can match the reviewed commit to the published
 repository. Deploy never opens a checkout internally.
 
-If the suggested checkout location is occupied, the Deploy an app wizard asks
-for another location in Setup. Projects Open reviews the new destination with
-the original Source, Machine, and ref. If the preceding Link created a provider
-resource, Setup offers **Use `<name>`** using the provider's acknowledged name and
-continues with the same runtime link. The Environment page links to Projects
-Open separately. A deployment receipt begins after Deploy is admitted.
-
-When a direct deploy Action needs a checkout, its refusal returns the complete
-`projects.open` input for that Source and Machine. Deploy skips old checkout
+A deployment receipt begins after Deploy is admitted. When a direct deploy
+Action needs a checkout, its refusal returns the complete `projects.open` input
+for that Source and Machine, with a destination suggestion that skips folders
+already on the controller. Deploy skips old checkout
 records whose directory or repository is gone and can use a replacement
 checkout registered for the same Source revision. A branch deploys as pushed:
 Git fetches it from the Source's remote without moving the checkout, which needs
