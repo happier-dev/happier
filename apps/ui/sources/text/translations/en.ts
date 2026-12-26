@@ -2797,7 +2797,7 @@ const enAutomations = {
       'Future occurrences from this trigger will stop. Existing run history stays unchanged.',
   },
   exactTurn: {
-    actionTitle: 'When this Session…',
+    actionTitle: 'When this turn finishes…',
     createNew: 'Create a new workflow',
     createNewSubtitle: 'Start with this Session event already selected.',
     addToExistingSubtitle: 'Add this Session event to an existing workflow.',
@@ -2807,9 +2807,9 @@ const enAutomations = {
     destinationA11y: 'Choose where to add this Session lifecycle trigger',
     staleTitle: 'This turn changed',
     staleBody:
-      'The selected turn is no longer the active parent turn. Refresh and choose the current turn explicitly.',
+      'That turn has already ended. You can use the current one instead.',
     useCurrentTurn: 'Use current turn',
-    unavailable: 'There is no active parent turn to use right now.',
+    unavailable: 'No turn is running right now.',
     refreshFailedTitle: 'Could not refresh workflows',
     refreshFailedBody:
       'The list of workflows could not be read just now. Try again to load the current list.',

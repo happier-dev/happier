@@ -313,6 +313,13 @@ describe('formatTriggerResultDecides', () => {
 });
 
 describe('formatTriggerSetSentence', () => {
+    it('says that a trigger for one chosen turn is for that turn only', () => {
+        expect(formatTriggerSummary({ kind: 'sessionLifecycle', events: ['parentTurnCompleted'],
+            policy: { kind: 'currentTurn', sourceTurnId: 'turn-1' } })).toBe('workflows.triggers.kind.turnEnds · automations.pluralEditor.lifecyclePolicy.currentTurn');
+        expect(formatTriggerSummary({ kind: 'sessionLifecycle', events: ['parentTurnCompleted'],
+            policy: { kind: 'everyMatch' } })).toBe('workflows.triggers.kind.turnEnds');
+    });
+
     it('says a start once when several triggers read the same (two "When a turn ends" rows on one workflow)', () => {
         const turnEnds = { kind: 'sessionLifecycle', events: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'] } as const;
         const sessionStarts = { kind: 'sessionLifecycle', events: ['sessionStarted'] } as const;

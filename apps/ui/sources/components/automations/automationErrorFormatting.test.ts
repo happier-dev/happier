@@ -12,7 +12,7 @@ describe('formatAutomationError', () => {
         );
         expect(result.action).toBe('Use current turn');
         expect(result.message).toBe(
-            'The selected turn is no longer the active parent turn. Refresh and choose the current turn explicitly.',
+            'That turn has already ended. You can use the current one instead.',
         );
         expect(result.message).not.toContain('secret server detail');
     });
