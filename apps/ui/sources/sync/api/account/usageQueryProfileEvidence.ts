@@ -6,8 +6,9 @@ import { projectPublicProfileIntervalFacts, projectPublicProfileSessionDurations
 
 /** Strip private event detail only after the existing owners have projected the profile's consented facts. */
 export function projectUsageQueryProfileEvidence(slice: UsageQueryResultSlice): UsageQueryResultSlice {
+    if (slice.requestedQuery.population !== 'public_eligible_personal') return slice;
     const prepared = slice.accounting?.summary?.publicProfileAccounting;
-    if (slice.requestedQuery.population !== 'public_eligible_personal' || !prepared) return slice;
+    if (!prepared) return slice;
     const accounting = slice.accounting;
     const detail = slice.howYouWork;
     const intervals = detail?.detailStatus !== 'unknown' ? detail?.intervals : undefined;
