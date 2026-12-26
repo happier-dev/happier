@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { ConnectedServicesCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/connectedServicesCapabilities';
 import { standardCleanup } from '@/dev/testkit';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
@@ -202,14 +203,20 @@ async function withCountedLoginSheet(
     }
 }
 
-it('opens an Account token form without contacting the invoking Machine', async () => {
+it('checks the initial Device sign-in and opens the native token form on the invoking Machine', async () => {
     await withCountedLoginSheet(({ scope, service, target }) => ({ scope, service, initialMachineTarget: target, intent: 'link' }),
-        async ({ screen, nativeCommands, modal, result }) => {
+        async ({ screen, nativeCommands, target, modal, result }) => {
+            const expectedCommand = (operation: string) => ({ machineId: target.machineId,
+                method: CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, operation });
             await vi.waitFor(() => expect(screen.findByTestId('connected-service-setup:method:manual')).not.toBeNull());
-            expect(nativeCommands).toEqual([]);
+            await vi.waitFor(() => expect(nativeCommands).toEqual([expectedCommand('listPendingAttempts')]));
             await screen.pressByTestIdAsync('connected-service-setup:method:manual');
             await vi.waitFor(() => expect(screen.findByTestId('connected-account-manual:token')).not.toBeNull());
-            expect(nativeCommands).toEqual([]);
+            expect(nativeCommands).toEqual([
+                expectedCommand('listPendingAttempts'),
+                expectedCommand('describeService'),
+                expectedCommand('listPendingAttempts'),
+            ]);
             modal.onRequestClose?.();
             await expect(result).resolves.toEqual({ kind: 'dismissed' });
         });
@@ -218,9 +225,10 @@ it('opens an Account token form without contacting the invoking Machine', async 
 it('says the caller\'s reason and leads with the service\'s declared method for a non-agent use (R21-D6)', async () => {
     await withCountedLoginSheet(({ scope, service, target }) => ({ scope, service, initialMachineTarget: target, intent: 'add',
         reason: 'Previews read pull requests on this repository.', methodOrder: 'declaredDefault' }),
-    async ({ screen, chrome, modal, result }) => {
+    async ({ screen, chrome, nativeCommands, modal, result }) => {
         // The declared token method opens directly, with the alternate code sign-in available.
         await vi.waitFor(() => expect(screen.findByTestId('connected-account-manual:token')).not.toBeNull());
+        expect(nativeCommands).toEqual([]);
         expect(screen.findByTestId('connected-service-setup:method:device')).not.toBeNull();
         expect(screen.findByTestId('connected-account-device:start')).toBeNull();
         expect(chrome.at(-1)?.subtitle).toBe('Previews read pull requests on this repository.');
