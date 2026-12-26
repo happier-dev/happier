@@ -502,5 +502,11 @@ describe('HomeAuthenticationFlow', () => {
         expect(boundary.openURL).toHaveBeenCalledWith('https://home.example.test/v1/auth/mtls/start?request=exact-team');
         expect(await TokenStorage.readPendingExternalAuthStateForServerUrl('https://home.example.test', { serverId: 'srv_home' }))
             .toMatchObject({ serverMismatch: false, value: { teamContinuation: { teamId: 'team-1', admissionReference: 'r'.repeat(43) } } });
+
+        await screen.pressByTestIdAsync('oauth-browser-wait-back');
+        expect(screen.findByTestId('home-auth-mtls-login-keyless')).toBeTruthy();
+        expect((await TokenStorage.readPendingExternalAuthStateForServerUrl(
+            'https://home.example.test', { serverId: 'srv_home' },
+        )).value).toBeNull();
     });
 });

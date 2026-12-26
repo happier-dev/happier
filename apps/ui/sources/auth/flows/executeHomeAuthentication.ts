@@ -768,8 +768,8 @@ async function runExecutableHomeAuthentication(
                     mtlsPending = pending;
                     if (options.signal?.aborted) throw new Error('Home authentication cancelled');
                     const handoff = await openExternalAuthenticationUrl(startUrl, desktopAttemptId);
-                    if (options.signal?.aborted) return;
-                    if ((desktopHomeCertificate || requestedBrowser) && handoff === 'system_browser') {
+                    options.signal?.throwIfAborted();
+                    if (handoff === 'system_browser') {
                         const presentation = describeHomeAuthenticationAction({ execution: { kind: 'mtls' }, providerName: '' });
                         options.onBrowserHandoff?.({
                             providerName: request.method.presentation?.displayName ?? presentation.title,
