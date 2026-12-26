@@ -5,8 +5,8 @@ import { randomBytes } from 'node:crypto';
 import { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { WorkflowHostedSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { HostedDataViewPrepareDeliveryInputV1, HostedDataViewPrepareDeliveryResultV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
-import { ConversationNotificationDestinationV1Schema, type ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
-import { HostedTelegramDeliveryMaterialV1Schema, TELEGRAM_CHANNEL_PLUGIN_ID } from '@happier-dev/plugins-channel-telegram/hosted';
+import { ConversationNotificationDestinationV1Schema, HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1, type ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
+import { HostedTelegramDeliveryMaterialV1Schema } from '@happier-dev/plugins-channel-telegram/hosted';
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -223,7 +223,7 @@ export async function prepareHostedDataViewDelivery(accountId: string, input: Ho
                 pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, collectionId: CHANNEL_STATE_COLLECTION_ID,
                 schemaVersion: connection.schemaVersion, contractDigest: connection.contractDigest,
             },
-            providerPluginId: TELEGRAM_CHANNEL_PLUGIN_ID,
+            providerPluginId: HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1.pluginId,
         };
     });
 }

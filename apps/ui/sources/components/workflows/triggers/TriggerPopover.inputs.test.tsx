@@ -21,6 +21,7 @@ import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
+import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 
 const machineRpc = vi.fn<(request: SocketRpcRequestPayload) => unknown>();
 // Home and machine transports enter through static imports; hoist the genuine
@@ -135,6 +136,38 @@ describe('Run a workflow trigger inputs', () => {
             lifetime={null} artifactId="view-1" draft={initialHostedScheduleDelivery} onChange={() => {}} />);
         expect(screen.getTextContent()).toContain('workflows.bi.scheduledMeter');
         expect(screen.findByTestId('workflows-column-new-trigger-destination')).toBeNull();
+    });
+
+    it.each(['alert', 'digest'] as const)('opens the existing Telegram destination picker for hosted %s', async (outcome) => {
+        const { HostedDataViewScheduleFields, initialHostedScheduleDelivery } = await import('./HostedDataViewScheduleFields');
+        const { t } = await import('@/text');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('hosted-destination');
+        onTestFinished(() => { show.mockRestore(); });
+        const machine = createMachineFixture({ id: 'hosted-destination-machine', activeAt: Date.now(), storageMode: 'plain',
+            access: createPlainMachineRowFixture({ id: 'hosted-destination-machine', accountId: 'account-a' }).access });
+        getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
+        publishMachineActivityForTest([machine]);
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        expect(lifetime?.isCurrent()).toBe(true);
+        const onChange = vi.fn();
+        const screen = await renderScreen(<HostedDataViewScheduleFields
+            lifetime={lifetime} artifactId="view-1" draft={{ ...initialHostedScheduleDelivery, outcome }} onChange={onChange} />);
+        await screen.pressByTestIdAsync('workflows-column-new-trigger-destination');
+        const presented = show.mock.calls[0]?.[0];
+        expect(presented, 'The destination form opens').toBeDefined();
+        try {
+            const form = presented?.props?.form as ActionInputForm | undefined;
+            if (!form) throw new Error('The destination form is missing');
+            const channel = { channelId: 'happier.channel.telegram/alerts' };
+            expect(form.getInput()).toEqual({ channel });
+            await act(async () => { form.replaceInput({ channel }); });
+            expect(screen.getTextContent()).toContain(t('plugins.channels.surface.destinationNeedsConnection'));
+            expect(onChange).not.toHaveBeenCalled();
+        } finally {
+            await act(async () => { presented?.onRequestClose?.(); });
+        }
     });
 
     it.each(['decision', 'approval', 'blocked', 'decision-or-blocked'] as const)('saves and reopens the Session attachment attention filter (%s), then removes it with Any', async (attentionKind) => {

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
+import { HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1, type ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
 import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import {
     WorkflowHostedSeriesConditionV1Schema,
@@ -61,27 +61,29 @@ export function HostedDataViewScheduleFields({ lifetime, artifactId, draft, onCh
     onChange: (draft: HostedScheduleDeliveryDraft) => void;
 }>) {
     const [selecting, setSelecting] = React.useState(false);
-    const [destinationUnavailable, setDestinationUnavailable] = React.useState(false);
+    const [destinationUnavailable, setDestinationUnavailable] = React.useState<'machine' | 'connection' | null>(null);
     const { outcome, destination, condition } = draft;
     const selectDestination = async () => {
         if (!lifetime?.isCurrent() || selecting) return;
         setSelecting(true);
-        setDestinationUnavailable(false);
+        setDestinationUnavailable(null);
         try {
             const selected = await presentNotificationDestinationSelection({
                 host: {
                     serverId: lifetime.scope.serverId, accountLifetime: lifetime,
                     machineId: resolveUiAccountActionFallbackMachineId(lifetime.scope),
                 },
+                channelId: `${HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1.pluginId}/${HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1.localId}`,
                 isCurrent: () => lifetime.isCurrent(),
             });
-            if (selected.kind === 'notificationDestination' && selected.channel.destination) {
-                onChange({ ...draft, destination: selected.channel.destination, credential: null });
+            if (selected.kind === 'notificationDestination') {
+                if (selected.channel.destination) onChange({ ...draft, destination: selected.channel.destination, credential: null });
+                else setDestinationUnavailable('connection');
             } else if (selected.kind === 'unavailable') {
-                setDestinationUnavailable(true);
+                setDestinationUnavailable('machine');
             }
         } catch {
-            setDestinationUnavailable(true);
+            setDestinationUnavailable('machine');
         } finally {
             setSelecting(false);
         }
@@ -106,7 +108,8 @@ export function HostedDataViewScheduleFields({ lifetime, artifactId, draft, onCh
                 subtitle={destination ? destination.endpoint.label ?? destination.endpoint.id : t('workflows.bi.scheduledChooseDestination')}
                 disabled={!lifetime || selecting} onPress={() => { void selectDestination(); }} />
             {destinationUnavailable ? <SurfaceStateCard size="line" kind="unavailable"
-                title={t('workflows.bi.scheduledDestinationUnavailable')} /> : null}
+                title={t(destinationUnavailable === 'connection'
+                    ? 'plugins.channels.surface.destinationNeedsConnection' : 'workflows.bi.scheduledDestinationUnavailable')} /> : null}
             {lifetime && destination ? <HostedDeliveryCredential lifetime={lifetime}
                 value={draft.credential} onChange={credential => onChange({ ...draft, credential })} /> : null}
         </>}

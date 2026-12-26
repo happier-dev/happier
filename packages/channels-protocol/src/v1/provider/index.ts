@@ -193,6 +193,8 @@ export type {
     ConversationProviderSetupResultV1,
 } from './setup.js';
 export {
+    HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1,
+    TELEGRAM_NOTIFICATION_CHANNEL_V1,
     NOTIFICATION_DESTINATION_INPUT_TYPE_V1,
     NotificationDestinationSelectionV1Schema,
     NotificationDestinationSelectionV1JsonSchema,

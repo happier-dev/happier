@@ -4,6 +4,7 @@ import {
   CONVERSATION_CORE_PLUGIN_ID_V1,
   CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1,
   createConversationNotificationDeliveryV1,
+  TELEGRAM_NOTIFICATION_CHANNEL_V1,
 } from '@happier-dev/channels-protocol/v1';
 import { definePlugin, type PluginApi, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -54,7 +55,7 @@ const providers = ConversationProvidersContributionProtocolV1;
 
 const notifications = createConversationNotificationDeliveryV1<PluginInvocationContext>({
   pluginId: TELEGRAM_CHANNEL_PLUGIN_ID,
-  channelContributionId: 'alerts',
+  channelContributionId: TELEGRAM_NOTIFICATION_CHANNEL_V1.localId,
   credentialPurpose: TELEGRAM_BOT_CREDENTIAL_PURPOSE,
   hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
   deliver: deliverTelegramHostMessage,
@@ -168,7 +169,7 @@ function createTelegramPluginDefinition() {
       accountRuntime: telegramAccountAuthentication,
     },
   },
-  notificationChannels: { alerts: { declaration: { title: 'Telegram', kind: 'plugin', metadata: { destinationSetup: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: notifications.sender } },
+  notificationChannels: { [TELEGRAM_NOTIFICATION_CHANNEL_V1.localId]: { declaration: { title: 'Telegram', kind: 'plugin', metadata: { destinationSetup: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: notifications.sender } },
   webhooks: {
     [TELEGRAM_UPDATES_WEBHOOK_ID]: {
       title: 'Telegram updates',

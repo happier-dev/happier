@@ -1,4 +1,6 @@
-export const TELEGRAM_CHANNEL_PLUGIN_ID = 'happier.channel.telegram';
+import { TELEGRAM_NOTIFICATION_CHANNEL_V1 } from '@happier-dev/channels-protocol/v1';
+
+export const TELEGRAM_CHANNEL_PLUGIN_ID = TELEGRAM_NOTIFICATION_CHANNEL_V1.pluginId;
 export const TELEGRAM_BOT_CONNECTED_ACCOUNT_ID = 'telegram-bot';
 export const TELEGRAM_BOT_CREDENTIAL_PURPOSE = 'telegram-bot-credential';
 export const TELEGRAM_CHANNEL_PROVIDER_CONTRIBUTION_ID = 'telegram-provider';
