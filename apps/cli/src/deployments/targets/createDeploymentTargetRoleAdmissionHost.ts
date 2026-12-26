@@ -9,7 +9,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { readDeploymentTargetLinkForHost } from '../readTargetLinkForHost';
 import { isRestrictedDeploymentReadCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { createAccountArtifactStore, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createAccountArtifactStore, createCredentialedAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -21,7 +21,7 @@ import type { StoredCredentials } from '@/persistence';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createCliDeploymentActionDeps } from '../createCliDeploymentActionDeps';
-import { createEnvironmentDeployerArtifactStore, openEnvironmentArtifactWithCustodianFallback } from '../openEnvironmentArtifactForHost';
+import { createEnvironmentDatabaseReaderAdmission, createEnvironmentDeployerArtifactStore, openEnvironmentArtifactWithCustodianFallback } from '../openEnvironmentArtifactForHost';
 import { readDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import { readDeploymentReceiptForHost } from '../readReceiptForHost';
 import type { DeploymentTargetRoleAdmissionHost } from './admitDeploymentTargetRoleForHost';
@@ -167,8 +167,11 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         getAccountEncryptionMode: async () => projection.accountEncryptionMode ?? 'unknown',
     }) : tokenArtifacts ?? createEnvironmentDeployerArtifactStore({ requester: credentials, installed: captured?.credentials,
         serverHttpBaseUrl, context }) ?? createCredentialedAccountArtifactStore(credentials);
-    const open = async (artifactId: string, current: ActionExecutorContext) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.read(artifactId, {
+    const databaseRead = createEnvironmentDatabaseReaderAdmission({ credentials: captured?.credentials, serverHttpBaseUrl, context });
+    type ReadAdmission = NonNullable<Parameters<AccountArtifactStore['read']>[1]>['admitOpened'];
+    const open = async (artifactId: string, current: ActionExecutorContext, admitOpened?: ReadAdmission) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.read(artifactId, {
         signal: current.signal, prepareRecipients: false, includeSharedAudience: false,
+        ...(scopedRead ? { admitOpened } : {}),
         allowHostedDeploymentRead: current.authority !== 'account_automation',
         authorizationHeaders: async request => await headers(current, authorization?.binding.actionId ?? 'deployments.environments.get', request)
             ?? refuse('action_forbidden'),
@@ -179,6 +182,24 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         authorizationHeaders: async request => await headers(current, authorization?.binding.actionId ?? 'deployments.environments.get', request)
             ?? refuse('action_forbidden'),
     }));
+    const openWithCustodian = (artifactId: string, current: ActionExecutorContext, admitOpened?: ReadAdmission) =>
+        openEnvironmentArtifactWithCustodianFallback({
+            artifactId, serverId, serverHttpBaseUrl, context: current, admitOpened,
+            openAsRequester: () => open(artifactId, current, admitOpened),
+            assertRequesterCurrent: () => assertCurrent(current),
+            custodian: captured
+                ? { credentials: captured.credentials, serverIdentityId: captured.serverIdentityId, isCurrent: captured.isCurrent }
+                : undefined,
+            onAuthorityChanged: () => refuse('authorityChanged'),
+        });
+    type EnvironmentMetadata = Extract<ReturnType<typeof DeploymentEnvironmentGetResultV1Schema.parse>, { ok: true }>;
+    const readEnvironmentMetadata = async (request: Readonly<{ environmentId: string; context: ActionExecutorContext }>): Promise<EnvironmentMetadata> => {
+        const raw = await storage('deployments.environments.get', { serverId, environmentId: request.environmentId }, request.context);
+        if ('ok' in raw && !raw.ok && 'errorCode' in raw) return refuse(raw.errorCode, 'deployment.target.admission.environment_read', 'failureCause' in raw ? raw.failureCause : undefined);
+        const result = DeploymentEnvironmentGetResultV1Schema.parse(raw);
+        if (!result.ok) return refuse(result.error);
+        return result;
+    };
     const installationId = readInstallationIdentityIfExistsSync()?.installationId;
     const isSameCapturedAccount = Boolean(
         captured
@@ -293,9 +314,8 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         assertCurrent,
         listEnvironmentInventory: (input, current) => storage(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, input, current),
         async readEnvironment(request) {
-            type EnvironmentMetadata = Extract<ReturnType<typeof DeploymentEnvironmentGetResultV1Schema.parse>, { ok: true }>;
             let metadata: EnvironmentMetadata | undefined;
-            const openedLinks = new Map<string, PromiseSettledResult<Awaited<ReturnType<typeof open>>>>();
+            const openedLinks = new Map<string, PromiseSettledResult<Awaited<ReturnType<typeof openWithCustodian>>['document']>>();
             const isNeededTargetLink = (
                 environment: EnvironmentMetadata['environment'],
                 targetLink: EnvironmentMetadata['targetLinks'][number],
@@ -303,52 +323,35 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                 const dataDiscovery = Boolean(request.includeDataTargetLinkContent) && environment.controllerMachineId === machineId
                     && targetLink.role === 'data'
                     && targetLink.source.kind === 'plugin' && targetLink.deletedAtMs === undefined && targetLink.detachedAtMs === undefined;
-                return targetLink.id === request.targetLinkId || dataDiscovery;
+                return targetLink.id === request.targetLinkId || dataDiscovery
+                    || databaseRead?.isList === true && targetLink.id === environment.runtimeTargetLinkId;
             };
             let custodianOpenedEnvironmentContent = false;
-            const openEnvironmentArtifact = async (artifactId: string, current: ActionExecutorContext) => {
-                const opened = await openEnvironmentArtifactWithCustodianFallback({
-                    artifactId,
-                    serverId,
-                    serverHttpBaseUrl,
-                    context: current,
-                    openAsRequester: () => open(artifactId, current),
-                    assertRequesterCurrent: () => assertCurrent(current),
-                    custodian: captured
-                        ? { credentials: captured.credentials, serverIdentityId: captured.serverIdentityId, isCurrent: captured.isCurrent }
-                        : undefined,
-                    onAuthorityChanged: () => refuse('authorityChanged'),
-                });
-                custodianOpenedEnvironmentContent = opened.custodianOpened;
-                return opened.document;
-            };
             const detail = await readDeploymentEnvironmentForHost(request, {
                 assertCurrent,
                 async readMetadata(current) {
-                    const raw = await storage('deployments.environments.get', { serverId, environmentId: current.environmentId }, current.context);
-                    if ('ok' in raw && !raw.ok && 'errorCode' in raw) return refuse(raw.errorCode, 'deployment.target.admission.environment_read', 'failureCause' in raw ? raw.failureCause : undefined);
-                    const result = DeploymentEnvironmentGetResultV1Schema.parse(raw);
-                    if (!result.ok) return refuse(result.error);
-                    metadata = result;
-                    return result;
+                    metadata = await readEnvironmentMetadata(current);
+                    return metadata;
                 },
                 async open(artifactId, current) {
                     const needed = metadata
                         ? metadata.targetLinks.filter(targetLink => isNeededTargetLink(metadata!.environment, targetLink))
                         : [];
+                    const selected = metadata;
+                    const admitOpened = selected && databaseRead?.forContent(selected.environment, selected.targetLinks);
+                    const environmentRead = openWithCustodian(artifactId, current, admitOpened).then(opened => {
+                        custodianOpenedEnvironmentContent = opened.custodianOpened;
+                        return opened.document;
+                    });
+                    const linkReads = selected && databaseRead
+                        ? Promise.allSettled(needed.map(link => openWithCustodian(link.contentArtifactId, current,
+                            databaseRead.forContent(selected.environment, selected.targetLinks, link.id)).then(opened => opened.document)))
+                        : needed.length === 0 ? Promise.resolve([])
+                            : needed.length === 1 ? Promise.allSettled([open(needed[0]!.contentArtifactId, current)])
+                                : openMany(needed.map(link => link.contentArtifactId), current);
                     const [environmentResult, linkResults] = await Promise.all([
-                        openEnvironmentArtifact(artifactId, current).then(
-                            value => ({ status: 'fulfilled' as const, value }),
-                            reason => ({ status: 'rejected' as const, reason }),
-                        ),
-                        needed.length === 0
-                            ? Promise.resolve<PromiseSettledResult<Awaited<ReturnType<typeof open>>>[]>([])
-                            : needed.length === 1
-                                ? open(needed[0]!.contentArtifactId, current).then(
-                                    value => [{ status: 'fulfilled' as const, value }],
-                                    reason => [{ status: 'rejected' as const, reason }],
-                                )
-                                : openMany(needed.map(targetLink => targetLink.contentArtifactId), current),
+                        Promise.allSettled([environmentRead]).then(([result]) => result!),
+                        linkReads,
                     ]);
                     needed.forEach((targetLink, index) => {
                         openedLinks.set(targetLink.id, linkResults[index]!);
@@ -357,13 +360,16 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                     return environmentResult.value;
                 },
             });
-            const targetLinks = detail.targetLinks.map(targetLink => {
+            const targetLinks = detail.targetLinks.flatMap(targetLink => {
                 const settled = openedLinks.get(targetLink.id);
-                if (!settled) return { targetLink };
-                if (settled.status === 'rejected') throw settled.reason;
+                if (!settled) return databaseRead?.isList && !detail.plainContent ? [] : [{ targetLink }];
+                if (settled.status === 'rejected') {
+                    if (databaseRead?.isList && settled.reason?.code === 'deployment_content_unavailable') return [];
+                    throw settled.reason;
+                }
                 const content = readDeploymentTargetLinkForHost(targetLink, settled.value, context, detail.environment);
                 if (!content.ok) return refuse(content.error, undefined, content.failureCause);
-                return { targetLink, content: content.content, ...(content.savedFor ? { savedFor: content.savedFor } : {}) };
+                return [{ targetLink, content: content.content, ...(content.savedFor ? { savedFor: content.savedFor } : {}) }];
             });
             return { environment: detail.environment, content: detail.content, targetLinks,
                 ...(detail.plainContent ? { plainContent: true as const } : {}),
@@ -371,18 +377,12 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                 ...(detail.savedSecretRevisions === undefined ? {} : { savedSecretRevisions: detail.savedSecretRevisions }) };
         },
         readReceipt: request => readDeploymentReceiptForHost(request, {
-            open: async (artifactId, current) => (await openEnvironmentArtifactWithCustodianFallback({
-                artifactId,
-                serverId,
-                serverHttpBaseUrl,
-                context: current,
-                openAsRequester: () => open(artifactId, current),
-                assertRequesterCurrent: () => assertCurrent(current),
-                custodian: captured
-                    ? { credentials: captured.credentials, serverIdentityId: captured.serverIdentityId, isCurrent: captured.isCurrent }
-                    : undefined,
-                onAuthorityChanged: () => refuse('authorityChanged'),
-            })).document,
+            open: async (artifactId, current) => {
+                const detail = databaseRead && await readEnvironmentMetadata(request);
+                return (await openWithCustodian(artifactId, current,
+                    detail && databaseRead?.forContent(detail.environment, detail.targetLinks,
+                        databaseRead.isList ? detail.environment.runtimeTargetLinkId ?? undefined : undefined))).document;
+            },
             assertCurrent,
             async readMetadata(current) {
                 const raw = await storage('deployments.receipts.get', { serverId, environmentId: current.environmentId,

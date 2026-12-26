@@ -168,7 +168,7 @@ import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity
 import { executePreviewTemplateCreationForHost, type PreviewTemplateCreationPlanForHost } from './templates/previewCreate';
 import type { HostReviewedChildInvocationV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readDeploymentTemplateDeployIntentV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
-import { explainEnvironmentLockedForAnotherPerson, openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
+import { createEnvironmentDatabaseReaderAdmission, explainEnvironmentLockedForAnotherPerson, openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
 import { executeOpenedDeploymentEnvironmentGetForHost, readDeploymentEnvironmentContentForHost, readDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from './readEnvironmentForHost';
 import {
     readDeploymentEnvironmentListPreviewHeadsForHost,
@@ -408,11 +408,13 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if (!artifactId) return refuse('action_forbidden');
         return { artifactId };
     };
+    type ReadAdmission = Parameters<typeof openEnvironmentArtifactWithCustodianFallback>[0]['admitOpened'];
     const open = async (id: string, context: ActionExecutorContext,
-        authorizationHeaders: ArtifactRequestAuthorizationHeaders = artifactAuthorization(context), expectedOwner?: ArtifactOwnerV1) => {
+        authorizationHeaders: ArtifactRequestAuthorizationHeaders = artifactAuthorization(context), expectedOwner?: ArtifactOwnerV1,
+        admitOpened?: ReadAdmission) => {
         await assertCurrent(context);
         const artifact = await atHome(() => artifacts.read(id, { signal: context.signal, prepareRecipients: false,
-            includeSharedAudience: false, authorizationHeaders, ...(expectedOwner ? { expectedOwner } : {}),
+            includeSharedAudience: false, authorizationHeaders, admitOpened, ...(expectedOwner ? { expectedOwner } : {}),
             allowHostedDeploymentRead: context.authority !== 'account_automation' })).catch((error: unknown) => {
             throw explainEnvironmentLockedForAnotherPerson(error, context, host.installedCredentials);
         });
@@ -454,6 +456,25 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if (!detail.ok) return refuse({ ok: false, errorCode: detail.error, error: detail.error, details: detail });
         return detail;
     };
+    const sizeAdmissions = new WeakMap<ActionExecutorContext, ReturnType<typeof createEnvironmentDatabaseReaderAdmission>>();
+    const custodian = { credentials: host.installedCredentials ?? host.credentials, serverIdentityId: host.serverId };
+    const sizeAdmission = (context: ActionExecutorContext) => {
+        const binding = context.externalActionExecutionAuthorization?.binding;
+        if (!binding || !isDeploymentDataSizeActionIdV1(binding.actionId)) return undefined;
+        if (!sizeAdmissions.has(context)) sizeAdmissions.set(context, createEnvironmentDatabaseReaderAdmission({
+            credentials: custodian.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl, context,
+        }));
+        return sizeAdmissions.get(context);
+    };
+    const openDatabaseContent = (artifactId: string, context: ActionExecutorContext, admitOpened?: ReadAdmission) =>
+        openEnvironmentArtifactWithCustodianFallback({
+            artifactId, serverId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl, context, admitOpened, custodian,
+            openAsRequester: () => open(artifactId, context, undefined, undefined,
+                readAccountIdFromToken(host.credentials.token) === context.externalActionExecutionAuthorization?.binding.custodianAccountId
+                    ? admitOpened : undefined),
+            assertRequesterCurrent: () => assertCurrent(context),
+            onAuthorityChanged: () => refuse('authorityChanged'),
+        }).then(opened => opened.document);
     const readRetainedBackupOperations: typeof host.readBackupOperations = host.readBackupOperations
         && (async (target, context) => {
             const read = host.readBackupOperations!;
@@ -474,8 +495,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             return (await Promise.all([current, ...predecessors])).flat();
         });
     const readTargetLink = async (targetLink: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext,
-        environment: TargetLinkEnvironment) => {
-        const content = readDeploymentTargetLinkForHost(targetLink, await open(targetLink.contentArtifactId, context), context, environment);
+        environment: TargetLinkEnvironment, admitOpened?: ReadAdmission) => {
+        const document = admitOpened ? await openDatabaseContent(targetLink.contentArtifactId, context, admitOpened)
+            : await open(targetLink.contentArtifactId, context);
+        const content = readDeploymentTargetLinkForHost(targetLink, document, context, environment);
         if (!content.ok) return refuse(failure(content.error, content));
         return { targetLink, content: content.content, ...(content.savedFor ? { savedFor: content.savedFor } : {}) };
     };
@@ -554,22 +577,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             // Some native deployment operations consume retained predecessor proofs.
             // Domain readers consume only the target link admitted for that Domain.
             const selected = resolvedMetadata.targetLinks.find(link => link.id === (targetLinkId ?? resolvedMetadata.environment.runtimeTargetLinkId));
-            const lineage = selected?.role === 'runtime' && targetLinkScope !== 'selected'
+            const databaseRead = sizeAdmission(context);
+            const lineage = selected?.role === 'runtime' && targetLinkScope !== 'selected' && !databaseRead
                 ? getDeploymentTargetLinkLineageV1(selected, resolvedMetadata.targetLinks)
                 : new Set(selected ? [selected.id] : []);
-            const openedEnvironment = openEnvironmentArtifactWithCustodianFallback({
-                artifactId: resolvedMetadata.environment.contentArtifactId,
-                serverId: host.serverId,
-                serverHttpBaseUrl: host.serverHttpBaseUrl,
-                context,
-                openAsRequester: () => open(resolvedMetadata.environment.contentArtifactId, context),
-                assertRequesterCurrent: () => assertCurrent(context),
-                custodian: {
-                    credentials: host.installedCredentials ?? host.credentials,
-                    serverIdentityId: host.serverId,
-                },
-                onAuthorityChanged: () => refuse('authorityChanged'),
-            }).then(opened => opened.document);
+            const openedEnvironment = openDatabaseContent(resolvedMetadata.environment.contentArtifactId, context,
+                databaseRead?.forContent(resolvedMetadata.environment, resolvedMetadata.targetLinks, selected?.id));
             const [detailOutcome, linksOutcome] = await Promise.allSettled([
                 readDeploymentEnvironmentForHost({ environmentId, context }, {
                     readMetadata: async () => resolvedMetadata,
@@ -577,7 +590,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     assertCurrent,
                 }),
                 Promise.all(resolvedMetadata.targetLinks.filter(link => lineage.has(link.id))
-                    .map(link => readTargetLink(link, context, resolvedMetadata.environment))),
+                    .map(link => readTargetLink(link, context, resolvedMetadata.environment,
+                        databaseRead?.forContent(resolvedMetadata.environment, resolvedMetadata.targetLinks, link.id)))),
             ]);
             if (detailOutcome.status === 'rejected') throw detailOutcome.reason;
             if (linksOutcome.status === 'rejected') throw linksOutcome.reason;
@@ -598,7 +612,13 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     requesterHttpProjection: { ...projection, createRequestHeaders: request => projection.createRequestHeaders({
                         ...request, nativeIncumbentSource }) } }, authorization) };
             }
-            return readDeploymentReceiptForHost({ environmentId, deploymentId, context }, { open, assertCurrent,
+            const databaseRead = sizeAdmission(context);
+            return readDeploymentReceiptForHost({ environmentId, deploymentId, context }, {
+                open: databaseRead ? async (artifactId, current) => {
+                    const { environment, targetLinks } = await readEnvironmentMetadata({ environmentId, context: current });
+                    return openDatabaseContent(artifactId, current, databaseRead.forContent(environment, targetLinks));
+                } : open,
+                assertCurrent,
                 async readMetadata(request) {
                     return readReceiptMetadata(request.environmentId, request.deploymentId, request.context);
                 } });

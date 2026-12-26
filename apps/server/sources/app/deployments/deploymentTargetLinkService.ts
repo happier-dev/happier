@@ -5,6 +5,7 @@ import type { DeploymentHostedTargetLinkInputV1 } from '@happier-dev/protocol/de
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { readDeploymentCredentialCustody } from './privateBroker/submitPrivateBrokerOperation';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
+import { selectUnlinkedRuntimePredecessorV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import type { DeploymentTargetLinkHeaderV1, DeploymentTargetLinkInputV1 } from '@happier-dev/protocol';
 import type { Prisma } from '@prisma/client';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -337,6 +338,15 @@ export async function migrateTargetLinkArtifactGrantsInTx(
     }
 }
 
+function selectUnlinkedRuntimePredecessor(rows: readonly Readonly<{
+    id: string; role: string; contentArtifactId: string; predecessorTargetLinkId: string | null;
+    deletedAt: Date | null; detachedAt: Date | null; createdAt: Date;
+}>[]) {
+    return selectUnlinkedRuntimePredecessorV1(rows.map(row => ({
+        ...row, createdAtMs: row.createdAt.getTime(), deletedAtMs: row.deletedAt?.getTime(), detachedAtMs: row.detachedAt?.getTime(),
+    })));
+}
+
 /** Source-admitted associations keep one selected runtime and independent data links with retained predecessors. */
 export async function linkDeploymentTargetInTx(tx: Tx, actorAccountId: string, input: DeploymentTargetLinkInputV1 | DeploymentHostedTargetLinkInputV1,
     authentication: DeploymentAuthentication = {},
@@ -356,18 +366,7 @@ export async function linkDeploymentTargetInTx(tx: Tx, actorAccountId: string, i
         ? loadedLinks.filter(row => row.deletedAt === null && row.detachedAt === null)
         : loadedLinks;
     const unlinkedRuntimePredecessor = needsUnlinkedRuntimePredecessor
-        ? (() => {
-            const runtimePredecessorIds = new Set(
-                loadedLinks
-                    .filter(row => row.role === 'runtime' && row.predecessorTargetLinkId !== null)
-                    .map(row => row.predecessorTargetLinkId!),
-            );
-            const head = loadedLinks
-                .filter(row => row.role === 'runtime' && (row.deletedAt !== null || row.detachedAt !== null) && !runtimePredecessorIds.has(row.id))
-                .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime()
-                    || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0))[0];
-            return head ? { id: head.id, contentArtifactId: head.contentArtifactId } : null;
-        })()
+        ? selectUnlinkedRuntimePredecessor(loadedLinks) ?? null
         : undefined;
     const denied = loaded.row.controllerMachineId ? await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner, [
         ...projectDeploymentDefinitionMachines(loaded.row, activeLinks),
@@ -485,18 +484,11 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     const unlinkedPredecessor = input.role === 'runtime' && previous === null && !preparation?.creatingEnvironment
         ? preparation && 'unlinkedRuntimePredecessor' in preparation
             ? preparation.unlinkedRuntimePredecessor ?? null
-            : await tx.deploymentTargetLink.findFirst({
-                where: {
-                    environmentId: input.environmentId,
-                    role: 'runtime',
-                    OR: [{ deletedAt: { not: null } }, { detachedAt: { not: null } }],
-                    // Restrict to true runtime chain heads so retiring an older superseded
-                    // predecessor after Move + Unlink never eclipses the latest head.
-                    successorTargetLinks: { none: { role: 'runtime' } },
-                },
-                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-                select: { id: true, contentArtifactId: true },
-            })
+            : selectUnlinkedRuntimePredecessor(await tx.deploymentTargetLink.findMany({
+                where: { environmentId: input.environmentId, role: 'runtime' },
+                select: { id: true, role: true, contentArtifactId: true, predecessorTargetLinkId: true,
+                    deletedAt: true, detachedAt: true, createdAt: true },
+            })) ?? null
         : null;
     const predecessorForLineage = previous ?? unlinkedPredecessor;
     const content = 'hostedProvider' in input

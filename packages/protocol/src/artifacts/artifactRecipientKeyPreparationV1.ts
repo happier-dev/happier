@@ -217,6 +217,35 @@ export async function admitEnvironmentDeployersV1(source: Readonly<{
   return accountId => accountId !== PROJECT_MEMBERS_DEPLOY_V1 && (deployers(accountId) || members.some(admits => admits(accountId)));
 }
 
+type OpenedDeploymentShareItem = Pick<OpenedArtifactForSealingV1, 'header' | 'sealedFor'>;
+
+/** The Home admits the request and its Links. The owner's record decides whose content this computer may disclose. */
+export async function admitEnvironmentDatabaseReadersV1(source: Readonly<{
+  accountId: string;
+  readerAccountId: string;
+  environment: Readonly<{ id: string; contentArtifactId: string; projectSourceId?: string }>;
+  opened: OpenedDeploymentShareItem;
+  links?: readonly OpenedDeploymentShareItem[];
+  readLinks?: (names: (artifactId: string) => boolean) => Promise<readonly OpenedDeploymentShareItem[]>;
+  readRecorded(): Promise<((id: string) => ItemRecipientAdmissionV1) | null>;
+}>): Promise<boolean> {
+  const { accountId, readerAccountId, environment, opened } = source;
+  const { header, sealedFor } = opened;
+  if (!sealedFor || header.environmentId !== environment.id) return false;
+  const recorded = await source.readRecorded();
+  if (!recorded) return false;
+  const project = readArtifactProjectSourceV1(header);
+  if (sealedFor.ownerAccountId !== accountId
+    && !(await admitSealedArtifactRecipientsV1({ header, sealedFor }, accountId, async () => recorded))?.(readerAccountId)
+    && !(project?.owner?.kind === 'account' && project.owner.accountId === accountId)) return false;
+  const names = (artifactId: string) => recorded(artifactId)(readerAccountId);
+  if (project && (environment.projectSourceId === undefined || project.id === environment.projectSourceId)
+    && (names(projectSourceShareIdV1(project.id)) || names(projectSourceOwnerShareIdV1(project.id)))) return true;
+  if (names(environment.contentArtifactId)) return true;
+  const links = source.links ?? await source.readLinks?.(names) ?? [];
+  return links.some(link => link.sealedFor && link.header.environmentId === environment.id && names(link.sealedFor.artifactId));
+}
+
 /** Process-local census → verified seal → fenced commit, shared by key-holding hosts. */
 export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
   artifactId: string;

@@ -57,7 +57,7 @@ import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1, type SharedArtifactFolderActionId
 import { admitArtifactRecipientsV1, completeSharedFolderMutationV1, prepareChangedSharedFolderArtifactKeysV1, completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPreparationV1, sealArtifactRecipientKeyEnvelopesV1,
   type OpenedArtifactForSealingV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { openArtifactSealedHeaderV1, sealArtifactHeaderForV1, type ArtifactSealedForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
-import { admitItemRecipientsV1, emptyItemSharesV1, isItemSharedWithTeamV1, setItemShareAudiencesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { admitItemRecipientsV1, emptyItemSharesV1, isItemSharedWithTeamV1, editItemShareV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { admitFolderPressRecipientsV1, splitFolderAudienceV1, shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
 import { keepArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { editItemShares, readItemShareAdmissionsIfReadable, readItemShares } from '@/api/client/readShareRecord';
@@ -2316,11 +2316,22 @@ export function createAccountArtifactStore(params: Readonly<{
       if (refused) throw refused.reason;
     },
     /** A new Artifact takes the place of an earlier one, and the people of the earlier one keep their access. Best effort: without it they wait for a share. */
-    copyShares: async (fromArtifactId: string, toArtifactId: string, signal?: AbortSignal) => {
-      if (params.credentials) await editItemShares({ credentials: params.credentials, serverBaseUrl: resolveServerHttpBaseUrl(), signal }, 'artifact', document => {
-        const from = document.items.find(item => item.id === fromArtifactId);
-        return from ? setItemShareAudiencesV1(document, [{ id: toArtifactId, audience: from.audience }]) : document;
-      }).catch(() => undefined);
+    copyShares: async ({ fromArtifactId, toArtifactId, environmentId, ownerAccountId, signal }: Readonly<{
+      fromArtifactId: string; toArtifactId: string; environmentId: string; ownerAccountId: string; signal?: AbortSignal;
+    }>) => {
+      const { credentials } = params;
+      if (!credentials || contentAccountId !== ownerAccountId || fromArtifactId === toArtifactId) return;
+      try {
+        const from = await read(fromArtifactId, { signal, ownerOnly: true, prepareRecipients: false, includeSharedAudience: false });
+        if (from?.header.kind !== DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 || from.header.environmentId !== environmentId) return;
+        await editItemShares({ credentials, serverBaseUrl: resolveServerHttpBaseUrl(), signal }, 'artifact', document => {
+          const entry = document.items.find(item => item.id === fromArtifactId);
+          if (!entry || document.items.some(item => item.id === toArtifactId)) return document;
+          return editItemShareV1(document, toArtifactId, () => entry);
+        });
+      } catch {
+        // The owner can share the new Link again if the record is unavailable.
+      }
     },
     /** Prepare with this Account's existing codec; the domain transaction owns the only write. */
     prepareJsonUpdate,

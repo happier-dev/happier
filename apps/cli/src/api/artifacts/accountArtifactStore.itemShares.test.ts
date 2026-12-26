@@ -1,5 +1,9 @@
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { buildItemSharesKvKeyV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
@@ -23,6 +27,7 @@ import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
 import { createDeploymentArtifactForHost } from '@/deployments/createArtifactForHost';
+import { createEnvironmentDatabaseReaderAdmission, openEnvironmentArtifactWithCustodianFallback } from '@/deployments/openEnvironmentArtifactForHost';
 import { createAccountArtifactStore } from './accountArtifactStore';
 import { createArtifactOwnerRecipientFixture, createEnrolledArtifactReader, createKeepingArtifactHome } from './accountArtifactStore.testkit';
 
@@ -41,6 +46,7 @@ async function fixture() {
   const currentness = await createAccountSealCurrentnessFixture(credentials, homeId);
   vi.spyOn(axios, 'get').mockImplementation(async (url: string, config) => {
     const { pathname } = new URL(url);
+    if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
     if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
     if (pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [...home.rows.values()]) };
     return home.handle('GET', pathname, undefined, config);
@@ -128,6 +134,46 @@ describe('Artifacts and the owner\'s own record of whom they shared with', () =>
     expect(f.holders(id)).toEqual(['carol']);
   });
 
+  it('opens encrypted Environment content for a named editor with an admitted database write', async () => {
+    const f = await fixture();
+    const environment = { id: 'environment', projectSourceId: 'project' };
+    const { artifactId } = await createDeploymentArtifactForHost({
+      artifacts: f.store, owner: { kind: 'account', accountId: 'owner' }, projectSourceId: environment.projectSourceId,
+      environmentId: environment.id, content: { header: { kind: 'deployment-environment.v1', title: 'Private' }, body: '{}' },
+      assertCurrent: async () => {},
+    });
+    await f.record(document => shareArtifactWithV1(document, artifactId, carol));
+    const action = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
+    const deploymentReadAdmission = projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, { action, input: {
+      mode: 'write', target: { kind: 'deployment_service',
+        environment: { serverId: homeId, environmentId: environment.id, projectSourceId: environment.projectSourceId },
+        targetLinkId: 'link', deploymentId: 'deployment', serviceId: 'db', database: 'database' },
+    } });
+    expect(deploymentReadAdmission).toMatchObject({ access: 'write' });
+    const open = async (accountId: string) => {
+      const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture', binding: {
+        accountId, custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+        serverIdentityId: homeId, machineId: 'machine', installationId: 'installation', actionId: ACTION_INVOKE_ACTION_ID_V1,
+        requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+        deploymentReadAdmission, deploymentDatabaseAccess: {
+          agentLevel: 'readWriteNoApproval', policyEnvironmentId: environment.id, policyRevision: 1, summary: { canRead: true, canWrite: true },
+        },
+      } });
+      const context = { externalActionExecutionAuthorization };
+      const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+      const admission = createEnvironmentDatabaseReaderAdmission({ credentials, serverHttpBaseUrl, context });
+      return openEnvironmentArtifactWithCustodianFallback({
+        artifactId, serverId: homeId, serverHttpBaseUrl, context,
+        custodian: { credentials, serverIdentityId: homeId },
+        openAsRequester: async () => null, assertRequesterCurrent: async () => {},
+        onAuthorityChanged: () => { throw new Error('Unexpected authority change'); },
+        admitOpened: admission?.forContent({ ...environment, contentArtifactId: artifactId }, []),
+      });
+    };
+    await expect(open('carol')).resolves.toMatchObject({ custodianOpened: true, document: { body: '{}' } });
+    await expect(open('dave')).rejects.toMatchObject({ errorCode: 'deployment_content_unavailable' });
+  });
+
   describe('content of a Project', () => {
     const names = (id: string, accountId: string) => (document: Parameters<Parameters<typeof editItemShares>[2]>[0]) =>
       shareArtifactWithV1(document, id, { kind: 'account', accountId });
@@ -193,14 +239,28 @@ describe('Artifacts and the owner\'s own record of whom they shared with', () =>
       expect(f.holders(id)).toEqual(['carol']);
     });
 
-    it('keeps the guests of a deployment target when new content takes its place', async () => {
+    it('keeps the folder audience of a replaced Link and refuses a predecessor from another Environment', async () => {
       const f = await fixture();
-      await f.record(names('link-content', 'dave'));
-      const { artifactId: id } = await deploymentOf(f, { content: { header: { kind: 'deployment-target-link.v1', title: '' }, body: '{}' } });
+      const link = (environmentId: string) => deploymentOf(f, { environmentId,
+        content: { header: { kind: 'deployment-target-link.v1', title: '' }, body: '{}' } });
+      const { artifactId: fromArtifactId } = await link('environment');
+      const { artifactId: toArtifactId } = await link('environment');
+      const { artifactId: unrelated } = await link('other-environment');
+      await f.record(document => ({
+        ...document,
+        folders: [{ id: 'database-folder', audience: { accountIds: ['dave'], teamIds: [], groupIds: [] } }],
+        items: [
+          { id: fromArtifactId, folderId: 'database-folder', audience: { accountIds: [], teamIds: [], groupIds: [] } },
+          { id: unrelated, audience: { accountIds: ['carol'], teamIds: [], groupIds: [] } },
+        ],
+      }));
       f.home.grant('carol'); f.home.grant('dave');
-      await f.store.copyShares('link-content', id);
-      await f.store.prepareRecipients([id]);
-      expect(f.holders(id)).toEqual(['dave']);
+      const copy = (fromArtifactId: string) => f.store.copyShares({ fromArtifactId, toArtifactId,
+        environmentId: 'environment', ownerAccountId: 'owner' });
+      await copy(unrelated);
+      await copy(fromArtifactId);
+      await f.store.prepareRecipients([toArtifactId]);
+      expect(f.holders(toArtifactId)).toEqual(['dave']);
     });
 
     it('gives a Project Setup made without a Project to the Project\'s people once its owner attaches it', async () => {

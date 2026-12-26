@@ -32,3 +32,15 @@ export function buildDeploymentTargetLinkInputV1(
     return DeploymentTargetLinkInputV1Schema.parse({ ...intent, contentArtifactId: published.artifactId,
         contentHeaderVersion: published.revision.headerVersion, contentBodyVersion: published.revision.bodyVersion });
 }
+
+
+/** The newest unlinked runtime chain head is the predecessor of a fresh runtime Link. */
+export function selectUnlinkedRuntimePredecessorV1<T extends Readonly<{
+    id: string; role: string; predecessorTargetLinkId?: string | null;
+    deletedAtMs?: number; detachedAtMs?: number; createdAtMs: number;
+}>>(links: readonly T[]): T | undefined {
+    const predecessors = new Set(links.filter(link => link.role === 'runtime').map(link => link.predecessorTargetLinkId));
+    return links.filter(link => link.role === 'runtime' && (link.deletedAtMs !== undefined || link.detachedAtMs !== undefined)
+        && !predecessors.has(link.id)).sort((left, right) => right.createdAtMs - left.createdAtMs
+            || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0))[0];
+}

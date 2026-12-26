@@ -6,13 +6,14 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 
+import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { DeploymentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DatabaseEditsApplyInputV1Schema, DatabaseOperationResultV1Schema, DatabaseStatsOperationInputV1Schema, DatabaseWriteStatementInputV1Schema } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, type DatabaseActionIdV1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { AutomationEventActionHttpPathsV1 } from '@happier-dev/protocol/automations/event';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { pressUiEnvironmentDatabaseAction } from '@happier-tests/ui-action-client';
+import { connectUiActionClient, pressUiEnvironmentDatabaseAction } from '@happier-tests/ui-action-client';
 import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
@@ -21,6 +22,7 @@ import {
   DeploymentEnvironmentGetResultV1Schema,
   DeploymentReceiptGetResultV1Schema,
   DeploymentReceiptResultV1Schema,
+  DeploymentTargetLinkResultV1Schema,
   DeploymentBindingsSetResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/event-setup-result';
@@ -31,6 +33,7 @@ import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machi
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
+import { readItemShareAdmissionsIfReadable } from '../../../../apps/cli/src/api/client/readShareRecord';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SETUP_LOCAL_ID } from '../../../plugins/database-workbench/src/insights/events';
@@ -299,7 +302,7 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
         patch,
       });
     }
-    await bind([
+    const dataRoleBindings = [
       {
         purpose: 'dataRole',
         service: 'database',
@@ -312,7 +315,8 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
         role: 'write',
         source: await password('F9 write'),
       },
-    ]);
+    ];
+    await bind(dataRoleBindings);
     step('reader and writer bindings set');
     await update({ dataEditorMode: 'managers', dataAgentAccess: 'read' });
 
@@ -350,10 +354,20 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
     expect(DatabaseOperationResultV1Schema.parse(control.result)).toMatchObject(expectedStats);
 
     const consoleAction = { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1) };
-    const consoleAsPerson = (account: typeof owner, input: unknown) => account.withPersonActionClient(execute =>
-      pressUiEnvironmentDatabaseAction({ action: consoleAction, input, execute,
+    async function withConsoleClient<T>(account: typeof owner, use: (ui: Awaited<ReturnType<typeof connectUiActionClient>>) => Promise<T>) {
+      const ui = await connectUiActionClient({ ...fixture.personActionConnection, credentials: account.uiCredentials,
+        withAccountLifecycle: false });
+      try { return await use(ui); }
+      finally { await ui.close(); }
+    }
+    const consoleAsPerson = (account: typeof owner, input: unknown) => withConsoleClient(account, ui =>
+      pressUiEnvironmentDatabaseAction({ action: consoleAction, input,
+        execute: (actionId, payload, context) => ui.executePresented(actionId, payload, {
+          ...context, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+          serverId: ui.serverId, serverIdentityId: fixture.serverId, actionRequestId: context?.actionRequestId ?? randomUUID(),
+        }),
         target: { kind: 'deploymentEnvironment', ...target.environment, controllerMachineId: machine.target.machineId },
-      }), { confirmation: 'presented' });
+      }));
     const readConsole = { operation: 'statement.run', target, mode: 'read',
       statement: { sql: 'SELECT note FROM public.dbw_f9 WHERE id = 1', parameters: [] } };
     const expectConsoleRead = async (account: typeof owner) => {
@@ -374,7 +388,15 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
     await reviewed('teams.members.add', {
       v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing',
     });
-    await reviewed('artifact.access.grants.set', { artifactId, principal: { kind: 'account', accountId: guestId }, accessLevel: 'view' });
+    const share = { artifactId, principal: { kind: 'account' as const, accountId: guestId }, accessLevel: 'view' as const };
+    const legacy = await fetchJson<unknown>(fixture.server.baseUrl + `/v1/artifacts/${artifactId}/access/grants`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${owner.credentials.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(share),
+    });
+    expect(legacy.status).toBe(200);
+    expect(await consoleAsPerson(guest, readConsole)).toMatchObject({ ok: false, errorCode: 'deployment_content_unavailable' });
+    await reviewed('artifact.access.grants.set', share);
     // The Guest has a grant only to this Link, with no Project or Machine grant.
     await expectConsoleRead(guest);
     const guestWrite = await consoleAsPerson(guest, DatabaseWriteStatementInputV1Schema.parse({
@@ -497,5 +519,56 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
     expect(await observeRun(async () => WorkflowActionOutputSchemasV1['workflow.run.list'].parse(
       await asPerson('workflow.run.list', { runId }),
     ).runs)).toMatchObject({ code: 'database_agent_access_none', step: 'failed' });
+    // The test configures PostgreSQL roles on each running deployment.
+    await bind([], dataRoleBindings.map(({ purpose, service, role }) => ({ purpose, service, role })));
+    // Re-association with no selected runtime Link uses the retained predecessor.
+    const beforeUnlink = DeploymentEnvironmentGetResultV1Schema.parse(await reviewed('deployments.environments.get', address));
+    const predecessor = beforeUnlink.ok && beforeUnlink.targetLinks.find(row => row.id === targetLinkId);
+    if (!beforeUnlink.ok || !predecessor) throw new Error('F9 setup omitted the runtime Link before unlink');
+    expect(await reviewed('deployments.targets.unlink', { ...address, expectedRevision: beforeUnlink.environment.revision,
+      targetLinkId, expectedTargetLinkRevision: predecessor.revision, requestKey: randomUUID(), detachKeepRunning: true }, true))
+      .toMatchObject({ ok: true });
+    const relinked = DeploymentTargetLinkResultV1Schema.parse(await reviewed('deployments.targets.link', {
+      ...address, expectedRevision: (await environment()).revision, requestKey: randomUUID(), role: 'runtime',
+      targetId: 'own-server', machines: [{ machineId, installationId: installation.installationId }],
+    }, true));
+    if (!relinked.ok) throw new Error(`F9 relink refused (${relinked.error})`);
+    expect(relinked.targetLinkId).not.toBe(targetLinkId);
+    await deployments.recordInitialDeploy(owner, machine, { environmentId: address.environmentId, targetLinkId: relinked.targetLinkId });
+    const afterRelink = DeploymentEnvironmentGetResultV1Schema.parse(await reviewed('deployments.environments.get', address));
+    const newLink = afterRelink.ok && afterRelink.targetLinks.find(row => row.id === relinked.targetLinkId);
+    if (!newLink) throw new Error('F9 setup omitted the new runtime Link');
+    const recordedReaders = await readItemShareAdmissionsIfReadable({ credentials: owner.credentials, serverBaseUrl: fixture.server.baseUrl }, 'artifact');
+    expect(recordedReaders?.(newLink.contentArtifactId)(guestId)).toBe(true);
+
+    // Relinking drops the old placement's grants. Reselect the template's Saved Secret in Variables.
+    const currentEnvironment = await environment();
+    const variablesArtifact = await runWithServerHttpBaseUrl(fixture.server.baseUrl, () =>
+      createCredentialedAccountArtifactStore(owner.credentials).read(currentEnvironment.contentArtifactId));
+    const variables = readDeploymentEnvironmentArtifactV1(currentEnvironment, variablesArtifact);
+    if (!variables.ok) throw new Error(`F9 Variables are unavailable (${variables.error})`);
+    const savedVariables = variables.content.bindings.flatMap(binding => binding.purpose === 'variable' && binding.source.kind === 'secret'
+      ? [{ purpose: binding.purpose, name: binding.name, phase: binding.phase, source: binding.source }] : []);
+    expect(savedVariables.length).toBeGreaterThan(0);
+    const resaved = await withConsoleClient(owner, ui => ui.executeConfirmed('deployments.bindings.set', {
+      ...address, expectedRevision: currentEnvironment.revision, set: savedVariables, remove: [],
+    }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: ui.serverId, serverIdentityId: fixture.serverId, actionRequestId: randomUUID() }));
+    if (!resaved.ok) throw new Error(`F9 Variables could not be saved (${resaved.errorCode})`);
+    expect(DeploymentBindingsSetResultV1Schema.parse(resaved.result)).toMatchObject({ ok: true });
+
+    const redeployed = DeploymentReceiptResultV1Schema.parse(await reviewed('deployments.deploy', {
+      ...address, targetLinkId: relinked.targetLinkId,
+    }, true));
+    if (!redeployed.ok || !('deploymentId' in redeployed)) throw new Error(`F9 redeploy after relink did not settle (${redeployed.ok ? 'no deployment ID' : redeployed.error})`);
+    await bind(dataRoleBindings);
+    const observed = await consoleAsPerson(guest, { ...readConsole,
+      target: { ...target, targetLinkId: relinked.targetLinkId, deploymentId: redeployed.deploymentId },
+      statement: { sql: "SELECT 'after relink'::text AS note", parameters: [] },
+    });
+    if (!observed.ok) throw new Error(`F9 Guest read after relink refused (${observed.errorCode})`);
+    expect(DatabaseOperationResultV1Schema.parse(observed.result)).toMatchObject({ ok: true, operation: 'statement.run',
+      results: [{ rows: [{ cells: [{ type: 'text', value: 'after relink' }] }] }] });
+
   });
 }, 1_200_000);

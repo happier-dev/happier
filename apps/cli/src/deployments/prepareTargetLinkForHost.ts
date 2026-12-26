@@ -1,7 +1,7 @@
 import axios from '@/api/client/credentialAxios';
 import { $ZodError } from 'zod/v4/core';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildDeploymentTargetLinkInputV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
+import { buildDeploymentTargetLinkInputV1, normalizeDeploymentTargetLinkOriginV1, selectUnlinkedRuntimePredecessorV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import { createDeploymentLinkContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { DeploymentTargetLinksListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentTargetLinkInputV1, DeploymentTargetLinkAlreadyLinkedResultV1, DeploymentTargetLinkIntentInputV1, DeploymentTargetLinkProviderIntentInputV1, DeploymentEnvironmentGetResultV1Schema, ActionExecutorContext } from '@happier-dev/protocol';
@@ -10,7 +10,6 @@ import { findExistingDeploymentTargetLinkV1 } from '@happier-dev/deployments';
 import type { createCredentialedAccountArtifactStore, ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
-import { normalizeDeploymentTargetLinkOriginV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
 import { readDeploymentEnvironmentContentForHost } from './readEnvironmentForHost';
 import { environmentSecretMarkV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
@@ -113,6 +112,17 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
         await host.assertCurrent(context);
         step = 'environment_read';
         const current = await host.readMetadata({ environmentId: input.environmentId, context });
+        const { runtimeTargetLinkId, owner } = current.environment;
+        const replaced = input.role === 'runtime'
+            ? current.targetLinks.find(link => link.id === runtimeTargetLinkId) ?? selectUnlinkedRuntimePredecessorV1(current.targetLinks)
+            : undefined;
+        // The Home moves the guests of the Link this replaces. Carry their entry to the new content item.
+        const carryShares = (toArtifactId: string) => replaced && owner.kind === 'account'
+            ? runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => host.artifacts.copyShares({
+                fromArtifactId: replaced.contentArtifactId, toArtifactId, environmentId: input.environmentId,
+                ownerAccountId: owner.accountId, signal: context.signal,
+            }))
+            : undefined;
         const provider = input.provider;
         let content = provider ?? {};
         let title = 'title' in input ? input.title ?? '' : '';
@@ -125,7 +135,10 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
                     authorizationHeaders: host.artifactAuthorization(context) })), context,
                 { id: input.environmentId, owner: current.environment.owner });
             if (!opened.ok) throw createActionExecuteFailureError({ ok: false, errorCode: opened.error, error: opened.error });
-            if (opened.content.providerResourceOrigin === undefined) return input;
+            if (opened.content.providerResourceOrigin === undefined) {
+                await carryShares(input.contentArtifactId);
+                return input;
+            }
             content = normalizeDeploymentTargetLinkOriginV1(opened.content);
             title = opened.title;
         }
@@ -157,10 +170,7 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
                 body: JSON.stringify(content), signal: context.signal,
                 beforeWrite: () => host.assertCurrent(context), authorizationHeaders: host.artifactAuthorization(context) },
         }));
-        // The Home moves the guests of the target this one replaces, so the owner's record names them here too.
-        const { runtimeTargetLinkId, owner } = current.environment;
-        const replaced = input.role === 'runtime' && owner.kind === 'account' ? current.targetLinks.find(link => link.id === runtimeTargetLinkId) : undefined;
-        if (replaced) await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => host.artifacts.copyShares(replaced.contentArtifactId, created.artifactId, context.signal));
+        await carryShares(created.artifactId);
         step = 'prepared_input';
         return buildDeploymentTargetLinkInputV1(input, created);
     } catch (cause) {

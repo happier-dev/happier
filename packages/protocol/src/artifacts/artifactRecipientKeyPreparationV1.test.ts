@@ -8,10 +8,10 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '
 import { decodeBase64 } from '../crypto/base64.js';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
 import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCurrentBinding.js';
-import { admitArtifactRecipientsV1, admitEnvironmentDeployersV1, prepareArtifactRecipientKeyEnvelopesV1, prepareChangedSharedFolderArtifactKeysV1, runArtifactRecipientKeyPreparationV1 } from './artifactRecipientKeyPreparationV1.js';
+import { admitArtifactRecipientsV1, admitEnvironmentDatabaseReadersV1, admitEnvironmentDeployersV1, prepareArtifactRecipientKeyEnvelopesV1, prepareChangedSharedFolderArtifactKeysV1, runArtifactRecipientKeyPreparationV1 } from './artifactRecipientKeyPreparationV1.js';
 import type { ArtifactAccessRecipientCensusResponseV1, ArtifactRecipientKeyEnvelopeCommitInputV1 } from './artifactAccessV1.js';
 import { openArtifactSealedHeaderV1 } from './artifactSealedForV1.js';
-import { admitItemRecipientsV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, emptyItemSharesV1, setItemShareAudiencesV1 } from '../teams/itemShareRecordV1.js';
+import { admitItemRecipientsV1, editItemShareV1, editSharedFolderV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, emptyItemSharesV1, setItemShareAudiencesV1 } from '../teams/itemShareRecordV1.js';
 import { environmentDeployersShareIdV1, PROJECT_MEMBERS_DEPLOY_V1 } from '../deployments/deploymentEnvironmentDeployerV1.js';
 import { keepArtifactProjectSourceV1, nameArtifactProjectSourceV1, projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from './artifactProjectSourceV1.js';
 
@@ -367,5 +367,37 @@ describe('who gets the key of content that belongs to a Project', () => {
 
   it('leaves a Team Project to its Team', async () => {
     expect(await admitted('member', { projectSource: { id: 'project', owner: { kind: 'team', teamId: 'team' } } }, { ownerAccountId: 'member' })).toEqual(people);
+  });
+});
+
+describe('opening database content for a reader admitted by the Home', () => {
+  const audience = { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds: ['reader'] };
+  const open = (artifactId: string, environmentId = 'environment') => openArtifactSealedHeaderV1({
+    environmentId, projectSource: { id: 'project', owner: { kind: 'account', accountId: 'owner' } },
+    sealedFor: { artifactId, ownerAccountId: 'owner' },
+  }, artifactId)!;
+  const empty = emptyItemSharesV1('artifact');
+  const sharedLink = setItemShareAudiencesV1(empty, [{ id: 'link', audience }]);
+  const admits = (record: typeof empty | null, opened = open('receipt'), links = [open('link')]) =>
+    admitEnvironmentDatabaseReadersV1({ accountId: 'owner', readerAccountId: 'reader', opened,
+      environment: { id: 'environment', contentArtifactId: 'definition' }, links,
+      readRecorded: async () => record && (id => admitItemRecipientsV1(record, id)) });
+
+  it.each([
+    ['Account', sharedLink],
+    ['Team', setItemShareAudiencesV1(empty, [{ id: 'link', audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, teamIds: ['team'] } }])],
+    ['Project', setItemShareAudiencesV1(empty, [{ id: projectSourceShareIdV1('project'), audience }])],
+    ['Environment', setItemShareAudiencesV1(empty, [{ id: 'definition', audience }])],
+    ['folder', editItemShareV1(editSharedFolderV1(empty, 'folder', entry => ({ ...entry, audience })),
+      'link', entry => ({ ...entry, folderId: 'folder' }))],
+  ])('opens for a recorded %s reader', async (_label, record) => {
+    expect(await admits(record)).toBe(true);
+  });
+
+  it('refuses an unrecorded share, an unreadable record, and content or Link evidence for a different Environment', async () => {
+    expect(await admits(empty)).toBe(false);
+    expect(await admits(null)).toBe(false);
+    expect(await admits(sharedLink, open('receipt', 'other'))).toBe(false);
+    expect(await admits(sharedLink, open('receipt'), [open('link', 'other')])).toBe(false);
   });
 });

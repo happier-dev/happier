@@ -4,7 +4,7 @@ import { createDeploymentEnvironmentOwnerDeployRefusalV1, createDeploymentOwnEnv
 import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
-import { admitEnvironmentDeployersV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import { admitEnvironmentDatabaseReadersV1, admitEnvironmentDeployersV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { ArtifactEncryptionMaterialUnavailableError, createCredentialedAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readItemShareAdmissionsIfReadable } from '@/api/client/readShareRecord';
 import { hasResourceContentRoot } from '@/api/encryption/resourceDataKey';
@@ -41,6 +41,69 @@ function isEligibleForeignDatabaseRead(context: ActionExecutorContext): boolean 
     if (isDeploymentDataSizeActionIdV1(binding.actionId)) return true;
     const read = binding.deploymentReadAdmission;
     return Boolean(read && ('databaseTarget' in read || 'databaseEnvironment' in read));
+}
+
+type DatabaseContentAdmission = NonNullable<NonNullable<Parameters<AccountArtifactStore['read']>[1]>['admitOpened']>;
+type DatabaseReadEnvironment = Parameters<typeof admitEnvironmentDatabaseReadersV1>[0]['environment'];
+type DatabaseReadLink = Readonly<{ id: string; contentArtifactId: string }>;
+
+export function createEnvironmentDatabaseReaderAdmission(input: Readonly<{
+    credentials?: StoredCredentials;
+    serverHttpBaseUrl: string;
+    context: ActionExecutorContext;
+}>) {
+    const { credentials, context, serverHttpBaseUrl } = input;
+    const binding = context.externalActionExecutionAuthorization?.binding;
+    if (!credentials?.encryption || !binding || !isEligibleForeignDatabaseRead(context)
+        || readAccountIdFromToken(credentials.token) !== binding.custodianAccountId) return undefined;
+    const { accountId: readerAccountId, custodianAccountId: accountId, deploymentReadAdmission } = binding;
+    const targetLinkId = deploymentReadAdmission && 'targetLinkId' in deploymentReadAdmission ? deploymentReadAdmission.targetLinkId : undefined;
+    const isList = !!deploymentReadAdmission && 'databaseEnvironment' in deploymentReadAdmission;
+    const artifacts = createCredentialedAccountArtifactStore(credentials);
+    const { signal } = context;
+    let recorded: ReturnType<typeof readItemShareAdmissionsIfReadable> | undefined;
+    const proofs = new Map<string, Promise<Parameters<DatabaseContentAdmission>[0] | null>>();
+    const readLinkProof = (artifactId: string) => {
+        let pending = proofs.get(artifactId);
+        if (!pending) {
+            pending = runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                let proof: Parameters<DatabaseContentAdmission>[0] | null = null;
+                const artifact = await artifacts.read(artifactId, {
+                    signal, ownerOnly: true, prepareRecipients: false, includeSharedAudience: false,
+                    admitOpened: async opened => { proof = opened; },
+                });
+                return artifact ? proof : null;
+            }).catch(error => {
+                signal?.throwIfAborted();
+                if (isCustodianFallbackRefusal(error)) return null;
+                throw error;
+            });
+            proofs.set(artifactId, pending);
+        }
+        return pending;
+    };
+    return {
+        isList,
+        targetLinkId,
+        forContent(environment: DatabaseReadEnvironment, links: readonly DatabaseReadLink[], linkId?: string): DatabaseContentAdmission {
+            return async opened => {
+                const candidates = links.filter(link => link.id === (targetLinkId ?? linkId)
+                    || linkId === undefined && isList);
+                const admits = await admitEnvironmentDatabaseReadersV1({
+                    accountId, readerAccountId, environment, opened,
+                    readRecorded: () => recorded ??= readItemShareAdmissionsIfReadable({ credentials, serverBaseUrl: serverHttpBaseUrl, signal }, 'artifact'),
+                    readLinks: async names => {
+                        const openedLinks = await Promise.all(candidates.filter(link => names(link.contentArtifactId))
+                            .map(link => link.contentArtifactId === opened.sealedFor?.artifactId ? opened : readLinkProof(link.contentArtifactId)));
+                        return openedLinks.filter(link => link !== null);
+                    },
+                });
+                if (!admits) throw createActionExecuteFailureError({
+                    ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable',
+                });
+            };
+        },
+    };
 }
 
 /**
@@ -149,6 +212,7 @@ export async function openEnvironmentArtifactWithCustodianFallback(input: Readon
     openAsRequester: () => Promise<DeploymentArtifactDocumentV1 | null>;
     assertRequesterCurrent: () => Promise<void>;
     custodian?: CustodianEnvironmentArtifactFallback;
+    admitOpened?: DatabaseContentAdmission;
     onAuthorityChanged: () => never;
 }>): Promise<Readonly<{ document: DeploymentArtifactDocumentV1 | null; custodianOpened: boolean }>> {
     const {
@@ -191,6 +255,7 @@ export async function openEnvironmentArtifactWithCustodianFallback(input: Readon
         signal: context.signal,
         prepareRecipients: false,
         includeSharedAudience: false,
+        admitOpened: input.admitOpened,
         authorizationHeaders: async () => ({
             ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
             Authorization: `Bearer ${custodian!.credentials.token}`,

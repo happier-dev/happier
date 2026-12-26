@@ -21,7 +21,7 @@ type Fixture = Awaited<ReturnType<typeof startDatabaseWorkbenchFixture>>;
 type Account = Awaited<ReturnType<Fixture['createAccount']>>;
 type Machine = Awaited<ReturnType<Fixture['enrollDaemon']>>;
 
-/** These fixtures do one initial deploy per Environment on their local daemon. */
+/** Track teardown through the latest deployed Link for each Environment. */
 export function trackDatabaseWorkbenchDeployments(fixture: Fixture, testDir: string) {
   const root = process.env[DBW_COMPOSE_CLEANUP_DIR] ?? testDir;
   const cleanups: Array<() => Promise<void>> = [];
@@ -43,7 +43,7 @@ export function trackDatabaseWorkbenchDeployments(fixture: Fixture, testDir: str
       const project = resolveEnvironmentComposeProjectName({ environmentInstanceId, services: [] });
       // Record before the Action can create a network, even if no receipt is returned.
       const directory = join(root, project);
-      await mkdir(directory);
+      await mkdir(directory, { recursive: true });
       cleanups.push(async () => {
         const before = await readDatabaseWorkbenchComposeResources(project);
         if (![...before.containers, ...before.networks, ...before.volumes].length) return;
