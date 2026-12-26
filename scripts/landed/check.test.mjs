@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { once } from 'node:events';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
@@ -244,7 +245,7 @@ test('an error stays the same one on another worker', () => {
   assert.equal(at('/home/one/.happier-stack/run/runs/large-1/')[0][1].file, 'packages/a/src/x.ts');
 });
 
-test('lands generated files unless somebody changed them since, and points the ref at the source they were made from', async t => {
+function landingRepository(t) {
   const home = mkdtempSync(join(tmpdir(), 'landed-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const repo = join(home, 'repo');
@@ -256,8 +257,13 @@ test('lands generated files unless somebody changed them since, and points the r
   git('switch', '-qc', 'v0.3');
   cpSync(source, join(repo, 'scripts/landed'), { recursive: true });
   cpSync(join(tooling, 'scripts/git/commitFromPrivateIndex.mjs'), join(repo, 'scripts/git/commitFromPrivateIndex.mjs'));
-  for (const name of ['a', 'b', 'c']) write(`${name}.json`, name === 'c' ? 'old\n' : 'kept\nold\n');
   const push = subject => { git('add', '-A'); git('commit', '-qm', `${subject}\n\nLane: ONE`); git('push', '-q', 'origin', 'v0.3'); };
+  return { home, repo, git, write, push };
+}
+
+test('lands generated files unless somebody changed them since, and points the ref at the source they were made from', async t => {
+  const { home, repo, git, write, push } = landingRepository(t);
+  for (const name of ['a', 'b', 'c']) write(`${name}.json`, name === 'c' ? 'old\n' : 'kept\nold\n');
   push('feat: start');
   const sha = git('rev-parse', 'HEAD').trim();
   for (const name of ['a', 'b', 'c']) write(`${name}.json`, name === 'c' ? 'made\n' : 'kept\nmade\n');
@@ -286,6 +292,71 @@ test('lands generated files unless somebody changed them since, and points the r
   assert.deepEqual([at(`${made}^1`), at(`${made}^2`)], [sha, first], 'after its source and after the one before, so that Git only moves it forward');
   assert.match(execFileSync('git', ['reflog', 'show', 'refs/p03/generated-current'], { cwd: repo, encoding: 'utf8' }), new RegExp(made.slice(0, 7), 'u'), 'its reader watches the reflog');
   assert.match(await land({}, landed, home, true, false), /generated-current stays: not every generator ran/u);
+});
+
+test('keeps the failed generated landing visible at the same revision', async t => {
+  const { home, repo, git, write, push } = landingRepository(t);
+  write('made.json', 'old\n');
+  push('feat: start');
+  const sha = git('rev-parse', 'HEAD').trim();
+  const worker = join(home, 'worker');
+  mkdirSync(worker);
+  execFileSync('git', ['clone', '-q', join(home, 'origin'), join(worker, 'repo')]);
+  writeFileSync(join(worker, 'repo/scripts/landed/generated.mjs'), `
+    import { writeFileSync } from 'node:fs';
+    export function writeGenerated() {
+      writeFileSync('made.json', 'made\\n');
+      return { changed: ['made.json'], failed: [] };
+    }`);
+  mkdirSync(join(worker, 'repo/node_modules'));
+  writeFileSync(join(worker, 'repo/node_modules/.modules.yaml'), '');
+  const workerState = join(worker, 'state.json');
+  writeFileSync(workerState, JSON.stringify({ installed: sha, generated: { failures: {} } }));
+  for (const [name, value] of Object.entries({ Steps: 'generated', Worker: 'here', WorkerDir: worker, Lands: 'generated' })) {
+    git('config', `happier.landed${name}`, value);
+  }
+  const hook = join(home, 'origin/hooks/update');
+  writeFileSync(hook, '#!/bin/sh\nif [ "$1" = refs/heads/v0.3 ]; then echo "delivery refused" >&2; exit 1; fi\n', { mode: 0o755 });
+  const out = join(home, 'out');
+  const pageFile = join(out, 'LANDED.md');
+  const round = async () => {
+    rmSync(pageFile, { force: true });
+    const follower = spawn(process.execPath, ['scripts/landed/check.mjs', '--follow', out], {
+      cwd: repo, env: { ...process.env, LANDED_CHECK_LIMITED: '1' }, stdio: 'inherit',
+    });
+    const closed = once(follower, 'close');
+    try {
+      for (let i = 0; i < 100; i += 1) {
+        await new Promise(next => setTimeout(next, 100));
+        if (!existsSync(pageFile)) continue;
+        const page = readFileSync(pageFile, 'utf8');
+        if (!page.includes('Running now:')) return page;
+      }
+      assert.fail('the generated round did not finish');
+    } finally {
+      follower.kill();
+      await closed;
+    }
+  };
+
+  const failure = (await round()).match(/^  - .*NOT landed[^\n]*delivery refused[^\n]*/mu)?.[0];
+  assert.ok(failure, 'the first round reports the push failure');
+  assert.equal(git('rev-parse', 'origin/v0.3').trim(), sha);
+  assert.equal(JSON.parse(readFileSync(workerState, 'utf8')).generated.sha, sha);
+
+  rmSync(hook);
+  const page = await round();
+  assert.equal(git('show', 'origin/v0.3:made.json'), 'old\n');
+  assert.ok(page.includes(failure), 'the second round retains the original landing failure');
+  assert.match(page, /standing still[^\n]*delivery refused/u);
+
+  write('source.txt', 'new source\n');
+  push('fix: change the source');
+  git('-C', join(worker, 'repo'), 'pull', '--ff-only');
+  const recovered = await round();
+  assert.equal(git('show', 'origin/v0.3:made.json'), 'made\n');
+  assert.match(recovered, /generated\*\*: green/u);
+  assert.doesNotMatch(recovered, /standing still|delivery refused/u);
 });
 
 test('the page tells what a worker says, and that its files did not land', async t => {

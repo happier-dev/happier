@@ -669,7 +669,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     const newest = entry.at ?? entry.sha;
     const parts = apart(name, entry, newest);
     // A round's files count only once the follower has seen them arrive.
-    const missing = name === 'generated' && entry.landed !== entry.sha && (entry.notLanded ?? `what was out of date at ${entry.sha.slice(0, 11)} is not on v0.3 yet, the next complete round makes it again`);
+    const missing = name === 'generated' && entry.landed !== entry.sha && (entry.notLanded ?? `what was out of date at ${entry.sha.slice(0, 11)} is not on v0.3 yet`);
     out.push(`- **${name}**: ${missing ? 'NOT LANDED, ' : ''}${own.length ? 'NOT COMPLETE' : count ? parts.length ? 'NOT GREEN' : `${count} failures` : missing ? 'made' : 'green'} at ${newest.slice(0, 11)}${name === 'types' ? `, which is ${entry.source ?? 'a commit of v0.3'} with its generated files: what landed after that is not in here` : ''}${entry.notes?.length && !(name === 'tests' && 'files' in entry) ? ` (${entry.notes.join(', ')})` : ''}`);
     out.push(...parts.map(part => `  - ${part}`));
     // Nothing else looks at these files, so what is wrong with them stays here until it is repaired.
@@ -784,7 +784,7 @@ async function follow(folder) {
       const run = await sh(`${worker === 'here' ? 'sh -c' : `ssh -o BatchMode=yes -o ServerAliveInterval=30 ${worker}`} ${quote(inner)} 2>${quote(errors)}`, { minutes: 750, onLine: line => {
         let message;
         try { message = JSON.parse(line); } catch { return; } // cut off with the connection: the next round makes it again
-        if (message.state) state[name] = { ...message.state[name], landed: state[name]?.landed, notLanded: undefined };
+        if (message.state) state[name] = { ...message.state[name], landed: state[name]?.landed, notLanded: state[name]?.notLanded };
         patches ??= message.patches;
         heard(name, message);
       } });
@@ -792,15 +792,19 @@ async function follow(folder) {
       if (run.code !== 0) state[name] = { failures: {}, ...state[name], stopped: tail(readFileSync(errors, 'utf8')) || run.reason };
       let still = run.code !== 0 && state[name].stopped;
       if (run.code === 0 && patches) {
-        landing = await land(patches, state[name].sha, folder, lands, !Object.keys(state[name].failures).length).catch(error => `generated files NOT landed, the next round tries again: ${error.message}`);
+        landing = await land(patches, state[name].sha, folder, lands, !Object.keys(state[name].failures).length).catch(error => `generated files NOT landed: ${error.message}`);
         if (/not landed/iu.test(landing)) state[name].notLanded = `${landing} (${Object.keys(patches).join(', ')})`.replace(/\s*\n\s*/gu, ' | ');
-        else state[name].landed = state[name].sha;
+        else {
+          state[name].landed = state[name].sha;
+          delete state[name].notLanded;
+        }
         appendFileSync(join(folder, 'LANDED.log'), `${clock(Date.now())} ${landing}\n`);
         if (/NOT landed|stays: /u.test(landing)) still = landing.replace(/\s*\n\s*/gu, ' | ');
       }
       // Everybody builds from these files, so the page begins with it, counted from the end of the last good round.
+      // A repeated worker report can have no patches. It cannot resolve a failed landing.
       if (still) state.still = { since: state.still?.since ?? state.lastGood ?? started, reason: still.slice(0, 1000) };
-      else { delete state.still; state.lastGood = Date.now(); }
+      else if (patches || !state[name]?.notLanded) { delete state.still; state.lastGood = Date.now(); }
       writeOwnLine(join(folder, 'NOW.md'), OWN_LINE, state.still && standsStill(state.still)); // gone after a good round
       publish();
       await new Promise(next => setTimeout(next, Math.max(5_000, MINUTE - (Date.now() - started))));
@@ -846,7 +850,7 @@ async function moveCurrent(patches, sha, folder, complete) {
   return run.code === 0 ? `; ${CURRENT} is at ${run.output.trim().slice(-40, -29)}, made of ${sha.slice(0, 11)}` : `; ${CURRENT} stays: ${(run.output.trim() || run.reason).replace(/\s*\n\s*/gu, ' | ').slice(0, 600)}`;
 }
 
-/** Lands the generated files that nobody changed since they were made. The next round makes the others again. */
+/** Lands the generated files that nobody changed since they were made. The next revision makes the others again. */
 export async function land(patches, sha, folder, really = true, complete = true) {
   const current = really ? await moveCurrent(patches, sha, folder, complete) : '';
   if (!Object.keys(patches).length) return `the generated files were current at ${sha.slice(0, 11)}${current}`;
@@ -862,7 +866,7 @@ export async function land(patches, sha, folder, really = true, complete = true)
   // They were written from everything landed up to that revision, so an older line in them may go.
   const merged = own.map(path => `--merged ${quote(`${path}@${sha}`)}`).join(' ');
   const run = await sh(`node ${quote(join(root, 'scripts/git/commitFromPrivateIndex.mjs'))} --message-file ${quote(message)} ${merged} --patch-file ${quote(patch)}`);
-  return run.code === 0 ? `${count}: landed ${clock(Date.now())}${current}` : `${count}: NOT landed ${clock(Date.now())}, the next round tries again: ${run.output.trim().slice(0, 1500)}${current}`;
+  return run.code === 0 ? `${count}: landed ${clock(Date.now())}${current}` : `${count}: NOT landed ${clock(Date.now())}: ${run.output.trim().slice(0, 1500)}${current}`;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
