@@ -4,7 +4,7 @@ import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { afterEach, expect, it, vi } from 'vitest';
-import fastify from 'fastify';
+import fastify, { type FastifyInstance } from 'fastify';
 import axios from 'axios';
 import { z } from 'zod/mini';
 import { createActionExecutor, FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -20,7 +20,7 @@ let cleanup: (() => void) | undefined;
 afterEach(() => { cleanup?.(); cleanup = undefined; vi.restoreAllMocks(); });
 
 function serveUsageAccounting(
-  app: ReturnType<typeof fastify>,
+  app: FastifyInstance,
   read: (query: ReturnType<typeof UsageAnalyticsQueryRequestSchema.parse>) => Promise<Omit<UsageAnalyticsQueryResponse, 'coverage' | 'contributions'>>,
 ) {
   app.post('/v2/usage/query-batch', async request => {
