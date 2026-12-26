@@ -280,7 +280,10 @@ describe('AgentInput structured input persistence', () => {
         const screen = await renderScreen(<AgentInput {...props} attachmentsLoading />);
         expect(findMultiTextInput(screen).props.references?.[0]).toMatchObject({ state: 'pending', label: 'note.txt' });
         await screen.update(<AgentInput {...props} attachmentsLoading={false} />);
-        expect(findMultiTextInput(screen).props.references?.[0]).toMatchObject({ state: 'removed' });
+        expect(findMultiTextInput(screen).props.references?.[0]).toMatchObject({
+            state: 'removed', label: 'composerReferences.attachmentNotAvailableHere',
+            accessibilityLabel: 'composerReferences.attachmentNotAvailableHere',
+        });
         await screen.unmount();
     });
     it('inserts an inline picker reference at the active word and shifts the following bound reference', async () => {

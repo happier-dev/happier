@@ -3667,8 +3667,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 return { ...reference, binding, state: 'pending', label, accessibilityLabel: label, readableMarker: label };
             }
             if (!attachment) {
-                return { ...reference, binding, state: 'removed', label: t('composerReferences.attachmentRemoved'),
-                    accessibilityLabel: t('composerReferences.attachmentRemoved'), readableMarker: label };
+                return { ...reference, binding, state: 'removed', label: t('composerReferences.attachmentNotAvailableHere'),
+                    accessibilityLabel: t('composerReferences.attachmentNotAvailableHere'), readableMarker: label };
             }
             const number = imageNumbers.get(parsed.opaque);
             const state = attachment.status === 'uploading' || (attachment.attachmentType === 'folder' && attachment.status === 'pending')
