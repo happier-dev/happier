@@ -1868,23 +1868,16 @@ Ordinary RPC uploads and downloads carry each chunk in the RPC payload.
 Session attachment uploads and previews through Session RPC follow the
 Session's encryption mode, including when an encrypted Session runs on a
 plaintext Machine. The Session attachment owner issues the opaque handle used
-for previews. Ordinary Machine RPC follows the addressed Machine's content
-mode. Requester-scoped remote Found skill reads and restore-file uploads use
-ordinary Machine RPC.
+for previews. Machine RPC through Home follows the addressed Machine's
+content mode. Requester-scoped remote Found skill reads and restore-file
+uploads use ordinary Machine RPC.
 
-Voice diagnostic exports, bundled speech file transfers, and speech-to-text
-audio uploads retain their existing encrypted chunk format. Authorized
-desktop peer HTTP on the same computer carries JSON parameters and results
-outside the Machine content envelope, so chunk encryption protects the audio
-at that boundary. When Home carries the Voice RPCs, the enclosing RPC follows
-the Machine's content mode.
-
-TLS or Iroh protects the network connection. When Home carries an encrypted
-RPC, the chunk bytes are inside its end-to-end encrypted payload. Home can
-read the payload of a plain RPC it carries. Transfer metadata follows the
-protection of the message that carries it. In-process PCM staging and the
-daemon-local Composer media staging call keep their bytes local. Size, digest,
-order, resume and cancellation remain with their transfer owners.
+TLS or Iroh protects network connections. Authorized desktop peer RPC carries
+JSON over loopback HTTP on the daemon's computer. Home sees ciphertext for
+encrypted RPCs and can read plaintext RPCs it relays. Transfer metadata follows
+the protection of its message. In-process PCM and daemon-local Composer media
+staging keep their bytes local. Transfer owners handle size, digest, order,
+resume and cancellation.
 
 ## Machine metadata + daemon state
 

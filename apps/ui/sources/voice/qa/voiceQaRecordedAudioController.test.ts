@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createTransferRecipientKeyPair } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption';
 import { storage } from '@/sync/domains/state/storage';
 import { createSessionFixture } from '@/dev/testkit';
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -76,12 +75,10 @@ describe('voiceQaRecordedAudioController target selection', () => {
     const sessionBeforeTranscription = storage.getState().sessions['explicit-session'];
     const machineRpcWithServerScope = vi.fn(async (input: { method: string; payload: Record<string, unknown> }) => {
       if (input.method === 'daemon.voiceInference.stt.upload.init') {
-        const recipient = createTransferRecipientKeyPair();
         return {
           success: true,
           uploadId: 'qa-upload',
           chunkSizeBytes: 1024,
-          recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
         };
       }
       if (input.method === 'daemon.voiceInference.stt.upload.chunk') {

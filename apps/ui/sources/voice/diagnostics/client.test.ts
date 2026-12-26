@@ -65,8 +65,13 @@ describe('voice diagnostics client', () => {
   });
 
   it('starts artifact export only with explicit confirmation intent and the selected artifact id', async () => {
+    const downloadId = 'abcdef12-dead-4eef-beef-0123456789ab';
     invoke = vi.fn(async (method: string) => {
-      if (method.endsWith('.init')) return { success: false, error: 'transfer_not_found', errorCode: 'transfer_not_found' };
+      if (method.endsWith('.init')) return {
+        success: true, downloadId, chunkSizeBytes: 3, sizeBytes: 3, name: 'diagnostics.wav',
+      };
+      if (method.endsWith('.chunk')) return { success: true, contentBase64: 'AQID', isLast: true };
+      if (method.endsWith('.finalize')) return { success: true };
       throw new Error(`unexpected ${method}`);
     });
     const destination = { writeBytes: vi.fn(), close: vi.fn(), cleanup: vi.fn() };
@@ -74,15 +79,23 @@ describe('voice diagnostics client', () => {
     await expect(createVoiceDiagnosticsClient().downloadArtifact({
       artifactId: 'abcdef12-dead-beef',
       destination,
-    })).resolves.toMatchObject({ ok: false, errorCode: 'transfer_not_found' });
-    expect(requests).toEqual([expect.objectContaining({
-      method: 'diagnostics-machine:daemon.voiceDiagnostics.artifact.download.init',
-      params: expect.objectContaining({
-        artifactId: 'abcdef12-dead-beef',
-        intent: 'user_confirmed_export',
-        recipientPublicKeyBase64: expect.any(String),
+    })).resolves.toEqual({ ok: true, name: 'diagnostics.wav', sizeBytes: 3 });
+    expect(requests).toEqual([
+      expect.objectContaining({
+        method: 'diagnostics-machine:daemon.voiceDiagnostics.artifact.download.init',
+        params: { artifactId: 'abcdef12-dead-beef', intent: 'user_confirmed_export' },
       }),
-    })]);
+      expect.objectContaining({
+        method: 'diagnostics-machine:daemon.voiceDiagnostics.artifact.download.chunk',
+        params: { downloadId, index: 0 },
+      }),
+      expect.objectContaining({
+        method: 'diagnostics-machine:daemon.voiceDiagnostics.artifact.download.finalize',
+        params: { downloadId },
+      }),
+    ]);
+    expect(destination.writeBytes).toHaveBeenCalledWith(new Uint8Array([1, 2, 3]));
+    expect(destination.close).toHaveBeenCalledTimes(1);
   });
 
   it('fails closed on malformed or daemon-error responses', async () => {

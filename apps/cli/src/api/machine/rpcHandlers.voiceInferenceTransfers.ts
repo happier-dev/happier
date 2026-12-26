@@ -4,9 +4,7 @@ import { DaemonVoiceInferenceSttUploadAbortRequestSchema, DaemonVoiceInferenceSt
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { configuration } from '@/configuration';
-import { createTransferRecipientKeyPair } from '@happier-dev/transfers/node';
-import { createVoiceTransferSessionLifecycle } from '@happier-dev/transfers/node';
-import { TransferSessionStore } from '@happier-dev/transfers/node';
+import { createTransferSessionLifecycle, TransferSessionStore } from '@happier-dev/transfers/node';
 import {
   resolveVoiceInferenceAcceptedInputMimeTypes,
   resolveVoiceInferenceSttMaxUploadBytes,
@@ -75,7 +73,7 @@ export function registerMachineVoiceInferenceTransferRpcHandlers(params: Readonl
     // retires the entry, the descriptor and the temp file together.
     expiryTrigger: 'self',
   });
-  const uploadLifecycle = createVoiceTransferSessionLifecycle({
+  const uploadLifecycle = createTransferSessionLifecycle({
     store: uploadStore,
     chunkSizeBytes: configuration.filesTransferChunkBytes,
   });
@@ -131,7 +129,6 @@ export function registerMachineVoiceInferenceTransferRpcHandlers(params: Readonl
       });
     }
 
-    const recipientKeyPair = createTransferRecipientKeyPair();
     const session = await uploadLifecycle.openUploadTransferSession({
       target: {
         destPath: 'voice-inference-upload',
@@ -150,14 +147,11 @@ export function registerMachineVoiceInferenceTransferRpcHandlers(params: Readonl
           },
         }),
       },
-      recipientSecretKeySeed: recipientKeyPair.recipientSecretKeySeed,
-      recipientPublicKeyBase64: recipientKeyPair.recipientPublicKeyBase64,
     });
     return parseTransferLifecycleResponse(DaemonVoiceInferenceSttUploadInitResponseSchema, {
       success: true,
       uploadId: session.uploadId,
       chunkSizeBytes: session.chunkSizeBytes,
-      recipientPublicKeyBase64: session.recipientPublicKeyBase64,
     });
   });
 

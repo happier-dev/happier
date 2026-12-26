@@ -295,7 +295,6 @@ import { tryDecryptSessionOwnerMetadataView } from '../../../../../../cli/src/se
 import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
 import { FoundSkillBundleV1Schema } from '@happier-dev/protocol/prompts/library/skills/foundSkillTransferV1';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
-import { createTransferRecipientKeyPair } from '@happier-dev/transfers/node';
 import { resolveVerifiedMachineSocketInstallationId } from '@/app/api/socket/machineSocketInstallationProof';
 import { eventRouter } from '@/app/events/eventRouter';
 import { readFoundSkillBundle } from '../../../../../../cli/src/prompts/skills/native/resolveFoundSkillDownloadSource';

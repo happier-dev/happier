@@ -1,6 +1,5 @@
 import { type ChunkDownloadProgress, downloadInChunks } from '../plumbing/chunkTransferClient';
 import { type BulkTransferFileDestination } from '../plumbing/bulkTransferFileDestination';
-import { createTransferRecipientKeyPair } from '../plumbing/voiceTransferChunkEncryption';
 
 type BulkTransferFailureResponse = Readonly<{
     success: false;
@@ -16,10 +15,8 @@ type BulkTransferDownloadInitSuccess = Readonly<{
     name: string;
 }>;
 
-type ContentChunk = Readonly<{ contentBase64: string }>;
-type VoiceChunk = Readonly<{ payloadBase64: string; encryptedDataKeyEnvelopeBase64: string }>;
-type BulkTransferDownloadChunkResponse<TChunk> =
-    | (Readonly<{ success: true; isLast: boolean }> & TChunk)
+type BulkTransferDownloadChunkResponse =
+    | Readonly<{ success: true; isLast: boolean; contentBase64: string }>
     | BulkTransferFailureResponse;
 type BulkTransferDownloadInitResponse = BulkTransferDownloadInitSuccess | BulkTransferFailureResponse;
 
@@ -37,10 +34,10 @@ async function cleanupFailedDestination(destination: BulkTransferFileDestination
     await destination.close();
 }
 
-type BulkTransferDownloadParams<TChunk> = Readonly<{
+type BulkTransferDownloadParams = Readonly<{
     destination: BulkTransferFileDestination;
     init: (signal?: AbortSignal | null) => Promise<BulkTransferDownloadInitResponse>;
-    readChunk: (request: Readonly<{ downloadId: string; index: number }>, signal?: AbortSignal | null) => Promise<BulkTransferDownloadChunkResponse<TChunk>>;
+    readChunk: (request: Readonly<{ downloadId: string; index: number }>, signal?: AbortSignal | null) => Promise<BulkTransferDownloadChunkResponse>;
     finalize: (request: Readonly<{ downloadId: string }>, signal?: AbortSignal | null) => Promise<BulkTransferDownloadFinalizeResponse>;
     abort?: ((request: Readonly<{ downloadId: string }>) => Promise<unknown>) | null;
     onInit?: ((init: Readonly<{ name: string; sizeBytes: number }>) => Promise<void | BulkTransferFailureResponse>) | null;
@@ -52,25 +49,8 @@ type BulkTransferDownloadResult =
     | Readonly<{ ok: true; name: string; sizeBytes: number }>
     | Readonly<{ ok: false; error: string; errorCode?: string }>;
 
-type VoiceDownloadParams = Omit<BulkTransferDownloadParams<VoiceChunk>, 'init'> & Readonly<{
-    init: (request: Readonly<{ recipientPublicKeyBase64: string }>, signal?: AbortSignal | null) => Promise<BulkTransferDownloadInitResponse>;
-}>;
-
-export function downloadVoicePayloadViaMachineRpcToDestination(params: VoiceDownloadParams): Promise<BulkTransferDownloadResult> {
-    const { recipientPublicKeyBase64, recipientSecretKeySeed } = createTransferRecipientKeyPair();
-    return downloadBulkPayload({
-        ...params,
-        init: (signal) => params.init({ recipientPublicKeyBase64 }, signal),
-    }, recipientSecretKeySeed);
-}
-
-export function downloadBulkPayloadViaMachineRpcToDestination(params: BulkTransferDownloadParams<ContentChunk>): Promise<BulkTransferDownloadResult> {
-    return downloadBulkPayload(params);
-}
-
-async function downloadBulkPayload<TChunk extends ContentChunk | VoiceChunk>(
-    params: BulkTransferDownloadParams<TChunk>,
-    recipientSecretKeySeed?: Uint8Array,
+export async function downloadBulkPayloadViaMachineRpcToDestination(
+    params: BulkTransferDownloadParams,
 ): Promise<BulkTransferDownloadResult> {
     let init;
     try {
@@ -128,7 +108,7 @@ async function downloadBulkPayload<TChunk extends ContentChunk | VoiceChunk>(
         : null;
     const download = await downloadInChunks<
         BulkTransferDownloadInitResponse,
-        BulkTransferDownloadChunkResponse<TChunk>,
+        BulkTransferDownloadChunkResponse,
         BulkTransferDownloadFinalizeResponse
     >({
         init: async () => init,
@@ -140,7 +120,6 @@ async function downloadBulkPayload<TChunk extends ContentChunk | VoiceChunk>(
             ? await params.finalize(request, signal)
             : await params.finalize(request),
         abort: params.abort ?? null,
-        recipientSecretKeySeed,
         writeBytes: async (bytes) => await params.destination.writeBytes(bytes),
         onProgress: params.onProgress ?? null,
         signal: params.signal ?? null,

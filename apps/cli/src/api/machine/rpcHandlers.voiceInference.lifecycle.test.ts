@@ -16,7 +16,6 @@ import type { Socket } from 'socket.io-client';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { startVoiceInferenceWorker, type VoiceInferenceWorkerHandle } from '@/daemon/voiceInference/voiceInferenceWorker';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { resolveVoiceInferencePaths } from '@/daemon/voiceInference/voiceInferencePaths';
 import type { VoiceInferenceRuntime } from '@/daemon/voiceInference/voiceInferenceRuntimeTypes';
 
@@ -43,27 +42,6 @@ function getHandler(manager: RpcHandlerManager, method: string): Handler | undef
   return async (params, context) => await manager.invokeLocal(method, params, {
     signal: context?.signal,
   });
-}
-
-function createEncryptedUploadChunkRequest(input: Readonly<{
-  uploadId: string;
-  index: number;
-  payload: Buffer;
-  recipientPublicKeyBase64: string;
-}>) {
-  const encryptedChunk = createEncryptedTransferChunkEnvelope({
-    transferId: input.uploadId,
-    sequence: input.index,
-    payload: input.payload,
-    recipientPublicKeyBase64: input.recipientPublicKeyBase64,
-  });
-
-  return {
-    uploadId: input.uploadId,
-    index: input.index,
-    payloadBase64: encryptedChunk.payloadBase64,
-    encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
-  };
 }
 
 async function expectPathMissing(path: string): Promise<void> {
@@ -356,14 +334,12 @@ describe('registerMachineVoiceInferenceRpcHandlers transfer lifecycle', () => {
       expect(upload).toMatchObject({
         success: true,
         uploadId: expect.any(String),
-        recipientPublicKeyBase64: expect.any(String),
       });
-      await expect(sttUploadChunk(createEncryptedUploadChunkRequest({
+      await expect(sttUploadChunk({
         uploadId: upload.uploadId,
         index: 0,
-        payload: uploadPayload,
-        recipientPublicKeyBase64: upload.recipientPublicKeyBase64,
-      }))).resolves.toEqual({ success: true });
+        contentBase64: uploadPayload.toString('base64'),
+      })).resolves.toEqual({ success: true });
       const finalized = await sttUploadFinalize({ uploadId: upload.uploadId });
       expect(finalized).toMatchObject({ success: true, path: expect.any(String) });
       const finalizedPath = join(resolveVoiceInferencePaths().tempDir, finalized.path);

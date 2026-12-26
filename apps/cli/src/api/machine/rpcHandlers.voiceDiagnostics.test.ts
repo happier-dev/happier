@@ -13,7 +13,6 @@ import {
   VoiceSpeechDiagnosticsSettingsV1Schema,
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { createVoiceDiagnosticsController } from '@/daemon/voiceDiagnostics/controller';
 import { createVoiceDiagnosticStore } from '@/daemon/voiceDiagnostics/store';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
@@ -183,13 +182,11 @@ describe('registerMachineVoiceDiagnosticsRpcHandlers', () => {
       ));
       expect(status.artifacts).toHaveLength(2);
       const exportArtifact = status.artifacts.at(-1)!;
-      const recipient = createTransferRecipientKeyPair();
       const rejectedExport = VoiceSpeechDiagnosticArtifactDownloadInitResponseV1Schema.parse(await runtime.request(
         RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_ARTIFACT_DOWNLOAD_INIT,
         {
           artifactId: '../../etc/passwd',
           intent: 'user_confirmed_export',
-          recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
         },
       ));
       expect(rejectedExport).toMatchObject({ success: false, errorCode: 'invalid_parameters' });
@@ -199,7 +196,6 @@ describe('registerMachineVoiceDiagnosticsRpcHandlers', () => {
         {
           artifactId: exportArtifact.id,
           intent: 'user_confirmed_export',
-          recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
         },
       ));
       if (!init.success) throw new Error(`diagnostics export init failed: ${init.error}`);
@@ -209,13 +205,7 @@ describe('registerMachineVoiceDiagnosticsRpcHandlers', () => {
         { downloadId: init.downloadId, index: 0 },
       ));
       if (!chunk.success) throw new Error(`diagnostics export chunk failed: ${chunk.error}`);
-      const exportedPcm = Buffer.from(decryptEncryptedTransferChunkEnvelope({
-        transferId: init.downloadId,
-        sequence: 0,
-        payloadBase64: chunk.payloadBase64,
-        encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64,
-        recipientSecretKeySeed: recipient.recipientSecretKeySeed,
-      }));
+      const exportedPcm = Buffer.from(chunk.contentBase64, 'base64');
       expect(exportedPcm).toEqual(pcm);
       expect(createHash('sha256').update(exportedPcm).digest('hex')).toBe(PCM_SHA256);
       expect(VoiceSpeechDiagnosticArtifactDownloadCloseResponseV1Schema.parse(await runtime.request(
@@ -229,7 +219,6 @@ describe('registerMachineVoiceDiagnosticsRpcHandlers', () => {
         {
           artifactId: exportArtifact.id,
           intent: 'user_confirmed_export',
-          recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
         },
       ));
       if (!pending.success) throw new Error(`diagnostics pending export init failed: ${pending.error}`);
@@ -254,7 +243,7 @@ describe('registerMachineVoiceDiagnosticsRpcHandlers', () => {
     }
   });
 
-  it('exports only a confirmed committed artifact through the encrypted one-time transfer lifecycle', async () => {
+  it('exports only a confirmed committed artifact through the one-time transfer lifecycle', async () => {
     const root = await mkdtemp(join(tmpdir(), 'voice-diagnostics-rpc-'));
     const diagnostics = createVoiceDiagnosticsController({
       happyHomeDir: root,
@@ -271,24 +260,18 @@ describe('registerMachineVoiceDiagnosticsRpcHandlers', () => {
         sessionId: 'voice-session', providerId: 'voice-provider', attemptId: 'voice-attempt',
       });
       if (!artifact) throw new Error('Expected a committed diagnostics artifact');
-      const recipient = createTransferRecipientKeyPair();
       const initMethod = async (input: unknown) => VoiceSpeechDiagnosticArtifactDownloadInitResponseV1Schema.parse(
         await runtime.request(RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_ARTIFACT_DOWNLOAD_INIT, input),
       );
       expect(await initMethod({
         artifactId: '../../private', intent: 'user_confirmed_export',
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       })).toMatchObject({ success: false, errorCode: 'invalid_parameters' });
       expect(await initMethod({
-        artifactId: artifact.id, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
-      })).toMatchObject({ success: false, errorCode: 'invalid_parameters' });
-      expect(await initMethod({
-        artifactId: artifact.id, intent: 'user_confirmed_export', recipientPublicKeyBase64: 'a'.repeat(44),
+        artifactId: artifact.id,
       })).toMatchObject({ success: false, errorCode: 'invalid_parameters' });
 
       const init = await initMethod({
         artifactId: artifact.id, intent: 'user_confirmed_export',
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       });
       expect(init).toMatchObject({ success: true, sizeBytes: 13, name: 'voice-diagnostic-42-stt_input.webm' });
       if (!init.success) throw new Error('Expected diagnostics download admission');
@@ -297,20 +280,13 @@ describe('registerMachineVoiceDiagnosticsRpcHandlers', () => {
         downloadId: init.downloadId, index: 0,
       }));
       if (!chunk.success) throw new Error('Expected diagnostics download chunk');
-      expect(Buffer.from(decryptEncryptedTransferChunkEnvelope({
-        transferId: init.downloadId,
-        sequence: 0,
-        payloadBase64: chunk.payloadBase64,
-        encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64,
-        recipientSecretKeySeed: recipient.recipientSecretKeySeed,
-      })).toString('utf8')).toBe('private-audio');
+      expect(Buffer.from(chunk.contentBase64, 'base64').toString('utf8')).toBe('private-audio');
       expect(await runtime.request(RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_ARTIFACT_DOWNLOAD_FINALIZE, {
         downloadId: init.downloadId,
       })).toEqual({ success: true });
 
       const second = await initMethod({
         artifactId: artifact.id, intent: 'user_confirmed_export',
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       });
       if (!second.success) throw new Error('Expected second diagnostics download admission');
       await runtime.request(RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_DELETE_ALL, {});

@@ -1,61 +1,6 @@
-import { uploadInChunks as uploadFiniteChunks } from "@happier-dev/transfers";
-import {
-    createEncryptedTransferChunkEnvelope,
-    decryptEncryptedTransferChunkEnvelope,
-} from './voiceTransferChunkEncryption';
 import { decodeBase64 } from '@/encryption/base64';
 
-export type ChunkUploadProgress = Readonly<{
-    uploadedBytes: number;
-    totalBytes: number;
-}>;
-
-export async function uploadVoiceInChunks<
-    TInit extends {
-        success: boolean;
-        uploadId?: string;
-        chunkSizeBytes?: number;
-        recipientPublicKeyBase64?: string;
-        error?: string;
-        errorCode?: string;
-    },
-    TChunk extends { success: boolean; error?: string; errorCode?: string },
-    TFinalize extends { success: boolean; error?: string; errorCode?: string },
->(params: Readonly<{
-    totalBytes: number;
-    initialChunkIndex?: number;
-    readBytes: (offset: number, length: number) => Promise<Uint8Array>;
-    init: () => Promise<TInit>;
-    sendChunk: (request: Readonly<{
-        uploadId: string;
-        index: number;
-        payloadBase64: string;
-        encryptedDataKeyEnvelopeBase64: string;
-    }>, signal?: AbortSignal | null) => Promise<TChunk>;
-    finalize: (request: Readonly<{ uploadId: string }>, signal?: AbortSignal | null) => Promise<TFinalize>;
-    abort?: ((request: Readonly<{ uploadId: string }>) => Promise<unknown>) | null;
-    retainUploadAfterFinalize?: (response: TFinalize) => boolean;
-    onProgress?: ((progress: ChunkUploadProgress) => void) | null;
-    signal?: AbortSignal | null;
-}>): Promise<TFinalize | { success: false; error: string; errorCode?: string }> {
-    return await uploadFiniteChunks({
-        ...params,
-        init: async () => {
-            const init = await params.init();
-            if (init.success === true && (!init.recipientPublicKeyBase64 || !init.recipientPublicKeyBase64.trim())) {
-                return { ...init, success: false, error: "Upload init returned no recipientPublicKeyBase64" };
-            }
-            return init;
-        },
-        prepareChunk: async ({ uploadId, index, bytes, init }) => {
-            const encrypted = await createEncryptedTransferChunkEnvelope({
-                transferId: uploadId, sequence: index, payload: bytes,
-                recipientPublicKeyBase64: init.recipientPublicKeyBase64!,
-            });
-            return { uploadId, index, ...encrypted };
-        },
-    });
-}
+export type { ChunkUploadProgress } from '@happier-dev/transfers';
 
 export type ChunkDownloadProgress = Readonly<{
     downloadedBytes: number;
@@ -80,7 +25,6 @@ export async function downloadInChunks<
     readChunk: (request: Readonly<{ downloadId: string; index: number }>, signal?: AbortSignal | null) => Promise<TChunk>;
     finalize: (request: Readonly<{ downloadId: string }>, signal?: AbortSignal | null) => Promise<TFinalize>;
     abort?: ((request: Readonly<{ downloadId: string }>) => Promise<unknown>) | null;
-    recipientSecretKeySeed?: Uint8Array | null;
     openEncryptedChunk?: (index: number, payloadBase64: string, encryptedDataKeyEnvelopeBase64: string) => Promise<Uint8Array>;
     writeBytes: (bytes: Uint8Array) => Promise<void>;
     onProgress?: ((progress: ChunkDownloadProgress) => void) | null;
@@ -157,20 +101,11 @@ export async function downloadInChunks<
                 const contentBase64 = typeof (chunk as any).contentBase64 === 'string' ? (chunk as any).contentBase64 : '';
                 if (payloadBase64) {
                     let bytes: Uint8Array;
+                    if (!params.openEncryptedChunk) {
+                        return { ok: false, error: 'Download chunk decryption key is unavailable' };
+                    }
                     try {
-                        if (params.openEncryptedChunk) {
-                            bytes = await params.openEncryptedChunk(index, payloadBase64, encryptedDataKeyEnvelopeBase64);
-                        } else if (params.recipientSecretKeySeed) {
-                            bytes = await decryptEncryptedTransferChunkEnvelope({
-                                transferId: downloadId,
-                                sequence: index,
-                                payloadBase64,
-                                encryptedDataKeyEnvelopeBase64,
-                                recipientSecretKeySeed: params.recipientSecretKeySeed,
-                            });
-                        } else {
-                            return { ok: false, error: 'Download chunk decryption key is unavailable' };
-                        }
+                        bytes = await params.openEncryptedChunk(index, payloadBase64, encryptedDataKeyEnvelopeBase64);
                     } catch {
                         return { ok: false, error: 'Download chunk decryption failed' };
                     }

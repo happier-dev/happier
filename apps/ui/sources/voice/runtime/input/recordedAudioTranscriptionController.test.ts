@@ -8,7 +8,6 @@ const { createMachineFixture } = await import("@/dev/testkit");
 const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
 const { storage } = await import("@/sync/domains/state/storage");
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-const { createTransferRecipientKeyPair } = await import("@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption");
 import { DaemonVoiceSpeechTranscribeUploadInitResponseSchema, DaemonVoiceSpeechTranscribeUploadChunkResponseSchema,
     DaemonVoiceSpeechTranscribeUploadFinalizeResponseSchema, DaemonVoiceSpeechTranscribeResponseSchema,
 } from '@happier-dev/protocol/daemon/voiceSpeech';
@@ -60,7 +59,7 @@ beforeEach(async () => {
     const machines = ['machine-selected', 'machine-attempt', 'machine-other'].map(id => createMachineFixture({ id, activeAt: Date.now() }));
     await publishMachineInventoryForTest({ serverId: account.home.id, accountId: 'artifact-account' }, machines);
     selectMachine('machine-selected');
-    const recipient = createTransferRecipientKeyPair();
+
     machineRpc.mockReset();
     machineRpc.mockImplementation(async (request: { method: string; payload: { requestId?: string } }) => {
         if (request.method === 'daemon.voice.speech.transcribe.upload.init') {
@@ -68,7 +67,6 @@ beforeEach(async () => {
             selectMachine('machine-other');
             return DaemonVoiceSpeechTranscribeUploadInitResponseSchema.parse({
                 success: true, uploadId: 'recorded-upload', chunkSizeBytes: 1024,
-                recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
             });
         }
         if (request.method === 'daemon.voice.speech.transcribe.upload.chunk') return DaemonVoiceSpeechTranscribeUploadChunkResponseSchema.parse({ success: true });

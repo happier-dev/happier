@@ -5,8 +5,7 @@ import type { PluginSettingsActionResult } from '@happier-dev/plugin-sdk/setting
 import type { SessionVoicePreferenceV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import type { LocalUploadSource } from '@/sync/runtime/files/localUploadSourceReader';
 import { openLocalUploadSourceReader } from '@/sync/runtime/files/localUploadSourceReader';
-import { downloadInChunks, uploadVoiceInChunks } from '@/sync/domains/transfers/runtime/transferRuntime/carriers/chunkTransferClient';
-import { createTransferRecipientKeyPair } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption';
+import { downloadInChunks, uploadBulkPayloadFromFile } from '@/sync/domains/transfers/runtime/transferRuntime/carriers/chunkTransferClient';
 import { randomUUID } from '@/platform/randomUUID';
 import type { VoiceProviderRegistryEntry } from '@/voice/registry/providerRegistry';
 
@@ -89,9 +88,9 @@ export class BundledSpeechDaemonClient {
       if (!reader.sizeBytes || reader.sizeBytes > DAEMON_VOICE_SPEECH_INPUT_MAX_BYTES) {
         throw new VoiceCredentialClientError('transfer_failed');
       }
-      const uploaded = await uploadVoiceInChunks({
-        totalBytes: reader.sizeBytes,
-        readBytes: reader.readBytes,
+      const uploaded = await uploadBulkPayloadFromFile({
+        fileReader: { ...reader, sizeBytes: reader.sizeBytes },
+        closeFileReader: false,
         init: async () => parseCredentialResponse(DaemonVoiceSpeechTranscribeUploadInitResponseSchema, await machine.invoke(
           RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE_UPLOAD_INIT,
           {
@@ -144,7 +143,6 @@ export class BundledSpeechDaemonClient {
     // Synthesis publishes a `downloadId` that only the synthesizing daemon can
     // serve, so chunk, finalize and abort stay bound to that same machine.
     const machine = this.machine.bindOperation(params.originMachineId);
-    const recipient = createTransferRecipientKeyPair();
     const { signal, entry: _entry, originMachineId: _originMachineId, input } = params;
     const started = parseCredentialResponse(DaemonVoiceSpeechSynthesizeResponseSchema, await machine.invoke(
       RPC_METHODS.DAEMON_VOICE_SPEECH_SYNTHESIZE,
@@ -153,7 +151,6 @@ export class BundledSpeechDaemonClient {
         input,
         ...(params.voicePreference ? { voicePreference: params.voicePreference } : {}),
         requestId: randomUUID(),
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       },
       signal,
     ));
@@ -170,7 +167,6 @@ export class BundledSpeechDaemonClient {
       abort: async (payload) => parseCredentialResponse(DaemonVoiceSpeechDownloadAbortResponseSchema, await machine.invoke(
         RPC_METHODS.DAEMON_VOICE_SPEECH_DOWNLOAD_ABORT, payload,
       )),
-      recipientSecretKeySeed: recipient.recipientSecretKeySeed,
       writeBytes: async (bytes) => { chunks.push(bytes); },
       signal: signal ?? null,
     });

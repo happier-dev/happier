@@ -33,15 +33,13 @@ to your machine, so where a machine exposes a Tailscale Serve route, the web
 client can use that instead of falling back to the relay.
 
 <Callout type="info">
-  In 0.3 development builds, encryption protects the connection in transit.
+  In 0.3 development builds, TLS or Iroh protects network connections. On the
+  same computer, the desktop app can reach its daemon over local HTTP.
   An encrypted Session keeps attachments sent through its Session connection
-  private from your Home, even on a plaintext machine. Ordinary machine
-  requests follow that machine's encryption mode. Your Home can read
-  plaintext requests it relays. Transfers with their own end-to-end
-  encryption, such as Session handoff, keep their contents private from the
-  relay. Voice diagnostic exports, bundled speech files, and speech-to-text
-  audio uploads also encrypt their audio, including on the desktop app's
-  connection to the daemon on the same computer.
+  private from your Home, even on a plaintext machine. Machine requests
+  through Home follow that machine's encryption mode. Home sees ciphertext
+  for encrypted requests and can read plaintext requests it relays.
+  Session handoff keeps file contents private from the relay.
 </Callout>
 
 ## What uses this

@@ -326,20 +326,18 @@ describe('Browser consumers preserve the real scoped RPC refusal', () => {
   });
 });
 
-describe('Classic transfer chunks through the Home', () => {
+describe('Transfer chunks through the Home', () => {
   it.each(['e2ee', 'plain'] as const)('uses the %s Machine envelope for restore and voice chunks', async (mode) => {
     stored.token = tokenFor(ACCOUNT);
     const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(81)) : null;
     const dataKey = new Uint8Array(32).fill(82);
-    const raw = 'classic-transfer-bytes-fixture';
+    const raw = 'transfer-bytes-fixture';
     const bytes = Buffer.from(raw);
-    const payloadBase64 = bytes.toString('base64');
-    // Use unsealed chunk contents inside the Machine envelope to isolate what the
-    // outer carrier exposes without depending on the chunk's legacy format.
-    const upload = { uploadId: 'upload-1', index: 0, payloadBase64 };
+    const contentBase64 = bytes.toString('base64');
+    const upload = { uploadId: 'upload-1', index: 0, contentBase64 };
     const download = { downloadId: 'download-1', index: 0 };
     const uploaded = { success: true };
-    const downloaded = { success: true, isLast: true, payloadBase64 };
+    const downloaded = { success: true, isLast: true, contentBase64 };
 
     await encryption?.initializeMachines(new Map([[MACHINE, dataKey]]));
     const cipher = encryption?.getMachineEncryption(MACHINE);
@@ -394,7 +392,7 @@ describe('Classic transfer chunks through the Home', () => {
           expect(acknowledgement).toEqual({ ok: true, result: expect.any(String) });
           const frames = JSON.stringify({ request, acknowledgement });
           expect(frames).not.toContain(raw);
-          expect(frames).not.toContain(payloadBase64);
+          expect(frames).not.toContain(contentBase64);
           expect(frames).not.toContain([...bytes].join(','));
         } else {
           expect(request.params).toEqual(requests[index]);

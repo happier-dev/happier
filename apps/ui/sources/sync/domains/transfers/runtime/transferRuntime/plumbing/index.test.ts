@@ -12,8 +12,7 @@ describe('bulk transfer low-level helpers', () => {
         const sendChunk = vi.fn(async (_request: {
             uploadId: string;
             index: number;
-            payloadBase64: string;
-            encryptedDataKeyEnvelopeBase64: string;
+            contentBase64: string;
         }) => ({ success: true as const }));
         const finalize = vi.fn(async (_request: { uploadId: string }) => ({
             success: true as const,
@@ -30,7 +29,6 @@ describe('bulk transfer low-level helpers', () => {
                 success: true as const,
                 uploadId: 'upload-1',
                 chunkSizeBytes: 2,
-                recipientPublicKeyBase64: Buffer.alloc(32, 9).toString('base64'),
             }),
             sendChunk,
             finalize,
@@ -40,7 +38,11 @@ describe('bulk transfer low-level helpers', () => {
         });
 
         expect(readBytes).toHaveBeenCalledTimes(3);
-        expect(sendChunk).toHaveBeenCalledTimes(3);
+        expect(sendChunk.mock.calls.map(([request]) => request)).toEqual([
+            { uploadId: 'upload-1', index: 0, contentBase64: 'aGU=' },
+            { uploadId: 'upload-1', index: 1, contentBase64: 'bGw=' },
+            { uploadId: 'upload-1', index: 2, contentBase64: 'bw==' },
+        ]);
         expect(finalize).toHaveBeenCalledWith({ uploadId: 'upload-1' });
         expect(close).toHaveBeenCalledTimes(1);
     });

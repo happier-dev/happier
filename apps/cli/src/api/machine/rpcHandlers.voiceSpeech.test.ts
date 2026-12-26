@@ -3,6 +3,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
+  DaemonVoiceSpeechDownloadChunkResponseSchema,
+  DaemonVoiceSpeechTranscribeUploadInitResponseSchema,
   PluginInstallReviewPrincipalDigestSchema,
   accountSettingsParse,
   resolveVoiceSpeechSettingsCorrespondence,
@@ -21,12 +23,6 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createConnectedAccountPurposeBindingOwner, type ConnectedAccountPurposeBindingOwnerDependencies } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
-
-import {
-  createEncryptedTransferChunkEnvelope,
-  createTransferRecipientKeyPair,
-  decryptEncryptedTransferChunkEnvelope,
-} from '@happier-dev/transfers/node';
 
 import {
   registerMachineVoiceSpeechRpcHandlers,
@@ -303,20 +299,15 @@ async function upload(
   handlers: ReturnType<typeof manager>['handlers'],
   bytes: Uint8Array,
 ) {
-  const init = await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE_UPLOAD_INIT)?.({
+  const init = DaemonVoiceSpeechTranscribeUploadInitResponseSchema.parse(await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE_UPLOAD_INIT)?.({
     target,
     sizeBytes: bytes.byteLength,
     mimeType: 'audio/wav',
     fileName: 'recording.wav',
-  }) as Readonly<{ success: true; uploadId: string; recipientPublicKeyBase64: string }>;
-  const encrypted = createEncryptedTransferChunkEnvelope({
-    transferId: init.uploadId,
-    sequence: 0,
-    payload: Buffer.from(bytes),
-    recipientPublicKeyBase64: init.recipientPublicKeyBase64,
-  });
+  }));
+  if (!init.success) throw new Error(init.error);
   await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE_UPLOAD_CHUNK)?.({
-    uploadId: init.uploadId, index: 0, ...encrypted,
+    uploadId: init.uploadId, index: 0, contentBase64: Buffer.from(bytes).toString('base64'),
   });
   await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE_UPLOAD_FINALIZE)?.({ uploadId: init.uploadId });
   return init.uploadId;
@@ -340,16 +331,13 @@ describe('unified Voice speech machine RPC', () => {
     const registration = registerMachineVoiceSpeechRpcHandlers({
       rpcHandlerManager: registrar,
     });
-    const recipient = createTransferRecipientKeyPair();
     try {
       await expect(handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_SYNTHESIZE)?.({
         target, requestId: 'bound-voice', input: 'Hello', voicePreference: preference,
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       })).resolves.toMatchObject({ ok: true, appliedVoice: actualVoice });
       await expect(handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_SYNTHESIZE)?.({
         target, requestId: 'wrong-field', input: 'Hello',
         voicePreference: { ...preference, settingFieldPath: 'format', value: 'mp3' },
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       })).resolves.toEqual({ ok: false, errorCode: 'invalid_parameters' });
       expect(synthesize).toHaveBeenCalledOnce();
     } finally { await registration.dispose(); }
@@ -899,7 +887,6 @@ describe('unified Voice speech machine RPC', () => {
         } };
     await admitSpeech(runtime, contribution({ roles: [kind === 'transcribe' ? 'dictation_stt' : 'conversation_tts'] }));
     const registration = registerMachineVoiceSpeechRpcHandlers({ rpcHandlerManager: registrar });
-    const recipient = createTransferRecipientKeyPair();
     const pending = kind === 'transcribe'
       ? handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE)?.({
           target, requestId: 'finite-receipt', mimeType: 'audio/wav',
@@ -907,7 +894,6 @@ describe('unified Voice speech machine RPC', () => {
         })
       : handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_SYNTHESIZE)?.({
           target, requestId: 'finite-receipt', input: 'Hello',
-          recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
         });
     try {
       await started;
@@ -943,11 +929,9 @@ describe('unified Voice speech machine RPC', () => {
         rpcHandlerManager: registrar,
       });
       const controller = new AbortController();
-      const recipient = createTransferRecipientKeyPair();
       let settled = false;
       const pending = handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_SYNTHESIZE)?.({
         target, requestId: 'tts-pending', input: 'Hello',
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       }, { signal: controller.signal });
       void pending?.then(() => { settled = true; });
       await started;
@@ -1100,9 +1084,8 @@ describe('unified Voice speech machine RPC', () => {
     const registration = registerMachineVoiceSpeechRpcHandlers({
       rpcHandlerManager: registrar,
     });
-    const recipient = createTransferRecipientKeyPair();
     const invoke = (text: string) => handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_SYNTHESIZE)?.({
-      target, requestId: 'tts-input-cap', input: text, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
+      target, requestId: 'tts-input-cap', input: text,
     });
     try {
       await expect(invoke(input)).resolves.toEqual({ ok: false, errorCode: 'invalid_parameters' });
@@ -1122,29 +1105,10 @@ describe('unified Voice speech machine RPC', () => {
     const registration = registerMachineVoiceSpeechRpcHandlers({
       rpcHandlerManager: registrar,
     });
-    const recipient = createTransferRecipientKeyPair();
 
     await expect(handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_SYNTHESIZE)?.({
       target, requestId: 'tts-over', input: 'Hello',
-      recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
     })).resolves.toEqual({ ok: false, errorCode: 'provider_response_invalid' });
-    await registration.dispose();
-  });
-
-  it('rejects an invalid transfer key before runtime or credential access', async () => {
-    const { handlers, registrar } = manager();
-    // A misordered runtime lookup would return provider_unavailable from this
-    // real admitted registry instead of the required key-validation refusal.
-    await retireSpeech();
-    const registration = registerMachineVoiceSpeechRpcHandlers({
-      rpcHandlerManager: registrar,
-    });
-
-    await expect(handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_SYNTHESIZE)?.({
-      target, requestId: 'tts-invalid-key', input: 'Hello',
-      recipientPublicKeyBase64: Buffer.alloc(31).toString('base64'),
-    })).resolves.toEqual({ ok: false, errorCode: 'invalid_parameters' });
-    expect(pluginReloadController.getState().activeRegistry?.voiceSpeechProviders?.read(target)).toBeNull();
     await registration.dispose();
   });
 
@@ -1159,16 +1123,14 @@ describe('unified Voice speech machine RPC', () => {
     const registration = registerMachineVoiceSpeechRpcHandlers({
       rpcHandlerManager: registrar,
     });
-    const recipient = createTransferRecipientKeyPair();
 
     await expect(handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_SYNTHESIZE)?.({
       target, requestId: 'tts-request-id', input: 'Hello',
-      recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
     })).resolves.toEqual({ ok: false, errorCode: 'provider_response_invalid' });
     await registration.dispose();
   });
 
-  it('never passes the transfer recipient key to synthesize and copies a shared subarray before publication', async () => {
+  it('copies a shared synthesis subarray before publishing the download bytes', async () => {
     const { handlers, registrar } = manager();
     const backing = new Uint8Array(new SharedArrayBuffer(5));
     backing.set([9, 1, 2, 3, 9]);
@@ -1178,7 +1140,6 @@ describe('unified Voice speech machine RPC', () => {
         requestId: 'tts-1', input: 'Hello', model: null, voiceName: 'en-US-A',
         languageCode: null, format: 'wav', speakingRate: null, pitch: null,
       });
-      expect(request).not.toHaveProperty('recipientPublicKeyBase64');
       expect(context.credentials).toEqual(credentials);
       return { requestId: request.requestId, bytes: providerBytes, mimeType: 'audio/wav' as const };
     });
@@ -1186,23 +1147,16 @@ describe('unified Voice speech machine RPC', () => {
     const registration = registerMachineVoiceSpeechRpcHandlers({
       rpcHandlerManager: registrar,
     });
-    const recipient = createTransferRecipientKeyPair();
     const response = await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_SYNTHESIZE)?.({
       target, requestId: 'tts-1', input: 'Hello',
-      recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
     }) as Readonly<{ ok: true; downloadId: string }>;
     providerBytes.fill(8);
-    const chunk = await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_DOWNLOAD_CHUNK)?.({
+    const chunk = DaemonVoiceSpeechDownloadChunkResponseSchema.parse(await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_DOWNLOAD_CHUNK)?.({
       downloadId: response.downloadId, index: 0,
-    }) as Readonly<{ payloadBase64: string; encryptedDataKeyEnvelopeBase64: string }>;
+    }));
+    if (!chunk.success) throw new Error(chunk.error);
 
-    expect([...decryptEncryptedTransferChunkEnvelope({
-      transferId: response.downloadId,
-      sequence: 0,
-      payloadBase64: chunk.payloadBase64,
-      encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64,
-      recipientSecretKeySeed: recipient.recipientSecretKeySeed,
-    })]).toEqual([1, 2, 3]);
+    expect([...Buffer.from(chunk.contentBase64, 'base64')]).toEqual([1, 2, 3]);
     await registration.dispose();
   });
 
@@ -1247,29 +1201,22 @@ describe('unified Voice speech machine RPC', () => {
     const registration = registerMachineVoiceSpeechRpcHandlers({
       rpcHandlerManager: registrar,
     });
-    const recipient = createTransferRecipientKeyPair();
     const response = await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_SYNTHESIZE)?.({
       target: { pluginId: 'examples.public-sdk-review-assistant', localId: 'speech-tts' },
       requestId: 'public-authoring-tts',
       input: 'Hello from the public SDK',
-      recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
     }) as Readonly<{ ok: boolean; downloadId?: string; mimeType?: string; errorCode?: string }>;
     if (!response.ok || !response.downloadId) {
       throw new Error(`public_authoring_tts_failed:${response.errorCode ?? 'unknown'}`);
     }
-    const chunk = await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_DOWNLOAD_CHUNK)?.({
+    const chunk = DaemonVoiceSpeechDownloadChunkResponseSchema.parse(await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_DOWNLOAD_CHUNK)?.({
       downloadId: response.downloadId,
       index: 0,
-    }) as Readonly<{ payloadBase64: string; encryptedDataKeyEnvelopeBase64: string }>;
+    }));
+    if (!chunk.success) throw new Error(chunk.error);
 
     expect(response).toEqual(expect.objectContaining({ ok: true, mimeType: 'audio/wav' }));
-    expect([...decryptEncryptedTransferChunkEnvelope({
-      transferId: response.downloadId,
-      sequence: 0,
-      payloadBase64: chunk.payloadBase64,
-      encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64,
-      recipientSecretKeySeed: recipient.recipientSecretKeySeed,
-    })]).toEqual([82, 73, 70, 70]);
+    expect([...Buffer.from(chunk.contentBase64, 'base64')]).toEqual([82, 73, 70, 70]);
     await registration.dispose();
   });
 
@@ -1308,13 +1255,11 @@ describe('unified Voice speech machine RPC', () => {
     const registration = registerMachineVoiceSpeechRpcHandlers({
       rpcHandlerManager: registrar,
     });
-    const recipient = createTransferRecipientKeyPair();
 
     const response = await handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_SYNTHESIZE)?.({
       target,
       requestId: 'tts-snapshot',
       input: 'Hello',
-      recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
     });
 
     expect(response).toMatchObject({ ok: true, requestId: 'tts-snapshot', mimeType: 'audio/wav' });

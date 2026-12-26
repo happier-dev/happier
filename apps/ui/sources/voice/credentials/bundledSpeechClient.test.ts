@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { waitForTestEvent } from '@/dev/testkit';
 import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
-import { DaemonVoiceSpeechSynthesizeRequestSchema, DaemonVoiceSpeechTranscribeRequestSchema,
-  DaemonVoiceSpeechTranscribeUploadChunkRequestSchema } from '@happier-dev/protocol/daemon/voiceSpeech';
+import { DaemonVoiceSpeechSynthesizeRequestSchema, DaemonVoiceSpeechTranscribeRequestSchema } from '@happier-dev/protocol/daemon/voiceSpeech';
 
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -11,7 +10,6 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { createEncryptedTransferChunkEnvelope, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption';
 
 const fileBoundary = vi.hoisted(() => ({ current: undefined as
   ReturnType<typeof import('@/dev/testkit/mocks/expoFileSystem')['createExpoFileSystemFileMock']> | undefined }));
@@ -59,20 +57,12 @@ function clientWithDaemonReply(reply: typeof daemonReply, machineId = 'machine-1
 
 await import('expo-file-system');
 const filesystem = fileBoundary.current!;
-const uploadRecipient = createTransferRecipientKeyPair();
-const speechBytes = new Uint8Array([7, 8, 9]);
-
-/** Daemon wire responses use the real encryption producer consumed by transfer plumbing. */
 async function serveUpload(request: Readonly<{ method: string; payload: unknown }>) {
   if (request.method === 'daemon.voice.speech.transcribe.upload.init') return {
     success: true, uploadId: 'upload-1', chunkSizeBytes: 4,
-    recipientPublicKeyBase64: uploadRecipient.recipientPublicKeyBase64,
   };
   if (request.method === 'daemon.voice.speech.transcribe.upload.chunk') {
-    const payload = DaemonVoiceSpeechTranscribeUploadChunkRequestSchema.parse(request.payload);
-    await expect(decryptEncryptedTransferChunkEnvelope({ ...payload,
-      transferId: payload.uploadId, sequence: payload.index, recipientSecretKeySeed: uploadRecipient.recipientSecretKeySeed,
-    })).resolves.toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect(request.payload).toEqual({ uploadId: 'upload-1', index: 0, contentBase64: 'AQIDBA==' });
     return { success: true };
   }
   if (request.method === 'daemon.voice.speech.transcribe.upload.finalize') return {
@@ -244,7 +234,6 @@ describe('bundled speech selected-daemon client', () => {
 
   it('uses the same supplied contribution for transcribe and synthesize targets', async () => {
     const voicePreference = { providerContributionId: 'acme.voice/speech-v2', settingFieldPath: 'voiceName', value: 'bound-voice' };
-    let encryptedSpeech: Awaited<ReturnType<typeof createEncryptedTransferChunkEnvelope>>;
     const rpc = vi.fn(async (request: Readonly<{ method: string; payload: unknown }>) => {
       const upload = await serveUpload(request);
       if (upload) return upload;
@@ -264,11 +253,8 @@ describe('bundled speech selected-daemon client', () => {
           requestId: expect.any(String),
           input: 'hello',
           voicePreference,
-          recipientPublicKeyBase64: expect.any(String),
         });
         const synthesized = DaemonVoiceSpeechSynthesizeRequestSchema.parse(request.payload);
-        encryptedSpeech = await createEncryptedTransferChunkEnvelope({ transferId: 'download-1', sequence: 0,
-          payload: speechBytes, recipientPublicKeyBase64: synthesized.recipientPublicKeyBase64 });
         return {
           ok: true,
           requestId: synthesized.requestId,
@@ -279,7 +265,7 @@ describe('bundled speech selected-daemon client', () => {
           appliedVoice: voicePreference,
         };
       }
-      if (request.method === 'daemon.voice.speech.download.chunk') return { success: true, ...encryptedSpeech!, isLast: true };
+      if (request.method === 'daemon.voice.speech.download.chunk') return { success: true, contentBase64: 'BwgJ', isLast: true };
       if (request.method === 'daemon.voice.speech.download.finalize') return { success: true };
       throw new Error(`unexpected_method:${request.method}`);
     });
@@ -374,14 +360,16 @@ describe('bundled speech selected-daemon client', () => {
 
   it('keeps every synthesis download phase on the machine that produced the download', async () => {
     const dispatched: Array<Readonly<{ machineId: string; method: string }>> = [];
-    let encryptedSpeech: Awaited<ReturnType<typeof createEncryptedTransferChunkEnvelope>>;
     const rpc = vi.fn(async (request: Readonly<{ machineId: string; method: string; payload: unknown }>) => {
       dispatched.push({ machineId: request.machineId, method: request.method });
       if (request.method === 'daemon.voice.speech.synthesize') {
         selectMachine('machine-b');
+        expect(request.payload).toEqual({
+          target: { pluginId: 'acme.voice', localId: 'speech-v2' },
+          requestId: expect.any(String),
+          input: 'hello',
+        });
         const synthesized = DaemonVoiceSpeechSynthesizeRequestSchema.parse(request.payload);
-        encryptedSpeech = await createEncryptedTransferChunkEnvelope({ transferId: 'download-1', sequence: 0,
-          payload: speechBytes, recipientPublicKeyBase64: synthesized.recipientPublicKeyBase64 });
         return {
           ok: true,
           requestId: synthesized.requestId,
@@ -394,7 +382,7 @@ describe('bundled speech selected-daemon client', () => {
       if (request.method === 'daemon.voice.speech.download.chunk') {
         return {
           success: true,
-          ...encryptedSpeech!,
+          contentBase64: 'BwgJ',
           isLast: true,
         };
       }
@@ -414,7 +402,7 @@ describe('bundled speech selected-daemon client', () => {
     expect(resolveVoiceExecutionMachineId()).toBe('machine-b');
   });
 
-  it('retires the staged upload and closes the native reader when an encrypted chunk is refused', async () => {
+  it('retires the staged upload and closes the native reader when a chunk is refused', async () => {
     const methods: string[] = [];
     const client = clientWithDaemonReply(async request => {
       methods.push(request.method);
@@ -433,7 +421,7 @@ describe('bundled speech selected-daemon client', () => {
     expect(filesystem.close.mock.calls).toEqual([['file:///recording.wav']]);
   });
 
-  it('rejects a corrupt encrypted download and retires its daemon custody', async () => {
+  it('rejects a truncated download and retires its daemon custody', async () => {
     const methods: string[] = [];
     const client = clientWithDaemonReply(async request => {
       methods.push(request.method);
@@ -441,7 +429,7 @@ describe('bundled speech selected-daemon client', () => {
         requestId: DaemonVoiceSpeechSynthesizeRequestSchema.parse(request.payload).requestId,
         downloadId: 'download-corrupt', sizeBytes: 3, mimeType: 'audio/wav', chunkSizeBytes: 3 };
       if (request.method === 'daemon.voice.speech.download.chunk') return {
-        success: true, payloadBase64: 'BwgJ', encryptedDataKeyEnvelopeBase64: 'ZW52ZWxvcGU=', isLast: true,
+        success: true, contentBase64: 'Bwg=', isLast: true,
       };
       if (request.method === 'daemon.voice.speech.download.abort') return { success: true };
       throw new Error(`unexpected_method:${request.method}`);

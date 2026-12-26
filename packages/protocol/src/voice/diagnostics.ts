@@ -205,7 +205,6 @@ const VoiceSpeechDiagnosticArtifactIdV1Schema = lazyZodSchema(() => z.string().c
 export const VoiceSpeechDiagnosticArtifactDownloadInitRequestV1Schema = lazyZodSchema(() => z.strictObject({
   artifactId: VoiceSpeechDiagnosticArtifactIdV1Schema,
   intent: z.literal('user_confirmed_export'),
-  recipientPublicKeyBase64: z.string().check(z.minLength(32), z.maxLength(1024)),
 }));
 export const VoiceSpeechDiagnosticArtifactDownloadInitResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('success', [
   z.strictObject({
@@ -224,8 +223,7 @@ export const VoiceSpeechDiagnosticArtifactDownloadChunkRequestV1Schema = lazyZod
 export const VoiceSpeechDiagnosticArtifactDownloadChunkResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('success', [
   z.strictObject({
     success: z.literal(true),
-    payloadBase64: z.string(),
-    encryptedDataKeyEnvelopeBase64: z.string(),
+    contentBase64: z.string(),
     isLast: z.boolean(),
   }),
   z.strictObject({ success: z.literal(false), error: z.string(), errorCode: z.optional(z.string()) }),

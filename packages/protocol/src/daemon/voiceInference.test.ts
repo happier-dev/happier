@@ -835,13 +835,11 @@ describe('daemonVoiceInference schemas', () => {
             success: true,
             uploadId: 'upload-1',
             chunkSizeBytes: 1024,
-            recipientPublicKeyBase64: 'abc123',
         });
         const sttUploadChunk = DaemonVoiceInferenceSttUploadChunkRequestSchema.parse({
             uploadId: 'upload-1',
             index: 0,
-            payloadBase64: 'Zm9v',
-            encryptedDataKeyEnvelopeBase64: 'YmFy',
+            contentBase64: 'Zm9v',
         });
         const sttUploadFinalize = DaemonVoiceInferenceSttUploadFinalizeResponseSchema.parse({
             success: true,
@@ -890,13 +888,11 @@ describe('daemonVoiceInference schemas', () => {
             success: true,
             uploadId: 'upload-1',
             chunkSizeBytes: 1024,
-            recipientPublicKeyBase64: 'abc123',
         });
         expect(sttUploadChunk).toEqual({
             uploadId: 'upload-1',
             index: 0,
-            payloadBase64: 'Zm9v',
-            encryptedDataKeyEnvelopeBase64: 'YmFy',
+            contentBase64: 'Zm9v',
         });
         expect(sttUploadFinalize).toEqual({
             success: true,

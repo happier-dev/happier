@@ -19,7 +19,6 @@ import {
   DaemonVoiceInferenceSttStreamFinishRequestSchema,
   DaemonVoiceInferenceSttStreamStartRequestSchema,
 } from '@happier-dev/protocol/daemon/voiceInference';
-const { createTransferRecipientKeyPair } = await import("@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption");
 
 const daemonRpcResponder = vi.fn();
 
@@ -27,7 +26,7 @@ const daemonRpcResponder = vi.fn();
 vi.mock('@more-tech/react-native-libsodium', () => import('libsodium-wrappers'));
 vi.mock('@/platform/cryptoRandom', () => import('@/platform/cryptoRandom.node'));
 
-// Physical file handle only; the native/web upload readers and encrypted transfer remain real.
+// Only the physical file handle is mocked. The native/web upload readers and chunk sender remain real.
 vi.mock('expo-file-system', () => ({ File: class {
   open() {
     return { size: 5, offset: 0, readBytes: () => new Uint8Array(Buffer.from('hello')), close() {} };
@@ -210,11 +209,10 @@ describe('DaemonVoiceInferenceClient', () => {
     const cleanupEntered = createDeferred<void>();
     const cleanupReply = createDeferred<void>();
     const caller = new AbortController();
-    const recipient = createTransferRecipientKeyPair();
+
     daemonRpcResponder.mockImplementation(async (input: { method: string; payload: { requestId?: string } }) => {
       if (input.method === 'daemon.voiceInference.stt.upload.init') return {
         success: true, uploadId: 'cleanup-upload', chunkSizeBytes: 1024,
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       };
       if (input.method === 'daemon.voiceInference.stt.upload.chunk') {
         chunkEntered.resolve();
@@ -530,17 +528,16 @@ describe('DaemonVoiceInferenceClient', () => {
   });
 
   it('uploads recorded audio and returns daemon STT transcription', async () => {
-    const recipientKeyPair = createTransferRecipientKeyPair();
     daemonRpcResponder.mockImplementation(async (input: any) => {
       if (input.method === 'daemon.voiceInference.stt.upload.init') {
         return {
           success: true,
           uploadId: 'upload-1',
           chunkSizeBytes: 1024,
-          recipientPublicKeyBase64: recipientKeyPair.recipientPublicKeyBase64,
         };
       }
       if (input.method === 'daemon.voiceInference.stt.upload.chunk') {
+        expect(input.payload).toEqual({ uploadId: 'upload-1', index: 0, contentBase64: 'aGVsbG8=' });
         return { success: true };
       }
       if (input.method === 'daemon.voiceInference.stt.upload.finalize') {
@@ -813,12 +810,10 @@ describe('DaemonVoiceInferenceClient', () => {
     bindUnrelatedSession('qa-session-target', 'machine-qa');
     daemonRpcResponder.mockImplementation(async (input: any) => {
       if (input.method === 'daemon.voiceInference.stt.upload.init') {
-        const recipientKeyPair = createTransferRecipientKeyPair();
         return {
           success: true,
           uploadId: 'upload-qa',
           chunkSizeBytes: 1024,
-          recipientPublicKeyBase64: recipientKeyPair.recipientPublicKeyBase64,
         };
       }
       if (input.method === 'daemon.voiceInference.stt.upload.chunk') {
@@ -874,14 +869,13 @@ describe('DaemonVoiceInferenceClient', () => {
         { type: 'audio/webm;codecs=opus' },
       ),
     };
-    const recipientKeyPair = createTransferRecipientKeyPair();
+
     daemonRpcResponder.mockImplementation(async (input: any) => {
       if (input.method === 'daemon.voiceInference.stt.upload.init') {
         return {
           success: true,
           uploadId: 'upload-chrome-webm',
           chunkSizeBytes: 64 * 1024,
-          recipientPublicKeyBase64: recipientKeyPair.recipientPublicKeyBase64,
         };
       }
       if (input.method === 'daemon.voiceInference.stt.upload.chunk') {

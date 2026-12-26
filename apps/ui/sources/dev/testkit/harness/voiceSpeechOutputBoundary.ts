@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { encodeBase64 } from '@/encryption/base64';
 import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
 import Module, { createRequire } from 'node:module';
 import { installDisconnectedServerSocketBoundary } from './serverAccountConnectionHarness';
@@ -207,7 +208,7 @@ export function createVoiceSpeechOutputBoundary(input: Readonly<{ getAccount: ()
       nativeListVoices.mockResolvedValue([{ id: 'af_heart', title: 'Heart', sid: 0 }]);
       let segmentProduced = false;
       let daemonText = '';
-      let encryptedSpeech: Awaited<ReturnType<typeof import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption')['createEncryptedTransferChunkEnvelope']>> | undefined;
+      let speechContentBase64: string | undefined;
       machineRpc.mockReset();
       machineRpc.mockImplementation(async (request: { method: string; payload: { requestId?: string; text?: string; segmentIndex?: number } }) => {
         const output = { codec: 'wav', mimeType: 'audio/wav' };
@@ -235,17 +236,15 @@ export function createVoiceSpeechOutputBoundary(input: Readonly<{ getAccount: ()
           const input = DaemonVoiceSpeechSynthesizeRequestSchema.parse(request.payload);
           const result = await speechSynthesizeRpc(input);
           if ('errorCode' in result) return DaemonVoiceSpeechSynthesizeResponseSchema.parse({ ok: false, errorCode: result.errorCode });
-          const { createEncryptedTransferChunkEnvelope } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption');
-          encryptedSpeech = await createEncryptedTransferChunkEnvelope({ transferId: 'speech-download', sequence: 0,
-            payload: result.bytes, recipientPublicKeyBase64: input.recipientPublicKeyBase64 });
+          speechContentBase64 = encodeBase64(result.bytes, 'base64');
           return DaemonVoiceSpeechSynthesizeResponseSchema.parse({ ok: true, requestId: input.requestId,
             downloadId: 'speech-download', sizeBytes: result.bytes.byteLength, chunkSizeBytes: result.bytes.byteLength,
             mimeType: result.mimeType, ...('appliedVoice' in result ? { appliedVoice: result.appliedVoice }
               : input.voicePreference ? { appliedVoice: input.voicePreference } : {}) });
         }
         if (request.method === 'daemon.voice.speech.download.chunk') {
-          if (!encryptedSpeech) throw new Error('Speech download was not initialized');
-          return DaemonVoiceSpeechDownloadChunkResponseSchema.parse({ success: true, ...encryptedSpeech, isLast: true });
+          if (speechContentBase64 === undefined) throw new Error('Speech download was not initialized');
+          return DaemonVoiceSpeechDownloadChunkResponseSchema.parse({ success: true, contentBase64: speechContentBase64, isLast: true });
         }
         if (request.method === 'daemon.voice.speech.download.finalize' || request.method === 'daemon.voice.speech.download.abort') return { success: true };
         throw new Error(`Unexpected speech RPC: ${request.method}`);

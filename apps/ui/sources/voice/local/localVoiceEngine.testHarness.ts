@@ -31,7 +31,6 @@ import { ExecutionRunTurnStreamStartResponseSchema, ExecutionRunTurnStreamReadRe
     ExecutionRunUserTranscriptCommitRequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { createTransferRecipientKeyPair } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createExistingSessionDirectoryPreflightResult, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -61,7 +60,7 @@ import type { StorageState } from '@/sync/store/types';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createHash } from 'node:crypto';
-import { decryptEncryptedTransferChunkEnvelope } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption';
+import { decodeBase64 } from '@/encryption/base64';
 import { DaemonVoiceSpeechTranscribeRequestSchema, DaemonVoiceSpeechTranscribeResponseSchema,
     DaemonVoiceSpeechTranscribeUploadInitRequestSchema, DaemonVoiceSpeechTranscribeUploadInitResponseSchema,
     DaemonVoiceSpeechTranscribeUploadChunkRequestSchema, DaemonVoiceSpeechTranscribeUploadChunkResponseSchema,
@@ -1186,8 +1185,7 @@ export function registerLocalVoiceEngineHarnessHooks(options?: Readonly<{
         localVoiceSpeechTranscription.mockReset();
         localVoiceSpeechTranscription.mockResolvedValue('');
         localVoiceUploadedAudio = new Uint8Array();
-        let uploadRecipient: ReturnType<typeof createTransferRecipientKeyPair> | undefined;
-        let uploadedSize = 0;
+        let uploadedSize: number | undefined;
         machineRpcWithServerScope.mockImplementation(async (request: any) => {
             switch (request?.method) {
                 case RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT:
@@ -1200,22 +1198,17 @@ export function registerLocalVoiceEngineHarnessHooks(options?: Readonly<{
                 case RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE_UPLOAD_INIT: {
                     const input = DaemonVoiceSpeechTranscribeUploadInitRequestSchema.parse(request.payload);
                     uploadedSize = input.sizeBytes;
-                    uploadRecipient = createTransferRecipientKeyPair();
                     localVoiceUploadedAudio = new Uint8Array();
                     return DaemonVoiceSpeechTranscribeUploadInitResponseSchema.parse({
                         success: true,
                         uploadId: 'local-engine-test-upload',
                         chunkSizeBytes: 64 * 1024,
-                        recipientPublicKeyBase64: uploadRecipient.recipientPublicKeyBase64,
                     });
                 }
                 case RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE_UPLOAD_CHUNK: {
                     const input = DaemonVoiceSpeechTranscribeUploadChunkRequestSchema.parse(request.payload);
-                    if (!uploadRecipient) throw new Error('Expected initialized upload');
-                    const bytes = await decryptEncryptedTransferChunkEnvelope({ transferId: input.uploadId,
-                        sequence: input.index, payloadBase64: input.payloadBase64,
-                        encryptedDataKeyEnvelopeBase64: input.encryptedDataKeyEnvelopeBase64,
-                        recipientSecretKeySeed: uploadRecipient.recipientSecretKeySeed });
+                    if (uploadedSize === undefined) throw new Error('Expected initialized upload');
+                    const bytes = decodeBase64(input.contentBase64, 'base64');
                     localVoiceUploadedAudio = new Uint8Array([...localVoiceUploadedAudio, ...bytes]);
                     return DaemonVoiceSpeechTranscribeUploadChunkResponseSchema.parse({ success: true });
                 }

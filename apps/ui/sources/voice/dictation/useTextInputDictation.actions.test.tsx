@@ -5,7 +5,6 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture, createPlainMachineRowFixture, createRootLayoutFeaturesResponse, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createTransferRecipientKeyPair } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
@@ -158,10 +157,10 @@ describe('mounted field Dictation Actions', () => {
                 if (microphoneRefused) throw Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' });
                 return { getTracks: () => [{ stop() {} }] };
             } } });
-        const recipient = createTransferRecipientKeyPair();
+
         let transcriptionFails = true;
         machineRpc.mockImplementation(async ({ method }: { method: string }) => {
-            if (method.endsWith('upload.init')) return { success: true, uploadId: 'dictation-upload', chunkSizeBytes: 65536, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
+            if (method.endsWith('upload.init')) return { success: true, uploadId: 'dictation-upload', chunkSizeBytes: 65536 };
             if (method.endsWith('upload.chunk') || method.endsWith('upload.abort')) return { success: true };
             if (method.endsWith('upload.finalize')) return { success: true, uploadId: 'dictation-upload', path: '/tmp/dictation.webm', sizeBytes: blob.size, sha256: 'abc' };
             if (method.endsWith('stt.transcribe')) {

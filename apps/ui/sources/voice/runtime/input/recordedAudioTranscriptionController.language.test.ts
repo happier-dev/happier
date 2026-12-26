@@ -10,7 +10,6 @@ import {
   DaemonVoiceInferenceSttUploadInitResponseSchema, DaemonVoiceInferenceSttUploadChunkResponseSchema,
   DaemonVoiceInferenceSttUploadFinalizeResponseSchema, DaemonVoiceInferenceSttTranscribeResponseSchema,
 } from '@happier-dev/protocol/daemon/voiceInference';
-const { createTransferRecipientKeyPair } = await import("@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption");
 const { storage } = await import("@/sync/domains/state/storage");
 const { getActiveServerSnapshot } = await import("@/sync/domains/server/serverRuntime");
 const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import("@/sync/api/capabilities/serverFeaturesClient");
@@ -55,11 +54,11 @@ beforeEach(async () => {
       caps: MachineLiveStreamRelayCapsV1Schema.parse({}), disabledReason: null,
     } } } } }),
   } });
-  const recipient = createTransferRecipientKeyPair();
+
   rpc.mockReset();
   rpc.mockImplementation(async (input: { method: string; payload: { requestId?: string; language?: string | null; packId?: string } }) => {
     switch (input.method) {
-      case 'daemon.voiceInference.stt.upload.init': return DaemonVoiceInferenceSttUploadInitResponseSchema.parse({ success: true, uploadId: 'language-upload', chunkSizeBytes: 1024, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 });
+      case 'daemon.voiceInference.stt.upload.init': return DaemonVoiceInferenceSttUploadInitResponseSchema.parse({ success: true, uploadId: 'language-upload', chunkSizeBytes: 1024 });
       case 'daemon.voiceInference.stt.upload.chunk': return DaemonVoiceInferenceSttUploadChunkResponseSchema.parse({ success: true });
       case 'daemon.voiceInference.stt.upload.finalize': return DaemonVoiceInferenceSttUploadFinalizeResponseSchema.parse({ success: true, uploadId: 'language-upload', path: '/tmp/language.wav', sizeBytes: 4, sha256: createHash('sha256').update(new Uint8Array([1, 2, 3, 4])).digest('hex') });
       case 'daemon.voiceInference.stt.transcribe': return DaemonVoiceInferenceSttTranscribeResponseSchema.parse({ ok: true, requestId: input.payload.requestId, text: 'recognized', language: input.payload.language, modelPackId: input.payload.packId });

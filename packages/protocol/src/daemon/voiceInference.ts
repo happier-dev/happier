@@ -503,7 +503,6 @@ export const DaemonVoiceInferenceSttUploadInitResponseSchema = lazyZodSchema(() 
     success: z.literal(true),
     uploadId: TransferSessionIdSchema,
     chunkSizeBytes: z.number().check(z.int(), z.positive()),
-    recipientPublicKeyBase64: z.string().check(z.minLength(1)),
   }),
   z.looseObject({
     success: z.literal(false),
@@ -513,11 +512,10 @@ export const DaemonVoiceInferenceSttUploadInitResponseSchema = lazyZodSchema(() 
 ]));
 export type DaemonVoiceInferenceSttUploadInitResponse = z.infer<typeof DaemonVoiceInferenceSttUploadInitResponseSchema>;
 
-export const DaemonVoiceInferenceSttUploadChunkRequestSchema = lazyZodSchema(() => z.looseObject({
+export const DaemonVoiceInferenceSttUploadChunkRequestSchema = lazyZodSchema(() => z.strictObject({
   uploadId: TransferSessionIdSchema,
   index: z.number().check(z.int(), z.minimum(0)),
-  payloadBase64: z.string().check(z.minLength(1)),
-  encryptedDataKeyEnvelopeBase64: z.string().check(z.minLength(1)),
+  contentBase64: z.string().check(z.minLength(1)),
 }));
 export type DaemonVoiceInferenceSttUploadChunkRequest = z.infer<typeof DaemonVoiceInferenceSttUploadChunkRequestSchema>;
 

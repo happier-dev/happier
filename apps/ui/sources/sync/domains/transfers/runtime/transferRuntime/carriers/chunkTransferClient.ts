@@ -1,8 +1,2 @@
-export type {
-    ChunkDownloadProgress,
-    ChunkUploadProgress,
-} from '../plumbing/chunkTransferClient';
-export {
-    downloadInChunks,
-    uploadVoiceInChunks,
-} from '../plumbing/chunkTransferClient';
+export { downloadInChunks } from '../plumbing/chunkTransferClient';
+export { uploadBulkPayloadFromFile } from '../plumbing/uploadBulkPayloadFromFile';

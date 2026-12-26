@@ -21,12 +21,7 @@ import type { VoiceCredentialAccess } from '@happier-dev/plugin-sdk/voice';
 import { configuration } from '@/configuration';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
-import {
-  createTransferRecipientKeyPair,
-  parseTransferRecipientPublicKeyBase64,
-} from '@happier-dev/transfers/node';
-import { createVoiceTransferSessionLifecycle } from '@happier-dev/transfers/node';
-import { TransferSessionStore } from '@happier-dev/transfers/node';
+import { createTransferSessionLifecycle, TransferSessionStore } from '@happier-dev/transfers/node';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { createVoiceCredentialResolver, type VoiceCredentialResolver } from '@/daemon/voice/credentials/resolver';
 import { createGlobalFetchRuntime } from '@/plugins/runtime/fetch/globalFetchRuntime';
@@ -253,8 +248,8 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
   // Nothing else sweeps these stores, so each owns its sessions' deadline.
   const uploadStore = new TransferSessionStore({ ttlMs, expiryTrigger: 'self' });
   const downloadStore = new TransferSessionStore({ ttlMs, expiryTrigger: 'self' });
-  const uploads = createVoiceTransferSessionLifecycle({ store: uploadStore, chunkSizeBytes });
-  const downloads = createVoiceTransferSessionLifecycle({ store: downloadStore, chunkSizeBytes });
+  const uploads = createTransferSessionLifecycle({ store: uploadStore, chunkSizeBytes });
+  const downloads = createTransferSessionLifecycle({ store: downloadStore, chunkSizeBytes });
   const finalizedUploads = createFinalizedUploadHold<FinalizedUpload>(ttlMs);
   let outputRootPromise: Promise<string> | null = null;
   let disposed = false;
@@ -730,7 +725,6 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
     if (!parsed.success || disposed) return transferInvalid;
     const { target, ...upload } = parsed.data;
     try {
-      const recipient = createTransferRecipientKeyPair();
       const session = await uploads.openUploadTransferSession({
         target: {
           destPath: 'voice-speech-transcribe', destDisplayPath: 'voice-speech-transcribe',
@@ -740,14 +734,11 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
             result: { target, ...upload, path: tempPath, sizeBytes } satisfies FinalizedUpload,
           }),
         },
-        recipientSecretKeySeed: recipient.recipientSecretKeySeed,
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       });
       return DaemonVoiceSpeechTranscribeUploadInitResponseSchema.parse({
         success: true,
         uploadId: session.uploadId,
         chunkSizeBytes: session.chunkSizeBytes,
-        recipientPublicKeyBase64: session.recipientPublicKeyBase64,
       });
     } catch {
       return transferFailure('transfer_failed');
@@ -850,13 +841,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
       requestId,
       input,
       voicePreference,
-      recipientPublicKeyBase64,
     } = parsed.data;
-    try {
-      parseTransferRecipientPublicKeyBase64(recipientPublicKeyBase64);
-    } catch {
-      return invalid;
-    }
     try {
       lease = await resolveSpeechRuntime(target, context);
       if (!lease.runtime.synthesize) return invalid;
@@ -897,7 +882,6 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
         throwIfTransportCancelled(signal);
         const session = await downloads.openDownloadTransferSession({
           source: { filePath, deleteFileOnClose: true, sizeBytes: synthesized.bytes.byteLength, name: 'voice-speech-audio' },
-          recipientPublicKeyBase64,
         });
         downloadId = session.downloadId;
         throwIfTransportCancelled(signal);
@@ -920,7 +904,6 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
     if (!parsed.success) return transferInvalid;
     const response = await downloads.readDownloadTransferChunk(parsed.data);
     if (!response.success) return transferFailure('transfer_not_found');
-    if (!('payloadBase64' in response)) return transferFailure('transfer_failed');
     return DaemonVoiceSpeechDownloadChunkResponseSchema.parse(response);
   });
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_SPEECH_DOWNLOAD_FINALIZE, async (raw: unknown) => {

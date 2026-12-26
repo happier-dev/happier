@@ -32,8 +32,6 @@ type UploadSession = {
   chunkSizeBytes: number;
   expiresAt: number;
   sha256Expected?: string;
-  recipientSecretKeySeed?: Uint8Array;
-  recipientPublicKeyBase64?: string;
   hash: ReturnType<typeof import('crypto').createHash>;
   file: Awaited<ReturnType<typeof open>>;
   activeOperationCount: number;
@@ -49,7 +47,6 @@ type DownloadSession = {
   nextIndex: number;
   chunkSizeBytes: number;
   expiresAt: number;
-  recipientPublicKeyBase64?: string;
   file: Awaited<ReturnType<typeof open>>;
   activeOperationCount: number;
 };
@@ -277,8 +274,6 @@ export class TransferSessionStore {
     finalizeUpload: UploadTransferTarget<unknown>['finalizeUpload'];
     chunkSizeBytes: number;
     sha256Expected?: string;
-    recipientSecretKeySeed?: Uint8Array;
-    recipientPublicKeyBase64?: string;
     hash: UploadSession['hash'];
   }>): Promise<UploadSession> {
     this.assertOpen();
@@ -302,8 +297,6 @@ export class TransferSessionStore {
       chunkSizeBytes: input.chunkSizeBytes,
       expiresAt: Date.now() + this.ttlMs,
       sha256Expected: input.sha256Expected,
-      recipientSecretKeySeed: input.recipientSecretKeySeed,
-      recipientPublicKeyBase64: input.recipientPublicKeyBase64,
       hash: input.hash,
       file,
       activeOperationCount: 0,
@@ -491,7 +484,6 @@ export class TransferSessionStore {
     filePath: string;
     deleteFileOnClose: boolean;
     chunkSizeBytes: number;
-    recipientPublicKeyBase64?: string;
     sourceOffsetBytes?: number;
     sizeBytes?: number;
   }>): Promise<DownloadSession> {
@@ -524,7 +516,6 @@ export class TransferSessionStore {
       nextIndex: 0,
       chunkSizeBytes: input.chunkSizeBytes,
       expiresAt: Date.now() + this.ttlMs,
-      recipientPublicKeyBase64: input.recipientPublicKeyBase64,
       file,
       activeOperationCount: 0,
     };

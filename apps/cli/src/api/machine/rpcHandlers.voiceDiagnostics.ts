@@ -2,9 +2,7 @@ import { VoiceSpeechDiagnosticArtifactDownloadChunkRequestV1Schema, VoiceSpeechD
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import type { VoiceDiagnosticsController } from '@/daemon/voiceDiagnostics/controller';
-import { parseTransferRecipientPublicKeyBase64 } from '@happier-dev/transfers/node';
-import { createVoiceTransferSessionLifecycle } from '@happier-dev/transfers/node';
-import { TransferSessionStore } from '@happier-dev/transfers/node';
+import { createTransferSessionLifecycle, TransferSessionStore } from '@happier-dev/transfers/node';
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 
 export function registerMachineVoiceDiagnosticsRpcHandlers(input: Readonly<{
@@ -14,7 +12,7 @@ export function registerMachineVoiceDiagnosticsRpcHandlers(input: Readonly<{
   // Nothing else sweeps this store: an export the client abandoned after `init`
   // would otherwise hold its descriptor on the artifact until the daemon exits.
   const downloadStore = new TransferSessionStore({ ttlMs: 5 * 60_000, expiryTrigger: 'self' });
-  const downloads = createVoiceTransferSessionLifecycle({ store: downloadStore, chunkSizeBytes: 256 * 1024 });
+  const downloads = createTransferSessionLifecycle({ store: downloadStore, chunkSizeBytes: 256 * 1024 });
   const internalError = () => ({ ok: false as const, error: 'internal_error', errorCode: 'internal_error' });
   const invalidParameters = () => ({ success: false as const, error: 'invalid_parameters', errorCode: 'invalid_parameters' });
   const transferNotFound = () => ({ success: false as const, error: 'transfer_not_found', errorCode: 'transfer_not_found' });
@@ -66,11 +64,6 @@ export function registerMachineVoiceDiagnosticsRpcHandlers(input: Readonly<{
     const parsed = VoiceSpeechDiagnosticArtifactDownloadInitRequestV1Schema.safeParse(raw);
     if (!parsed.success) return invalidParameters();
     try {
-      parseTransferRecipientPublicKeyBase64(parsed.data.recipientPublicKeyBase64);
-    } catch {
-      return invalidParameters();
-    }
-    try {
       downloadStore.cleanupExpiredBestEffort();
       const artifact = await input.diagnostics.resolveArtifactForExport(parsed.data.artifactId);
       if (!artifact) return transferNotFound();
@@ -81,7 +74,6 @@ export function registerMachineVoiceDiagnosticsRpcHandlers(input: Readonly<{
           sizeBytes: artifact.byteLength,
           name: `voice-diagnostic-${artifact.createdAtMs}-${artifact.direction}.${artifact.format}`,
         },
-        recipientPublicKeyBase64: parsed.data.recipientPublicKeyBase64,
       });
       return VoiceSpeechDiagnosticArtifactDownloadInitResponseV1Schema.parse({
         success: true,
@@ -99,7 +91,7 @@ export function registerMachineVoiceDiagnosticsRpcHandlers(input: Readonly<{
     if (!parsed.success) return invalidParameters();
     try {
       const response = await downloads.readDownloadTransferChunk(parsed.data);
-      if (!response.success || !('payloadBase64' in response)) return transferNotFound();
+      if (!response.success) return transferNotFound();
       return VoiceSpeechDiagnosticArtifactDownloadChunkResponseV1Schema.parse(response);
     } catch {
       return { success: false as const, error: 'internal_error', errorCode: 'internal_error' };

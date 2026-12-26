@@ -14,7 +14,7 @@ import { DaemonVoiceSpeechCatalogRequestSchema, DaemonVoiceSpeechTranscribeReque
   DaemonVoiceSpeechTranscribeUploadFinalizeResponseSchema, DaemonVoiceSpeechTranscribeResponseSchema,
   type DaemonVoiceSpeechTranscribeRequest } from '@happier-dev/protocol/daemon/voiceSpeech';
 import { VoiceProviderCatalogResponseSchema } from '@happier-dev/protocol/voice/providerOperations';
-import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption';
+import { decodeBase64 } from '@/encryption/base64';
 import { createHash } from 'node:crypto';
 import type { SessionVoicePreferenceV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import { createVoicePlaybackController } from '@/voice/runtime/playback/VoicePlaybackController';
@@ -60,7 +60,6 @@ beforeEach(async () => {
   transcribeReply.mockReset();
   transcribeReply.mockResolvedValue(' hello from package ');
   speech.speechSynthesizeRpc.mockResolvedValue(wav);
-  const recipient = createTransferRecipientKeyPair();
   const speechReply = speech.machineRpc.getMockImplementation()!;
   reply = async (request, signal) => {
     if (request.method === 'daemon.voice.speech.catalog') {
@@ -71,12 +70,11 @@ beforeEach(async () => {
       const input = DaemonVoiceSpeechTranscribeUploadInitRequestSchema.parse(request.payload);
       expect(input.sizeBytes).toBe(4);
       return DaemonVoiceSpeechTranscribeUploadInitResponseSchema.parse({ success: true, uploadId: 'runtime-upload',
-        chunkSizeBytes: 4, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 });
+        chunkSizeBytes: 4 });
     }
     if (request.method === 'daemon.voice.speech.transcribe.upload.chunk') {
       const input = DaemonVoiceSpeechTranscribeUploadChunkRequestSchema.parse(request.payload);
-      uploadedBytes = await decryptEncryptedTransferChunkEnvelope({ ...input, transferId: input.uploadId,
-        sequence: input.index, recipientSecretKeySeed: recipient.recipientSecretKeySeed });
+      uploadedBytes = decodeBase64(input.contentBase64, 'base64');
       return DaemonVoiceSpeechTranscribeUploadChunkResponseSchema.parse({ success: true });
     }
     if (request.method === 'daemon.voice.speech.transcribe.upload.finalize') return DaemonVoiceSpeechTranscribeUploadFinalizeResponseSchema.parse({

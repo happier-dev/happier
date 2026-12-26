@@ -10,7 +10,6 @@ import type { RenderWithAppProvidersOptions } from '@/dev/testkit/render/renderW
 import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { hitAreaOverlap, readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createTransferRecipientKeyPair } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption';
 import { composerRefV1Key } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
@@ -358,9 +357,9 @@ beforeEach(async () => {
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     const blob = new Blob(['spoken-words'], { type: 'audio/webm' });
     setRuntimeFetch(async (url, init) => String(url) === 'blob:agentinput-dictation' ? new Response(blob) : home.request(url, init));
-    const recipient = createTransferRecipientKeyPair();
+
     machineRpc.mockImplementation(async ({ method }: { method: string }) => {
-        if (method.endsWith('upload.init')) return { success: true, uploadId: 'composer-upload', chunkSizeBytes: 65536, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
+        if (method.endsWith('upload.init')) return { success: true, uploadId: 'composer-upload', chunkSizeBytes: 65536 };
         if (method.endsWith('upload.chunk') || method.endsWith('upload.abort')) return { success: true };
         if (method.endsWith('upload.finalize')) return { success: true, uploadId: 'composer-upload', path: '/tmp/composer.webm', sizeBytes: blob.size, sha256: 'abc' };
         if (method.endsWith('stt.transcribe')) return { ok: true, requestId: 'composer-request', text: 'fresh words', language: 'en', modelPackId: null };

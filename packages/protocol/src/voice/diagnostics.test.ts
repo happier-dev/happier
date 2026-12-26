@@ -65,16 +65,13 @@ describe('VoiceSpeechDiagnosticsSettingsV1Schema', () => {
     expect(VoiceSpeechDiagnosticArtifactDownloadInitRequestV1Schema.parse({
       artifactId: 'abcdef12-dead-beef',
       intent: 'user_confirmed_export',
-      recipientPublicKeyBase64: 'a'.repeat(44),
     })).toMatchObject({ intent: 'user_confirmed_export' });
     expect(VoiceSpeechDiagnosticArtifactDownloadInitRequestV1Schema.safeParse({
       artifactId: '../../secret',
       intent: 'user_confirmed_export',
-      recipientPublicKeyBase64: 'a'.repeat(44),
     }).success).toBe(false);
     expect(VoiceSpeechDiagnosticArtifactDownloadInitRequestV1Schema.safeParse({
       artifactId: 'abcdef12-dead-beef',
-      recipientPublicKeyBase64: 'a'.repeat(44),
     }).success).toBe(false);
 
     expect(resolveVoiceSpeechDiagnosticsStoragePolicy('daemon_desktop')).toEqual({

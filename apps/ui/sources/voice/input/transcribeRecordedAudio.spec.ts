@@ -7,7 +7,7 @@ import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionAc
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createExpoFileSystemFileMock } from '@/dev/testkit/mocks/expoFileSystem';
-import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption';
+import { decodeBase64 } from '@/encryption/base64';
 import { DaemonVoiceInferenceSttTranscribeResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { DaemonVoiceSpeechTranscribeResponseSchema, DaemonVoiceSpeechTranscribeUploadFinalizeResponseSchema } from '@happier-dev/protocol/daemon/voiceSpeech';
 import { createHash } from 'node:crypto';
@@ -61,7 +61,7 @@ const daemonSttControllerTranscribeSpy = vi.fn();
 const openAiCompatTranscribeSpy = vi.fn(async (_params: unknown) => 'hello openai compat');
 const googleGeminiTranscribeSpy = vi.fn(async (_params: unknown) => 'hello gemini');
 // Only framed daemon replies are substituted. Both STT clients, policy,
-// selected-machine authority and encrypted upload remain real.
+// selected-machine authority and chunked upload remain real.
 let selectedSpeechPlugin = '';
 let uploadedSize = 0;
 let uploadedChunks: Uint8Array[] = [];
@@ -73,13 +73,10 @@ const rpcRequests = installSessionActionRpcBoundary(async request => {
     uploadedChunks = [];
     selectedSpeechPlugin = typeof payload.target === 'object' && payload.target !== null && 'pluginId' in payload.target
       ? String(payload.target.pluginId) : '';
-    return { success: true, uploadId: 'recorded-upload', chunkSizeBytes: 65536,
-      recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
+    return { success: true, uploadId: 'recorded-upload', chunkSizeBytes: 65536 };
   }
   if (method.endsWith('upload.chunk')) {
-    uploadedChunks.push(await decryptEncryptedTransferChunkEnvelope({ transferId: 'recorded-upload', sequence: Number(payload.index),
-      payloadBase64: String(payload.payloadBase64), encryptedDataKeyEnvelopeBase64: String(payload.encryptedDataKeyEnvelopeBase64),
-      recipientSecretKeySeed: recipient.recipientSecretKeySeed }));
+    uploadedChunks.push(decodeBase64(String(payload.contentBase64), 'base64'));
     return { success: true };
   }
   if (method.endsWith('upload.abort')) return { success: true };
@@ -99,7 +96,6 @@ const rpcRequests = installSessionActionRpcBoundary(async request => {
   });
   throw new Error(`Unexpected recorded-audio RPC: ${method}`);
 });
-const recipient = createTransferRecipientKeyPair();
 const { storage } = await import('@/sync/domains/state/storage');
 const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { recordedAudioTranscriptionController } = await import('@/voice/runtime/input/recordedAudioTranscriptionController');

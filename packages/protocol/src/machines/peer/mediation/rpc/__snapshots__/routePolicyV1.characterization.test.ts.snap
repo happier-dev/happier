@@ -1654,7 +1654,7 @@ exports[`preserves every declared method and complete effective policy through d
     "agentMachineReach": "drive",
     "method": "daemon.voiceDiagnostics.artifact.download.chunk",
     "ownerPacket": "PMS-5",
-    "rationale": "Exact-machine Voice diagnostics export chunk reads encrypted bytes from an already-authorized ephemeral download session.",
+    "rationale": "Exact-machine Voice diagnostics export reads a chunk from an already-authorized ephemeral download session.",
     "routeClass": "direct_ephemeral",
     "rpcClassification": "internal_only",
     "scope": {
@@ -3376,7 +3376,7 @@ exports[`preserves every declared method and complete effective policy through d
     "agentMachineReach": "drive",
     "method": "daemon.voiceDiagnostics.artifact.download.init",
     "ownerPacket": "PMS-5",
-    "rationale": "Exact-machine Voice diagnostics export init authorizes and opens an encrypted ephemeral download session.",
+    "rationale": "Exact-machine Voice diagnostics export init authorizes and opens an ephemeral download session.",
     "routeClass": "direct_ephemeral",
     "rpcClassification": "internal_only",
     "scope": {

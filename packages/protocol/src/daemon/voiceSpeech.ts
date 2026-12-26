@@ -21,11 +21,8 @@ export const DAEMON_VOICE_SPEECH_OUTPUT_MAX_BYTES = VOICE_SPEECH_OUTPUT_MAX_BYTE
 export const DAEMON_VOICE_SPEECH_REQUEST_ID_MAX_LENGTH = 128;
 
 export const DAEMON_VOICE_SPEECH_TRANSFER_CHUNK_ENCODED_MAX_LENGTH = 4 * 1024 * 1024;
-export const DAEMON_VOICE_SPEECH_TRANSFER_KEY_ENVELOPE_MAX_LENGTH = 64 * 1024;
-const TRANSFER_ENCRYPTED_CHUNK_OVERHEAD_BYTES = 1 + 12 + 16;
 export const DAEMON_VOICE_SPEECH_TRANSFER_CHUNK_MAX_BYTES =
-  Math.floor(DAEMON_VOICE_SPEECH_TRANSFER_CHUNK_ENCODED_MAX_LENGTH / 4) * 3
-  - TRANSFER_ENCRYPTED_CHUNK_OVERHEAD_BYTES;
+  Math.floor(DAEMON_VOICE_SPEECH_TRANSFER_CHUNK_ENCODED_MAX_LENGTH / 4) * 3;
 
 const VoiceSpeechRequestIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(DAEMON_VOICE_SPEECH_REQUEST_ID_MAX_LENGTH)));
 const VoiceSpeechRequiredStringSchema = (maxLength: number) => z.string().check(z.trim(), z.minLength(1), z.maxLength(maxLength));
@@ -95,7 +92,6 @@ export const DaemonVoiceSpeechTranscribeUploadInitResponseSchema = lazyZodSchema
     success: z.literal(true),
     uploadId: TransferSessionIdSchema,
     chunkSizeBytes: z.number().check(z.int(), z.positive(), z.maximum(DAEMON_VOICE_SPEECH_TRANSFER_CHUNK_MAX_BYTES)),
-    recipientPublicKeyBase64: z.string().check(z.minLength(1), z.maxLength(DAEMON_VOICE_SPEECH_TRANSFER_KEY_ENVELOPE_MAX_LENGTH)),
   }),
   VoiceSpeechTransferFailureSchema,
 ]));
@@ -106,8 +102,7 @@ export type DaemonVoiceSpeechTranscribeUploadInitResponse = z.infer<
 export const DaemonVoiceSpeechTranscribeUploadChunkRequestSchema = lazyZodSchema(() => z.strictObject({
   uploadId: TransferSessionIdSchema,
   index: z.number().check(z.int(), z.minimum(0)),
-  payloadBase64: z.string().check(z.minLength(1), z.maxLength(DAEMON_VOICE_SPEECH_TRANSFER_CHUNK_ENCODED_MAX_LENGTH)),
-  encryptedDataKeyEnvelopeBase64: z.string().check(z.minLength(1), z.maxLength(DAEMON_VOICE_SPEECH_TRANSFER_KEY_ENVELOPE_MAX_LENGTH)),
+  contentBase64: z.string().check(z.minLength(1), z.maxLength(DAEMON_VOICE_SPEECH_TRANSFER_CHUNK_ENCODED_MAX_LENGTH)),
 }));
 export type DaemonVoiceSpeechTranscribeUploadChunkRequest = z.infer<
   typeof DaemonVoiceSpeechTranscribeUploadChunkRequestSchema
@@ -178,8 +173,7 @@ export type DaemonVoiceSpeechDownloadChunkRequest = z.infer<
 export const DaemonVoiceSpeechDownloadChunkResponseSchema = lazyZodSchema(() => z.union([
   z.strictObject({
     success: z.literal(true),
-    payloadBase64: z.string().check(z.minLength(1), z.maxLength(DAEMON_VOICE_SPEECH_TRANSFER_CHUNK_ENCODED_MAX_LENGTH)),
-    encryptedDataKeyEnvelopeBase64: z.string().check(z.minLength(1), z.maxLength(DAEMON_VOICE_SPEECH_TRANSFER_KEY_ENVELOPE_MAX_LENGTH)),
+    contentBase64: z.string().check(z.maxLength(DAEMON_VOICE_SPEECH_TRANSFER_CHUNK_ENCODED_MAX_LENGTH)),
     isLast: z.boolean(),
   }),
   VoiceSpeechTransferFailureSchema,
@@ -224,7 +218,6 @@ export const DaemonVoiceSpeechSynthesizeRequestSchema = lazyZodSchema(() => z.st
   input: VoiceSpeechRequiredStringSchema(200_000),
   /** Only the admitted declared voice field; Account credentials and remaining settings stay daemon-owned. */
   voicePreference: z.optional(SessionVoicePreferenceV1Schema),
-  recipientPublicKeyBase64: z.string().check(z.trim(), z.minLength(1), z.maxLength(DAEMON_VOICE_SPEECH_TRANSFER_KEY_ENVELOPE_MAX_LENGTH)),
 }));
 export type DaemonVoiceSpeechSynthesizeRequest = z.infer<
   typeof DaemonVoiceSpeechSynthesizeRequestSchema

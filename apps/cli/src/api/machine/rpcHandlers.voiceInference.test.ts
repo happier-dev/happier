@@ -11,7 +11,6 @@ import { ingestPluginManifestV2, ModelPackManifestSchema } from '@happier-dev/pr
 import type {
   DaemonVoiceInferenceModelLicenseAcceptRequest,
 } from '@happier-dev/protocol';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { createNodeModelPackInstallerHost } from '@/daemon/voiceInference/nodeModelPackInstallerHost';
 import { createDaemonPublicVoiceModelPackRuntime } from '@/daemon/voiceInference/publicModelPacks/runtime';
 import { installVoiceModelPackPluginArchiveFixture } from '@/daemon/voiceInference/publicModelPacks/pluginArchiveFixture';
@@ -145,27 +144,6 @@ function createWavPayload(pcm: Buffer): Buffer {
   wav.writeUInt32LE(pcm.byteLength, 40);
   pcm.copy(wav, 44);
   return wav;
-}
-
-function createEncryptedUploadChunkRequest(input: Readonly<{
-  uploadId: string;
-  index: number;
-  payload: Buffer;
-  recipientPublicKeyBase64: string;
-}>) {
-  const encryptedChunk = createEncryptedTransferChunkEnvelope({
-    transferId: input.uploadId,
-    sequence: input.index,
-    payload: input.payload,
-    recipientPublicKeyBase64: input.recipientPublicKeyBase64,
-  });
-
-  return {
-    uploadId: input.uploadId,
-    index: input.index,
-    payloadBase64: encryptedChunk.payloadBase64,
-    encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
-  };
 }
 
 const diagnosticTestDirs: string[] = [];
@@ -342,16 +320,14 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
       success: true,
       uploadId: expect.any(String),
       chunkSizeBytes: expect.any(Number),
-      recipientPublicKeyBase64: expect.any(String),
     });
 
     await expect(sttUploadChunk?.(
-      createEncryptedUploadChunkRequest({
+      {
         uploadId: uploadInitResp.uploadId,
         index: 0,
-        payload: uploadedWav,
-        recipientPublicKeyBase64: uploadInitResp.recipientPublicKeyBase64,
-      }),
+        contentBase64: uploadedWav.toString('base64'),
+      },
     )).resolves.toEqual({ success: true });
 
     const uploadFinalizeResp = await sttUploadFinalize?.({ uploadId: uploadInitResp.uploadId });
@@ -483,16 +459,14 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
       success: true,
       uploadId: expect.any(String),
       chunkSizeBytes: expect.any(Number),
-      recipientPublicKeyBase64: expect.any(String),
     });
 
     await expect(sttUploadChunk?.(
-      createEncryptedUploadChunkRequest({
+      {
         uploadId: uploadInitResp.uploadId,
         index: 0,
-        payload: Buffer.from('hello'),
-        recipientPublicKeyBase64: uploadInitResp.recipientPublicKeyBase64,
-      }),
+        contentBase64: Buffer.from('hello').toString('base64'),
+      },
     )).resolves.toEqual({ success: true });
 
     await expect(sttUploadFinalize?.({ uploadId: uploadInitResp.uploadId })).resolves.toMatchObject({
@@ -547,12 +521,11 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
     const diagnosticAudio = createWavPayload(Buffer.from('data'));
     const upload = async (requestId: string) => {
       const started = await init({ requestId, sizeBytes: diagnosticAudio.byteLength, inputMimeType: 'audio/wav' });
-      await chunk(createEncryptedUploadChunkRequest({
+      await chunk({
         uploadId: started.uploadId,
         index: 0,
-        payload: diagnosticAudio,
-        recipientPublicKeyBase64: started.recipientPublicKeyBase64,
-      }));
+        contentBase64: diagnosticAudio.toString('base64'),
+      });
       await finalize({ uploadId: started.uploadId });
       return started.uploadId as string;
     };
@@ -729,16 +702,14 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
       success: true,
       uploadId: expect.any(String),
       chunkSizeBytes: expect.any(Number),
-      recipientPublicKeyBase64: expect.any(String),
     });
 
     await expect(sttUploadChunk?.(
-      createEncryptedUploadChunkRequest({
+      {
         uploadId: uploadInitResp.uploadId,
         index: 0,
-        payload: Buffer.from('hello'),
-        recipientPublicKeyBase64: uploadInitResp.recipientPublicKeyBase64,
-      }),
+        contentBase64: Buffer.from('hello').toString('base64'),
+      },
     )).resolves.toEqual({ success: true });
 
 	    const uploadFinalizeResp = await sttUploadFinalize?.({ uploadId: uploadInitResp.uploadId });
@@ -820,12 +791,11 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
     });
 
     await expect(sttUploadChunk?.(
-      createEncryptedUploadChunkRequest({
+      {
         uploadId: uploadInitResp.uploadId,
         index: 0,
-        payload: Buffer.from('hello'),
-        recipientPublicKeyBase64: uploadInitResp.recipientPublicKeyBase64,
-      }),
+        contentBase64: Buffer.from('hello').toString('base64'),
+      },
     )).resolves.toEqual({ success: true });
 
     await expect(sttUploadFinalize?.({ uploadId: uploadInitResp.uploadId })).resolves.toEqual({
@@ -886,12 +856,11 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
     });
 
     await expect(sttUploadChunk?.(
-      createEncryptedUploadChunkRequest({
+      {
         uploadId: uploadInitResp.uploadId,
         index: 0,
-        payload: uploadedWav,
-        recipientPublicKeyBase64: uploadInitResp.recipientPublicKeyBase64,
-      }),
+        contentBase64: uploadedWav.toString('base64'),
+      },
     )).resolves.toEqual({ success: true });
 
     await expect(sttUploadFinalize?.({ uploadId: uploadInitResp.uploadId })).resolves.toEqual({

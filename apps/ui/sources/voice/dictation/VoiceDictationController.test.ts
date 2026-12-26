@@ -8,7 +8,6 @@ import { createDeferred, createMachineFixture, createPlainMachineRowFixture, cre
 import type { RecordedAudioTranscriptionRequest } from '@/voice/runtime/input/recordedAudioTranscriptionController';
 import { DaemonVoiceSpeechTranscribeUploadFinalizeResponseSchema, DaemonVoiceSpeechTranscribeResponseSchema } from '@happier-dev/protocol/daemon/voiceSpeech';
 import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
-import { createTransferRecipientKeyPair } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption';
 import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
 import { createVoiceCaptureAdmissionBinding } from '@/voice/runtime/input/VoiceCaptureAdmissionBinding';
@@ -183,14 +182,14 @@ beforeEach(async ({ task }) => {
         voice: true, 'execution.runs': true, 'voice.agent': true, 'voice.daemonInference': true },
         voice: { ...storage.getState().settings.voice, executionMachine: { mode: 'fixed', machineId: machine.id } } }, storage.getState().settings));
     primeServerFeaturesSnapshot({ serverId: speechHome.home.id, snapshot: { status: 'ready', features } });
-    const recipient = createTransferRecipientKeyPair();
+
     let sizeBytes = 4;
     network.setRpcResponder(async ({ method, payload }) => {
         const request = payload as Record<string, unknown>;
         if (method.endsWith('upload.init')) {
             if (speechFault === 'transfer_failed') return { success: false, error: 'transfer_failed', errorCode: 'transfer_failed' };
             sizeBytes = Number(request.sizeBytes); return {
-            success: true, uploadId: 'controller-upload', chunkSizeBytes: 65536, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 }; }
+            success: true, uploadId: 'controller-upload', chunkSizeBytes: 65536 }; }
         if (method.endsWith('upload.chunk') || method.endsWith('upload.abort') || method.endsWith('stt.cancel')) return { success: true };
         if (method.endsWith('upload.finalize')) {
             const result = { success: true, uploadId: 'controller-upload', sizeBytes, sha256: '0'.repeat(64) };

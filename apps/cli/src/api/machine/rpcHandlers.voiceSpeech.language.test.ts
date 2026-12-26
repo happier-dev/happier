@@ -6,7 +6,6 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/openai-compat/src/manifest';
 import { registerMachineVoiceSpeechRpcHandlers } from './rpcHandlers.voiceSpeech';
@@ -84,8 +83,7 @@ describe('registered speech recognition language at the real daemon/plugin bound
       const { DaemonVoiceSpeechTranscribeUploadInitResponseSchema } = await import('@happier-dev/protocol');
       const response = DaemonVoiceSpeechTranscribeUploadInitResponseSchema.parse(init);
       if (!response.success) throw new Error('upload was not admitted');
-      const encrypted = createEncryptedTransferChunkEnvelope({ transferId: response.uploadId, sequence: 0, payload: Buffer.from([1, 2, 3]), recipientPublicKeyBase64: response.recipientPublicKeyBase64 });
-      await expect(handlers.invokeLocal(RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE_UPLOAD_CHUNK, { uploadId: response.uploadId, index: 0, ...encrypted })).resolves.toMatchObject({ success: true });
+      await expect(handlers.invokeLocal(RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE_UPLOAD_CHUNK, { uploadId: response.uploadId, index: 0, contentBase64: Buffer.from([1, 2, 3]).toString('base64') })).resolves.toMatchObject({ success: true });
       await expect(handlers.invokeLocal(RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE_UPLOAD_FINALIZE, { uploadId: response.uploadId })).resolves.toMatchObject({ success: true });
       return handlers.invokeLocal(RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE, { target, requestId: 'language-request', uploadId: response.uploadId, mimeType: 'audio/wav', ...(capturePurpose ? { capturePurpose } : {}) });
     };

@@ -42,7 +42,7 @@ import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecision
 import type { LocalUploadSource } from '@/sync/runtime/files/localUploadSourceReader';
 import { openLocalUploadSourceReader } from '@/sync/runtime/files/localUploadSourceReader';
 import { createOrderedMachineRpcCaller, machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
-import { uploadVoiceInChunks } from '@/sync/domains/transfers/runtime/transferRuntime/carriers/chunkTransferClient';
+import { uploadBulkPayloadFromFile } from '@/sync/domains/transfers/runtime/transferRuntime/carriers/chunkTransferClient';
 import { randomUUID } from '@/platform/randomUUID';
 import {
     resolveVoiceHomeDaemonMachineId,
@@ -577,9 +577,9 @@ export class DaemonVoiceInferenceClient {
                 throw createDaemonVoiceInferenceClientError('upload_size_unavailable');
             }
 
-            const uploadResult = await uploadVoiceInChunks({
-                totalBytes: sizeBytes,
-                readBytes: reader.readBytes,
+            const uploadResult = await uploadBulkPayloadFromFile({
+                fileReader: { ...reader, sizeBytes },
+                closeFileReader: false,
                 init: async () =>
                     parseSchema(
                         DaemonVoiceInferenceSttUploadInitResponseSchema,

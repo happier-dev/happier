@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { request as requestHttp } from 'node:http';
 import { connect, createServer } from 'node:net';
@@ -18,11 +19,12 @@ import {
   type SignedDirectRouteGrantV2,
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import {
-  createEncryptedTransferChunkEnvelope,
-  createTransferRecipientKeyPair,
-  decryptEncryptedTransferChunkEnvelope,
-} from '@happier-dev/transfers/node';
+import { DaemonVoiceInferenceSttUploadInitResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
+import { registerMachineVoiceInferenceTransferRpcHandlers } from '@/api/machine/rpcHandlers.voiceInferenceTransfers';
+import { reloadConfiguration } from '@/configuration';
+import { startVoiceInferenceWorker } from '@/daemon/voiceInference/voiceInferenceWorker';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import {
   IROH_MACHINE_ADMISSION_PATH,
@@ -825,95 +827,119 @@ describe('peer mediation loopback server', () => {
     }
   });
 
-  it('carries a protected Voice chunk larger than 64 KiB over direct HTTP to an encrypted Machine', async () => {
-    const grantKeyPair = tweetnacl.sign.keyPair();
-    const method = RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK;
-    const grant = createSignedMachineRpcGrant({
-      signingSecretKey: grantKeyPair.secretKey,
-      keyId: 'grant-key-1',
-      endpointFingerprint: 'loopback_endpoint_1',
-      allowedMethods: [method],
-    });
-    const proof = createCurrentProof(grant);
-    const uploadId = 'voice_upload_1';
-    const audio = Buffer.alloc(51_712, 17);
-    const recipient = createTransferRecipientKeyPair();
-    const params = { uploadId, index: 0, ...createEncryptedTransferChunkEnvelope({
-      transferId: uploadId,
-      sequence: 0,
-      payload: audio,
-      recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
-    }) };
-    const rpcHandlerManager = new RpcHandlerManager({
-      scopePrefix: 'machine_1',
-      localMachineId: 'machine_1',
-      encryptionMode: 'e2ee',
-      encryptionKey: new Uint8Array(32).fill(42),
-      encryptionVariant: 'dataKey',
-      logger: () => {},
-    });
-    rpcHandlerManager.registerHandler<typeof params>(method, async (chunk, context) => {
-      expect(context?.contentMode).toBe('e2ee');
-      expect(chunk).toEqual(params);
-      const receivedAudio = decryptEncryptedTransferChunkEnvelope({
-        ...chunk,
-        transferId: chunk.uploadId,
-        sequence: chunk.index,
-        recipientSecretKeySeed: recipient.recipientSecretKeySeed,
-      });
-      expect(Buffer.from(receivedAudio)).toEqual(audio);
-      return { success: true };
-    });
-    const app = createPeerMediationLoopbackApp({
-      nowMs: () => 2_000,
-      expected: {
-        accountId: 'account_1',
-        machineId: 'machine_1',
-        flowKind: 'machine_rpc',
-        routeKind: 'loopback_direct',
-        endpointFingerprint: 'loopback_endpoint_1',
-      },
-      trustRoots: [{
-        keyId: 'grant-key-1',
-        publicKey: toBase64Url(grantKeyPair.publicKey),
-      }],
-      rpc: { rpcHandlerManager },
-    });
-    const requestId = 'request_voice_upload_1';
-    const payload = {
-      v: 2 as const,
-      requestId,
-      method,
-      params,
-      grant,
-      proof,
-      routeKind: 'loopback_direct' as const,
-      flowKind: 'machine_rpc' as const,
-      endpointFingerprint: 'loopback_endpoint_1',
-    };
-    const requestBody = JSON.stringify(payload);
-    expect(Buffer.byteLength(requestBody, 'utf8')).toBeGreaterThan(64 * 1024);
-    expect(requestBody).not.toContain(audio.toString('base64'));
+  it('carries an authorized Voice upload larger than 64 KiB over direct HTTP to an encrypted Machine', async () => {
+    await withTempDir('voice-loopback-', async (home) => {
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+      env.patch({ HAPPIER_HOME_DIR: home });
+      reloadConfiguration();
+      try {
+        const grantKeyPair = tweetnacl.sign.keyPair();
+        const initMethod = RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT;
+        const chunkMethod = RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK;
+        const finalizeMethod = RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE;
+        const grant = createSignedMachineRpcGrant({
+          signingSecretKey: grantKeyPair.secretKey,
+          keyId: 'grant-key-1',
+          endpointFingerprint: 'loopback_endpoint_1',
+          allowedMethods: [initMethod, chunkMethod, finalizeMethod],
+        });
+        const rpcHandlerManager = new RpcHandlerManager({
+          scopePrefix: 'machine_1',
+          localMachineId: 'machine_1',
+          encryptionMode: 'e2ee',
+          encryptionKey: new Uint8Array(32).fill(42),
+          encryptionVariant: 'dataKey',
+          logger: () => {},
+        });
+        const worker = await startVoiceInferenceWorker({ isolationMode: 'in_process' });
+        const transfers = registerMachineVoiceInferenceTransferRpcHandlers({ rpcHandlerManager, voiceInferenceWorker: worker });
+        const app = createPeerMediationLoopbackApp({
+          nowMs: () => 2_000,
+          expected: {
+            accountId: 'account_1',
+            machineId: 'machine_1',
+            flowKind: 'machine_rpc',
+            routeKind: 'loopback_direct',
+            endpointFingerprint: 'loopback_endpoint_1',
+          },
+          trustRoots: [{
+            keyId: 'grant-key-1',
+            publicKey: toBase64Url(grantKeyPair.publicKey),
+          }],
+          rpc: { rpcHandlerManager },
+        });
 
-    try {
-      const address = await app.listen({ host: '127.0.0.1', port: 0 });
-      const response = await fetch(`${address}/peer-mediation/v2/rpc`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: requestBody,
-      });
-      expect(response.status).toBe(200);
-      expect(PeerMachineRpcDirectResponseV2Schema.parse(await response.json())).toMatchObject({
-        v: 2,
-        ok: true,
-        receipt: PEER_MEDIATION_RECEIPTS.rpcDirectCallSucceeded,
-        requestId,
-        method,
-        result: { success: true },
-      });
-    } finally {
-      await app.close();
-    }
+        try {
+          const address = await app.listen({ host: '127.0.0.1', port: 0 });
+          function createRequestBody(method: string, requestId: string, params: object, proof = createCurrentProof(grant)) {
+            return JSON.stringify({
+              v: 2,
+              requestId,
+              method,
+              params,
+              grant,
+              proof,
+              routeKind: 'loopback_direct',
+              flowKind: 'machine_rpc',
+              endpointFingerprint: 'loopback_endpoint_1',
+            });
+          }
+          async function post(body: string) {
+            const response = await fetch(address + '/peer-mediation/v2/rpc', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body,
+            });
+            return { status: response.status, receipt: PeerMachineRpcDirectResponseV2Schema.parse(await response.json()) };
+          }
+
+          const audio = Buffer.alloc(51_712, 17);
+          const initialized = await post(createRequestBody(initMethod, 'request_voice_init', {
+            requestId: 'voice_upload_1', sizeBytes: audio.byteLength, inputMimeType: 'audio/wav',
+          }));
+          expect(initialized).toMatchObject({ status: 200, receipt: { ok: true } });
+          if (!initialized.receipt.ok) throw new Error('Voice upload initialization was refused');
+          const init = DaemonVoiceInferenceSttUploadInitResponseSchema.parse(initialized.receipt.result);
+          if (!init.success) throw new Error(init.error);
+
+          const contentBase64 = audio.toString('base64');
+          const params = { uploadId: init.uploadId, index: 0, contentBase64 };
+          const invalidProof = { ...createCurrentProof(grant), signatureBase64Url: toBase64Url(new Uint8Array(64).fill(8)) };
+          const refused = await post(createRequestBody(chunkMethod, 'refused_voice_chunk', params, invalidProof));
+          expect(refused.receipt).toMatchObject({ ok: false, reasonCode: 'nonce_bad_signature' });
+
+          const requestBody = createRequestBody(chunkMethod, 'request_voice_chunk', params);
+          expect(Buffer.byteLength(requestBody, 'utf8')).toBeGreaterThan(64 * 1024);
+          expect(requestBody).toContain(contentBase64);
+          expect(await post(requestBody)).toMatchObject({
+            status: 200,
+            receipt: {
+              v: 2,
+              ok: true,
+              receipt: PEER_MEDIATION_RECEIPTS.rpcDirectCallSucceeded,
+              requestId: 'request_voice_chunk',
+              method: chunkMethod,
+              result: { success: true },
+            },
+          });
+          expect(initialized.receipt.result).toEqual({ success: true, uploadId: init.uploadId, chunkSizeBytes: init.chunkSizeBytes });
+
+          expect(await post(createRequestBody(finalizeMethod, 'request_voice_finalize', { uploadId: init.uploadId }))).toMatchObject({
+            status: 200,
+            receipt: {
+              ok: true,
+              result: { success: true, sizeBytes: audio.byteLength, sha256: createHash('sha256').update(audio).digest('hex') },
+            },
+          });
+        } finally {
+          await app.close();
+          await Promise.all([transfers.dispose(), worker.stop()]);
+        }
+      } finally {
+        env.restore();
+        reloadConfiguration();
+      }
+    });
   });
 
   it('keeps loopback request bodies bounded above the supported signed transfer envelope', async () => {

@@ -71,7 +71,6 @@ describe('daemon provider-neutral Voice speech RPC contract', () => {
       target: { pluginId: 'happier.voice.google', localId: 'google-cloud-tts' },
       requestId: 'tts-1',
       input: 'Hello',
-      recipientPublicKeyBase64: 'recipient-key',
     })).toMatchObject({ requestId: 'tts-1', input: 'Hello' });
 
     expect(() => DaemonVoiceSpeechCatalogRequestSchema.parse({
@@ -89,14 +88,12 @@ describe('daemon provider-neutral Voice speech RPC contract', () => {
       target,
       requestId: 'tts-1',
       input: 'Hello',
-      recipientPublicKeyBase64: 'recipient-key',
       retiredSelector: 'google_cloud',
     })).toThrow();
     expect(() => DaemonVoiceSpeechSynthesizeRequestSchema.parse({
       target,
       requestId: 'tts-1',
       input: 'Hello',
-      recipientPublicKeyBase64: 'recipient-key',
       voiceName: 'caller-must-not-select-settings',
     })).toThrow();
   });
@@ -197,12 +194,15 @@ describe('daemon provider-neutral Voice speech RPC contract', () => {
       success: true,
       uploadId: 'upload-1',
       chunkSizeBytes: 64 * 1024,
-      recipientPublicKeyBase64: 'recipient-key',
     })).toMatchObject({ uploadId: 'upload-1' });
+    expect(DaemonVoiceSpeechDownloadChunkResponseSchema.parse({
+      success: true,
+      contentBase64: 'AAEC',
+      isLast: true,
+    })).toEqual({ success: true, contentBase64: 'AAEC', isLast: true });
     expect(() => DaemonVoiceSpeechDownloadChunkResponseSchema.parse({
       success: true,
-      payloadBase64: 'payload',
-      encryptedDataKeyEnvelopeBase64: 'envelope',
+      contentBase64: 'AAEC',
       isLast: true,
       nonceBase64: 'predecessor-only-field',
     })).toThrow();

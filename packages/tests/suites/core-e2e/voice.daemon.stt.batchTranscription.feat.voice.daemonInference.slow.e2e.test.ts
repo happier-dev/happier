@@ -28,7 +28,6 @@ import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { fetchJson } from '../../src/testkit/http';
 import { readVoiceFixture } from '../../src/testkit/voice/voiceFixture';
 
-import { createEncryptedTransferChunkEnvelope } from '../../../../packages/transfers/src/node';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -240,20 +239,13 @@ describe('core e2e: daemon STT batch transcription', () => {
         let chunkIndex = 0;
         for (let offset = 0; offset < wavBytes.byteLength; offset += uploadInit.chunkSizeBytes) {
             const chunkBytes = wavBytes.subarray(offset, Math.min(offset + uploadInit.chunkSizeBytes, wavBytes.byteLength));
-            const encryptedChunk = createEncryptedTransferChunkEnvelope({
-                transferId: uploadInit.uploadId,
-                sequence: chunkIndex,
-                payload: chunkBytes,
-                recipientPublicKeyBase64: uploadInit.recipientPublicKeyBase64,
-            });
             const uploadChunk = unwrapDataKeyRpcResult(
                 await machineRpc.call(
                     `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK}`,
                     {
                         uploadId: uploadInit.uploadId,
                         index: chunkIndex,
-                        payloadBase64: encryptedChunk.payloadBase64,
-                        encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
+                        contentBase64: chunkBytes.toString('base64'),
                     },
                     30_000,
                 ),
