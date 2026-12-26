@@ -179,7 +179,7 @@ it('looks at the page the shared tab shows now, and changes only a page it has l
         { actionId, actionRequestId: 'request', operands: { timeoutMs: 1000, ...operands }, selection: readSelection() }, execute);
     await call('browser.automation.navigate', { url: 'https://example.test/next' });
     /** The Machine's own rule: nothing runs for a page the tab no longer shows. */
-    let shown = 4;
+    let shown = 2;
     execute.mockImplementation((async (_id: string, { navigationGeneration }: { navigationGeneration: number }) => navigationGeneration === shown
         ? settle(shown, shown) : { ok: false, errorCode: 'stale_navigation', error: 'stale_navigation',
             details: { ...settle(shown, shown).result, status: 'failed', errorCode: 'stale_navigation' } }) as never);
@@ -188,7 +188,7 @@ it('looks at the page the shared tab shows now, and changes only a page it has l
     await expect(write()).resolves.toMatchObject({ errorCode: 'stale_navigation' });
     await expect(call('browser.automation.snapshot', {})).resolves.toMatchObject({ ok: true });
     await expect(write()).resolves.toMatchObject({ ok: true });
-    expect(execute).toHaveBeenLastCalledWith('browser.automation.setValue', expect.objectContaining({ navigationGeneration: 4 }), expect.anything());
+    expect(execute).toHaveBeenLastCalledWith('browser.automation.setValue', expect.objectContaining({ navigationGeneration: 2 }), expect.anything());
 });
 
 it.each(['attempt', 'account', 'stop sharing'] as const)('retires the share on %s and drops a late observation', async (boundary) => {

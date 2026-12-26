@@ -308,8 +308,6 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                     const requestId = `${actionRequestId}:${navigationGeneration}`;
                     result = await dispatch({ ...request, navigationGeneration, automationRequestId: requestId }, requestId);
                     if (result.ok) Object.assign(selection.target, { navigationGeneration });
-                } else if (access === 'use' && page?.navigationGenerationBefore === selection.target.navigationGeneration) {
-                    Object.assign(selection.target, { navigationGeneration: page.navigationGenerationAfter });
                 }
                 if (merged.signal.aborted && access === 'see' && result.ok) return refuse('tool_cancelled');
                 return readIsConcealed() ? refuse('access_denied') : result;
