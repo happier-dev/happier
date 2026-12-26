@@ -382,6 +382,49 @@ describe("Automation Event source status", () => {
         expect((await gaps())[0]).toEqual(first);
     });
 
+    it("keeps a restarted source's history gap until Catch up without affecting another source", async () => {
+        await seed();
+        const firstTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: TRIGGER_ID } });
+        const other = await db.automationTrigger.create({
+            data: {
+                ...firstTrigger,
+                id: "another-source",
+                sourceSelectorId: "48d496d6-2105-465a-b363-a0ce80d65950",
+            },
+        });
+        const report = (
+            state: "attention" | "observing" | "baselined",
+            code: "historyGap" | "none",
+            source = firstTrigger,
+            observedDelta = 0,
+        ) => reportAutomationEventSourceStatusV1({
+            accountId: ACCOUNT_ID, caller,
+            input: {
+                kind: "source", automationId: AUTOMATION_ID, triggerId: source.id,
+                triggerRevision: source.revision, eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID },
+                sourceSelectorId: source.sourceSelectorId, state, code, nextRetryAt: null,
+                observedDelta, admittedDelta: 0, skippedDelta: 0,
+            },
+        });
+        const status = (triggerId: string) => db.automationEventSourceStatus.findUniqueOrThrow({ where: { triggerId } });
+
+        await report("attention", "historyGap");
+        expect(await status(TRIGGER_ID)).toMatchObject({ state: "attention", code: "historyGap" });
+        await report("observing", "none", other);
+        expect(await status(other.id)).toMatchObject({ state: "observing", code: null });
+
+        // A recreated observer reports health and later occurrence counts without the old gap.
+        await report("observing", "none");
+        await report("observing", "none", firstTrigger, 1);
+        expect(await status(TRIGGER_ID)).toMatchObject({ state: "attention", code: "historyGap", observedCount: 1 });
+
+        await report("baselined", "none");
+        expect(await status(TRIGGER_ID)).toMatchObject({ state: "baselined", code: null, observedCount: 1 });
+        await report("observing", "none");
+        expect(await status(TRIGGER_ID)).toMatchObject({ state: "observing", code: null, observedCount: 1 });
+        expect(await status(other.id)).toMatchObject({ state: "observing", code: null, observedCount: 0 });
+    });
+
     it("writes one bounded source summary only for the exact current source watcher", async () => {
         await seed();
         let manifestBodyReads = 0;
@@ -520,7 +563,8 @@ describe("Automation Event source status", () => {
 
     it.each(["admissionUnavailable", "service_unavailable", "historyGap"] as const)("explains %s through the saved source list and detail projection", async (failureCode) => {
         await seed();
-        const report = (state: "backingOff" | "observing", code: typeof failureCode | "none", nextRetryAt: number | null = null) => reportAutomationEventSourceStatusV1({
+        const report = (state: "attention" | "backingOff" | "baselined" | "observing",
+            code: typeof failureCode | "none", nextRetryAt: number | null = null) => reportAutomationEventSourceStatusV1({
             accountId: ACCOUNT_ID,
             caller,
             input: {
@@ -540,7 +584,8 @@ describe("Automation Event source status", () => {
                 skippedDelta: 0,
             },
         });
-        await report("backingOff", failureCode);
+        const failureState = failureCode === "historyGap" ? "attention" : "backingOff";
+        await report(failureState, failureCode);
 
         const { automations } = await listAutomationDefinitionsPage({ accountId: ACCOUNT_ID, details: true });
         const statuses = await loadAutomationEventStatusProjections({ automations });
@@ -552,7 +597,7 @@ describe("Automation Event source status", () => {
             ...(failureCode === "admissionUnavailable" ? { underlyingCause: "notRecorded" } : {}),
         };
         expect(listed.triggers[0]).toMatchObject({ sourceStatus: {
-            state: failureCode === "admissionUnavailable" ? "attention" : "backingOff",
+            state: failureCode === "admissionUnavailable" ? "attention" : failureState,
             code: failureCode,
             ...(explanation === undefined ? {} : { explanation }),
             observedCount: 1,
@@ -567,10 +612,11 @@ describe("Automation Event source status", () => {
         const detailStatuses = await loadAutomationEventStatusProjections({ automations: [detail] });
         expect(detailStatuses.get(TRIGGER_ID)?.sourceStatus).toEqual(statuses.get(TRIGGER_ID)?.sourceStatus);
 
-        await report("backingOff", failureCode, 1_723_247_200_001);
+        await report(failureState, failureCode, 1_723_247_200_001);
         const scheduled = await loadAutomationEventStatusProjections({ automations });
-        expect(scheduled.get(TRIGGER_ID)?.sourceStatus).toMatchObject({ state: "backingOff", nextRetryAt: 1_723_247_200_001 });
+        expect(scheduled.get(TRIGGER_ID)?.sourceStatus).toMatchObject({ state: failureState, nextRetryAt: 1_723_247_200_001 });
 
+        if (failureCode === "historyGap") await report("baselined", "none");
         await report("observing", "none");
         const recovered = await loadAutomationEventStatusProjections({ automations });
         expect(recovered.get(TRIGGER_ID)?.sourceStatus).toMatchObject({ state: "observing", code: null });

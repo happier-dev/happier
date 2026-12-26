@@ -663,7 +663,55 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       const reportBaseline = vi.fn(async () => {});
       const signal = new AbortController().signal;
       await expect(manager.acknowledgeHistoryGap(subscriptionId, signal, reportBaseline)).resolves.toEqual({ kind: 'baselined' });
-      await expect(manager.acknowledgeHistoryGap(subscriptionId, signal, reportBaseline)).resolves.toEqual({ kind: 'noHistoryGap' });
+      await expect(manager.acknowledgeHistoryGap(subscriptionId, signal, reportBaseline)).resolves.toEqual({ kind: 'baselined' });
+      expect(reportBaseline).toHaveBeenCalledTimes(2);
+      expect(checkpointStore.saveCalls).toEqual(checkpointWrites);
+    } finally {
+      await manager.dispose();
+      await pair.close();
+    }
+  });
+
+  it('L207: acknowledges the saved history gap after recreating the observer', async () => {
+    const checkpointStore = createInMemoryCheckpointStore();
+    const attempts: Array<string | number> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: 'task.created', delivery: ['push'] }],
+      onStreamRequest: (_request, id) => { attempts.push(id); },
+    });
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const statuses: Sep3415ObserverStatusEvent[] = [];
+    const createManager = () => createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async () => {},
+      onStatus: (status) => { statuses.push(status); },
+    });
+    const source = { subscriptionId: 'with-gap', serverId: 'tasks', eventName: 'task.created', mode: 'stream' } as const;
+    let manager = createManager();
+    try {
+      await checkpointStore.saveCursor(source.subscriptionId, 'cur-before-gap');
+      await manager.reconcileSubscriptions([source]);
+      await vi.waitFor(() => expect(attempts).toHaveLength(1));
+      await pair.server.notification({
+        method: 'notifications/events/active',
+        params: { truncated: true, _meta: { 'io.modelcontextprotocol/subscriptionId': attempts[0]! } },
+      });
+      await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' }));
+      await manager.dispose();
+      statuses.length = 0;
+      manager = createManager();
+      await manager.reconcileSubscriptions([source, { ...source, subscriptionId: 'without-gap' }]);
+      await vi.waitFor(() => {
+        for (const subscriptionId of [source.subscriptionId, 'without-gap']) {
+          expect(statuses.filter(event => event.subscriptionId === subscriptionId).at(-1))
+            .toMatchObject({ state: 'observing' });
+        }
+      });
+      const checkpointWrites = [...checkpointStore.saveCalls];
+      const reportBaseline = vi.fn(async () => {});
+      await expect(manager.acknowledgeHistoryGap(source.subscriptionId, new AbortController().signal, reportBaseline))
+        .resolves.toEqual({ kind: 'baselined' });
       expect(reportBaseline).toHaveBeenCalledOnce();
       expect(checkpointStore.saveCalls).toEqual(checkpointWrites);
     } finally {
@@ -814,8 +862,6 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await expect(manager.acknowledgeHistoryGap('trig-poll-1', recoverySignal, reportBaseline))
         .resolves.toEqual({ kind: 'baselined' });
       expect(checkpointStore.cursors.get('trig-poll-1')).toBe('cur-job-99');
-      await expect(manager.acknowledgeHistoryGap('trig-poll-1', recoverySignal, reportBaseline))
-        .resolves.toEqual({ kind: 'noHistoryGap' });
       expect(reportBaseline).toHaveBeenCalledOnce();
 
       // Deleting the trigger (empty reconcile) closes the poller cleanly.
@@ -2384,7 +2430,6 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(requestCurrentIntent).not.toHaveBeenCalled();
       expect(statuses.at(-1)).toMatchObject({ ...selector, state: 'baselined', code: 'none' });
       expect([...checkpointStore.cursors.values()]).toEqual(['cur-release']);
-      await expect(invoke(selector)).resolves.toMatchObject({ status: 'executed', value: { kind: 'noHistoryGap' } });
       if (delivery === 'poll') {
         secondGap.resolve({ events: [], cursor: 'cur-after-second-gap', truncated: true, hasMore: false });
         await vi.waitFor(() => {

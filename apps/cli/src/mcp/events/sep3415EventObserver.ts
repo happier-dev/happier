@@ -1311,9 +1311,8 @@ export function createSep3415EventObserverManager(
           await raceWithAbort(acknowledgement.catch(() => undefined), recoverySignal);
           recoverySignal.throwIfAborted();
         }
-        if (historyGapAt === null) return { kind: 'noHistoryGap' };
-        // Observation owns the safe replay cursor. The operator settles
-        // the diagnostic without moving the cursor past an unsettled event.
+        // Home can still have a gap after this observer restarts. Let Catch up
+        // settle it there without moving the safe replay cursor.
         acknowledgement = (async () => {
           if (pendingGapStatus) await raceWithAbort(pendingGapStatus, recoverySignal);
           recoverySignal.throwIfAborted();
