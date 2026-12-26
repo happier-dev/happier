@@ -21,6 +21,7 @@ import type { SessionMessageRole } from '@happier-dev/protocol/sessions/messages
 import { readWorkflowDefinitionTitleV1 } from '@happier-dev/protocol/workflows/workflowDefinitionTitleV1';
 import { readPublicSessionVisualMessages } from './publicSessionVisuals';
 import type { UiSurfaceNetworkRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
+import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { compareTranscriptMessagesOldestFirst, readMessageDisplayText, type Message, type TranscriptOrderFields } from '@happier-dev/session-core/messages';
 import { readPublishedSessionTranscript } from '@happier-dev/session-core/transcript';
@@ -296,7 +297,8 @@ function renderTranscriptMessage(document: Document, message: Message, renderTex
     element.hidden = false;
     element.removeAttribute('data-tool-status');
     if (message.kind === 'user-text' || message.kind === 'agent-text') {
-        const text = renderOpenedText(document, projectInlineReferenceLabelsV1(readMessageDisplayText(message)), renderText);
+        const source = readMessageDisplayText(message);
+        const text = renderOpenedText(document, projectInlineReferenceLabelsV1(source), renderText);
         if (message.kind === 'agent-text' && message.isThinking) {
             // Folded as in the app, so a reader never takes a draft thought for the reply.
             const thinking = document.createElement('details');
@@ -305,7 +307,16 @@ function renderTranscriptMessage(document: Document, message: Message, renderTex
             thinking.append(summary, text);
             if (wasOpen) thinking.setAttribute('open', '');
             show(thinking);
-        } else show(text);
+            return element;
+        }
+        // The link carries an attachment's name, never its content, so the reader is told.
+        const attachments = scanInlineReferenceTokensV1(source)
+            .filter(token => token.ref.startsWith(`${INLINE_REFERENCE_ATTACHMENT_SCHEME_V1}:`)).length;
+        if (!attachments) { show(text); return element; }
+        const note = document.createElement('p');
+        note.setAttribute('data-public-attachment-note', '');
+        note.textContent = attachments === 1 ? 'Attachment not included in this link' : 'Attachments not included in this link';
+        show(text, note);
         return element;
     }
     if (message.kind === 'tool-call') {

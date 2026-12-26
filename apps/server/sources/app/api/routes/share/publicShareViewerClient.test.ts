@@ -271,6 +271,23 @@ describe("isolated public viewer browser boundary", () => {
         expect(elements.find(element => element.attributes['data-message-id'] === 'message')?.childNodes[0]?.textContent).toBe('Read Auth');
     });
 
+    it.each([
+        ['[plan.png](happier-ref:attachment:a1)', 'plan.png', 'Attachment not included in this link'],
+        ['See [plan.png](happier-ref:attachment:a1) and [notes.pdf](happier-ref:attachment:a2)', 'See plan.png and notes.pdf', 'Attachments not included in this link'],
+        ['Read [Auth](happier-ref:session:s1)', 'Read Auth', undefined],
+    ])('tells a reader when an attachment stays out of the link: %s', (text, shown, note) => {
+        const { root, elements } = createBrowserBoundary();
+        renderPublicShareViewer(root as unknown as HTMLElement, {
+            status: 'ready', title: 'Shared Session', text,
+            messages: [{ id: 'message', publishedSessionId: 'session', seq: 1, localId: null, createdAt: 1,
+                raw: { role: 'user', content: { type: 'text', text } }, reference: null }],
+            nextBeforeSeq: null, messagesAccessToken: null,
+        });
+        const row = elements.find(element => element.attributes['data-message-id'] === 'message');
+        expect(row?.childNodes[0]?.textContent).toBe(shown);
+        expect(row?.childNodes.find(child => 'data-public-attachment-note' in child.attributes)?.textContent).toBe(note);
+    });
+
     it('renders an HTML Artifact with its stored egress and no authenticated host bridge', async () => {
         const payload = { ...plain, content: { ...plain.content,
             header: encodePlainArtifactStoredContent({ kind: 'html', title: 'Saved HTML', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 }),
