@@ -10,15 +10,14 @@ export function createBaseCliRuntimeSmokeSource({ root, targetOs }) {
     const runtimeRequire = createRequire(join(root, 'runtime-smoke.cjs'));
 
     process.stderr.write('[release] base CLI runtime smoke: MCP transport\\n');
-    const cjsMcp = runtimeRequire('@modelcontextprotocol/sdk/client/index.js');
-    const { McpServer } = runtimeRequire('@modelcontextprotocol/sdk/server/mcp.js');
-    const { InMemoryTransport } = runtimeRequire('@modelcontextprotocol/sdk/inMemory.js');
+    const { Client, InMemoryTransport } = runtimeRequire('@modelcontextprotocol/client');
+    const { McpServer } = runtimeRequire('@modelcontextprotocol/server');
     if (
-      typeof cjsMcp.Client !== 'function'
+      typeof Client !== 'function'
       || typeof McpServer !== 'function'
       || typeof InMemoryTransport?.createLinkedPair !== 'function'
     ) {
-      throw new Error('MCP SDK CommonJS exports are unavailable');
+      throw new Error('MCP client and server CommonJS exports are unavailable');
     }
     const { z } = runtimeRequire('zod');
     const mcpServer = new McpServer({ name: 'release-runtime-smoke', version: '1.0.0' });
@@ -26,12 +25,12 @@ export function createBaseCliRuntimeSmokeSource({ root, targetOs }) {
       'runtime_echo',
       {
         description: 'Echoes the release runtime smoke value',
-        inputSchema: { value: z.string() },
+        inputSchema: z.object({ value: z.string() }),
       },
       async ({ value }) => ({ content: [{ type: 'text', text: value }] }),
     );
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const mcpClient = new cjsMcp.Client({ name: 'release-runtime-smoke', version: '1.0.0' }, { capabilities: {} });
+    const mcpClient = new Client({ name: 'release-runtime-smoke', version: '1.0.0' }, { capabilities: {} });
     try {
       await Promise.all([mcpServer.connect(serverTransport), mcpClient.connect(clientTransport)]);
       await mcpClient.ping();

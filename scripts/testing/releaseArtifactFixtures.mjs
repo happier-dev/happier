@@ -85,15 +85,13 @@ printf 'zellij 0.44.3\\n'
       ${markerWrite}'package-dist-version\\n');
       console.log(${JSON.stringify(version)});
     `,
-    'node_modules/@modelcontextprotocol/sdk/package.json': JSON.stringify({
-      name: '@modelcontextprotocol/sdk', type: 'module',
-      exports: {
-        './client/index.js': { require: './dist/cjs/client/index.cjs' },
-        './inMemory.js': { require: './dist/cjs/inMemory.cjs' },
-        './server/mcp.js': { require: './dist/cjs/server/mcp.cjs' },
-      },
+    'node_modules/@modelcontextprotocol/client/package.json': JSON.stringify({
+      name: '@modelcontextprotocol/client', type: 'module', exports: { '.': { require: './dist/index.cjs' } },
     }),
-    'node_modules/@modelcontextprotocol/sdk/dist/cjs/client/index.cjs': `
+    'node_modules/@modelcontextprotocol/server/package.json': JSON.stringify({
+      name: '@modelcontextprotocol/server', type: 'module', exports: { '.': { require: './dist/index.cjs' } },
+    }),
+    'node_modules/@modelcontextprotocol/client/dist/index.cjs': `
       const { appendFileSync } = require('node:fs');
       appendFileSync(${cjsMarkerPath}, 'mcp-cjs\\n');
       const mark = (value) => appendFileSync(${cjsMarkerPath}, value + '\\n');
@@ -107,8 +105,17 @@ printf 'zellij 0.44.3\\n'
         }
         async close() {}
       };
+      exports.InMemoryTransport = class InMemoryTransport {
+        static createLinkedPair() {
+          const client = {};
+          const server = {};
+          client.other = server;
+          server.other = client;
+          return [client, server];
+        }
+      };
     `,
-    'node_modules/@modelcontextprotocol/sdk/dist/cjs/server/mcp.cjs': `
+    'node_modules/@modelcontextprotocol/server/dist/index.cjs': `
       const { appendFileSync } = require('node:fs');
       exports.McpServer = class McpServer {
         constructor() {
@@ -120,22 +127,11 @@ printf 'zellij 0.44.3\\n'
         async close() {}
       };
     `,
-    'node_modules/@modelcontextprotocol/sdk/dist/cjs/inMemory.cjs': `
-      exports.InMemoryTransport = class InMemoryTransport {
-        static createLinkedPair() {
-          const client = {};
-          const server = {};
-          client.other = server;
-          server.other = client;
-          return [client, server];
-        }
-      };
-    `,
     'node_modules/zod/package.json': JSON.stringify({
       name: 'zod', type: 'module', exports: { '.': { import: './index.js', require: './index.cjs' } },
     }),
-    'node_modules/zod/index.js': "export const z = { string: () => ({ type: 'string' }) };\n",
-    'node_modules/zod/index.cjs': "exports.z = { string: () => ({ type: 'string' }) };\n",
+    'node_modules/zod/index.js': "export const z = { string: () => ({ type: 'string' }), object: (shape) => shape };\n",
+    'node_modules/zod/index.cjs': "exports.z = { string: () => ({ type: 'string' }), object: (shape) => shape };\n",
     'node_modules/sharp/package.json': JSON.stringify({ name: 'sharp', main: './index.cjs' }),
     'node_modules/sharp/index.cjs': `
       const { appendFileSync } = require('node:fs');
