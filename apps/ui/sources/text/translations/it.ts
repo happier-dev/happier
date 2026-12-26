@@ -14150,6 +14150,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
                   ? "Questo servizio non è ancora pronto per essere aperto."
                   : 'Questo servizio non è ancora pronto per essere aperto; controlla Servizi.',
                 browserViewUnavailable: "Qui non c’è un browser aperto in cui mostrarlo. Apri il browser, poi riprova.",
+                browserNotOpenHere: "Questo browser non è aperto su questo dispositivo. Aprilo qui, poi riprova.",
                 previewUnavailableTitle: "Anteprima non disponibile",
                 startFailedTitle: "Il servizio non è riuscito ad avviarsi",
                 startFailed: "Il servizio si è arrestato prima di essere pronto.",

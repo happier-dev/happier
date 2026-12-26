@@ -13758,6 +13758,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
                   ? "Ce service n’est pas prêt à être ouvert."
                   : 'Ce service n’est pas prêt à être ouvert ; consulte Services.',
                 browserViewUnavailable: "Aucun navigateur n’est ouvert ici pour l’afficher. Ouvre le navigateur, puis réessaie.",
+                browserNotOpenHere: "Ce navigateur n’est pas ouvert sur cet appareil. Ouvre-le ici, puis réessaie.",
                 previewUnavailableTitle: "Aperçu indisponible",
                 startFailedTitle: "Le service n’a pas pu démarrer",
                 startFailed: "Le service s’est arrêté avant d’être prêt.",

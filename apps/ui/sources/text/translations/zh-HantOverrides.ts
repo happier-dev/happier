@@ -11571,6 +11571,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                   ? "此服務尚未準備好開啟。"
                   : '此服務尚未準備好開啟，請查看「服務」。',
                 browserViewUnavailable: "這裡沒有可顯示它的瀏覽器。請先開啟瀏覽器，然後重試。",
+                browserNotOpenHere: "此瀏覽器未在此裝置上開啟。請先在這裡開啟它，然後重試。",
                 previewUnavailableTitle: "無法預覽",
                 startFailedTitle: "服務未能啟動",
                 startFailed: "服務在就緒前已停止。",

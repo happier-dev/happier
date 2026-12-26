@@ -13564,6 +13564,7 @@ export const zhHans: TranslationStructure = {
                   ? "此服务尚未准备好打开。"
                   : '此服务尚未准备好打开，请查看“服务”。',
                 browserViewUnavailable: "这里没有可显示它的浏览器。请先打开浏览器，然后重试。",
+                browserNotOpenHere: "此浏览器未在此设备上打开。请先在这里打开它，然后重试。",
                 previewUnavailableTitle: "无法预览",
                 startFailedTitle: "服务未能启动",
                 startFailed: "服务在就绪前已停止。",

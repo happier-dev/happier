@@ -386,6 +386,9 @@ describe('Action failure presentation', () => {
             .toBe(t('errors.custodianOnly'));
         expect(say({ errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_view_unavailable' }))
             .toBe(t('localServices.actions.failure.browserViewUnavailable'));
+        // A press on a Browser that isn't open on this device names that, instead of a general failure.
+        expect(say({ errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_control_unavailable' }))
+            .toBe(t('localServices.actions.failure.browserNotOpenHere'));
         // A runtime refusal's error is a code, not a sentence: an unknown reason keeps the caller's line.
         expect(say({ errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_future_reason' })).toBe('fallback');
     });

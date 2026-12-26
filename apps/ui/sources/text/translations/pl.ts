@@ -13751,6 +13751,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
                   ? "Ta usługa nie jest jeszcze gotowa do otwarcia."
                   : 'Ta usługa nie jest jeszcze gotowa do otwarcia; sprawdź Usługi.',
                 browserViewUnavailable: "Nie ma tu otwartej przeglądarki, w której można to pokazać. Otwórz przeglądarkę i spróbuj ponownie.",
+                browserNotOpenHere: "Ta przeglądarka nie jest otwarta na tym urządzeniu. Otwórz ją tutaj i spróbuj ponownie.",
                 previewUnavailableTitle: "Podgląd niedostępny",
                 startFailedTitle: "Nie udało się uruchomić usługi",
                 startFailed: "Usługa zatrzymała się, zanim była gotowa.",

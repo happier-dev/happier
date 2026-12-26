@@ -392,6 +392,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // code (a Service flow's own refusal) keeps its caller's named copy.
     const runtimeRefusal = readRuntimeActionDisabledReason(record);
     if (runtimeRefusal?.reason === 'browser_view_unavailable') return t('localServices.actions.failure.browserViewUnavailable');
+    if (runtimeRefusal?.reason === 'browser_control_unavailable') return t('localServices.actions.failure.browserNotOpenHere');
     const installationReplacement = readDeploymentInstallationReplacementRefusalV1(code, record.details);
     if (installationReplacement) return installationReplacement.remedy;
     if (isDeploymentTelemetryNotSetUpV1(code, record.details)) return t('deploymentTelemetry.sheet.refused.collector_required');
