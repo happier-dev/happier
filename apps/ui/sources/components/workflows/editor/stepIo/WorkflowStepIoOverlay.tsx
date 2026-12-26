@@ -93,6 +93,8 @@ export type WorkflowTestStepRequest = WorkflowTestStepSource & Readonly<{
   mockOutputs: readonly WorkflowPinnedOutput[];
 }>;
 
+type WorkflowStepIoExpansion = Readonly<{ expanded: boolean; onChange: (expanded: boolean) => void }>;
+
 type WorkflowStepIoNavigation = Readonly<{ onShowResult: () => void }>;
 type WorkflowStepIoSettings = React.ReactNode | ((navigation: WorkflowStepIoNavigation) => React.ReactNode);
 
@@ -136,6 +138,7 @@ export function WorkflowStepIoOverlay(
     draftStore: WorkflowEditorDraftStore;
     blockId: string;
     initialTab: WorkflowStepIoTab;
+    expansion?: WorkflowStepIoExpansion;
     onChange: (
       next: WorkflowEditorDraft,
       label?: string,
@@ -433,6 +436,7 @@ export function WorkflowStepIoOverlay(
       testID={id}
       label={label}
       initialTab={props.initialTab}
+      {...(props.expansion === undefined ? {} : { expansion: props.expansion })}
       compact={props.compact}
       anchorRef={props.anchorRef}
       onClose={props.onClose}
@@ -468,6 +472,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
   testID: string;
   label: string;
   initialTab: WorkflowStepIoTab;
+  expansion?: WorkflowStepIoExpansion;
   compact: boolean;
   anchorRef: React.RefObject<View | null>;
   onClose: () => void;
@@ -494,7 +499,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
   // A phone's step page hides the route header, so its Back line clears the status bar itself.
   const statusBarInset = useChromeSafeAreaInsets().top;
   const [overlayWidth, setOverlayWidth] = React.useState<number | null>(null);
-  const [expanded, setExpanded] = React.useState(false);
+  const [localExpanded, setLocalExpanded] = React.useState(false);
+  const { expanded, onChange: setExpanded } = props.expansion ?? { expanded: localExpanded, onChange: setLocalExpanded };
   const renderStepTab = props.renderStepTab ?? null;
   const hasStepTab = renderStepTab !== null;
   const [selectedTab, setSelectedTab] = React.useState(props.initialTab);
@@ -566,7 +572,9 @@ export function WorkflowStepIoFrame(props: Readonly<{
           tooltip={
             expanded ? t('workflows.run.stepIo.restore') : t('common.expand')
           }
-          onPress={() => setExpanded((current) => !current)}
+          selected={expanded}
+          selectedBackground={false}
+          onPress={() => setExpanded(!expanded)}
           testID={`${id}-expand`}
         />
       )}

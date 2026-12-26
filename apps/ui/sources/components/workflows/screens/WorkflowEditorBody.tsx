@@ -1151,6 +1151,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         anchorRef: React.RefObject<View | null>;
         tab: WorkflowStepIoTab;
     }> | null>(null);
+    const [stepIoExpanded, setStepIoExpanded] = React.useState(false);
     const [promptFocusByBlockId] = React.useState(() => ({ current: new Map<string, () => void>() }));
     /**
      * The one prompt being edited. Every other prompt is its static picture, so a long workflow
@@ -1608,6 +1609,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts })}
             blockId={settingsPopover.blockId}
             initialTab={settingsPopover.tab}
+            expansion={{ expanded: stepIoExpanded, onChange: setStepIoExpanded }}
             onChange={onChange}
             {...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange })}
             onInsertPromptValue={composerCustody.insertPromptValue}

@@ -5156,9 +5156,11 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         expect(screen.findByTestId('workflow-editor-inspector-name')).toBeNull();
     });
 
-    it('expands to fill the editor and restores, the control naming what it will do', async () => {
+    it('keeps Step I/O expanded across step navigation and reopening until restored', async () => {
         const harness = await loadHarness();
-        const screen = await renderBody(harness, { selectedBlockId: 'analyze' });
+        const draft = buildDraft(harness);
+        const screen = await renderBody(harness, { selectedBlockId: 'analyze',
+            draft: { ...draft, blocks: [...draft.blocks, { ...draft.blocks[0]!, id: 'publish' }] } });
         await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
         const label = () => screen.findAll((node) => node.props?.testID === 'workflow-editor-step-io-expand'
             && typeof node.props?.accessibilityLabel === 'string')[0]?.props.accessibilityLabel;
@@ -5167,6 +5169,13 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         expect(label()).toBe('workflows.run.stepIo.restore');
         // Still three columns while expanded.
         expect(screen.findByTestId('workflow-editor-step-io-input-pane')).not.toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-step-io-next');
+        expect(label()).toBe('workflows.run.stepIo.restore');
+        await screen.pressByTestIdAsync('workflow-editor-step-io-previous');
+        expect(label()).toBe('workflows.run.stepIo.restore');
+        await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+        await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
+        expect(label()).toBe('workflows.run.stepIo.restore');
         await screen.pressByTestIdAsync('workflow-editor-step-io-expand');
         expect(label()).toBe('common.expand');
     });
