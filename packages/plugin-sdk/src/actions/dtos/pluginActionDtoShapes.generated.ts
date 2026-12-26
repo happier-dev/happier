@@ -15200,9 +15200,6 @@ export type ActionDtoShape_3de30951150d9a3a = [
         origins?: string[] | undefined;
     }
 ][0];
-export type ActionDtoShape_3df56c3c010bcc24 = [
-    undefined | ActionDtoShape_a59a7df782c61e32
-][0];
 export type ActionDtoShape_3df692f69ef27749 = [
     {
         kind: 'notRequested';
@@ -20948,6 +20945,17 @@ export type ActionDtoShape_575bb34ae9298c16 = [
 export type ActionDtoShape_57600fbf89097973 = [
     undefined | ActionDtoShape_fb8f330477b4ee29
 ][0];
+export type ActionDtoShape_57629da9d79b362e = [
+    {
+        publishPending: true;
+        directory: string;
+        repositoryUrl?: undefined;
+        repository?: undefined;
+        sourceId?: undefined;
+        commit?: string | undefined;
+        starterBuildGoal?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_57660a6b2de70eaa = [
     {
         kind: 'outcomeUnknown';
@@ -23392,6 +23400,17 @@ export type ActionDtoShape_61eb27d531626151 = [
         source: 'team_resource';
         resourceId: string;
         deliveryMode: 'brokered';
+    }
+][0];
+export type ActionDtoShape_61ef71d79e6f41d3 = [
+    {
+        repositoryUrl: string;
+        repository: ActionDtoShape_5f146c228340154b;
+        directory: string;
+        publishPending?: true | undefined;
+        sourceId?: string | undefined;
+        commit?: string | undefined;
+        starterBuildGoal?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_61f6e4187c992fdc = [
@@ -39690,17 +39709,6 @@ export type ActionDtoShape_a58e97f78d46925c = [
         environmentId: string;
     }
 ][0];
-export type ActionDtoShape_a59a7df782c61e32 = [
-    {
-        directory: string;
-        repositoryUrl: string;
-        repository: ActionDtoShape_5f146c228340154b;
-        publishPending?: true | undefined;
-        commit?: string | undefined;
-        sourceId?: string | undefined;
-        starterBuildGoal?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_a5a52940336a2253 = [
     {
         kind: 'remote-host-ssh';
@@ -54005,6 +54013,9 @@ export type ActionDtoShape_e2336e48144be2f7 = [
         assetPackMetadata?: ActionDtoShape_00f0ceee3c1e9df5;
         adoption?: ActionDtoShape_33857b5134f9735f;
     }
+][0];
+export type ActionDtoShape_e24d35d99a8e873b = [
+    undefined | ActionDtoShape_57629da9d79b362e | ActionDtoShape_61ef71d79e6f41d3
 ][0];
 export type ActionDtoShape_e24e41d7619cedcd = [
     {
