@@ -66,7 +66,7 @@ import { createCredentialedWorkflowMaterializationHostV1 } from '../../../../app
 import { createProductionDaemonWorkflowRuntime, createWorkflowAcceptedAuthorizationCurrentness } from '../../../../apps/cli/src/daemon/workflows/daemonRuntime';
 import { createWorkflowRunMachineTransport } from '../../../../apps/cli/src/daemon/workflows/workflowMachineTransport';
 import { retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '../../../../apps/cli/src/daemon/workflows/requesterCustody';
-import { createWorkflowRunStorageClient } from '../../../../apps/cli/src/daemon/workflows/workflowRunStorageClient';
+import { createWorkflowRunStorageClient, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '../../../../apps/cli/src/daemon/workflows/workflowRunStorageClient';
 import { createWorkflowInvocationRecoveryObserver, observeWorkflowInvocationRecoveryEvidence, resolveWorkflowSessionConversation } from '../../../../apps/cli/src/daemon/workflows/invocationRecoveryObserver';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createWorkflowInvocationRecoveryFactWriter } from '../../../../apps/cli/src/daemon/workflows/recovery';
@@ -783,7 +783,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
     };
     const server = await startServer({ deploymentTeamOwned: deploymentAdmission !== undefined,
         requireE2ee: mode === 'e2ee',
-        ...(deploymentWalk || deploymentAdmission ? { workflowSessions: true } : {}),
+        ...(deploymentWalk || deploymentAdmission || authoredSetup ? { workflowSessions: true } : {}),
         ...(deploymentWalk === 'dataMove' && mode === 'plain' ? { readInstallationXWingPublicKey } : {}),
         ...(mode === 'e2ee' ? { e2ee: {
             readInstallationXWingPublicKey,
@@ -979,7 +979,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
         ...(await Promise.all(readRuntimeDiagnostics.map(read => read()))).flat()];
     // Native compositions use the same installed controller ingress as catalog Setup.
     // Manual admission remains only for the focused policy/replay controls.
-    const installedParent = catalog || preparedApp && control === 'exact' && registeredSetup;
+    const installedParent = Boolean(authoredSetup) || catalog || preparedApp && control === 'exact' && registeredSetup;
     let installedDirectory: string | undefined;
     if (registeredSetup || preparedApp || deploymentAdmission) {
         installedDirectory = await mkdtemp(join(tmpdir(), 'happier-combined-setup-installed-'));
@@ -1001,7 +1001,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
         // executor's caller-supplied fixture context. Require one parent review.
         const policy = await runWithServerHttpBaseUrl(server.baseUrl, () => updateAccountSettingsV2OnceAgainstLatest({
             credentials, mutate: settings => ({ ...settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
-                actions: { 'machines.setup.apply': { approvalRequiredSurfaces: ['cli'] } } }) }) }));
+                actions: { [authoredSetup ? 'workflow.run.start' : 'machines.setup.apply']: { approvalRequiredSurfaces: ['cli'] } } }) }) }));
         expect(policy.status).toBe('applied');
     }
     // Real workspace preparation reads SCM through the daemon-applied runtime,
@@ -1059,7 +1059,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
             bindings: [] } };
         target.sources = [{ ...direct, setup: { ...direct.setup, items: [item] } },
             ...target.sources.filter(source => source.kind !== 'direct')];
-        setupInput.machineId = target.machineId;
+        target.appChildren = [];
         setupInput.targets = [target];
     }
     const nativeMachine = first;
@@ -2039,7 +2039,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
                 : nativeApp ? [...expectedSetupSteps, { actionId: nativeApp.child.actionId, input: nativeApp.child.input }] : expectedSetupSteps });
         expect(approved.origin?.authenticatedStarterV1).toEqual({ requestRef: parentRequestId,
             requester: { accountId: server.accountId, serverId: server.homeId } });
-        if (deploymentAdmission) return null;
+        if (deploymentAdmission || authoredSetup) return null;
         const claim = await server.claim(host.id);
         expect(claim.runId).toBe(runId);
         const checkpoint: WorkflowCheckpointEnvelopeV1 = { kind: 'happier.workflow-checkpoint.v1', rootRecordId: rootId,
@@ -2260,7 +2260,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
         const stored = await storage.execute({ operation: 'get', runId });
         if (!stored || typeof stored !== 'object' || !('run' in stored)) throw new Error('missing_stored_run');
         const run = WorkflowRunSummaryV1Schema.parse(stored.run);
-        const encryption = setup?.runEncryption ?? (await readRunEncryption(runId)).encryption;
+        const encryption = setup && selectedRunId === setup.claim.runId ? setup.runEncryption : (await readRunEncryption(runId)).encryption;
         const writer = createWorkflowInvocationRecoveryFactWriter({ accountId: server.accountId, run,
             parentAttempt: attempt, storage, encryption });
         const listed = await storage.execute({ operation: 'invocations.list', runId,
@@ -2781,20 +2781,46 @@ describe('built-in deployment Workflow step walks', () => {
 
 describe('server-stored combined Workflow approval across two receiving Action front doors', () => {
     it.each([
-        { kind: 'multi' as const, code: 'approval_required' },
-        { kind: 'app_missing' as const, code: 'machine_setup_app_preparation_unavailable' },
-    ])('keeps authored $kind setup at its canonical composer rather than the native receiver', async ({ kind, code }) => {
+        { name: 'runs authored multi-Machine Setup through its reviewed child Workflow', kind: 'multi' as const, code: undefined },
+        { name: 'interrupts authored app Setup with a missing prepared child before native work', kind: 'app_missing' as const,
+            code: 'machine_setup_app_plan_changed' },
+    ])('$name', async ({ kind, code }) => {
         const run = await fixture('exact', undefined, true, false, kind);
         const accepted = await run.readStoredSnapshot();
         expect(accepted.workspaceTarget.project).toMatchObject({ machineId: run.host.id, directory: run.workflowDirectory });
         expect(accepted.workspaceTarget.project.directory).not.toBe(configuration.happyHomeDir);
-        expect(await run.coordinate()).toMatchObject({ state: 'failed' });
-        expect(await run.reconcileInvocations(), JSON.stringify({ hostSetupFailures: run.hostSetupFailures,
+        const published = Promise.withResolvers<string>();
+        const observer = axios.interceptors.response.use(response => {
+            if (response.config.url === `${run.server.baseUrl}${WORKFLOW_RUN_STORAGE_HTTP_PATH}`
+                && typeof response.config.data === 'string') {
+                const request = JSON.parse(response.config.data);
+                if (request?.operation === 'admit' && typeof request.runId === 'string' && request.runId !== run.runId) {
+                    published.resolve(request.runId);
+                }
+            }
+            return response;
+        });
+        cleanups.push(async () => { axios.interceptors.response.eject(observer); });
+        const outer = run.coordinateInstalledWorkflow(run.runId);
+        const first = await Promise.race([published.promise.then(runId => ({ runId })), outer.then(result => ({ result }))]);
+        if (code) {
+            expect(first).toHaveProperty('result');
+        } else {
+            if (!('runId' in first)) throw new Error(`The child Workflow was not published. ${JSON.stringify(first.result.outcome)}`);
+            const child = await run.coordinateInstalledWorkflow(first.runId);
+            expect(child.outcome, JSON.stringify(await run.readReceivingDiagnostics())).toMatchObject({ state: 'succeeded' });
+        }
+        const { outcome, attempt } = await outer;
+        const invocations = await run.reconcileInvocations(run.runId, attempt);
+        expect(outcome, JSON.stringify({ outcome, invocations: invocations.map(({ progress }) => progress.reason),
+            failures: run.hostSetupFailures, receiving: await run.readReceivingDiagnostics() }))
+            .toMatchObject(code ? { state: 'interrupted', reason: code } : { state: 'succeeded' });
+        expect(invocations, JSON.stringify({ hostSetupFailures: run.hostSetupFailures,
             receivingDiagnostics: await run.readReceivingDiagnostics() })).toMatchObject([
-            { index: { lifecycle: 'failed' }, progress: { reason: { code } } },
+            code ? { index: { lifecycle: 'failed' }, progress: { reason: { code, failureCause: { phase: 'machines.setup.plan', errorCode: code } } } }
+                : { index: { lifecycle: 'completed' } },
         ]);
-        expect(run.effects).toEqual([]);
-        expect(run.delivered).toEqual([]);
+        expect(run.effects).toEqual(code ? [] : [run.first, run.second].map(machine => ({ machineId: machine.id, presetRevision: 1 })));
         expect(run.parentPrompts).toHaveLength(1);
         expect(run.prompts).toEqual([]);
     });
