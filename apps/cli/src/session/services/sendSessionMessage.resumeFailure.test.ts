@@ -289,7 +289,9 @@ describe('a message send after Stop', () => {
           const result = stdout.json();
           expect(result, JSON.stringify({ result, effects })).toMatchObject({ ok: true, kind: 'session_send', data: { sessionId } });
           expect(effects).toEqual(reachable ? ['resume admission', 'pending', 'resume dispatch'] : ['pending']);
-          expect(pendingInput).toMatchObject({ targetMachineId: 'machine-1', requestedAction: { kind: 'send_now' } });
+          expect(pendingInput).toMatchObject({
+            targetMachineId: 'machine-1', requestedAction: { kind: 'steer_if_active' }, resumeWhenAvailable: true,
+          });
           return;
         }
         await handleActionsCommand([

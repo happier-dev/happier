@@ -6493,6 +6493,126 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     });
 
+    it.each(["full", "restricted", "owned"] as const)("replays the same Plain CLI input after its Session starts and delivers it ($0)", async (accessClass) => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const custodian = accessClass === "owned" ? owner : await db.account.create({ data: { encryptionMode: "plain" } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: custodian.id, installationId, active: true,
+            installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey),
+            metadata: encodePlainMachineStoredContent({ host: "fixture", platform: "linux", happyCliVersion: "test",
+                homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1 } });
+        if (accessClass !== "owned") {
+            const { setEligibleMachineAccessGrantInTx } = await import("@/testkit/machineAccessGrant.testkit");
+            const grant = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                actorAccountId: custodian.id, machineId, principal: { kind: "account", accountId: owner.id }, level: "view",
+            }));
+            expect(grant).toMatchObject({ kind: "saved", readiness: "ready" });
+            if (accessClass === "restricted") await db.machineGrant.update({ where: {
+                machineId_accountId: { machineId, accountId: owner.id },
+            }, data: { accessClass } });
+        }
+        const session = await createSession(owner.id);
+        const binding = { accountId: owner.id, sessionId: session.id, machineId };
+        await db.accessKey.create({ data: { ...binding, data: "fixture-access" } });
+        const homeId = await getOrCreateServerIdentityId();
+        await db.session.update({ where: { id: session.id }, data: { encryptionMode: "plain", active: false,
+            metadata: JSON.stringify(createTestMetadata({ machineId, permissionMode: "default" })),
+            runtimeMachineTarget: { ...binding, installationId, homeId },
+        } });
+        const token = await auth.createToken(owner.id, undefined,
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const localId = randomUUID();
+        const admission = buildTrustedHostSessionInputAdmissionV1("cli");
+        const protocol = await import("@happier-dev/protocol");
+        const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {
+            encryption: { storagePolicy: "optional", allowAccountOptOut: true, defaultAccountMode: "plain" },
+            session: { pendingInput: { protocolVersion: 5 }, runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 } },
+        } });
+        await withAuthenticatedTestApp(app => {
+            machinesRoutes(app);
+            registerAccountEncryptionRoutes(app);
+            registerSessionListingRoutes(app);
+            registerSessionMessageRoutes(app);
+            sessionPendingRoutes(app);
+        }, async app => {
+            const origin = "https://plain-replay.test";
+            const restore = installAxiosFastifyAdapter({ app, origin });
+            vi.stubGlobal("fetch", async () => Response.json(features));
+            try {
+                await runWithServerHttpBaseUrl(origin, async () => {
+                    const send = (message: string, overrides: Partial<Pick<Parameters<typeof sendSessionMessage>[0],
+                        "targetMachineId" | "requestedAction">> = {}) => sendSessionMessage({
+                        credentials: { token, encryption: null }, idOrPrefix: session.id, wait: false, timeoutMs: 5_000,
+                        ...(accessClass === "owned" ? {} : { targetMachineId: machineId, waitsAtHome: true }),
+                        executionAuthority: "present_user", explicitMessageSend: true,
+                        inputAdmission: admission, localId, message, ...overrides,
+                        spawnSession: async () => ({ type: "success", sessionId: session.id }),
+                    });
+                    expect(await send("Send once")).toMatchObject({ admissionResult: { status: "accepted" } });
+                    expect(mapPendingActivationAuthorization(await db.session.findUniqueOrThrow({ where: { id: session.id } })))
+                        .toMatchObject({ requestId: localId, status: "waiting" });
+                    expect(await send("Send once")).toMatchObject({ admissionResult: { status: "alreadyAccepted" } });
+
+                    const presence = createSessionPublisherPresence();
+                    const publisher = await presence.registerPublisher({ socket: {}, binding,
+                        completeActivitySnapshot: { state: "idle", activeCount: 0 } });
+                    if (publisher.status !== "registered") throw new Error("Missing current publisher");
+                    const scope = { actorUserId: owner.id, sessionId: session.id,
+                        publisherAuthority: { ...binding, committedFence: publisher.committedFence } };
+                    const claim = await materializeNextPendingMessage({ ...scope, foregroundState: "ready" });
+                    if (!claim.ok || !claim.didMaterialize || !claim.message.inputAdmissionReceipt) {
+                        throw new Error("Missing admitted Plain claim");
+                    }
+                    const inputAdmissionReceipt = claim.message.inputAdmissionReceipt;
+                    const record = claim.message.content.t === "plain" ? claim.message.content.v : null;
+                    if (!record || typeof record !== "object" || Array.isArray(record) || !("meta" in record)
+                        || !record.meta || typeof record.meta !== "object" || Array.isArray(record.meta)) {
+                        throw new Error("Missing original Plain content from the claim");
+                    }
+                    const request = protocol.readSessionInputRequestV1(record.meta);
+                    const requestedProvenance = protocol.readSessionMessageProvenanceV1(record.meta);
+                    if (!request || !requestedProvenance) throw new Error("Missing original request or provenance from the claim");
+                    const authority = settleSessionInputRequestV1({ request, inputAdmissionReceipt,
+                        currentSessionPermissionCeiling: "default" });
+                    const meta = {
+                        ...withSessionInputAuthorityV1({ ...record.meta }, authority),
+                        [SESSION_MESSAGE_PROVENANCE_META_KEY]: settleSessionMessageProvenanceV1({
+                            request, requestedProvenance, inputAdmissionReceipt,
+                        }),
+                    };
+                    expect(await settlePendingInputAdmission({ ...scope, localId, decision: { kind: "admit", finalContent: {
+                        t: "plain", v: { ...record, meta },
+                    } } })).toMatchObject({ ok: true, result: { status: "accepted" } });
+                    expect(await resolveAcceptedPendingDelivery({ ...scope, localId })).toMatchObject({ ok: true, didResolve: true });
+                    expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, localId } })).toBe(0);
+                    expect(await send("Send once")).toMatchObject({
+                        ok: true, terminal: true, admissionResult: { status: "alreadyAccepted" },
+                    });
+                    expect(await send("Different message")).toMatchObject({
+                        ok: false, admissionResult: { code: "session_input_idempotency_conflict" },
+                    });
+                    expect(await send("Send once", { requestedAction: { v: 1, kind: "send_now" } })).toMatchObject({
+                        ok: false, admissionResult: { code: "session_input_idempotency_conflict" },
+                    });
+                    if (accessClass !== "owned") {
+                        expect(await send("Send once", { targetMachineId: randomUUID() })).toMatchObject({
+                            ok: false, admissionResult: { code: "session_input_machine_binding_unavailable" },
+                        });
+                    }
+                    expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
+                });
+            } finally {
+                restore();
+                vi.unstubAllGlobals();
+            }
+        }, { authentication: "real" });
+    });
+
     it("treats a compatible terminal transcript localId as idempotent and rejects conflicting replay", async () => {
         const owner = await createAccount("terminal-enqueue-owner");
         const session = await createSession(owner.id);

@@ -2098,18 +2098,19 @@ export async function sendSessionMessage(
     ...(params.recovery || receiverControlled || heldExplicitSend ? { requestedAction: { v: 1, kind: 'enqueue' } as const }
       : params.requestedAction ? { requestedAction: params.requestedAction } : {}),
   });
-  const requestedAction = shouldResumeInactiveSession && !params.recovery
+  const machineEqualityContext = requiresMachineAdmission && sessionTarget.mode === 'e2ee' ? sessionTarget.ctx : null;
+  // Home compares the wire action on replay. Only Machine E2EE admission carries the authored action separately in its tag.
+  const requestedAction = machineEqualityContext && shouldResumeInactiveSession && !params.recovery
     ? resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap', requestedAction: authoredRequestedAction })
     : authoredRequestedAction;
-  // A message that keeps its turn in the queue doesn't start the Session by its action, so it asks for the start itself.
-  // Neither does any message to somebody else's Session.
+  // FIFO and conditional steering need an explicit request to start the Session.
   const queuedMessageStartsSession = messageStartsInactiveSession && !params.recovery
-    && (requestedAction.kind === 'enqueue' || usesSharedAccountPending && requestedAction.kind !== 'reset_start');
-  const requestEqualityEvidenceV1 = requiresMachineAdmission && sessionTarget.mode === 'e2ee'
+    && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active');
+  const requestEqualityEvidenceV1 = machineEqualityContext
     ? {
         kind: 'e2eeTag' as const,
         tag: deriveSessionInputEqualityTagV1({
-          ctx: sessionTarget.ctx,
+          ctx: machineEqualityContext,
           sessionId,
           requestEnvelope: buildImmutableSessionInputEqualityEnvelopeV1({
             localId,
