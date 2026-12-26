@@ -12,6 +12,7 @@ import { publishAccountPqSelfEnrollment } from './accountPqSelfEnrollment';
 import type { CreatedAccountHome } from './enrollCreatedAccountPq';
 
 type EnrollmentTransport = Pick<CreatedAccountHome, 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint'>;
+type EnrollmentTransportLease = Readonly<{ transport: EnrollmentTransport; close: () => Promise<void> }>;
 const ENROLLMENT_NOTICE_KEY = 'auth.createdAccountPqEnrollment';
 
 function readEnrollmentFailureCode(error: unknown): string | undefined {
@@ -24,7 +25,7 @@ function readEnrollmentFailureCode(error: unknown): string | undefined {
 export function scheduleCreatedAccountPqEnrollment(
     home: CreatedAccountHome,
     token: string,
-    acquireTransport?: () => Promise<Readonly<{ transport: EnrollmentTransport; close: () => Promise<void> }>>,
+    acquireTransport?: () => Promise<EnrollmentTransportLease>,
 ): Promise<void> {
     // This device enrolls the Account by itself; a Session waiting on that setup reads it here.
     publishAccountPqSelfEnrollment(home.serverId, { status: 'enrolling' });
@@ -33,10 +34,11 @@ export function scheduleCreatedAccountPqEnrollment(
             publishAccountPqSelfEnrollment(home.serverId, null);
             return;
         }
-        const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
-        const acquired = await acquireTransport?.();
         const isActiveHome = () => areServerProfileIdentifiersEquivalent(home.serverId, getActiveServerSnapshot().serverId);
+        let acquired: EnrollmentTransportLease | undefined;
         try {
+            const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
+            acquired = await acquireTransport?.();
             const enrolled = await enrollCreatedAccountPq({ ...home, ...acquired?.transport }, token);
             publishAccountPqSelfEnrollment(home.serverId, enrolled ? { status: 'enrolled' } : null);
             if (enrolled && isActiveHome()) {

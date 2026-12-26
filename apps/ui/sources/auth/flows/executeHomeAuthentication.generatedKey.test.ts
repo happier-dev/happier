@@ -2,11 +2,13 @@ import type { AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { fetchHomeAuthEntry } from '@/auth/entry/authEntryClient';
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { finishLaunchCurtain, holdLaunchCurtain } from '@/boot/launchCurtain';
+import { projectSessionBlockedSurfacePresentation } from '@/components/sessions/shell/sessionBlockedSurfaceState';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -15,6 +17,7 @@ import { prepareAccountEncryptionMigrateToE2eeKey } from '@/sync/ops/account/pre
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { computeAccountPqEnrollmentPredecessorInstallationId, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { readAccountPqSelfEnrollment } from './accountPqSelfEnrollment';
 import { executeHomeAuthentication } from './executeHomeAuthentication';
 import { scheduleCreatedAccountPqEnrollment } from './scheduleCreatedAccountPqEnrollment';
 
@@ -28,10 +31,13 @@ const browserStorage = await vi.hoisted(async () => {
 const boundary = vi.hoisted(() => ({
   request: vi.fn<RuntimeFetch>(),
 }));
-const certificateBoundary = vi.hoisted(() => ({ origin: '', listening: false, lease: 0 }));
+const certificateBoundary = vi.hoisted(() => ({ origin: '', listening: false, lease: 0, unavailable: false }));
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
   homeClientCertificateNative: {
     async prepareBinding(origin: string) {
+      if (origin === certificateBoundary.origin && certificateBoundary.unavailable) {
+        return { status: 'failed', code: 'client_certificate_unavailable' };
+      }
       return origin === certificateBoundary.origin
         ? { status: 'ready', bindingId: 'approved' }
         : { status: 'unbound' };
@@ -520,6 +526,46 @@ describe('generated-key provisioning on a Plain Home', () => {
       expect(create.mock.calls.length).toBe(0);
     } finally {
       create.mockRestore();
+    }
+  });
+
+  it('offers setup again when the new Account enrollment transport is unavailable', async () => {
+    const home = installHome('e2ee', 'created-with-enrollment-retry');
+    const loginWithCredentials = async (credentials: AuthCredentials) => {
+      expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: homeId }, credentials)).toBe(true);
+      return { kind: 'completed' as const };
+    };
+    await executeHomeAuthentication({ request, loginWithCredentials, returnTo: '/' });
+    const credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: homeId });
+    if (!credentials) throw new Error('Expected the new Account to be signed in');
+
+    const runEnrollment = () => scheduleCreatedAccountPqEnrollment({
+      canonicalServerUrl: homeUrl, endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+    }, credentials.token, () => acquireHomeAuthenticationTransport({
+      runtimeOrigin: homeUrl, certificateScope: 'home',
+    }));
+    const presentSetup = () => projectSessionBlockedSurfacePresentation(
+      { kind: 'content_blocked', availability: 'recipient_encryption_setup_required' },
+      { collaborationAvailable: true, selfEnrollment: readAccountPqSelfEnrollment(homeId) },
+    );
+    finishLaunchCurtain();
+    certificateBoundary.origin = homeUrl;
+    certificateBoundary.unavailable = true;
+    try {
+      const firstAttempt = runEnrollment();
+      expect(presentSetup().action).toBeNull();
+      await firstAttempt;
+      expect(home.enrolled()).toBe(false);
+      expect(presentSetup().action?.intent).toBe('account_encryption_setup');
+
+      certificateBoundary.unavailable = false;
+      await runEnrollment();
+      expect(home.enrolled()).toBe(true);
+      expect(readAccountPqSelfEnrollment(homeId)).toEqual({ status: 'enrolled' });
+      expect(certificateBoundary.listening).toBe(false);
+    } finally {
+      certificateBoundary.origin = '';
+      certificateBoundary.unavailable = false;
     }
   });
 
