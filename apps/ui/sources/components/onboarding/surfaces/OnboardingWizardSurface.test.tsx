@@ -1511,6 +1511,37 @@ describe('OnboardingWizardSurface', () => {
         }
     });
 
+    it('lets a manual Welcome method replace a pending automatic attempt', async () => {
+        const { authEntryOptions } = await openAutomaticHome(['github', 'mtls'], 'mtls');
+        const started: string[] = [];
+        let automaticSignal: AbortSignal | undefined;
+        let releaseAutomatic!: () => void;
+        const pending = new Promise<void>(resolve => { releaseAutomatic = resolve; });
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const screen = await renderScreen(React.createElement(OnboardingWizardSurface, {
+            layout: 'portrait', isDesktopShell: false, isHomeAuthenticated: false, authEntryOptions,
+            onContinueWithHomeAuthentication: async (request, context) => {
+                started.push(request.method.id);
+                if (context.automatic) {
+                    automaticSignal = context.signal;
+                    await pending;
+                    context.presentAuthenticationProblem?.({ kind: 'certificate_failed', reason: 'certificate_required' });
+                }
+            },
+        }));
+        try {
+            await vi.waitFor(() => expect(started).toEqual(['mtls']));
+            await act(async () => { void screen.findByTestId('welcome-provider-primary')?.props.onPress?.(); });
+            expect(started).toEqual(['mtls', 'github']);
+            expect(automaticSignal?.aborted).toBe(true);
+            await act(async () => { releaseAutomatic(); });
+            expect(getOnboardingStepId(screen)).toBe('welcome');
+        } finally {
+            releaseAutomatic();
+            await screen.unmount();
+        }
+    });
+
     it('does not start the certificate by itself after a signed-out person goes back from another way in', async () => {
         const { serverUrl, profileId, authEntryOptions } = await openAutomaticHome(['github', 'mtls'], 'mtls');
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');

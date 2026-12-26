@@ -392,7 +392,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
     }, [connectAndFocusHomeAddress, dispatch, state.context.mode]);
 
     const stepId = state.currentStepId;
-    const welcomeAuthenticationRef = React.useRef<{ controller: AbortController; stepId: WizardStepId } | null>(null);
+    const welcomeAuthenticationRef = React.useRef<{ controller: AbortController; stepId: WizardStepId; automatic?: true } | null>(null);
     React.useEffect(() => () => {
         welcomeAuthenticationRef.current?.controller.abort();
         welcomeAuthenticationRef.current = null;
@@ -405,9 +405,14 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         emailProvision?: WelcomeAuthenticationMethod,
         automatic?: true,
     ) => {
-        if (!action || welcomeAuthenticationRef.current) return;
+        if (!action) return;
+        const previous = welcomeAuthenticationRef.current;
+        if (previous) {
+            if (automatic || !previous.automatic) return;
+            previous.controller.abort();
+        }
         const controller = new AbortController();
-        const active = { controller, stepId };
+        const active = { controller, stepId, automatic };
         const homeGeneration = getActiveServerSnapshot().generation;
         welcomeAuthenticationRef.current = active;
         try {
