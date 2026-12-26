@@ -21,6 +21,7 @@ import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executio
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { finishExecutionRun } from './finishExecutionRun';
 import { writeExecutionRunActivityMarker } from './activityMarkers';
+import type { ExecutionRunProfileResultContract } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { ensureExecutionRun } from './ensureExecutionRun';
@@ -342,14 +343,15 @@ describe('execution lifecycle restart recovery', () => {
     expect(restarted.get(run.runId)).toMatchObject({ summary: 'The answer', latestToolResult: output });
   });
 
-  it.each([
+  it.each<Readonly<{ name: string; rawText: string; output?: unknown;
+    schema?: Extract<ExecutionRunProfileResultContract, { kind: 'json' }>['schema'] }>>([
     { name: 'a plain answer', rawText: 'The answer', output: 'The answer' },
     { name: 'an answer with a status field', schema: { type: 'object' }, rawText: '{"status":"failed"}', output: { status: 'failed' } },
     { name: 'an answer with an error field', schema: { type: 'object', properties: { error: { type: 'string' } },
       required: ['error'], additionalProperties: false }, rawText: '{"error":"lint finding"}', output: { error: 'lint finding' } },
     { name: 'an answer that missed the asked shape', schema: { type: 'object' }, rawText: 'not JSON' },
   ])('settles a waiting Agent Run by what its turn came to: $name', async ({ schema, rawText, output }) => {
-    const last = { turnId: 'old-turn', inputIds: ['exact-input'], state: 'completed' } as const;
+    const last = { turnId: 'old-turn', inputIds: ['exact-input'], state: 'completed' as const };
     const waiting: ExecutionRunState = { ...state(null, 'resumable'), inputTurns: { occurrenceId: 'old-occurrence', last } };
     const terminal = Promise.withResolvers<void>();
     const controller = {
@@ -380,7 +382,7 @@ describe('execution lifecycle restart recovery', () => {
       expect(projectExecutionRunHostLoss(later, 21).state)
         .toMatchObject({ status: 'failed', error: { code: 'execution_run_host_lost' } });
       const reopened = { ...published, state: { ...published.state,
-        inputTurns: { occurrenceId: 'new-occurrence', last: { ...last, inputIds: ['next-input'] as const } } } };
+        inputTurns: { occurrenceId: 'new-occurrence', last: { ...last, inputIds: ['next-input'] } } } };
       expect(projectExecutionRunHostLoss(reopened, 22).state)
         .toMatchObject({ status: 'failed', error: { code: 'execution_run_host_lost' } });
     }
