@@ -30,10 +30,25 @@ const KILO_CONFIG_CONTENT_ENV = 'KILO_CONFIG_CONTENT';
 
 /** Kilo reads the rules of its default Agent `code` after the shared ones, so the rules of this launch stand there too. */
 function composeKiloConfigContent(generated: string | undefined, permissions: string | undefined): string {
+  const config: Readonly<{ experimental?: Readonly<{ primary_tools?: readonly string[] }> }> =
+    generated ? JSON.parse(generated) : {};
+  const permission: Readonly<Record<string, unknown>> | undefined = permissions ? JSON.parse(permissions) : undefined;
+  // Kilo 7.11.3 drops ACP permission requests from native children. Keep named tools that
+  // need an answer on the primary Agent, where Kilo can ask. Preserve the catch-all's exceptions.
+  const primaryTools = Object.entries(permission ?? {})
+    .filter(([name, action]) => name !== '*' && action === 'ask')
+    .map(([name]) => name);
   return JSON.stringify({
     ...OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG,
-    ...(generated ? JSON.parse(generated) : {}),
-    ...(permissions ? { agent: { code: { permission: JSON.parse(permissions) } } } : {}),
+    ...config,
+    ...(primaryTools.length ? {
+      experimental: {
+        ...OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG.experimental,
+        ...config.experimental,
+        primary_tools: [...new Set([...(config.experimental?.primary_tools ?? []), ...primaryTools])],
+      },
+    } : {}),
+    ...(permission ? { agent: { code: { permission } } } : {}),
   });
 }
 

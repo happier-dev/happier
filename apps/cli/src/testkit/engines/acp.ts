@@ -32,6 +32,12 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { fillRecording } from './recordings/fill';
 import type { VendorPrompt, WithSimulatedEngine } from './types';
 
+type AcpPromptRecording = readonly (
+  | { update: object }
+  | { permission: Readonly<{ toolCall: object; options: readonly object[] }> }
+  | { stopReason: string }
+)[];
+
 type AcpWire = Readonly<{
   authMethod?: string;
   effortOption?: string;
@@ -46,6 +52,7 @@ type AcpWire = Readonly<{
   quietStart?: true;
   /** The person configured this Agent with their own executable. */
   configured?: true;
+  recordPrompt?: (env: Readonly<Record<string, string | undefined>>) => AcpPromptRecording;
 }>;
 
 type Message = Readonly<{ id?: number | string; method?: string; params?: any; result?: any }>;
@@ -64,6 +71,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     let answerLost = false;
     let messageRefusal: string | null = null;
     let conversations = 0;
+    let launchEnv: Readonly<Record<string, string | undefined>> = {};
     let live: { socket: Socket; sessionId: string; promptId: Message['id']; turnId: number } | null = null;
     const answers = new Map<Message['id'], { socket: Socket; resolve(result: Message['result']): void; reject(error: Error): void }>();
     let recordedApproval: Promise<Message['result']> | undefined;
@@ -89,6 +97,23 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       return sessionId;
     };
     const update = (value: object) => { const { socket, sessionId } = readLive(); write(socket, { method: 'session/update', params: { sessionId, update: value } }); };
+    async function replayPrompt(frames: AcpPromptRecording) {
+      const turn = readLive();
+      const { socket, sessionId } = turn;
+      for (const frame of frames) {
+        if (live !== turn) return;
+        if ('permission' in frame) {
+          const id = `recorded-permission-${++calls}`;
+          const answer = new Promise<Message['result']>((resolve, reject) => answers.set(id, { socket, resolve, reject }));
+          write(socket, { id, method: 'session/request_permission', params: { sessionId, ...frame.permission } });
+          if ((await answer.catch(() => undefined))?.outcome?.optionId !== 'once') return;
+        } else if ('update' in frame) {
+          update(frame.update);
+        } else {
+          endTurn({ result: { stopReason: frame.stopReason } });
+        }
+      }
+    }
     const endTurn = (reply: { result: { stopReason: string } } | { error: { code: number; message: string; data?: { statusCode: number } } }) => {
       const { socket, promptId, sessionId, turnId } = readLive();
       if (wire.journal === 'kimi') {
@@ -225,6 +250,10 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             prompts.push({ text: promptText(params.prompt),
               model: choices.model!, effort: choices.effort!, conversation: params.sessionId, resumed });
             if (answerLost) { answerLost = false; live = null; socket.destroy(); return; }
+            if (wire.recordPrompt) {
+              void replayPrompt(wire.recordPrompt(launchEnv));
+              continue;
+            }
             if (wire.quietStart && turnId === 0) continue;
             if (wire.journal === 'kimi') journal(params.sessionId, { type: 'turn.prompt', agentId: 'main', turnId, origin: { kind: 'user' } });
             if (wire.emptyReplyFails || wire.journal === 'kimi' || wire.steering === 'prompt') {
@@ -261,11 +290,14 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         result: { executable: { kind: 'systemTool', id: toolId }, executablePath: process.execPath },
         launch: { command: process.execPath, args: [relay], env } }),
       authorizeLaunch: async () => { throw new Error('Only the relay is launched'); },
-      authorizeResolvedAgentNativeLaunch: async (launch: Parameters<NonNullable<Parameters<typeof createStableRunnerPluginExecService>[0]['authorizeResolvedAgentNativeLaunch']>>[0]) => ({
-        ...launch,
-        ...(wire.journal === 'kimi' ? { env: { ...launch.env, ...env } } : {}),
-        release: async () => undefined,
-      }),
+      authorizeResolvedAgentNativeLaunch: async (launch: Parameters<NonNullable<Parameters<typeof createStableRunnerPluginExecService>[0]['authorizeResolvedAgentNativeLaunch']>>[0]) => {
+        launchEnv = launch.env ?? {};
+        return {
+          ...launch,
+          ...(wire.journal === 'kimi' ? { env: { ...launch.env, ...env } } : {}),
+          release: async () => undefined,
+        };
+      },
     } as never);
     const unavailable = createUnavailablePluginServices();
     const settings = { ...unavailable.settings, forScope: (scope: Parameters<typeof unavailable.settings.forScope>[0]) => ({
@@ -368,6 +400,8 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
 
 export const withGeminiEngine = acpEngine('gemini', createGeminiAgentRuntime, { journal: 'gemini' });
 export const withKiloEngine = acpEngine('kilo', createKiloAgentRuntime);
+export const withRecordedKiloEngine = (recordPrompt: NonNullable<AcpWire['recordPrompt']>) =>
+  acpEngine('kilo', createKiloAgentRuntime, { recordPrompt });
 export const withCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true });
 export const withCopilotEngine = acpEngine('copilot', createCopilotAgentRuntime, { effortOption: 'reasoning_effort', steering: 'injected', resetEffortOnModelChange: true });
 export const withGrokEngine = acpEngine('grok', createGrokAgentRuntime, { authMethod: 'cached_token', effortOption: 'reasoning_effort', models: 'metadata' });
