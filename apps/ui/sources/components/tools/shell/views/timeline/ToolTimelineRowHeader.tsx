@@ -17,6 +17,10 @@ import {
 import { ToolTimelineIconFrame } from './ToolTimelineIconFrame';
 import { ICON_SIZE, Icon, type IconName } from '@/components/ui/icons/Icon';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
+import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
+import type { ToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
+import type { ToolHeaderModel } from '../../presentation/buildToolHeaderModel';
+import { resolveToolWorkKind } from '../../presentation/toolWorkKind';
 import { resolveTranscriptRhythmLayout, resolveTranscriptRunPitchPx } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
 import { TRANSCRIPT_FOLD_GUTTER_PX } from '@/components/sessions/transcript/fold/TranscriptFoldHeader';
 import type { TranscriptFindRowSnapshot } from '@/components/sessions/transcript/find/transcriptFindRowStore';
@@ -36,12 +40,33 @@ export type ToolTimelineRowHeaderDisclosure =
     | { behavior: 'hover'; state: 'collapsed' | 'expanded' }
     | { behavior: 'persistent'; state: 'collapsed' | 'expanded' };
 
+/** Reads put the path beside the label, edits in the title. Give either the compact row's full width. */
+export function resolveToolTimelineHeaderText(
+    { normalizedToolName, title, subtitle }: Pick<ToolHeaderModel, 'normalizedToolName' | 'title' | 'subtitle'>,
+    detail: ToolViewDetailLevel,
+) {
+    const compact = detail === 'title' || detail === 'compact';
+    const readPath = (normalizedToolName === 'Read' || normalizedToolName === 'read') && subtitle;
+    const kind = resolveToolWorkKind(normalizedToolName);
+    const pathTitle = (kind === 'edit' || kind === 'read') && /[\\/]/.test(title);
+    return {
+        title,
+        subtitle: detail === 'title' && !readPath ? null : subtitle,
+        compactPath: compact ? readPath || (pathTitle ? title : null) : null,
+        wrapTitle: !compact && pathTitle,
+        wrapPathDetail: !compact && Boolean(readPath),
+    };
+}
+
 export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(props: {
     testID?: string;
     openActionTestID?: string;
     density: ToolTimelineRowDensity;
     icon: React.ReactNode;
     title: string;
+    compactPath?: string | null;
+    wrapTitle?: boolean;
+    wrapPathDetail?: boolean;
     findBlocks?: TranscriptFindRowSnapshot['blocks'];
     findRevealBlockId?: string;
     subtitle?: string | null;
@@ -76,7 +101,9 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
     const { theme } = useUnistyles();
     const findRanges = (blockId: string) => props.findBlocks?.find((block) => block.id === blockId)?.sourceRanges;
 
-    const showSubtitleInline = Boolean(props.subtitle && String(props.subtitle).trim().length > 0);
+    const compactPath = props.findRevealBlockId ? null : props.compactPath;
+    const showSubtitleInline = !compactPath && Boolean(props.subtitle && String(props.subtitle).trim().length > 0);
+    const subtitleWraps = props.wrapPathDetail ? 'whole' : props.subtitleWraps;
     const showStatusInline = Boolean(props.statusText && String(props.statusText).trim().length > 0);
     const canOpen = props.canOpen === true && typeof props.onOpen === 'function';
     const disclosure = props.disclosure ?? null;
@@ -161,16 +188,26 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
                         <ToolTimelineIconFrame icon={props.icon} />
                     )}
                 </View>
-                <View style={[styles.text, props.subtitleWraps ? styles.textWrapping : null]}>
-                    <Text
-                        {...{ dataSet: themeSurfaceDataSet('tool-row', 'title', 'default') }}
-                        style={[styles.title, showSubtitleInline || showStatusInline ? styles.titleBesideDetail : null, props.density === 'compact' ? styles.titleCompact : null, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'title', state: 'default' })]}
-                        numberOfLines={props.findRevealBlockId === 'tool-title' ? undefined : 1}
-                    >
-                        {findRanges('tool-title')?.length ? <FindHighlightedText text={props.title} ranges={findRanges('tool-title')} /> : props.title}
-                    </Text>
+                <View style={[styles.text, subtitleWraps ? styles.textWrapping : null]}>
+                    {compactPath ? (
+                        <MiddleEllipsisText
+                            dataSet={themeSurfaceDataSet('tool-row', 'title', 'default')}
+                            style={[styles.title, styles.titleCompact, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'title', state: 'default' })]}
+                            value={compactPath.replaceAll('\\', '/')}
+                            accessibilityLabel={compactPath === props.title ? props.title : `${props.title} ${compactPath}`}
+                            highlightRanges={findRanges(compactPath === props.title ? 'tool-title' : 'tool-subtitle')}
+                        />
+                    ) : (
+                        <Text
+                            {...{ dataSet: themeSurfaceDataSet('tool-row', 'title', 'default') }}
+                            style={[styles.title, showSubtitleInline || showStatusInline ? styles.titleBesideDetail : null, props.density === 'compact' ? styles.titleCompact : null, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'title', state: 'default' })]}
+                            numberOfLines={props.wrapTitle || props.findRevealBlockId === 'tool-title' ? undefined : 1}
+                        >
+                            {findRanges('tool-title')?.length ? <FindHighlightedText text={props.title} ranges={findRanges('tool-title')} /> : props.title}
+                        </Text>
+                    )}
                     {showSubtitleInline ? (
-                        <Text {...{ dataSet: themeSurfaceDataSet('tool-row', 'detail', 'default') }} style={[styles.subtitleInline, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'detail', state: 'default' })]} numberOfLines={props.findRevealBlockId === 'tool-subtitle' ? undefined : props.subtitleWraps === 'whole' ? undefined : props.subtitleWraps ? 3 : 1}>
+                        <Text {...{ dataSet: themeSurfaceDataSet('tool-row', 'detail', 'default') }} style={[styles.subtitleInline, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'detail', state: 'default' })]} numberOfLines={props.findRevealBlockId === 'tool-subtitle' ? undefined : subtitleWraps === 'whole' ? undefined : subtitleWraps ? 3 : 1}>
                             {findRanges('tool-subtitle')?.length ? <FindHighlightedText text={props.subtitle!} ranges={findRanges('tool-subtitle')} /> : props.subtitle}
                         </Text>
                     ) : null}

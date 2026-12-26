@@ -11,7 +11,7 @@ import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/present
 import { deriveToolTimelineDensity } from '@/components/tools/normalization/policy/deriveToolTimelineDensity';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useTranscriptSetting } from '@/components/sessions/transcript/density/useTranscriptDensity';
-import { ToolTimelineRowHeader } from '@/components/tools/shell/views/timeline/ToolTimelineRowHeader';
+import { resolveToolTimelineHeaderText, ToolTimelineRowHeader } from '@/components/tools/shell/views/timeline/ToolTimelineRowHeader';
 import { resolveToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import {
     resolveToolViewDetailLevelDefaultForChromeMode,
@@ -92,7 +92,6 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
     const actionFailure = statusKind === 'error' ? resolveToolActionFailure(model.toolForRendering) : null;
     const isRefusal = actionFailure?.outcome === 'refused'
         || formatToolPermissionDecisionLabel(model.toolForRendering.permission) !== null;
-    const headerSubtitle = collapsedDetailLevel === 'title' ? null : model.subtitle;
     const headerStatusText = collapsedDetailLevel === 'title' ? null : model.statusText;
     const { density, iconSize } = deriveToolTimelineDensity(collapsedDetailLevel);
     const icon = React.useMemo(() => {
@@ -134,8 +133,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
     const header: React.ComponentProps<typeof ToolTimelineRowHeader> = {
         density,
         icon,
-        title: model.title,
-        subtitle: headerSubtitle,
+        ...resolveToolTimelineHeaderText(model, collapsedDetailLevel),
         statusText: headerStatusText,
         causeText: actionFailure?.summary ?? null,
         onPress: props.onPress ?? null,

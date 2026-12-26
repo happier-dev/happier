@@ -104,6 +104,22 @@ describe('ToolTimelineRowHeader', () => {
         ioniconPropsState.length = 0;
     });
 
+    it.each(['Read', 'Edit'])('keeps the %s filename when compact and reveals the whole path when opened', async (normalizedToolName) => {
+        const { resolveToolTimelineHeaderText, ToolTimelineRowHeader } = await import('./ToolTimelineRowHeader');
+        const path = 'apps/ui/sources/components/settings/SettingsSheet.tsx';
+        const props = normalizedToolName === 'Read' ? { title: 'Read File', subtitle: path } : { title: path, subtitle: null };
+        const row = (expanded: boolean) => <ToolTimelineRowHeader
+            {...resolveToolTimelineHeaderText({ normalizedToolName, ...props }, expanded ? 'full' : 'title')}
+            density="compact" icon="tool"
+        />;
+        const screen = await renderScreen(row(false));
+        expect(screen.findAllByType('Text').some(node => node.props.children === '/SettingsSheet.tsx')).toBe(true);
+        await screen.update(row(true));
+        const opened = screen.findAllByType('Text').find(node => node.props.children === path);
+        expect(opened).toBeDefined();
+        expect(opened!.props.numberOfLines).toBeUndefined();
+    });
+
     it('emits the tool surface on the real header, icon, title and visible detail leaves', async () => {
         const { ToolTimelineRowHeader } = await import('./ToolTimelineRowHeader');
         const screen = await renderScreen(<ToolTimelineRowHeader density="comfortable" icon="tool" title="Read" subtitle="src/file.ts" />);

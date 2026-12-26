@@ -31,7 +31,7 @@ import {
     type ToolViewDetailLevelSetting,
     type ToolViewExpandedDetailLevelSetting,
 } from '@/components/tools/normalization/policy/resolveToolViewDetailDefaultsForChromeMode';
-import { ToolTimelineRowHeader } from '@/components/tools/shell/views/timeline/ToolTimelineRowHeader';
+import { resolveToolTimelineHeaderText, ToolTimelineRowHeader } from '@/components/tools/shell/views/timeline/ToolTimelineRowHeader';
 import { TranscriptJumpAttention } from '@/components/sessions/transcript/navigation/TranscriptJumpHighlightOverlay';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { ToolRowPinAction } from '@/components/sessions/transcript/toolCalls/ToolCallPinAction';
@@ -243,8 +243,6 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     );
     const declinedApproval = readDeclinedApprovalAtCall(matchingApprovalRequests);
     const declinedApprovalShown = declinedApproval !== null;
-    const title = headerModel.title;
-    const subtitle = headerModel.subtitle;
     const statusText = headerModel.statusText;
     const shouldHideBodyPermanently = headerModel.shouldHideBodyPermanently;
     const shouldCollapseUnknownToolByDefault = headerModel.shouldCollapseUnknownToolByDefault;
@@ -434,7 +432,6 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
     // Whoever answers here reads all of what is asked, however little the row shows otherwise.
     const asksPermissionHere = showPermissionPromptsInTranscript && isWaitingForPermission;
-    const headerSubtitle = effectiveDetailLevel === 'title' && !asksPermissionHere ? null : subtitle;
     const permissionFooter = renderToolPermissionFooter({
         tool: toolForRendering, toolName: normalizedToolName, sessionId: props.sessionId,
         serverId: props.serverId, messageId: props.messageId, metadata: props.metadata,
@@ -492,10 +489,9 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         openActionTestID: "tool-timeline-row-open",
         density: density,
         icon: icon,
-        title: title,
+        ...resolveToolTimelineHeaderText(headerModel, asksPermissionHere ? 'full' : effectiveDetailLevel),
         findBlocks: find?.blocks,
         findRevealBlockId: find?.reveal?.blockId,
-        subtitle: headerSubtitle,
         subtitleWraps: asksPermissionHere ? 'whole' : readHappierActionCallId(toolForRendering.name, toolForRendering.input) !== null,
         statusText: headerStatusText,
         causeText: actionFailure?.summary ?? null,
