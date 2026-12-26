@@ -21,7 +21,8 @@ const invalidCredentials = { code: 'reconnect_required', severity: 'error' as co
 
 function readKey(value: string) {
     try {
-        const key = createPrivateKey(value);
+        // In Google's key file the line breaks are written as \n; people copy the key from there.
+        const key = createPrivateKey(value.replaceAll('\\n', '\n'));
         return key.asymmetricKeyType === 'rsa' ? key : null;
     } catch { return null; }
 }
@@ -216,7 +217,8 @@ export const gscAccount = {
             outcomeReconciliation: 'none' as const,
             fields: [
                 { id: emailField, title: { key: 'bundledPlugins.seo.text.clientEmail', fallback: 'Client email' }, required: true as const, secret: false, schema: { type: 'string' as const, minLength: 1 } },
-                { id: keyField, title: { key: 'bundledPlugins.seo.text.privateKey', fallback: 'Private key' }, required: true as const, secret: true, schema: { type: 'string' as const, minLength: 1 } },
+                { id: keyField, title: { key: 'bundledPlugins.seo.text.privateKey', fallback: 'Private key' }, required: true as const, secret: true, schema: { type: 'string' as const, minLength: 1 },
+                    presentation: { control: 'textarea' as const } },
             ],
         }],
     } }, runtime,

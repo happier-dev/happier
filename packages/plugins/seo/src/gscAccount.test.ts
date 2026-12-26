@@ -1,6 +1,7 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConnectedAccountAuthenticationContext } from '@happier-dev/plugin-sdk/connected-accounts';
-import { gscAccount } from './gscAccount.js';
+import { exchangeGscServiceAccountToken, gscAccount } from './gscAccount.js';
 
 const scope = 'https://www.googleapis.com/auth/webmasters.readonly';
 
@@ -45,5 +46,22 @@ describe('Google Search Console Connected Account', () => {
             origin: 'https://www.googleapis.com', headerNames: ['authorization'] },
         account as Parameters<typeof gscAccount.runtime.materialize>[1]);
         expect(materialized).toEqual({ kind: 'httpHeaders', headers: { authorization: 'Bearer access-two' } });
+    });
+
+    it('takes a private key with its line breaks, or as it stands in the downloaded key file', async () => {
+        const manual = gscAccount.declaration.authentication.modes.find(mode => mode.kind === 'manual');
+        const field = manual?.fields.find(candidate => candidate.id === 'private_key');
+        // A one-line password field would drop the line breaks of a pasted key.
+        expect(field).toMatchObject({ secret: true, presentation: { control: 'textarea' } });
+
+        const pem = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey
+            .export({ type: 'pkcs8', format: 'pem' }).toString();
+        const request = vi.fn(async () => ({ status: 200, headers: {}, url: 'https://oauth2.googleapis.com/token',
+            body: new TextEncoder().encode(JSON.stringify({ access_token: 'token' })) }));
+        for (const privateKey of [pem, JSON.stringify(pem).slice(1, -1)]) {
+            await expect(exchangeGscServiceAccountToken({ clientEmail: 'reader@project.iam.example', privateKey,
+                http: { request } as unknown as Parameters<typeof exchangeGscServiceAccountToken>[0]['http'],
+                signal: new AbortController().signal })).resolves.toBe('token');
+        }
     });
 });
