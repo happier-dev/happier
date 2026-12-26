@@ -614,6 +614,26 @@ describe('Certificate on Sign-in platforms', () => {
     const ROW = 'home-sign-in-platform:certificate';
     const PROXIES = `${ROW}.section:gateway.body.proxies`;
 
+    it('describes automatic sign-in when no specific method is set', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-automatic-preference.example', accountId: 'owner-1' });
+        const { HOME_AUTOMATIC_SIGN_IN_KEYS } = await import('@happier-dev/protocol/serverConfig/homeSettingsOwnership');
+        const entries = [
+            ...certificateEntries(),
+            homeSettingEntryFixture(HOME_AUTOMATIC_SIGN_IN_KEYS.enabled, { value: true, declaration: { type: 'boolean', section: 'policies' } }),
+            homeSettingEntryFixture(HOME_AUTOMATIC_SIGN_IN_KEYS.providerId, { value: '', declaration: { type: 'string', section: 'policies' } }),
+        ];
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ entries }) });
+        routeParams.value = { setting: 'homeAdministration.signInProviders.certificateOpening' };
+
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.section:opening.body.automatic`)).not.toBeNull());
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.openingImplicitBody');
+        await screen.pressByTestIdAsync(`${ROW}.section:opening.header`);
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.automaticWhenOnlyChoice');
+    });
+
+
     it('opens the Certificate card at the setting a search or link asks for', async () => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-anchor.example', accountId: 'owner-1' });
         harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });

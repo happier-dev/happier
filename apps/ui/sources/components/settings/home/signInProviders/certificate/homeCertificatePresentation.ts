@@ -193,6 +193,7 @@ function sectionValue(section: HomeCertificateSectionId, facts: HomeCertificateS
             if (automatic.otherProviderId) {
                 return t('homeGovernance.certificate.otherSignsInAutomatically', { provider: homeSignInMethodName(projection, automatic.otherProviderId) });
             }
+            if (automatic.automaticWhenOnlyChoice) return t('homeGovernance.certificate.automaticWhenOnlyChoice');
             return t('homeGovernance.certificate.showAllWays');
         }
         case 'newAccounts':

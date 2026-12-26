@@ -232,15 +232,18 @@ export type HomeCertificateAutomatic = Readonly<{
   certificate: boolean;
   /** The provider that signs people in automatically now when it is not Certificate. */
   otherProviderId: string | null;
+  automaticWhenOnlyChoice: boolean;
 }>;
 
 export function readHomeCertificateAutomatic(entries: HomeCertificateEntries, draft: HomeSettingDraft): HomeCertificateAutomatic {
   const enabled = draftedValue(entries.autoRedirectEnabled, draft) === true;
   const provider = text(draftedValue(entries.autoRedirectProvider, draft)).trim();
-  if (!enabled || provider === '') return { certificate: false, otherProviderId: null };
+  if (!enabled || provider === '') {
+    return { certificate: false, otherProviderId: null, automaticWhenOnlyChoice: enabled };
+  }
   return provider === CERTIFICATE_METHOD_ID
-    ? { certificate: true, otherProviderId: null }
-    : { certificate: false, otherProviderId: provider };
+    ? { certificate: true, otherProviderId: null, automaticWhenOnlyChoice: false }
+    : { certificate: false, otherProviderId: provider, automaticWhenOnlyChoice: false };
 }
 
 /** The saved automatic provider, untouched by the draft (what Save would replace). */

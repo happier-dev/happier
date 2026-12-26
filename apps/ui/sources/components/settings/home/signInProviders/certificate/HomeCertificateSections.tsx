@@ -381,7 +381,9 @@ function OpeningSection(props: SectionProps) {
         ? t('homeGovernance.certificate.openingOnBody')
         : other
             ? t('homeGovernance.certificate.openingOtherBody', { provider: other })
-            : t('homeGovernance.certificate.openingOffBody');
+            : automatic.automaticWhenOnlyChoice
+                ? t('homeGovernance.certificate.openingImplicitBody')
+                : t('homeGovernance.certificate.openingOffBody');
     return (
         <Item
             testID={`${testID}.automatic`}
