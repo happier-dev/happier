@@ -166,7 +166,8 @@ afterEach(() => vi.restoreAllMocks());
 describe('scoped workflow claim admission', () => {
   it.each([
     { sourceKind: 'saved', bodyVersion: 4, reserved: true, expectedState: 'succeeded' },
-    { sourceKind: 'automation', bodyVersion: 3, reserved: true, expectedState: 'skipped' },
+    { sourceKind: 'automation', bodyVersion: 3, reserved: true, expectedState: 'succeeded' },
+    { sourceKind: 'automation', bodyVersion: 3, reserved: false, expectedState: 'skipped' },
     { sourceKind: 'automation', bodyVersion: 4, reserved: true, expectedState: 'succeeded' },
     { sourceKind: 'automation', bodyVersion: 4, reserved: false, expectedState: 'skipped' },
   ] as const)('settles a $sourceKind observation as $expectedState at body version $bodyVersion with reservation $reserved',
@@ -226,7 +227,7 @@ describe('scoped workflow claim admission', () => {
       expect(settled.content.observationFingerprint).toBe(expectedState === 'succeeded' ? fingerprint : undefined);
     });
 
-  it.each(['inline', 'catalog'] as const)('runs an unchanged observation once per accepted %s revision', async (kind) => {
+  it.each(['inline', 'catalog', 'saved'] as const)('runs an unchanged observation once per accepted %s source', async (kind) => {
     const fingerprint = 'same-check-failure';
     const triggerId = AutomationTriggerIdSchema.parse('check-first-schedule');
     let previous: WorkflowClaimForCoordination['lastSucceededRun'];
@@ -240,7 +241,9 @@ describe('scoped workflow claim admission', () => {
       };
       const source: WorkflowAcceptedSnapshotV1['source'] = kind === 'inline'
         ? { kind: 'automation', automationId: 'automation-1' }
-        : { kind: 'catalog', ref: 'builtin:keep-going', version: revision };
+        : kind === 'catalog' ? { kind: 'catalog', ref: 'builtin:keep-going', version: revision }
+          : { kind: 'automation', automationId: 'automation-1', definitionId: `saved-workflow-${revision}`,
+              revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: null };
       const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: authored, context: {
         source, inputs: {}, machineId, executionTarget: { kind: 'session' },
         workspaceTarget: { project }, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },

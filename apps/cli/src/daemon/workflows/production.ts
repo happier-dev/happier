@@ -3885,6 +3885,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     if (observationTriggerId !== undefined && accepted.definition.observationFingerprint !== undefined) {
       if (accepted.source.kind === 'catalog') {
         observationSourceScope = ['catalog', accepted.source.ref, accepted.source.version];
+      } else if ((accepted.source.kind === 'saved' || accepted.source.kind === 'automation')
+        && accepted.source.definitionId !== undefined && workflowRevision !== undefined) {
+        observationSourceScope = ['saved', accepted.source.definitionId, workflowRevision.headerVersion, workflowRevision.bodyVersion];
       } else if (accepted.source.kind === 'inline' || (accepted.source.kind === 'automation' && workflowRevision === undefined)) {
         const body = createCanonicalJsonSigningInput(accepted.authoredDefinition ?? accepted.definition);
         observationSourceScope = ['inline', createHash('sha256').update(body).digest('base64url')];
