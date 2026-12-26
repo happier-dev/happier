@@ -220,9 +220,9 @@ const definition = {
     id: 'second',
     document: { text: 'Second task', references: [], attachments: [] },
     input: [],
-    // It asks for more than the first step, and for another model.
+    // It sets an explicit ceiling that fits the Session and asks for another model.
     execution: { conversation: { kind: 'from_step' as const, producer: { blockId: 'first', scope: { kind: 'current' as const } } },
-      permissionMode: 'yolo' as const,
+      permissionMode: 'read-only' as const,
       modelSelection: { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'claude-haiku-4-5' } } },
     result: { kind: 'text' as const },
   }, {
@@ -1097,7 +1097,7 @@ describe('own-controller cold Restricted enrollment', () => {
     // The next daemon takes that one answer into the Run and gives the same Session its second task.
     const [finished, followUp] = await Promise.all([runHere(), answerTask(stepRow.id, 'Second answer')]);
     expect(followUp.task).toContain('Second task');
-    expect(followUp.task).toContain('"requestedPermissionCeiling":"yolo"');
+    expect(followUp.task).toContain('"requestedPermissionCeiling":"read-only"');
     expect(followUp.task).toContain('"modelId":"claude-haiku-4-5"');
     // The command is the control. Git Status has the same saved Project and no explicit cwd.
     expect(commandsRun).toMatchObject([{ success: true, stdout: `${projectDirectory}\n` }]);
