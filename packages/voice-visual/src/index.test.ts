@@ -62,9 +62,9 @@ it('takes only a tab shared with See and use as consent for a step on it', async
     const call = { actionId: 'browser.automation.navigate', actionRequestId: 'navigate',
         operands: { timeoutMs: 1000, url: 'https://example.test/next' } };
     expect(disclose('second', 'see')?.share()).toBe(true);
-    // Under See only the step goes on without consent, so the approval policy asks the person.
-    await expect(feature.executeBrowserAction({ ...call, selection: readSelection() }, execute)).resolves.toEqual({ ok: true });
-    expect(execute).toHaveBeenLastCalledWith(call.actionId, expect.anything(), expect.not.objectContaining({ shareConsentGranted: true }));
+    await expect(feature.executeBrowserAction({ ...call, selection: readSelection() }, execute))
+        .resolves.toMatchObject({ ok: false, errorCode: 'share_use_required' });
+    expect(execute).not.toHaveBeenCalled();
     expect(disclose('second', 'use')?.share()).toBe(true);
     await expect(feature.executeBrowserAction({ ...call, selection: readSelection() }, execute)).resolves.toEqual({ ok: true });
     expect(execute).toHaveBeenLastCalledWith(call.actionId, expect.objectContaining({

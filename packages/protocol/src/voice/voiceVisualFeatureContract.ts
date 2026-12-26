@@ -121,7 +121,7 @@ export type VoiceVisualBrowserActionDispatch<Result> = (
 
 export type VoiceVisualMountedBrowserPicker = VoiceVisualBrowserPicker & Readonly<{ cancelDisclosure(): void }>;
 
-type RefusalCode = 'target_unavailable' | 'access_denied' | 'invalid_tool_call' | 'tool_cancelled';
+type RefusalCode = 'target_unavailable' | 'access_denied' | 'share_use_required' | 'invalid_tool_call' | 'tool_cancelled';
 export type VoiceVisualRefusal = Readonly<{ ok: false; errorCode: RefusalCode; error: RefusalCode }>;
 
 export type VoiceVisualComputerShare = Readonly<{

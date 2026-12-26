@@ -256,7 +256,7 @@ it.runIf(packagePresent)('lets a See-only share observe a Machine source while r
         const boundaryResult = { ok: false as const, error: 'OS unavailable', errorCode: 'driver_unavailable' };
         const dispatch = vi.fn(async () => boundaryResult);
         await expect(feature.executeComputerAction('computer.input', {}, scope, dispatch))
-            .resolves.toMatchObject({ ok: false, errorCode: 'access_denied' });
+            .resolves.toMatchObject({ ok: false, errorCode: 'share_use_required' });
         expect(dispatch).not.toHaveBeenCalled();
         await expect(feature.executeComputerAction('computer.query', {}, scope, dispatch)).resolves.toEqual(boundaryResult);
     } finally {

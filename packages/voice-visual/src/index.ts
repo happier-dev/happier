@@ -1,4 +1,5 @@
 import type {
+    VoiceVisualAccess,
     VoiceVisualBrowserActionDispatch,
     VoiceVisualBrowserPickerInput,
     VoiceVisualComputerBinding,
@@ -30,6 +31,10 @@ const PAGE_DATA = ['page_text', 'page_structure', 'screenshots'] as const;
 
 function refuse(code: VoiceVisualRefusal['errorCode']): VoiceVisualRefusal {
     return { ok: false, errorCode: code, error: code };
+}
+
+function requireUse(access: VoiceVisualAccess): VoiceVisualRefusal | undefined {
+    if (access === 'see') return refuse('share_use_required');
 }
 
 export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVisualFeatureModule {
@@ -135,7 +140,10 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         },
         async executeComputerAction(actionId, operands, scope, dispatch, signal, share = readComputerShare(), refreshPicture = false) {
             if (!share || !host.accountScopesEqual(share.accountScope, scope)) return refuse('target_unavailable');
-            if (actionId === COMPUTER_INPUT_ACTION_ID && share.access !== 'use') return refuse('access_denied');
+            if (actionId === COMPUTER_INPUT_ACTION_ID) {
+                const refusal = requireUse(share.access);
+                if (refusal) return refusal;
+            }
             const lifetime = host.mergeSignals([share.signal, signal]);
             try {
                 if (lifetime.signal.aborted) return refuse('tool_cancelled');
@@ -245,6 +253,10 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             const action = readBrowserVoiceActionBindingV1(actionId);
             if (!action) return refuse('target_unavailable');
             const { kind, access } = action;
+            if (access === 'use' && kind !== 'cancelActive') {
+                const refusal = requireUse(selection.access);
+                if (refusal) return refusal;
+            }
             if (kind === 'click' && !('reviewedClick' in operands)) return refuse('invalid_tool_call');
             const readIsConcealed = () => access === 'see' && host.hasConcealedBrowserDraft?.(selection);
             if (readIsConcealed()) return refuse('access_denied');

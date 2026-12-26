@@ -704,8 +704,10 @@ hold the Voice mark for one turn, release to send, or drag away to cancel.
 
 Open a managed tab with Browser automation available, then choose the tab under
 **Share Browser tab** in Glance. Review where its page text and structure can be
-processed. Voice gets read access. Turn on **See and use it** to also allow
-supported browser actions, such as filling fields in order.
+processed. With **See only**, Voice can read the tab. If you ask it to make a
+change, it offers to switch to **See and use it**. Choose **Change sharing** in
+Glance and share the same tab with that option to allow supported browser actions,
+such as filling fields in order.
 Voice then works in that tab without asking for each step, unless you set
 those Actions to **Ask**. Before it sends a form, it shows you the form and asks. It can't tell
 when a button outside a form sends something. Opening another tab asks too.
@@ -723,9 +725,11 @@ choose it again.
 Open **Computer** for a connected machine and select a window or display. Once
 the viewer has access, use its Voice sharing control and review the source,
 access level, and processing destination. **See** lets Voice view the selected
-source. **Use** also allows input where supported. A shared display can include
-notifications. You and Voice can point or draw on the same held picture in the
-viewer. Choose **Done** to finish marking it, then ask Voice about the picture.
+source. **Use** also allows input where supported. If you ask Voice to click
+or type on a **See** share, it offers to share the source again with **See and use**.
+A shared display can include notifications. You and Voice can point or draw on the
+same held picture in the viewer. Choose **Done** to finish marking it, then ask
+Voice about the picture.
 The marks belong to that question and are cleared after the answer. When Voice can
 receive pictures, blurred areas are covered before the picture is sent, and
 notes or text that touch a blurred area stay behind with it. A blurred
@@ -820,9 +824,9 @@ In 0.3 development builds with visual assistance, open
 **Settings → Voice → Conversations** to set sharing defaults. **Nothing shared** keeps the next
 summon private. **Active Browser tab** opens the Browser chooser for review.
 Select windows and displays in **Computer**. **Sharing starts as** defaults to
-**See only**. With **See only**, Voice asks you before each click or entry in a
-Browser tab unless you allowed that Action, and only looks at a window or display.
-**See and use** prefers input where the selected source allows it.
+**See only**. This lets Voice read a Browser tab or look at a window or display.
+If a request needs input, Voice offers to switch the share to **See and use**.
+That option allows input where the selected source supports it.
 
 **Visual observation** defaults to **Automatic**. With **Automatic** or
 **One picture per turn**, a spoken turn in Happier Voice can include a picture

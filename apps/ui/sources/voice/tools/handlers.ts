@@ -61,7 +61,6 @@ import { resolveVoiceActionSessionReferenceFromAdmittedCorpus } from './actionIm
 import { describeVoiceCurrentUi, type VoiceCurrentUiToolPort } from './currentUiContextToolPort';
 import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
-import { t } from '@/text';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
 import { announceVoiceApprovalTap, announceVoiceReplyAwaited, executeSpokenAction, includeBrowserReview, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
 import { createVoiceSpokenDecisionLedger, isVoiceActionApprovalPending, readLocalVoiceSpokenDecisionLedger, recordVoiceSpokenDecisionRequestsFromResult, resolveVoiceSpokenDecisionRequestKey, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
@@ -242,7 +241,7 @@ export function resolveVoiceToolEffectClass(toolName: string, parameters?: unkno
 }
 
 /** Stopped, declined, or a call Voice can correct from the named fields. */
-const COMPUTER_INPUT_ANSWERS_WITH_THEIR_OWN_WORDS: ReadonlySet<string> = new Set(['tool_cancelled', 'approval_rejected', 'invalid_tool_call', 'invalid_parameters']);
+const COMPUTER_INPUT_ANSWERS_WITH_THEIR_OWN_WORDS: ReadonlySet<string> = new Set(['tool_cancelled', 'approval_rejected', 'invalid_tool_call', 'invalid_parameters', 'share_use_required']);
 
 /** Marks that did not reach the picture are a refusal Voice says as such, never a success it can mistake for a drawing. */
 function explainRefusedDrawing(result: ActionExecuteResult): ActionExecuteResult {
@@ -256,10 +255,7 @@ function explainRefusedDrawing(result: ActionExecuteResult): ActionExecuteResult
 }
 
 /** What the person hears when a press or typing was refused: a bare code was told as done. */
-function formatVoiceComputerInputRefusal(code: string, access: 'see' | 'use' | undefined): string {
-  if (access === 'see') {
-    return `I didn't press or type anything, because I can only look at this. To let me use it, stop sharing and share it with Voice again with "${t('computerUse.picker.accessValue')}" on.`;
-  }
+function formatVoiceComputerInputRefusal(code: string): string {
   if (code === 'human_interrupted') return "I didn't press or type anything, because you have control. Say \"continue\" to hand it back to me.";
   if (code === 'observation_required' || code === 'stale_capture') return "I haven't pressed or typed anything yet. The window may have changed, so I need a new picture of it first.";
   return "That didn't work. I can't say that anything was pressed or typed.";
@@ -540,7 +536,7 @@ export function createVoiceToolHandlers(
         const settleInput = (result: ActionExecuteResult) => {
           const sent = result.ok && id === COMPUTER_INPUT_ACTION_ID ? ComputerActionResultV1Schema.safeParse(result.result) : null;
           if (share && sent?.success) feature.publishComputerControlResult(share, { ok: true, value: sent.data });
-          else if (share && !result.ok && id === COMPUTER_INPUT_ACTION_ID) {
+          else if (share && !result.ok && id === COMPUTER_INPUT_ACTION_ID && result.errorCode !== 'share_use_required') {
             feature.publishComputerControlResult(share, { ok: false, code: result.errorCode, actionFailure: result });
           }
           return result;
@@ -567,7 +563,7 @@ export function createVoiceToolHandlers(
       if (refusedInput && !COMPUTER_INPUT_ANSWERS_WITH_THEIR_OWN_WORDS.has(refusedInput)) {
         return format({ ok: false, errorCode: refusedInput, error: refusedInput, ...(result.ok ? {} : result), details: {
           ...(result.ok ? {} : asPlainObject(result.details)),
-          explanation: formatVoiceComputerInputRefusal(refusedInput, share?.access),
+          explanation: formatVoiceComputerInputRefusal(refusedInput),
         } });
       }
       if (!result.ok || !held.computer) return format(result);

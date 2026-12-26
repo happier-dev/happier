@@ -427,16 +427,14 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         }
     });
 
-    it('sends a See read and a step to the shared tab as automation, the step without consent', async () => {
+    it('sends a See read to the shared tab and refuses an edit before dispatch', async () => {
         const { feature, selection, attempt } = await mountedBrowser('see');
         const dispatch = vi.fn(async () => machineRefusal);
         expect(feature.bindMountedBrowserTools).toBeTypeOf('function');
         const execute = feature.bindMountedBrowserTools(selection, dispatch);
         await expect(execute('browser.automation.setValue', { payload: { locator: '#field', value: 'draft' }, timeoutMs: 1000 }, 'edit'))
-            .resolves.toMatchObject(machineRefusal);
-        expect(dispatch).toHaveBeenCalledExactlyOnceWith('browser.automation.setValue', expect.objectContaining({ viewId: 'draft' }),
-            expect.not.objectContaining({ shareConsentGranted: true }));
-        dispatch.mockClear();
+            .resolves.toMatchObject({ ok: false, errorCode: 'share_use_required' });
+        expect(dispatch).not.toHaveBeenCalled();
         await expect(execute('browser.automation.snapshot', { timeoutMs: 1000 }, 'read')).resolves.toBe(machineRefusal);
         expect(dispatch).toHaveBeenCalledExactlyOnceWith('browser.automation.snapshot', expect.objectContaining({
             viewId: 'draft', requesterRef: { kind: 'account', id: 'requester' },

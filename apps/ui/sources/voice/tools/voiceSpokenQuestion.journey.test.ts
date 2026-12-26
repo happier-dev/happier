@@ -197,10 +197,10 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         serverId, told, readBacks, requests,
         waiting: () => feature.waitingRequests.read(),
         computerInput,
-        /** The person shares their screen with "See and use", and Voice has a picture of it. */
-        async sharesScreen() {
+        /** The person shares their screen, and Voice has a picture of it. */
+        async sharesScreen(access: 'see' | 'use' = 'use') {
             if (!feature.available) throw new Error('Expected the installed visual feature');
-            const share = await feature.reviewComputerShare({ source: { machineId: MACHINE, target: SCREEN.target, provider: SCREEN.provider }, processingDestination: 'Voice', access: 'use' },
+            const share = await feature.reviewComputerShare({ source: { machineId: MACHINE, target: SCREEN.target, provider: SCREEN.provider }, processingDestination: 'Voice', access },
                 { sourceId: SCREEN.sourceId, signal: new AbortController().signal, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } }).share();
             if (!('marks' in share)) throw new Error('Expected the shared screen');
             feature.presentComputerCapture(share, { ok: true, result: { ...SCREEN, status: 'captured', captureId: 'picture', frame: { mimeType: 'image/png', base64: 'CQ==' },
@@ -273,6 +273,24 @@ describe('What Voice asks aloud before it does something', () => {
         resetVoiceAdapterRegistryForTests();
         storage.setState(initial, true);
         await home.reset();
+    });
+
+    it('refuses repeated input on a See-only Computer share without an approval or a card result', async () => {
+        call = await startCall({}, null, { asksFirst: 'computer.input' });
+        const screen = await call.sharesScreen('see');
+        call.speakExactWords();
+        for (const x of [0, 1]) {
+            const result = await call.calls('action_execute', { actionId: 'computer.input', input: {
+                captureId: 'picture', operation: { kind: 'click', x, y: 0 },
+            } });
+            expect(result).toMatchObject({ status: 'error', errorCode: 'share_use_required' });
+            expect(result).not.toHaveProperty('output.details.explanation');
+        }
+        expect(call.requests()).toEqual([]);
+        expect(call.waiting()).toEqual([]);
+        expect(call.readBacks).toEqual([]);
+        expect(screen.inputResult()).toBeNull();
+        expect(call.computerInput).not.toHaveBeenCalled();
     });
 
     it.each(['a spoken yes', 'Stop'] as const)('lets %s settle a step on the shared screen where the person chose Ask', async end => {

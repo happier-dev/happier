@@ -218,7 +218,7 @@ describe('Voice Action reference catalog', () => {
       expect(feature.readComputerControlResult(share)).toMatchObject({ ok: true, value: { status: 'failed', code: 'stale_capture' } });
       expect(capture).toHaveBeenCalledTimes(2);
       expect(attachImage).toHaveBeenCalledTimes(1);
-      // Shared to look at only: Voice gets the way out, because there is no request to tap.
+      // Shared to look at only: nothing is pressed, and Voice can tell why.
       const inputs = input.mock.calls.length;
       const seen = await feature.reviewComputerShare({ source: { machineId: machine.machineId, target, provider: 'cua' },
         processingDestination: 'Voice', access: 'see',
@@ -228,7 +228,7 @@ describe('Voice Action reference catalog', () => {
       await admitVoiceVisualTurn(ledger, lookTurn, scope);
       expect(JSON.parse(await execute!({ actionId: 'computer.input', input: { captureId: 'fresh', operation: { kind: 'click', x: 0, y: 0 } } },
         { serverId, callId: 'fourth', personTurnSeq: lookTurn, turnOrigin: 'person', attachImage }))).toMatchObject({
-        ok: false, errorCode: 'access_denied', details: { explanation: expect.stringMatching(/^I didn't press or type anything.*share it with Voice again/) },
+        ok: false, errorCode: 'share_use_required',
       });
       expect(input).toHaveBeenCalledTimes(inputs);
     } finally {

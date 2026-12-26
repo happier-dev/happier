@@ -1272,11 +1272,33 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         }
     });
 
-    it('asks for a tap on a tab shared to see only', async () => {
+    it('refuses edits in See without asking, then performs the edit when the same tab is shared with Use', async () => {
+        allowSpokenApproval(true);
         expect(draft.shareAgain('see')).toBe(true);
         await draft.personSpeaks();
-        expect(await draft.call('browser.automation.tap', { payload: { locator: '#subject' } })).toMatchObject({ kind: 'approval_request_created' });
+        const edit = () => draft.tool('action_execute', { actionId: 'browser.automation.setValue',
+            input: { payload: { locator: '#to', value: 'nora@example.test' } } });
+        const send = () => draft.tool('action_execute', { actionId: 'browser.automation.click',
+            input: { payload: { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'nora@example.test' } } } } });
+        for (const attempt of [edit, edit, send]) {
+            expect(await attempt()).toMatchObject({ status: 'error', errorCode: 'share_use_required' });
+        }
+        expect(value('#to')).toBe('');
+        expect(draft.sent).toEqual([]);
         expect(machineEffect).not.toHaveBeenCalled();
+        expect(home.artifacts(draft.serverId).list()).toEqual([]);
+        expect(draft.said).toEqual([]);
+        expect(draft.announcements).toEqual([]);
+        expect(draft.asksAloud()).toBeUndefined();
+        expect(draft.work.read()).toBeNull();
+
+        expect(draft.shareAgain('use')).toBe(true);
+        await draft.personSpeaks();
+        expect(await edit()).toMatchObject({ status: 'success' });
+        expect(value('#to')).toBe('nora@example.test');
+        expect(home.artifacts(draft.serverId).list()).toEqual([]);
+        expect(await send()).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created' } } });
+        expect(draft.sent).toEqual([]);
     });
 
     it('still asks for another tab', async () => {
@@ -1290,10 +1312,9 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(draft.sent).toEqual([]);
     });
 
-    it('asks before each step on a tab shared to see only, and does it on the tap', async () => {
+    it('follows a saved Ask policy in Use and edits only after the tap', async () => {
         const { heard, work, tool } = draft;
-        expect(draft.shareAgain('see')).toBe(true);
-        await draft.personSpeaks();
+        await home.setActionPolicy(draft.serverId, 'browser.automation.setValue', 'voice', 'ask');
         expect(draft.feature.readSharedContext()).toContain('browser.automation.setValue');
         const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
         try {
@@ -1328,8 +1349,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
     });
 
     it('asks for nothing any more once a step was approved, while the Machine still does it', async () => {
-        expect(draft.shareAgain('see')).toBe(true);
-        await draft.personSpeaks();
+        await home.setActionPolicy(draft.serverId, 'browser.automation.setValue', 'voice', 'ask');
         const machine = machineEffect.getMockImplementation()!;
         const reached = createDeferred<void>();
         const mayGoOn = createDeferred<void>();

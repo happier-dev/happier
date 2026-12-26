@@ -443,6 +443,8 @@ export async function registerVoiceVisualFeature(
     const send: VoiceVisualBrowserActionDispatch<ActionExecuteResult> = (id, request, { voiceActionTransport: _transport, ...context }) =>
         executeBrowserControl.confirmed(id, request, { ...context, surface: 'ui', authority: 'present_user' });
     const bindMountedBrowserTools: RegisteredVoiceVisualFeature['bindMountedBrowserTools'] = (selection, execute) => {
+        const executeAndSettle: VoiceVisualBrowserActionDispatch<ActionExecuteResult> = async (id, request, context) =>
+            settleBrowserResult(await execute(id, request, context));
         return async (actionId, input, actionRequestId, signal, stopSignal) => {
             const binding = readBrowserVoiceActionBindingV1(actionId);
             // One check against the schema Voice was given, before anything asks the person or touches the page.
@@ -452,20 +454,27 @@ export async function registerVoiceVisualFeature(
             const operands = parsed.data as VoiceBrowserOperands;
             // Reads and the emergency stop never wait and are not steps.
             if (!selection || binding.access !== 'use' || binding.kind === 'cancelActive') {
-                return bindBrowserActions(selection, execute)(actionId, operands, actionRequestId, signal);
+                return bindBrowserActions(selection, executeAndSettle)(actionId, operands, actionRequestId, signal);
             }
             const { timeoutMs } = operands;
             const call = (id: string, payload: Readonly<Record<string, unknown>>, stayOnObservedPage?: boolean) => runAutomation(id, randomUUID(),
                 { ...payload, ...(timeoutMs ? { timeoutMs } : {}) }, selection, readBrowserVoiceActionBindingV1(id)?.kind === 'click' ? send : execute,
                 undefined, stayOnObservedPage);
-            if (binding.kind !== 'click') {
+            // Enter Browser work only after the share owner has admitted the Action.
+            return bindBrowserActions(selection, (id, request, context) => {
+                if (binding.kind === 'click') {
+                    const { reviewedClick } = BrowserReviewedClickPayloadV1Schema.parse(operands.payload);
+                    return browserWork.reviewSubmit({ selection, proposal: reviewedClick, call, signal: context.signal });
+                }
                 return waitingRequests.follow({
                     actionId: binding.id, input: operands, signal, stopSignal, subject: selection.signal,
-                    run: ({ signal: running, ask, isWanted }) => browserWork.step({ id: actionRequestId, actionId, input: operands, selection, call, signal: running, isWanted }, (onAsked, onAnswered) =>
-                        bindBrowserActions(selection, async (id, request, context) => {
-                            const result = await execute(id, request, context);
+                    run: ({ signal: running, ask, isWanted }) => browserWork.step({ id: actionRequestId, actionId, input: operands, selection, call, signal: running, isWanted }, async (onAsked, onAnswered) => {
+                        const lifetime = mergeAbortSignals([selection.signal, running]);
+                        try {
+                            if (lifetime.signal.aborted) return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
+                            const result = await execute(id, request, { ...context, signal: lifetime.signal });
                             const settings = getStorage().getState().settings;
-                            return settleAskedAction({
+                            return settleBrowserResult(await settleAskedAction({
                                 result, actionId: id, requestId: actionRequestId, scope: selection.accountScope, onAnswered,
                                 ask(artifactId, scope, question) {
                                     ask(artifactId, scope, question);
@@ -474,12 +483,13 @@ export async function registerVoiceVisualFeature(
                                 ...(selectVoiceCanApproveRequests(settings) ? { readSpokenQuestion: (artifactId, account) => readSpokenApprovalQuestion({
                                     artifactId, account, input: operands, prefs: readVoicePrivacySettings(settings),
                                 }) } : {}),
-                            });
-                        })(actionId, operands, actionRequestId, running)),
+                            }));
+                        } finally {
+                            lifetime.dispose();
+                        }
+                    }),
                 });
-            }
-            const { reviewedClick } = BrowserReviewedClickPayloadV1Schema.parse(operands.payload);
-            return browserWork.reviewSubmit({ selection, proposal: reviewedClick, call, signal });
+            })(actionId, operands, actionRequestId, signal);
         };
     };
     const bindBrowserActions = (selection: VoiceVisualSelection | null, execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>) =>
@@ -500,7 +510,7 @@ export async function registerVoiceVisualFeature(
                     });
             }
             const { payload, timeoutMs } = operands;
-            return runAutomation(actionId, actionRequestId, { ...payload, timeoutMs }, selection, execute, signal);
+            return registered.executeBrowserAction({ actionId, actionRequestId, operands: { ...payload, timeoutMs }, selection, signal }, execute);
         };
     const runWatchListeners = new Set<() => void>();
     let watchedRun: string | null = null;
@@ -747,12 +757,14 @@ export async function registerVoiceVisualFeature(
         stopComputerRecording,
         readSharedContext(mode) {
             const textOnly = mode === 'text_only';
+            const seeOnly = ' If asked to change something, or if you need to change it, explain in one plain sentence that you can only look and offer to have the person share it again with See and use. Do not attempt changes in See. A share_use_required result means you made no change. Do not repeat the offer for the same share. After the person shares with Use, look again and resume the requested work.';
             const computer = registered.readComputerShare();
             if (!computer) {
                 const browser = registered.readVoiceVisualSelection(attempt.attemptId);
                 if (!browser) return 'Nothing is shared with Voice now, so there is no window, display or Browser tab to look at, click, type or send a form in, no marked picture and no recording to send. When asked for one, also as "this page" or "this form", say so and that it can be shared from the Voice card; ask for no Session and start none for it. Never send a message about a picture or recording without it.';
-                const asks = browser.access === 'see' ? ' Make the call and let Happier ask for each step unless the person allowed that Action.' : '';
-                return `A Browser tab is shared in ${browser.access} mode. Through action_execute, read field and button names and selectors with browser.automation.semanticSnapshot. getActionSpec gives each Action's payload. Use browser.automation.tap for links and ordinary buttons. Fill fields one at a time with browser.automation.setValue and report success only after it succeeds. To send a form, call browser.automation.click with {"payload":{"reviewedClick":{"locator":"<send button>","field":{"locator":"<filled field>","value":"<its value>"}}}}. The person reviews it before Send. Re-sharing ends the review. Repeat the call to ask again.${asks} Use these Actions for this tab without delegating to a coding session.`;
+                const input = browser.access === 'see' ? seeOnly
+                    : ' Use browser.automation.tap for links and ordinary buttons. Fill fields one at a time with browser.automation.setValue and report success only after it succeeds. To send a form, call browser.automation.click with {"payload":{"reviewedClick":{"locator":"<send button>","field":{"locator":"<filled field>","value":"<its value>"}}}}. The person reviews it before Send. Re-sharing ends the review. Repeat the call to ask again.';
+                return `A Browser tab is shared in ${browser.access} mode. Through action_execute, read field and button names and selectors with browser.automation.semanticSnapshot. getActionSpec gives each Action's payload.${input} Use these Actions for this tab without delegating to a coding session.`;
             }
             const source = computer.source.target.kind === 'window' ? 'Computer window' : 'Computer display';
             const observe = textOnly
@@ -760,7 +772,7 @@ export async function registerVoiceVisualFeature(
                 : 'Call action_execute with computer.capture for an image or computer.query for accessibility.';
             const input = computer.access === 'use'
                 ? ` Use computer.input through action_execute for requested input${textOnly ? '' : ' against the current capture'}.`
-                : ` You can only ${textOnly ? 'read it' : 'look at it'}. When asked to click or type there, say that the person can share it again with See and use.`;
+                : seeOnly;
             const draw = textOnly ? '' : ' To point something out or draw on the picture, call media.annotation.apply through action_execute, never a mouse drag: {"target":{"kind":"capture","captureRef":"<captureId>"},"operations":[{"kind":"mark.add","mark":{"id":"1","kind":"arrow","from":{"x":500,"y":500},"to":{"x":640,"y":900},"color":"blue","size":"m"}}]}, or kind ellipse with rect {x,y,width,height}. Positions are 0..1000 of the picture.';
             const record = ' When asked to record, use computer.recording.start through action_execute, with durationMs only for a requested length, and computer.recording.stop to stop it.';
             const send = ` Only when the person asks to send ${textOnly ? '' : 'the marked picture or '}the recording, send a message to the existing Session they name, with heldItem. ${textOnly ? 'No' : 'Words about the picture do not send it, and no'} new Session is needed. Every other message goes without heldItem.`;
