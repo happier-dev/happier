@@ -121,4 +121,13 @@ describe('projectWorkMapV1', () => {
     expect(branches({ editableLists: true })).toEqual([['gate#then', 'gate'], ['gate#otherwise', 'gate']]);
     expect(branches()).toEqual([['gate#then', 'gate']]);
   });
+
+  it('says which Finish always ends the run', () => {
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'finish', id: 'maybe', outcome: 'no_work', onlyWhen: { kind: 'exists', value: { kind: 'literal', value: true } } },
+      { kind: 'finish', id: 'always', outcome: 'no_work' },
+    ] };
+    expect(projectWorkMapV1(definition, ENGLISH_WORK_MAP_LABELS_V1).map(node => [node.nodeId, node.endsRun === true]))
+      .toEqual([['maybe', false], ['always', true]]);
+  });
 });

@@ -78,6 +78,8 @@ export type WorkMapProjectionNodeV1 = Readonly<{
   stepOrdinal?: string;
   /** The block runs only after a failure (`runWhen: 'failure'`): a Run that succeeded did not take it. */
   failureOnly?: true;
+  /** A Finish without a condition: nothing after it in its list ever runs. */
+  endsRun?: true;
 }>;
 
 export type WorkMapProjectionLabelsV1 = Readonly<{
@@ -296,6 +298,7 @@ export function projectWorkMapV1(
             editTarget,
             label: labels.block(block, blockLabels[nodeId], nodeId),
             parentNodeId,
+            ...(block.onlyWhen === undefined && block.runWhen !== 'failure' ? { endsRun: true as const } : {}),
             ...failureOnly,
             ...resultFacts(block, workflowPath, ordinals),
           });

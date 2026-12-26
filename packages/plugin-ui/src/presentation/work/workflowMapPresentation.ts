@@ -1,6 +1,7 @@
 import type { HappierWorkMapNodePresentation } from './WorkMapView.js';
 
 const CARD = { appearance: 'card' } as const;
+const END = { appearance: 'card', ends: true } as const;
 const LANE = { appearance: 'lane' } as const;
 const FRAME = { appearance: 'frame' } as const;
 /** A step's own "If it fails": on the editable Canvas it stands beside its step, on a rose ground. */
@@ -11,7 +12,7 @@ const OBSERVED_PHASE = { appearance: 'group' } as const;
 
 /** A Workflow's authored grammar, shared by its in-app map and read-only viewer. */
 export function resolveHappierWorkflowMapNodePresentation(
-  node: Readonly<{ kind: string; childNodeIds: readonly string[] }>,
+  node: Readonly<{ kind: string; childNodeIds: readonly string[]; endsRun?: true }>,
   labels: Readonly<{ or: () => string; allLanesFinish: (count: number) => string; afterTheRun: () => string }>,
 ): HappierWorkMapNodePresentation {
   switch (node.kind) {
@@ -31,6 +32,7 @@ export function resolveHappierWorkflowMapNodePresentation(
       ? { ...GROUP, join: labels.allLanesFinish(node.childNodeIds.length) }
       : GROUP;
     case 'if': return { ...GROUP, alternatives: labels.or() };
+    case 'finish': return node.endsRun === true ? END : CARD;
     default: return CARD;
   }
 }

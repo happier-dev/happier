@@ -77,6 +77,8 @@ export type HappierWorkMapNodePresentation = Readonly<{
    * them after the run's steps.
    */
   afterRun?: string;
+  /** The editable Canvas: nothing runs after this node, so the lane it closes has no way on and rejoins nothing. */
+  ends?: boolean;
 }>;
 
 /**
@@ -803,29 +805,42 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
     }
     // The bus runs from the outermost lane on each side to the spine it hangs from; an outer lane turns its corner.
     const parentX = total / 2;
-    const firstX = laneXs[0]!;
-    const lastX = laneXs[laneXs.length - 1]!;
     const radius = S.elbow;
-    const leftTurns = firstX < parentX - 0.5;
-    const rightTurns = lastX > parentX + 0.5;
-    const barLeft = leftTurns ? firstX + radius : parentX;
-    const barRight = rightTurns ? lastX - radius : parentX;
-    const turns = (index: number) => (index === 0 && leftTurns) || (index === laneXs.length - 1 && rightTurns);
-    const bar = (offset: number, edge: 'top' | 'bottom'): ReactNode => (
-      <>
-        {barRight > barLeft ? <WorkMapSpine style={{ ...spineStyles.line, left: offset + barLeft, width: barRight - barLeft, height: SPINE_HAIRLINE, [edge]: 0 }} /> : null}
-        {leftTurns ? <WorkMapSpine style={{
-          ...spineStyles.elbow, left: offset + firstX - SPINE_HAIRLINE / 2, [edge]: 0, width: radius, height: radius,
-          borderLeftWidth: SPINE_HAIRLINE, [edge === 'top' ? 'borderTopWidth' : 'borderBottomWidth']: SPINE_HAIRLINE,
-          [edge === 'top' ? 'borderTopLeftRadius' : 'borderBottomLeftRadius']: radius,
-        }} /> : null}
-        {rightTurns ? <WorkMapSpine style={{
-          ...spineStyles.elbow, left: offset + lastX - radius + SPINE_HAIRLINE / 2, [edge]: 0, width: radius, height: radius,
-          borderRightWidth: SPINE_HAIRLINE, [edge === 'top' ? 'borderTopWidth' : 'borderBottomWidth']: SPINE_HAIRLINE,
-          [edge === 'top' ? 'borderTopRightRadius' : 'borderBottomRightRadius']: radius,
-        }} /> : null}
-      </>
-    );
+    const busOf = (xs: readonly number[]) => {
+      const firstX = Math.min(parentX, ...xs);
+      const lastX = Math.max(parentX, ...xs);
+      const leftTurns = firstX < parentX - 0.5;
+      const rightTurns = lastX > parentX + 0.5;
+      return { firstX, lastX, leftTurns, rightTurns,
+        turns: (x: number) => (leftTurns && x === firstX) || (rightTurns && x === lastX) };
+    };
+    const head = busOf(laneXs);
+    // A lane that ends the run never reaches the bar under the lanes.
+    const goesOn = node.childNodeIds.map((laneNodeId) => {
+      const lane = props.map.nodesById.get(laneNodeId);
+      const lastNodeId = lane?.childNodeIds[lane.childNodeIds.length - 1];
+      return lastNodeId === undefined || presentationOfId(lastNodeId).ends !== true;
+    });
+    const rejoin = busOf(laneXs.filter((_, index) => goesOn[index]));
+    const bar = ({ firstX, lastX, leftTurns, rightTurns }: ReturnType<typeof busOf>, offset: number, edge: 'top' | 'bottom'): ReactNode => {
+      const barLeft = leftTurns ? firstX + radius : parentX;
+      const barRight = rightTurns ? lastX - radius : parentX;
+      return (
+        <>
+          {barRight > barLeft ? <WorkMapSpine style={{ ...spineStyles.line, left: offset + barLeft, width: barRight - barLeft, height: SPINE_HAIRLINE, [edge]: 0 }} /> : null}
+          {leftTurns ? <WorkMapSpine style={{
+            ...spineStyles.elbow, left: offset + firstX - SPINE_HAIRLINE / 2, [edge]: 0, width: radius, height: radius,
+            borderLeftWidth: SPINE_HAIRLINE, [edge === 'top' ? 'borderTopWidth' : 'borderBottomWidth']: SPINE_HAIRLINE,
+            [edge === 'top' ? 'borderTopLeftRadius' : 'borderBottomLeftRadius']: radius,
+          }} /> : null}
+          {rightTurns ? <WorkMapSpine style={{
+            ...spineStyles.elbow, left: offset + lastX - radius + SPINE_HAIRLINE / 2, [edge]: 0, width: radius, height: radius,
+            borderRightWidth: SPINE_HAIRLINE, [edge === 'top' ? 'borderTopWidth' : 'borderBottomWidth']: SPINE_HAIRLINE,
+            [edge === 'top' ? 'borderTopRightRadius' : 'borderBottomRightRadius']: radius,
+          }} /> : null}
+        </>
+      );
+    };
     return (
       <View>
         {question ? (
@@ -840,7 +855,7 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
           accessibilityLabel={formatHappierWorkMapNodeName(node)}
           style={[spineStyles.lanes, { marginLeft: blockLeft, width: total }]}
         >
-          {bar(0, 'top')}
+          {bar(head, 0, 'top')}
           {/* Side by side names itself on the bus, left of the spine it leaves (lab `.wc-lbl.par`): the room left
               of the first lane is the canvas edge at a desktop width, so it reads above the bus instead. */}
           {question ? null : (
@@ -859,7 +874,7 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
             return (
               <View key={laneNodeId} style={{ width: laneExtent.l + laneExtent.r }}>
                 <View style={{ height: S.drop }}>
-                  {spineLine(laneExtent.l, { top: turns(index) ? radius : 0, bottom: 0 })}
+                  {spineLine(laneExtent.l, { top: head.turns(laneXs[index]!) ? radius : 0, bottom: 0 })}
                   {captioned ? (
                     <View style={[spineStyles.laneLabel, { left: laneExtent.l + 16 - theme.spacing.small, maxWidth: laneExtent.r + S.laneGap / 2 }]}>
                       {nodeItem(laneNode, { presentation: lanePresentation, rowWidth: null, inLane: true })}
@@ -868,18 +883,18 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
                   {captioned && laneChildren.length > 0 ? slotPoint(`${laneNodeId}:0`, laneSlots?.[0] ?? null, { left: laneExtent.l, top: S.drop / 2 + 4 }) : null}
                 </View>
                 {captioned
-                  ? renderSpineColumn(laneNodeId, null, laneChildren, laneExtent, laneSlots, { trail: SPINE_TRAIL })
+                  ? renderSpineColumn(laneNodeId, null, laneChildren, laneExtent, laneSlots, goesOn[index] ? { trail: SPINE_TRAIL } : {})
                   : renderSpineNode(laneNodeId, laneExtent)}
-                <View style={spineStyles.laneRest}>{spineLine(laneExtent.l, { top: 0, bottom: 0 })}</View>
+                {goesOn[index] ? <View style={spineStyles.laneRest}>{spineLine(laneExtent.l, { top: 0, bottom: 0 })}</View> : null}
               </View>
             );
           })}
         </View>
         <View style={{ height: S.join }}>
           {laneXs.map((laneX, index) => (
-            <Fragment key={index}>{spineLine(blockLeft + laneX, { top: 0, bottom: turns(index) ? radius : 0 })}</Fragment>
+            goesOn[index] ? <Fragment key={index}>{spineLine(blockLeft + laneX, { top: 0, bottom: rejoin.turns(laneX) ? radius : 0 })}</Fragment> : null
           ))}
-          {bar(blockLeft, 'bottom')}
+          {bar(rejoin, blockLeft, 'bottom')}
         </View>
       </View>
     );

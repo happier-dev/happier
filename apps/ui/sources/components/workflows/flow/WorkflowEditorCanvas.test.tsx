@@ -348,6 +348,18 @@ describe('workflow canvas authoring', () => {
     expect(canvas.onSelectBlock).toHaveBeenLastCalledWith('fetch');
   });
 
+  it('offers no way on after a Finish that always ends its branch, and keeps the one before it', async () => {
+    const branch = createWorkflowDefinitionFixture({ blocks: [{
+      kind: 'if', id: 'gate', when: { kind: 'exists', value: { kind: 'literal', value: true } },
+      then: [{ kind: 'finish', id: 'stop', outcome: 'no_work' }], otherwise: [wait('review')],
+    }] } as never);
+    const { screen } = await renderCanvas(null, undefined, undefined, undefined, branch, { editableLists: true });
+    const slot = (id: string) => screen.findByTestId(`canvas-slot-${id}`);
+    expect(slot('gate#then-0')).not.toBeNull();
+    expect(slot('gate#then-1')).toBeNull();
+    expect(slot('gate#otherwise-1')).not.toBeNull();
+  });
+
   it('says a configured retry apart from any observed attempt', async () => {
     const canvas = await renderCanvas(null);
     const chip = canvas.screen.root.find(
