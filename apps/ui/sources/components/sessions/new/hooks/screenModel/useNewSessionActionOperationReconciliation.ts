@@ -65,7 +65,7 @@ export type NewSessionLaunchApproval = Readonly<{
 /**
  * A durable Action operation rejoined without its mounted creation completion: consume the
  * submitted draft on success, then present the Session and retire launch custody.
- * Presentation belongs to the composer if it is still showing the submitted draft.
+ * The composer may present the Session while later edits remain in its draft.
  */
 async function settleCreatedNewSessionLaunch(input: Readonly<{
     sessionId: string;
@@ -124,7 +124,7 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
         if (!submitted || !isStillActive()) return false;
         const surface = input.readSurface();
         const unchanged = areSessionDraftCurrentnessCapturesEqual(submitted, captureSessionDraftCurrentness({ scope: draftScope, address }));
-        const shouldPresent = Boolean(unchanged && surface?.isPresented());
+        const shouldPresent = surface?.isPresented();
         if (unchanged) surface?.disableDraftPersistence();
         await clearCapturedNewSessionDraftAfterLaunch({
             scope: draftScope,
@@ -182,10 +182,7 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
         : draft?.targetServerId ?? params.draftScope?.serverId;
     const crossHome = Boolean(executionServerId && params.draftScope
         && !areServerProfileIdentifiersEquivalent(executionServerId, params.draftScope.serverId));
-    // Ending the draft takes its request and computer away too; the settlement that does it still has the Session to open.
-    const settlingRef = React.useRef<Readonly<{ draftId: string; requestId: string; acquisition: ManagedMachineAcquisitionDraft | null }> | null>(null);
-    const settlingHere = settlingRef.current?.draftId === params.draftId ? settlingRef.current : null;
-    const acquisition = params.managedMachineAcquisition ?? settlingHere?.acquisition ?? null;
+    const acquisition = params.managedMachineAcquisition ?? null;
     const attemptId = params.requestId ?? acquisition?.requestId ?? null;
     const [targetAccount, setTargetAccount] = React.useState<LazyActionAccountContext | null>(null);
     React.useEffect(() => {
@@ -259,7 +256,7 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
     // A start on a computer that exists tells its outcome itself. Without that word, such as after a reload, the Home is asked.
     // A draft that still has a computer to make gave the one of this request up.
     const askedRequestId = acquisition ? makerIsDone ? acquisition.requestId : null
-        : operation || draft?.managedMachineSelection ? null : params.requestId ?? settlingHere?.requestId ?? null;
+        : operation || draft?.managedMachineSelection ? null : params.requestId;
     const settledAcquisitionRef = React.useRef<string | null>(null);
 
     React.useEffect(() => {
@@ -280,7 +277,6 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
             if (!isStillActive() || settledAcquisitionRef.current === requestId) return;
             if (running) { wakeReceived = true; return; }
             running = true;
-            const settling = settlingRef.current = { draftId: params.draftId, requestId, acquisition };
             let account: LazyActionAccountContext | null = null;
             try {
                 if (!sessionId) {
@@ -307,7 +303,6 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
                 if (!retired.signal.aborted) captureExceptionIfEnabled(error, { tags: { area: 'new_session', action: 'reconcile_managed_start' } });
             } finally {
                 account?.dispose();
-                if (settlingRef.current === settling) settlingRef.current = null;
                 running = false;
                 if (wakeReceived) { wakeReceived = false; void reconcile(); }
             }
