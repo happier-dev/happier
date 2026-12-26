@@ -233,10 +233,12 @@ export function createModalNativeProvider(client: ModalNativeClient) {
       if (!validArgv(input.argv)) return failure('modal_exec_invalid');
       const sandbox = await liveSandbox(resource);
       if ('ok' in sandbox) return sandbox;
+      // The SDK accepts only whole seconds. Round up to preserve the caller's budget.
+      const timeoutMs = input.timeoutMs === undefined ? undefined : Math.ceil(input.timeoutMs / 1000) * 1000;
       try {
         const process = await sandbox.exec([...input.argv], { ...(input.captureOutput
           ? { stdout: 'pipe' as const, stderr: 'pipe' as const, mode: 'binary' as const } : privateOutput),
-          ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+          ...(timeoutMs === undefined ? {} : { timeoutMs }),
         });
         if (!input.captureOutput) {
           if (input.input !== undefined) await process.stdin.writeBytes(input.input);

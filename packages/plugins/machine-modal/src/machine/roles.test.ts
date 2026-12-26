@@ -372,15 +372,24 @@ describe('Modal public machine provisioner roles', () => {
     expect(Array.from(vi.mocked(process.stdin.writeBytes).mock.calls[0][0])).toEqual([0]);
   });
 
-  it.each([301000, null])('uses the host task exec budget %s without introducing a native cutoff', async timeoutMs => {
-    const { roles, sandbox } = boundary();
-    await expect(roles.exec({ resource, argv: ['cat'], timeoutMs })).resolves.toMatchObject({
-      termination: { observed: { kind: 'exit', exitCode: 7 } },
+  it.each([[301000, 301000], [899509, 900000], [null, undefined]] as const)(
+    'honors the host task exec budget %s at the whole-second Modal boundary', async (timeoutMs, expectedNativeTimeoutMs) => {
+      const { roles, sandbox } = boundary();
+      const vendorExec = vi.mocked(sandbox.exec);
+      const exec = vendorExec.getMockImplementation()!;
+      vendorExec.mockImplementation(async (argv, options) => {
+        // Modal 0.11.0 rejects a partial second before starting the process.
+        if (options?.timeoutMs !== undefined && options.timeoutMs % 1000 !== 0) throw new Error('SDK requires whole seconds');
+        return exec(argv, options);
+      });
+      await expect(roles.exec({ resource, argv: ['cat'], timeoutMs })).resolves.toMatchObject({
+        termination: { observed: { kind: 'exit', exitCode: 7 } },
+      });
+      expect(sandbox.exec).toHaveBeenCalledWith(['cat'], {
+        stdout: 'pipe', stderr: 'pipe', mode: 'binary',
+        ...(expectedNativeTimeoutMs === undefined ? {} : { timeoutMs: expectedNativeTimeoutMs }),
+      });
     });
-    expect(sandbox.exec).toHaveBeenCalledWith(['cat'], {
-      stdout: 'pipe', stderr: 'pipe', mode: 'binary', ...(timeoutMs === null ? {} : { timeoutMs }),
-    });
-  });
 
   it('reads additive retained data through the shared stored owner while input remains strict', async () => {
     const stored = await prepareModalStoredSchemas();
