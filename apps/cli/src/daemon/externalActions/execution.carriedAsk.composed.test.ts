@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import { SessionAgentSpawnPolicyV1Schema, TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
@@ -11,7 +11,7 @@ import { createDaemonExternalActionContributedInvoker } from './createDaemonExte
 const pluginId = 'acme.carried-ask';
 afterEach(() => { vi.restoreAllMocks(); resetServerFeaturesClientForTests(); });
 
-/** An encrypted requester decides the Ask of a plugin's own Action. */
+/** An encrypted requester decides an Agent's Ask on another person's machine. */
 async function decideOnAnotherPersonsMachine(carried: 'a correct key' | 'a malformed digest') {
   const effects: string[] = [];
   Reflect.set(globalThis, '__carriedAskEffects', effects);
@@ -32,9 +32,13 @@ async function decideOnAnotherPersonsMachine(carried: 'a correct key' | 'a malfo
         create: async request => { asked.request = request; return { artifactId: 'carried-ask-1' }; }, read: async () => asked.request ?? null }) });
       const created = await createActionExecutor({ invokeContributedAction: invoke, approvalsGet: async () => asked.request ?? null })
         .execute('action.invoke', { action: { pluginId, localId: 'rotate' }, input: { operation: 'rotate', idempotencyKey: 'rotate-1' } }, {
-          surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' }, runtimeAccountId: requesterId,
+          surface: 'agent', authority: 'account_automation',
+          actionCaller: { kind: 'session', sessionId: 'guest-session', starterDepth: 0, turnDepth: 0 }, runtimeAccountId: requesterId,
+          sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1Schema.parse({}),
           serverId, serverIdentityId: homeId, actionRequestId: 'carried-ask-origin' });
       if (!asked.request) throw new Error(`The plugin Action created no Ask: ${JSON.stringify(created)}`);
+      expect(asked.request.executionOriginV1?.sessionAgentSpawnPolicyV1).toBeDefined();
+      expect(asked.request.askedForSavedData).not.toBe(true);
       return { request: asked.request, header: buildTargetActionApprovalArtifactHeaderV1(asked.request) };
     },
   }, async machine => {
@@ -54,6 +58,7 @@ it('runs the Ask exactly once with the key its requester carried, and leaves it 
   expect(carriedAsk.decided, evidence).toMatchObject({ ok: true });
   expect(carriedAsk.effects, evidence).toEqual(['rotate']);
   expect(carriedAsk.stored.status, evidence).toBe('executed');
+  expect(carriedAsk.requests, evidence).not.toContain('GET /v2/account/settings');
 }, 120_000);
 
 it('runs nothing and writes nothing when the carried Ask is malformed', async () => {

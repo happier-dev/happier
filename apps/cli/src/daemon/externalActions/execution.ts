@@ -915,7 +915,6 @@ resolveServerFeaturesSnapshot?: () =>
         ? createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
             credentials, machineId: params.machineId, serverId: params.serverId,
             serverApiUrl: requesterAccountContext.serverHttpBaseUrl, isSessionCallerCurrent,
-            decidingRequester: requesterAccountContext,
             ...(params.resolveServerFeaturesSnapshot
               ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
           })
@@ -993,7 +992,6 @@ resolveServerFeaturesSnapshot?: () =>
               const currentness = createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
                 credentials: source.credentials, machineId: params.machineId, serverId: params.serverId,
                 serverApiUrl: source.serverHttpBaseUrl, isSessionCallerCurrent,
-                ...(requesterAccountContext ? { decidingRequester: requesterAccountContext } : {}),
                 ...(params.resolveCurrentMachineExecutionOriginContext ? {
                   resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext,
                 } : {}),

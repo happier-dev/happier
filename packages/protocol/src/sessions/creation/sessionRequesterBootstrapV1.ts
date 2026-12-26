@@ -1,4 +1,3 @@
-import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { WorkflowRunIdV1Schema } from '../../workflows/workflowIdsV1.js';
 import { AdmittedPresetSecretBindingsV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
@@ -213,7 +212,6 @@ type ExternalActionRequesterInvocationV1Shape = {
     approvedAsk: z.ZodMiniOptional<z.ZodMiniObject<{
       artifactId: z.ZodMiniString;
       actionId: typeof ActionIdSchema;
-      sessionAgentSpawnPolicyV1: z.ZodMiniOptional<typeof SessionAgentSpawnPolicyV1StrictSchema>;
     }, z.core.$strict>>;
     providerDescribe: z.ZodMiniOptional<typeof ProviderDescribeProjectionV1Schema>;
   }, z.core.$strict>>;
@@ -289,9 +287,7 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     /** Present only when a Session made the call and its host read every fact. */
     sessionApproval: z.optional(RequesterSessionApprovalV1Schema),
     /** The one Ask this decide call approves, whose Action these Settings still allow. */
-    approvedAsk: z.optional(z.strictObject({ artifactId: z.string().check(z.minLength(1)), actionId: ActionIdSchema,
-      sessionAgentSpawnPolicyV1: z.optional(SessionAgentSpawnPolicyV1StrictSchema),
-    })),
+    approvedAsk: z.optional(z.strictObject({ artifactId: z.string().check(z.minLength(1)), actionId: ActionIdSchema })),
   })),
   /** One requester-owned Provider connection, sealed to the addressed installation. */
   selectedProviderConnection: z.optional(SelectedProviderConnectionV1Schema),
@@ -449,9 +445,7 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
   const sessionApproval = projectRequesterSessionApprovalV1(context);
   return { ...invocation, requesterPolicy: { actionId: actionId.data, requestId,
     ...(sessionApproval ? { sessionApproval } : {}),
-    ...(approvedAsk ? { approvedAsk: { artifactId: approvedAsk.artifactId, actionId: approvedAsk.actionId,
-      ...(approvedAsk.sessionAgentSpawnPolicyV1 ? { sessionAgentSpawnPolicyV1: approvedAsk.sessionAgentSpawnPolicyV1 } : {}),
-    } } : {}),
+    ...(approvedAsk ? { approvedAsk: { artifactId: approvedAsk.artifactId, actionId: approvedAsk.actionId } } : {}),
     approvalRequired: approval.required || approval.uiConfirmationRequired === true,
     ...(settingsWithheld && settingsVersion !== undefined ? { actionChoices: projectRequesterActionChoicesV1(settings, settingsVersion) } : {}),
     ...(projectRows ? { projectRows } : {}), ...(pluginData?.length ? { pluginData: [...pluginData] } : {}) } };

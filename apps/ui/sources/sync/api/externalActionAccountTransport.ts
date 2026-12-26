@@ -1204,10 +1204,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 requesterPolicy: { requestId: binding.requestId, input, settings, settingsVersion: snapshot.version,
                     settingsWithheld,
                     ...(projectRows ? { projectRows } : {}), ...(pluginData?.sent.length ? { pluginData: pluginData.sent } : {}),
-                    invocation: params.invocation, ...(params.approvedAsk ? { approvedAsk: { ...params.approvedAsk,
-                        ...(params.approvedAsk.needsSessionAgentSpawnPolicy
-                            ? { sessionAgentSpawnPolicyV1: requesterSettings.sessionAgentSpawnPolicyV1 } : {}),
-                    } } : {}) },
+                    invocation: params.invocation, ...(params.approvedAsk ? { approvedAsk: params.approvedAsk } : {}) },
             });
             if (!invocation) return failure('admission_unavailable');
             if ('ok' in invocation) return invocation;

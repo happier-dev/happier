@@ -332,9 +332,9 @@ describe('createDaemonExternalActionTargetResolver', () => {
     { name: 'starts a Workflow', actionId: 'workflow.run.start', current: false },
     { name: 'writes a Workflow', actionId: 'workflow.definition.update', current: false },
     { name: 'adds a Workflow trigger', actionId: 'workflow.trigger.add', current: false },
-    { name: 'gets a Machine that starts a Session', actionId: 'machines.managed.acquire', children: ['session.spawn_new'], current: false },
+    { name: 'gets a Machine that starts a Session', actionId: 'machines.managed.acquire', children: ['session.spawn_new'], current: true },
     { name: 'calls an Action of a plugin', actionId: 'action.invoke', current: false },
-  ])('needs the current Agent start rules only where the approved request may start one: $name', async ({ actionId, input, children, current }) => {
+  ])('uses the admitted Agent start rules for an Ask that $name', async ({ actionId, input, children, current }) => {
     const staleReasons: string[] = [];
     const policy = accountSettingsParse({}).sessionAgentSpawnPolicyV1;
     const isCurrent = createDaemonApprovalExecutionOriginCurrentness({
@@ -353,36 +353,14 @@ describe('createDaemonExternalActionTargetResolver', () => {
       caller: { kind: 'session' as const, sessionId: 'local-caller', starterDepth: 0, turnDepth: 0 }, serverId: 'home-1', accountId: 'account-1',
       machineId: 'machine-local', target: { kind: 'machine' as const, machineId: 'machine-local' },
       callerPermissionMode: 'default' as const, sessionAgentSpawnPolicyV1: policy, actionId, requestId: 'approved-request' };
-    await expect(isCurrent({ origin, actionInput,
-      ...(children ? { request: { v: 2, actionId, actionArgs: actionInput,
-        preview: { hostReviewedChildren: { children: children.map(action => ({ action, role: action })) } } } as unknown as ApprovalRequest } : {}),
-      reportStale: (reason: string) => { staleReasons.push(reason); } })).resolves.toBe(current);
-    expect(staleReasons).toEqual(current ? [] : ['spawn_policy_unavailable']);
-  });
-
-  it('uses the requester’s settings for this carried Ask and refuses to reuse them for another Ask', async () => {
-    const policy = accountSettingsParse({}).sessionAgentSpawnPolicyV1;
-    const actionId = 'action.invoke' as const;
-    const actionInput = { action: { pluginId: 'happier.telemetry', localId: 'capture/configure' }, input: { enabled: true } };
-    const origin = { v: 1 as const, authority: 'account_automation' as const, surface: 'agent' as const,
-      caller: { kind: 'session' as const, sessionId: 'local-caller', starterDepth: 0, turnDepth: 0 }, serverId: 'home-1',
-      accountId: 'guest-account', machineId: 'machine-local', target: { kind: 'machine' as const, machineId: 'machine-local' },
-      callerPermissionMode: 'default' as const, sessionAgentSpawnPolicyV1: policy, actionId, requestId: 'original-request' };
-    const isCurrent = createDaemonApprovalExecutionOriginCurrentness({
-      accountId: 'guest-account', machineId: 'machine-local', serverId: 'home-1',
-      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: TOKEN_ONLY_CREDENTIALS }),
-      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home-1', machineId: 'machine-local' }),
-      isAccountCurrent: async () => true,
-      listAccountApiTokens: async () => ({ tokens: [] }),
-      isSessionCallerCurrent: async () => true,
-      resolveCurrentPermissionMode: async () => 'default',
-      resolveCurrentSessionAgentSpawnPolicyV1: async (_origin, _signal, replayArtifactId) => replayArtifactId === 'carried-ask' ? policy : null,
-    });
     const request: ApprovalRequest = { v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,
-      createdBy: { surface: 'agent', sessionId: origin.caller.sessionId }, requestedSurface: 'agent', actionId, actionArgs: actionInput, executionOriginV1: origin,
-      summary: 'Configure Capture' };
-    await expect(isCurrent({ origin, request, replayArtifactId: 'carried-ask' })).resolves.toBe(true);
-    await expect(isCurrent({ origin, request, replayArtifactId: 'another-ask' })).resolves.toBe(false);
+      createdBy: { surface: 'agent', sessionId: origin.caller.sessionId }, requestedSurface: 'agent', actionId,
+      actionArgs: actionInput, executionOriginV1: origin, summary: 'Requested Action',
+      ...(children ? { preview: { hostReviewedChildren: { children: children.map(action => ({ action, role: action })) } } } : {}) };
+    await expect(isCurrent({ origin, request, reportStale: reason => { staleReasons.push(reason); } })).resolves.toBe(true);
+    expect(staleReasons).toEqual([]);
+    await expect(isCurrent({ origin, actionInput, reportStale: reason => { staleReasons.push(reason); } })).resolves.toBe(current);
+    expect(staleReasons).toEqual(current ? [] : ['spawn_policy_unavailable']);
   });
 
   it('keeps a signed host child Ask current under its own request ID and the retained root', async () => {

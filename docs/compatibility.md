@@ -12922,10 +12922,12 @@ The approving app can make that same claim for a signed proposal when the
 replay owner admits local placement. The app verifies the original signed
 input before the claim. An empty admitted automatic-check selection and its
 human decision settle in that claim. If the app disconnects before the claim,
-the Ask stays open for a new decision. Current policy, credential, Home,
-runtime, target, and resource authorization are checked against the stored
-origin. Exact-daemon and live-input requests retain their current execution
-custody. For a PAT-backed `action.invoke`, a
+the Ask stays open for a new decision. Replay checks current credential, Home,
+runtime, target, and resource authorization against the stored origin. An
+Agent's stored Ask carries the Agent start policy from its admitted origin.
+The App and daemon use the same development Protocol to carry the encrypted
+Ask and its exact Action choice. Exact-daemon and live-input requests retain
+their current execution custody. For a PAT-backed `action.invoke`, a
 contributed Action that opens a live-only approval returns the normal
 `approval_request_created` result with the Artifact id. After publication,
 the admitting daemon holds the original invocation and its private inputs
