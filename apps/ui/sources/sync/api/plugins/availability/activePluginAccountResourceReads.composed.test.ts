@@ -59,7 +59,10 @@ const artifactGraph = {
     builtWith: { bundler: 'esbuild', version: '1.0.0' }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0',
 };
 
-async function fixtures(encryptDataEncryptionKey?: AccountArtifactEnvelopeKeySealer) {
+async function fixtures(
+    sealPackage?: AccountArtifactEnvelopeKeySealer,
+    sealHostedUi = sealPackage,
+) {
     const packageArchive = createPackageAssetArchiveV1({
         manifest: { schemaVersion: 2, id: release.pluginId, version: release.version, displayName: 'Resources',
             engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
@@ -69,7 +72,7 @@ async function fixtures(encryptDataEncryptionKey?: AccountArtifactEnvelopeKeySea
     const uiArchive = createPluginUiArtifactArchiveV1({ pluginId: release.pluginId, artifactGraph,
         files: [{ relativePath: artifactGraph.entry, bytes }] });
     if (!packageArchive || !uiArchive) throw new Error('Expected producer-built resource archives');
-    const envelope = async (header: ArtifactHeader, body: string) => {
+    const envelope = async (header: ArtifactHeader, body: string, encryptDataEncryptionKey?: AccountArtifactEnvelopeKeySealer) => {
         const stored = await createAccountArtifactStoredEnvelope({ mode: encryptDataEncryptionKey ? 'e2ee' : 'plain', header, body: { body },
             encryptDataEncryptionKey });
         if (!stored) throw new Error('Expected resource envelope');
@@ -79,14 +82,14 @@ async function fixtures(encryptDataEncryptionKey?: AccountArtifactEnvelopeKeySea
         packageArchive,
         packageResponse: PluginAvailabilityPackageAssetReadActionOutputV1Schema.parse({
             link: { release, artifactId: accountArtifactId, descriptor: packageArchive.descriptor },
-            artifact: await envelope(packageArchive.header, encodePackageAssetArchiveBodyV1(packageArchive.body)),
+            artifact: await envelope(packageArchive.header, encodePackageAssetArchiveBodyV1(packageArchive.body), sealPackage),
         }),
-        uiArtifact: await envelope(uiArchive.header, JSON.stringify(uiArchive.body)),
+        uiArtifact: await envelope(uiArchive.header, JSON.stringify(uiArchive.body), sealHostedUi),
     };
 }
 
 describe('admitted plugin resource reads', () => {
-    it.each(['plain', 'predecessor', 'current'] as const)('repeated %s archives and platform slots reuse the bound Account identity', async format => {
+    it.each(['plain', 'predecessor', 'current'] as const)('repeated %s archives and platform slots reuse the bound Account identity and enforce hosted UI authorship', async format => {
         const mode = format === 'plain' ? 'plain' : 'e2ee';
         const secret = new Uint8Array(32).fill(43);
         const homeId = 'srv_plugin_resources';
@@ -108,7 +111,10 @@ describe('admitted plugin resource reads', () => {
                 contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
                     createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint),
                 recipientEnvelopeReadiness: { status: 'available' } };
-        const fixture = await fixtures(seal);
+        const authoredEncryption = format === 'current' ? await Encryption.create(secret) : null;
+        const fixture = await fixtures(seal, authoredEncryption
+            ? key => authoredEncryption.encryptEncryptionKey(key, { suite: 'self', purpose: 'plugin-archive' })
+            : seal);
         let refuse = false;
         const packagePath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.packageAsset.read'];
         const uiPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read'];
@@ -159,10 +165,14 @@ describe('admitted plugin resource reads', () => {
             for (const platform of ['web', 'ios', 'android'] as const) {
                 const target = { accountLifetime, release, slot: { contributionId: 'panel', artifactId: artifactGraph.artifactId,
                     tier: artifactGraph.tier, platform }, expectedArtifactDigest: artifactGraph.digest };
+                // A legacy key decrypts package assets but does not prove executable UI authorship.
+                const expected = format === 'predecessor'
+                    ? { kind: 'unavailable', code: 'saved_content_authorship_required' }
+                    : { kind: 'available' };
                 const targetResult = await reader.readTarget(target);
-                expect.soft(targetResult, targetResult.kind === 'unavailable' ? targetResult.code : undefined).toMatchObject({ kind: 'available' });
+                expect.soft(targetResult, targetResult.kind === 'unavailable' ? targetResult.code : undefined).toMatchObject(expected);
                 const exactResult = await reader.read({ ...target, expectedAccountArtifactId: accountArtifactId });
-                expect.soft(exactResult, exactResult.kind === 'unavailable' ? exactResult.code : undefined).toMatchObject({ kind: 'available' });
+                expect.soft(exactResult, exactResult.kind === 'unavailable' ? exactResult.code : undefined).toMatchObject(expected);
             }
             expect.soft(currentnessCount() - beforeSlots, 'S2b: platform slot currentness GETs').toBe(0);
             refuse = true;

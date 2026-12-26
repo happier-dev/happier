@@ -272,7 +272,7 @@ describe('usePairingSession through real Home enrollment owners', () => {
         expect(hook.getCurrent().deepLink).toBeNull();
     });
 
-    it('issues the direct QR from the freshly authenticated exact descriptor instead of the retained profile descriptor', async () => {
+    it('advertises the authenticated descriptor while issuing the QR through the verified working address', async () => {
         const retained = HomeConnectionDescriptorV1Schema.parse({
             v: 1, homeServerIdentityId: 'srv_home_a', canonicalServerUrl: 'https://home-a.test', revision: 1,
             endpoints: [{ kind: 'https', url: 'https://old-ingress.example.test' }],
@@ -284,10 +284,15 @@ describe('usePairingSession through real Home enrollment owners', () => {
         const hook = await mountPairing(home);
         await start(hook);
         expect(inviteFor(hook).home).toEqual(fresh);
-        expect(profiles.getServerProfileById(home.profileId)?.homeConnectionDescriptor).toEqual(fresh);
-        expect(requestsFor('/v1/auth/pairing/start')).toMatchObject([{
-            origin: 'https://new-ingress.example.test', token: home.token,
-        }]);
+        expect(requestsFor('/v1/auth/pairing/start').map(({ origin, token }) =>
+            ({ origin, usedHomeCredential: token === home.token }))).toEqual([
+            { origin: 'https://old-ingress.example.test', usedHomeCredential: true },
+        ]);
+        await expect.poll(() => profiles.getServerProfileById(home.profileId)?.homeConnectionDescriptor).toEqual(fresh);
+        expect(requests.filter(({ origin }) => origin === 'https://new-ingress.example.test')
+            .map(({ path, token }) => ({ path, usedCredential: token !== null }))).toContainEqual({
+            path: '/v1/features', usedCredential: false,
+        });
     });
 
     it.each(['unavailable', 'public descriptor only', 'contradictory Home identity'])(

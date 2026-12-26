@@ -6,7 +6,7 @@ vi.mock('@/sync/api/session/apiSocket', () => ({ apiSocket: { request: vi.fn() }
 
 import {
     createAccountScopedCryptoMaterialSnapshotV1} from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import {
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -451,7 +451,7 @@ describe('active Account-hosted plugin Artifact publisher', () => {
         const [, init] = request.mock.calls[0]!;
         const requestBody = JSON.parse(String(init?.body));
         expect(readEncryptedDataKeyEnvelopeV1Base64Tag(requestBody.artifact.dataEncryptionKey))
-            .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+            .toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
         const encryption = await createEncryptionFromAuthCredentials(e2eeCredentials);
         const openedEnvelope = await openAccountArtifactStoredEnvelope({
             mode: 'e2ee',
@@ -460,6 +460,7 @@ describe('active Account-hosted plugin Artifact publisher', () => {
                 await encryption.decryptEncryptionKey(encryptedDataKey, { dataKeyPurpose })
             ),
         });
+        expect(openedEnvelope?.authoredBy).toBe('account');
         const archiveBody = typeof openedEnvelope?.body.body === 'string'
             ? decodePluginUiArtifactArchiveBodyV1(openedEnvelope.body.body)
             : null;

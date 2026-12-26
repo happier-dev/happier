@@ -10,12 +10,10 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { PROJECT_TRUST_ROUTE_V1, ProjectTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import type { ProjectAccountRowsSnapshot } from '@/sync/store/domains/projectAccountRows';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
-import { createPlainMachineRowFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
-// The external daemon responder runs below the real scoped RPC, encryption and admission owners.
-const machineTransport = { read: vi.fn() };
+// The admitted effect receives the retained daemon review through its refresh port.
+const refreshOperation = vi.fn<() => Promise<ActionOperationSnapshotV1 | null>>();
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -33,21 +31,12 @@ function encrypted(payload: unknown, kind: 'project_setup_trust' | 'account_prof
     return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, material, payload, randomBytes }) };
 }
 beforeEach(async () => {
-    machineTransport.read.mockReset();
-    installSessionActionRpcBoundary(request => {
-        const separator = request.method.indexOf(':');
-        if (separator < 1) throw new Error('Expected a Machine daemon RPC');
-        return machineTransport.read({ machineId: request.method.slice(0, separator),
-            method: request.method.slice(separator + 1), payload: request.params });
-    });
+    refreshOperation.mockReset();
     await homes.reset();
     installHomeGovernanceBoundaries(homes);
     await loadSyncSingletonForTests();
     const serverId = await homes.addHome({ name: 'Trust Home', serverUrl: 'https://trust-api.test', accountId: 'approver', active: false });
     scope = { serverId, accountId: 'approver' };
-    homes.answer(serverId, '/v1/machines/target', { body: { machine: createPlainMachineRowFixture({
-        id: 'target', accountId: 'approver', machine: createMachineFixture({ id: 'target', activeAt: Date.now() }),
-    }) } });
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     homes.answer(serverId, readPath, { body: { status: 'present', revision: 4, content: { t: 'plain', v: value } } });
     homes.answer(serverId, mutatePath, { body: { status: 'updated', revision: 5, cursor: 1 } });
@@ -201,16 +190,16 @@ describe('Project Trust captured UI Account API', () => {
             { ...rows, workspaceRefs: [{ ...workspace, rootPath: '/moved-checkout' }] },
         ]) {
             storage.setState({ profileScope: scope, projectAccountRows: snapshot });
-            expect(await rememberAdmittedProjectSetupConsent({ scope, workspace: address, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
+            expect(await rememberAdmittedProjectSetupConsent({ scope, workspace: address, operation, refreshOperation, reviewedEffectDigest: value.reviewedEffectDigest }))
                 .toEqual({ kind: 'unavailable', code: 'project_unavailable' });
             expect(homes.requestsFor(readPath)).toEqual([]);
             expect(homes.requestsFor(mutatePath)).toEqual([]);
         }
         storage.setState({ profileScope: scope, projectAccountRows: rows });
-        machineTransport.read.mockResolvedValueOnce({ kind: 'found', operation: operation.snapshot })
-            .mockResolvedValueOnce({ kind: 'found', operation: { ...operation.snapshot, setupReview: undefined,
-                domainRef: { ...operation.snapshot.domainRef!, cwd: '/worker-checkout/setup-subdirectory' } } });
-        expect(await rememberAdmittedProjectSetupConsent({ scope, workspace: address, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
+        refreshOperation.mockResolvedValueOnce(operation.snapshot)
+            .mockResolvedValueOnce({ ...operation.snapshot, setupReview: undefined,
+                domainRef: { ...operation.snapshot.domainRef!, cwd: '/worker-checkout/setup-subdirectory' } });
+        expect(await rememberAdmittedProjectSetupConsent({ scope, workspace: address, operation, refreshOperation, reviewedEffectDigest: value.reviewedEffectDigest }))
             .toEqual({ kind: 'remembered', operation: expect.objectContaining({ operationId: operation.snapshot.operationId }) });
         expect(homes.requestsFor(mutatePath).map(request => ProjectTrustMutationRequestV1Schema.parse(request.input)))
             .toEqual([{ project: { serverId: workspace.serverId, projectId }, expectedRevision: 'absent',
@@ -237,17 +226,14 @@ describe('Project Trust captured UI Account API', () => {
         } });
         const operation = heldOperation(captured, canonicalWorkspace, value.reviewedEffectDigest);
         expect(await rememberAdmittedProjectSetupConsent({ scope: captured, workspace: { ...workspace, serverId: 'unknown-home' },
-            operation, reviewedEffectDigest: value.reviewedEffectDigest })).toEqual({ kind: 'unavailable', code: 'project_unavailable' });
-        expect(machineTransport.read).not.toHaveBeenCalled();
+            operation, refreshOperation, reviewedEffectDigest: value.reviewedEffectDigest })).toEqual({ kind: 'unavailable', code: 'project_unavailable' });
+        expect(refreshOperation).not.toHaveBeenCalled();
         homes.answer(alias, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
-        homes.answer(alias, '/v1/machines/target', { body: { machine: createPlainMachineRowFixture({
-            id: 'target', accountId: 'approver', machine: createMachineFixture({ id: 'target', activeAt: Date.now() }),
-        }) } });
         homes.answer(alias, readPath, { body: { status: 'absent' } });
         homes.answer(alias, mutatePath, { body: { status: 'updated', revision: 1, cursor: 1 } });
-        machineTransport.read.mockResolvedValueOnce({ kind: 'found', operation: operation.snapshot })
-            .mockResolvedValueOnce({ kind: 'found', operation: { ...operation.snapshot, setupReview: undefined } });
-        expect(await rememberAdmittedProjectSetupConsent({ scope: captured, workspace, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
+        refreshOperation.mockResolvedValueOnce(operation.snapshot)
+            .mockResolvedValueOnce({ ...operation.snapshot, setupReview: undefined });
+        expect(await rememberAdmittedProjectSetupConsent({ scope: captured, workspace, operation, refreshOperation, reviewedEffectDigest: value.reviewedEffectDigest }))
             .toEqual({ kind: 'remembered', operation: expect.objectContaining({ operationId: operation.snapshot.operationId }) });
         expect(homes.requestsFor(mutatePath).map(request => ProjectTrustMutationRequestV1Schema.parse(request.input)))
             .toEqual([{ project: { serverId, projectId: 'project' }, expectedRevision: 'absent',
@@ -268,14 +254,14 @@ describe('Project Trust captured UI Account API', () => {
         homes.answer(scope.serverId, readPath, { body: { status: 'present', revision: 4, content: {
             t: 'plain', v: { ...value, project: { serverId: scope.serverId, projectId: 'project' } },
         } } });
-        machineTransport.read.mockResolvedValue({ kind: 'found', operation: {
+        refreshOperation.mockResolvedValue({
             ...operation.snapshot, setupReview: { ...operation.snapshot.setupReview!, reviewedEffectDigest: 'changed-on-worker' },
-        } });
-        expect(await rememberAdmittedProjectSetupConsent({ scope, workspace, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
+        });
+        expect(await rememberAdmittedProjectSetupConsent({ scope, workspace, operation, refreshOperation, reviewedEffectDigest: value.reviewedEffectDigest }))
             .toEqual({ kind: 'changed' });
         expect(homes.requestsFor(mutatePath)).toEqual([]);
         expect(homes.requestsFor(readPath)).toEqual([]);
-        expect(machineTransport.read.mock.calls[0]?.[0]).toMatchObject({ machineId: 'target', payload: { operationId: 'held-operation' } });
+        expect(refreshOperation).toHaveBeenCalledOnce();
     });
     it('does not replace consent without a current review producer, and does not report Allowed after continuation reholds', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
@@ -298,17 +284,17 @@ describe('Project Trust captured UI Account API', () => {
             { ...operation.snapshot, domainRef: { ...operation.snapshot.domainRef!, sourceWorkspace: { ...workspace, rootPath: '/different-checkout' } } },
             { ...operation.snapshot, domainRef: { ...operation.snapshot.domainRef!, sourceWorkspace: undefined } },
         ]) {
-            machineTransport.read.mockResolvedValue({ kind: 'found', operation: snapshot });
-            expect(await rememberAdmittedProjectSetupConsent({ scope, workspace, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
+            refreshOperation.mockResolvedValue(snapshot);
+            expect(await rememberAdmittedProjectSetupConsent({ scope, workspace, operation, refreshOperation, reviewedEffectDigest: value.reviewedEffectDigest }))
                 .toEqual({ kind: 'unavailable', code: 'project_setup_review_unavailable' });
             expect(homes.requestsFor(readPath)).toEqual([]);
             expect(homes.requestsFor(mutatePath)).toEqual([]);
         }
         homes.answer(scope.serverId, readPath, { body: { status: 'absent' } });
-        machineTransport.read.mockResolvedValueOnce({ kind: 'found', operation: operation.snapshot })
-            .mockResolvedValueOnce({ kind: 'found', operation: { ...operation.snapshot,
-                setupReview: { ...operation.snapshot.setupReview!, reviewedEffectDigest: 'changed-after-write' } } });
-        expect(await rememberAdmittedProjectSetupConsent({ scope, workspace, operation, reviewedEffectDigest: value.reviewedEffectDigest }))
+        refreshOperation.mockResolvedValueOnce(operation.snapshot)
+            .mockResolvedValueOnce({ ...operation.snapshot,
+                setupReview: { ...operation.snapshot.setupReview!, reviewedEffectDigest: 'changed-after-write' } });
+        expect(await rememberAdmittedProjectSetupConsent({ scope, workspace, operation, refreshOperation, reviewedEffectDigest: value.reviewedEffectDigest }))
             .toEqual({ kind: 'changed' });
         expect(homes.requestsFor(mutatePath)).toHaveLength(1);
     });
