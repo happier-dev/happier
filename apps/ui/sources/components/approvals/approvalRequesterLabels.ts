@@ -121,6 +121,16 @@ export function readDirectApprovalRequesterAccountId(
   return request?.executionOriginV1?.accountId || null;
 }
 
+/** The person whose input prompted the request, in the approval's own Home. */
+export function readApprovalCausingAccountId(
+  origin: Extract<ApprovalRequest, { v: 2 }>['executionOriginV1'] | undefined,
+): string | null {
+  if (!origin?.accountId) return null;
+  const requester = origin.actionRequestAttributionV1?.requester;
+  return requester && requester.accountId !== origin.accountId
+    && requester.serverId === origin.serverIdentityId ? requester.accountId : null;
+}
+
 /** The same viewer-relative answer and pending status for the Inbox and the approval page. */
 export function readApprovalRequestViewerDecision(
   requesterAccountId: string | null,

@@ -40,9 +40,11 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { ApprovalSessionContextCard } from './ApprovalSessionContextCard';
+import { readAccountProfiles } from '@/components/account/readAccountProfiles';
+import { useScopedSharingRead } from '@/components/sharing/sharePrincipalNames';
 import { ApprovalRequesterConfirmationSection, useApprovalRequesterViewer } from './ApprovalRequesterConfirmationSection';
 import { readApprovalOperationCredentialUses } from './approvalRequesterThreadState';
-import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
+import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, readApprovalCausingAccountId, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
 import { ApprovalSessionConsentRow, saveConsentWithAnswer, useApprovalRequestSessionConsentChoice } from './ApprovalSessionConsentChoice';
 import { ApprovalAcceptedOperationStatusRow, BrowserOpenOperationStatusRow, readApprovalAcceptedOperationId } from './BrowserOpenOperationStatus';
 import { ApprovalLeftMachineRow } from './ApprovalLeftMachineRow';
@@ -397,6 +399,14 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const proposal = useResourceProposalCheck(parsed?.kind === 'built_in' ? parsed.request : null, approvalServerId, props.artifactId);
   const proposalLabels = proposal ? resolveResourceProposalLabels(proposal) : null;
   const { resolution: approvalScopeResolution, binding: approvalAccountLifetime } = useServerCredentialAccountScopeBinding(approvalServerId);
+  const causingAccountId = readApprovalCausingAccountId(
+    parsed?.kind === 'built_in' && parsed.request.v === 2 ? parsed.request.executionOriginV1 : undefined,
+  );
+  const causingAccount = useScopedSharingRead(causingAccountId, approvalServerId, async (scope, signal, _isCurrent, lifetime) => {
+    if (!causingAccountId) return null;
+    const profile = (await readAccountProfiles(lifetime, [causingAccountId], signal)).get(causingAccountId);
+    return profile ? { v: 1 as const, serverId: scope.serverId, accountId: causingAccountId, profile } : null;
+  });
   const targetPresentation = useTargetActionApprovalPresentation(parsed?.kind === 'target' ? parsed.request : null, approvalAccountLifetime);
   const approveAdmission = review?.admission ?? (parsed?.kind === 'target' && parsed.request.status === 'open'
     ? resolveApprovalRequestApproveAdmission(parsed.request, targetPresentation.fieldPresentation) : null);
@@ -968,7 +978,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       requesterSessionId={askingSessionId}
       requesterStatus={requesterStatus}
       requesterAgentId={parsed.request.createdBy.agentId ?? null}
-      requesterAccountId={requesterAccountId}
+      requesterAccountId={causingAccountId ?? requesterAccountId}
+      requesterAccountActor={causingAccount.value}
       requesterSurface={requesterSurface}
       workflowRun={askingWorkflowRun ? { name: askingWorkflowRun.name,
         open: () => openRoute(createWorkflowRunRoute(askingWorkflowRun.runId, approvalServerId)) } : null}

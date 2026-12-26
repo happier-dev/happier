@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { resolveSessionAccessPrincipals } from '@/sync/api/session/sessionAccessApi';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { sharePrincipalKey } from './sharePrincipalPresentation';
 import { createPrivateLabelClient } from '@/sync/ops/privateLabels/privateLabelClient';
@@ -115,7 +115,7 @@ export function useSharePrincipalNames(
 export function useScopedSharingRead<T>(
   key: string | null,
   serverId: string | null,
-  read: (scope: ServerAccountScope, signal: AbortSignal, isCurrent: () => boolean) => Promise<T>,
+  read: (scope: ServerAccountScope, signal: AbortSignal, isCurrent: () => boolean, lifetime: ServerAccountScopeLifetime) => Promise<T>,
 ): Readonly<{ value: T | null; resolving: boolean; failure: { error: unknown } | null; retry(): void }> {
   const { binding, resolution } = useServerCredentialAccountScopeBinding(key === null ? null : serverId);
   // A reader captures the current operands, but only their stable key starts a new read.
@@ -135,6 +135,7 @@ export function useScopedSharingRead<T>(
       binding.scope,
       abort.signal,
       binding.isCurrent,
+      binding,
     ).then((value) => {
       if (!abort.signal.aborted && binding.isCurrent())
         setReading({ request, result: { value } });

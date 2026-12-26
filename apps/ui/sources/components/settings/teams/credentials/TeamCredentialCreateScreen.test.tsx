@@ -423,7 +423,7 @@ describe('TeamCredentialCreateScreen', () => {
         expect(destination.searchParams.get('serverId')).toBe(serverId);
     });
 
-    it('lets a source-only member offer a bare resource without manager controls', async () => {
+    it('lets a source-only member offer through the known computer without manager controls', async () => {
         const serverId = await addHome();
         answerSourceOnlyViewer(serverId);
         const candidate = teamCredentialSourceCandidateFixture({
@@ -444,7 +444,10 @@ describe('TeamCredentialCreateScreen', () => {
             memberCount: null,
         });
         harness.answer(serverId, SOURCES_PATH, {
-            body: { candidates: [candidate], supportedKinds: ['connected_account'], brokerPresentation: emptyBrokerPresentation() },
+            body: { candidates: [candidate], supportedKinds: ['connected_account'], brokerPresentation: {
+                ...emptyBrokerPresentation(),
+                eligibleTargets: [{ machineId: 'machine-broker', displayName: 'Office Mac', availability: 'available' }],
+            } },
         });
 
         const screen = await renderCreate(serverId);
@@ -476,7 +479,7 @@ describe('TeamCredentialCreateScreen', () => {
             source: candidate.source,
             deliveryPolicy: { preferredAllowedModes: ['brokered'] },
             sessionUsePolicy: 'personal_allowed',
-            brokerPlacement: null,
+            brokerPlacement: { kind: 'machine', machineId: 'machine-broker' },
             requestPolicy: null,
             allMembersAllowedRoutes: null,
             groupGrants: [],

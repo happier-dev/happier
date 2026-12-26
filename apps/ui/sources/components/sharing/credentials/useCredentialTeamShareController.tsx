@@ -326,7 +326,7 @@ export function useCredentialTeamShareController(input: Readonly<{
                 share: { ...(poolRef.current?.accountIds.length ? { poolAccountIds: [...poolRef.current.accountIds] } : {}), unencryptedRecipients: false },
                 deliveryPolicy: { preferredAllowedModes: [...deliveryRoutes] },
                 sessionUsePolicy: EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT.sessionUsePolicy,
-                brokerPlacement: offer.managesAudience ? placement : null,
+                brokerPlacement: placement,
                 requestPolicy: null,
                 allMembersAllowedRoutes: routes ? [...routes] : null,
                 groupGrants: [],
@@ -377,15 +377,15 @@ export function useCredentialTeamShareController(input: Readonly<{
             setOpenRowRequest({ key: row.principal.key });
             return;
         }
+        const only = onlyTeamCredentialBrokerPlacement(resolution.offer.brokerPresentation);
         if (resolution.offer.managesAudience) {
             // Where its use runs is the one thing left, so its row opens on it; it is asked only when there is a choice.
             setOpenRowRequest({ key: row.principal.key });
-            const only = onlyTeamCredentialBrokerPlacement(resolution.offer.brokerPresentation);
             if (only) void create(teamId, resolution.offer, only);
             else setPhase(teamId, { kind: 'placement', offer: resolution.offer });
             return;
         }
-        void create(teamId, resolution.offer, null);
+        void create(teamId, resolution.offer, only);
     }, [create, heldRefusal, ownLoginOnly, setPhase]);
 
     /**

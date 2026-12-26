@@ -407,17 +407,16 @@ describe('Credential Share sheet', () => {
         expect(harness.requestsFor(UPDATE_PATH)).toHaveLength(0);
     });
 
-    it('lets a member who may only offer share at once, leaving who uses it to a Team admin', async () => {
+    it('lets a member who may only offer share through the only computer, leaving who uses it to a Team admin', async () => {
         const serverId = await addHome();
-        answerTeam(serverId, { viewer: { offerOwnCredential: true, manageCredentials: false } });
-        const { screen, row, addTeam } = await openSheet(serverId);
+        answerTeam(serverId, { viewer: { offerOwnCredential: true, manageCredentials: false }, secondComputer: 'offline' });
+        const { row, addTeam } = await openSheet(serverId);
         await addTeam();
 
         await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'locked', reason: { message: 'shareSheet.credentials.reasons.adminChooses' } }));
-        expect(screen.findAllByType(TeamCredentialBrokerPlacementSection)).toHaveLength(0);
         expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1);
         expect(harness.requestsFor(CREATE_PATH)[0]!.input).toMatchObject({
-            brokerPlacement: null,
+            brokerPlacement: { kind: 'machine', machineId: 'machine-broker' },
             allMembersAllowedRoutes: null,
             sessionUsePolicy: 'personal_allowed',
             groupGrants: [],

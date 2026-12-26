@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierSkeletonBlock, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import type { TranscriptAccountActor } from '@happier-dev/session-core/messages';
 
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -80,8 +81,9 @@ export const ApprovalSessionContextCard = React.memo(function ApprovalSessionCon
     requesterSessionId?: string | null;
     requesterStatus?: ApprovalSessionReadingStatus;
     requesterAgentId: string | null;
-    /** The Account the request was admitted for; names the person who asked when no Session or Agent did. */
+    /** The person who asked directly or prompted the Agent or Workflow. */
     requesterAccountId?: string | null;
+    requesterAccountActor?: TranscriptAccountActor | null;
     requesterSurface: string;
     /** The Workflow Run that asked: its Workflow's name leads, and the section opens the Run. */
     workflowRun?: Readonly<{ name: string | null; open: () => void }> | null;
@@ -94,7 +96,9 @@ export const ApprovalSessionContextCard = React.memo(function ApprovalSessionCon
     const guard = props.requestedByGuard === true;
     const isRecordingVisible = useSessionRecordingVisibility();
     // The person who asked, as this viewer may see them: You, a known name, or nothing (never guessed).
-    const personLabel = useApprovalAccountLabel(props.serverId, guard ? undefined : props.requesterAccountId?.trim() || undefined);
+    const personLabel = useApprovalAccountLabel(
+        props.serverId, guard ? undefined : props.requesterAccountId?.trim() || undefined, 'value', props.requesterAccountActor,
+    );
     const requesterId = props.requesterSessionId ?? props.session?.id;
     const recordingVisible = !requesterId || isRecordingVisible({ sessionId: requesterId,
         serverId: props.serverId ?? props.session?.serverId });
@@ -140,13 +144,13 @@ export const ApprovalSessionContextCard = React.memo(function ApprovalSessionCon
     const workflowName = guard ? null : props.workflowRun?.name ?? null;
     const askerLine = !workflowName && noSession && (agentLabel || (originLabel && approvalOriginNamesRequester(surface)))
         ? joinHappierFacts(agentLabel, originLabel) : null;
-    const personLeads = noSession && !askerLine && Boolean(personLabel);
+    const personLeads = !workflowName && noSession && !askerLine && Boolean(personLabel);
     if (!guard && !workflowName && !sessionTitle && !sessionResolving && !askerLine && !personLeads) {
         return null;
     }
-    // Who asked, how, and from which Home: one quiet facts line, not a separate "Home: …" label.
-    const requesterFacts = askerLine ? homeLabel
-        : agentLabel || originLabel || homeLabel ? joinHappierFacts(agentLabel, originLabel, homeLabel) : null;
+    const requesterPersonFact = personLeads ? null : personLabel;
+    const requesterFacts = askerLine ? joinHappierFacts(requesterPersonFact, homeLabel)
+        : joinHappierFacts(requesterPersonFact, agentLabel, originLabel, homeLabel);
     const mainLine = guard ? t('detailPages.approval.requesterGuard') : workflowName ?? sessionTitle ?? askerLine ?? (personLeads ? personLabel : null);
 
     return (
