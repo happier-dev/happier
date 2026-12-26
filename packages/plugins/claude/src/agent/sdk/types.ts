@@ -30,6 +30,7 @@ export interface SDKAssistantMessage extends SDKMessage {
     message: {
         role: 'assistant';
         id?: string;
+        stop_reason?: string | null;
         content: Array<{
             type: string;
             text?: string;

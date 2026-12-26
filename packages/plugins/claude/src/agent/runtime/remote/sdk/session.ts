@@ -545,7 +545,9 @@ function readProviderFailureEvidence(
             code: providerErrorCode,
             ...(status === 401 || status === 403 ? { httpStatus: status } : {}),
         })
-        : undefined;
+        : preview && !usageLimit && (providerErrorCode === 'max_output_tokens' || message.message.stop_reason === 'refusal')
+            ? { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorMessage: preview }
+            : undefined;
     return {
         // Without a Provider in between, it is Claude's own sign-in that was refused: the shared code says who to sign in to.
         code: code === 'claude_authentication_failed' && !usesConfiguredProvider ? 'provider_endpoint_auth_required' : code,
@@ -777,9 +779,10 @@ function mapResultTranscriptEvent(params: Readonly<{
     sessionId: string;
     sequence: number;
     turnId: string | null;
+    emptyAnswerNotice: boolean;
 }>): ProviderEventMessage | null {
     const text = params.message.structured_output === undefined
-        ? readString(params.message.result)
+        ? readString(params.message.result) ?? (params.emptyAnswerNotice ? 'Claude finished without returning an answer.' : null)
         : JSON.stringify(params.message.structured_output);
     if (!text) return null;
     return ClaudeProviderEventSchema.parse({
@@ -1992,7 +1995,7 @@ export function createClaudeAgentSdkTurnOperations(
         }
     }
 
-    function publishResultEvidence(turn: ResultTurn, publishTranscript = true): void {
+    function publishResultEvidence(turn: ResultTurn, publishTranscript = true, emptyAnswerNotice = false): void {
         const observedAtMs = Date.now();
         if (params.publishTranscriptMessages === true) {
             publishRuntimeEvent(mapSdkResultUsageTranscriptEvent({
@@ -2010,6 +2013,7 @@ export function createClaudeAgentSdkTurnOperations(
                 sessionId: readString(params.happierSessionId) ?? providerSessionId ?? 'claude-agent-sdk',
                 sequence: turn.messageSequence,
                 turnId: activeCompletion === turn.completion && !cancelledQueries.has(turn.turnQuery) ? turn.turnId : null,
+                emptyAnswerNotice,
             });
             if (resultTranscriptEvent) publishRuntimeEvent(resultTranscriptEvent);
         }
@@ -2018,8 +2022,11 @@ export function createClaudeAgentSdkTurnOperations(
     function completeSuccessfulTurn(
         turn: ResultTurn,
         publishTerminal: (event: ClaudeProviderEvent) => void,
+        turnHasPerson: boolean,
     ): void {
-        publishResultEvidence(turn);
+        const emptyAnswerNotice = turnHasPerson && turn.message.result === ''
+            && turn.message.stop_reason === 'end_turn' && turn.message.terminal_reason === 'completed';
+        publishResultEvidence(turn, true, emptyAnswerNotice);
         if (activeQuery === turn.turnQuery) activeQuery = null;
         releaseActiveTurn(turn.completion);
         publishSteerAvailability();
@@ -2811,7 +2818,7 @@ export function createClaudeAgentSdkTurnOperations(
                         && completedMessageCandidate.sessionId === readClaudeProviderIdentityValue(message.session_id)
                         ? ClaudeSdkUuidSchema.safeParse(completedMessageCandidate.uuid).data
                         : undefined;
-                    completeSuccessfulTurn(resultTurn, event => publishTerminal(event, assistantMessageId));
+                    completeSuccessfulTurn(resultTurn, event => publishTerminal(event, assistantMessageId), turnHasPerson);
                     foregroundCompleted = true;
                     if (hasBackgroundTasks) backgroundQueries.add(turnQuery);
                     if (hasBackgroundTasks || waitingTurn?.query === turnQuery || (isRetained && shouldContinueForBackgroundTasks)) continue;
