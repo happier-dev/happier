@@ -502,7 +502,7 @@ export const WORKFLOW_STARTERS = [
    "note": "in this session"
   },
   "agentSteps": 1,
-  "actions": 3,
+  "actions": 2,
   "waitsForYou": false
  },
  {
