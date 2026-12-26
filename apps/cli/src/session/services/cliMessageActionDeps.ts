@@ -1,4 +1,5 @@
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
+import type { EarlierBlockedPendingMessage } from '@/api/session/pendingQueueV2Transport';
 import { openSessionInputWaitDeadline } from './sessionInputWaitDeadline';
 import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -58,6 +59,14 @@ type LifecycleHookSessionContext = Readonly<{
   }>;
 /** Home refused this sign-in, in general or because a Team requires another one. */
 const isSignInRefusal = (code: string) => code === 'not_authenticated' || code === 'team_authentication_required';
+function describeReplyTimeout(earlier: EarlierBlockedPendingMessage | null): string {
+  if (!earlier) return 'Your message was accepted. No reply was received before the wait ended.';
+  const location = `Your message is queued. Action required for earlier message ${earlier.localId}.`;
+  return earlier.reason === 'provider_rejected_before_acceptance'
+    ? `${location} Blocked · Provider rejected the message. Open the session in the App and choose Remove on that message.`
+    : `${location} This message is blocked. Open the session in the App to review it.`;
+}
+
 type MessageActionDeps = Required<Pick<ActionExecutorDeps, 'sessionSendMessage'>> & Pick<ActionExecutorDeps, 'sessionMessageReply' | 'sessionNoticeAdd'>;
 
 
@@ -684,6 +693,7 @@ export function createCliMessageActionDeps(
           try { await observe('release', observationSignal); }
           catch { /* Accepted input and original progress survive an unavailable observer. */ }
         };
+        let earlierBlocked: EarlierBlockedPendingMessage | null = null;
         const failObservation = async (code: string, runtimeIssueV1?: SessionRuntimeIssueV1,
           failureCause?: ActionFailureCauseV1) => {
           const errorCode = code === 'cancelled' && deadline?.expired() && !signal?.aborted
@@ -692,7 +702,7 @@ export function createCliMessageActionDeps(
           const error = errorCode === 'permission_mode_not_granted'
             ? 'Choose an allowed permission mode or ask the session owner for permission to approve prompts.'
             : errorCode === 'not_authenticated' ? NOT_AUTHENTICATED_MESSAGE
-              : errorCode === 'session_reply_timeout' ? 'Your message was accepted. No reply was received before the wait ended.'
+              : errorCode === 'session_reply_timeout' ? describeReplyTimeout(earlierBlocked)
                 : errorCode;
           return { ok: false as const, errorCode, error, ...(failureCause ? { failureCause } : {}),
             details: { admission, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) } };
@@ -703,6 +713,10 @@ export function createCliMessageActionDeps(
           const observed = await waitForSessionInputResult({ credentials: replyCredentials,
             idOrPrefix: sent.sessionId, localId: admission.localId, observeReply: true,
             observePendingSendToolOutcome: recipient?.kind !== 'execution_run',
+            ...(context?.surface === 'cli' ? {
+              includeStartupFailureMessage: true,
+              observeEarlierBlocked: (blocked: EarlierBlockedPendingMessage | null) => { earlierBlocked = blocked; },
+            } : {}),
             ...(resolvedSendSessionTarget && replyCredentials === params.credentials
               ? { resolvedSessionTarget: resolvedSendSessionTarget } : {}),
             ...(recipient?.kind === 'execution_run' ? { recipient } : {}),
@@ -750,7 +764,12 @@ export function createCliMessageActionDeps(
           const consumed = await observe('inline', observationSignal);
           if (!consumed.ok) return await failObservation(consumed.error);
           if (outcome.kind === 'failed') {
-            return projectTurnFailureSettlement(outcome, admission.localId);
+            const failure = projectTurnFailureSettlement(outcome, admission.localId);
+            if (observed.startupFailureMessage) {
+              const { code: errorCode, ...details } = failure;
+              return { ok: false as const, errorCode, error: observed.startupFailureMessage, details };
+            }
+            return failure;
           }
           const outsideText = outcome.kind === 'terminal_no_result' && recipient?.kind !== 'execution_run'
             && resolvedSendSessionTarget?.rawSession.currentStorageState === 'machine_only'

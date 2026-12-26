@@ -1130,6 +1130,8 @@ export type PendingQueueV2DeliveryStatusEntry = Readonly<{
     status: PendingDeliveryStatusV1['status'];
     deliveryStatus: PendingDeliveryStatusV1;
     activationHoldReason?: PendingActivationHoldReasonV1;
+    /** The current queue contains a person-authored row, as projected by Home. */
+    personMessageAt?: number;
     /** Exact persisted intent; only a declared recovery action can resume a Run. */
     requestedAction?: PendingRequestedActionV1;
     /** When Home accepted the message, on Home's clock. */
@@ -1215,7 +1217,9 @@ export async function listPendingQueueV2DeliveryStatusesFromServer(params: {
         const activationHoldReason = record.activationHoldReason === undefined
             ? undefined
             : PendingActivationHoldReasonV1Schema.safeParse(record.activationHoldReason).data;
+        const personMessageAt = readPendingPersonMessageAt(record);
         entries.push({ localId, status: deliveryStatus.status, deliveryStatus,
+            ...(personMessageAt !== undefined ? { personMessageAt } : {}),
             ...(activationHoldReason ? { activationHoldReason } : {}),
             ...(requestedAction.success ? { requestedAction: requestedAction.data } : {}),
             ...(typeof record.createdAt === 'number' ? { createdAt: record.createdAt } : {}),
@@ -1263,6 +1267,8 @@ export async function listPendingQueueV2ProviderDeliveryLocalIdsFromServer(param
     }
 }
 
+export type EarlierBlockedPendingMessage = Readonly<{ localId: string; reason: PendingQueueDeliveryBlockedReason }>;
+
 export async function readPendingQueueV2DeliveryEntryByLocalIdFromServer(params: {
     token: string;
     sessionId: string;
@@ -1270,9 +1276,22 @@ export async function readPendingQueueV2DeliveryEntryByLocalIdFromServer(params:
     recipient?: Readonly<{ kind: 'execution_run'; runId: string }>;
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
+    observeEarlierBlocked?: (blocked: EarlierBlockedPendingMessage | null) => void;
 }): Promise<PendingQueueV2DeliveryStatusEntry | null> {
     const entries = await listPendingQueueV2DeliveryStatusesFromServer({ ...params, includeDiscarded: true });
-    return entries.find(row => row.localId === params.localId) ?? null;
+    const index = entries.findIndex(row => row.localId === params.localId);
+    const entry = entries[index];
+    if (params.observeEarlierBlocked) {
+        // Home already orders the live rows by queue position within this recipient.
+        const earlier = entry?.status === 'queued'
+            && (entry.requestedAction?.kind === 'enqueue' || entry.requestedAction?.kind === 'steer_if_active')
+            ? entries.slice(0, index).find(row => row.personMessageAt !== undefined
+                && row.deliveryStatus.status === 'blocked')
+            : undefined;
+        params.observeEarlierBlocked(earlier?.deliveryStatus.status === 'blocked'
+            ? { localId: earlier.localId, reason: earlier.deliveryStatus.reason } : null);
+    }
+    return entry ?? null;
 }
 
 export async function readPendingQueueV2DeliveryStatusByLocalIdFromServer(

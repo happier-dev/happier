@@ -38,6 +38,8 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true, refusalDuringRead: true },
     { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true, refusalDuringRead: true, materializedBeforeRefusal: true },
     { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true, refusalDuringRead: true, materializedBeforeRefusal: true, materializedImageRefusal: true },
+    { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true, startupRefusal: true },
+    { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, earlierBlocked: true },
     { target: 'session', reason: 'runtime_config_blocked', uncertain: false, runtimeConfigBlock: true },
     { target: 'session', reason: 'runtime_config_blocked', uncertain: false, runtimeConfigBlock: true, runtimeConfigCause: true },
     { target: 'session', reason: 'session_input_target_unavailable', uncertain: false },
@@ -52,10 +54,14 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
         code: 'session_team_credential_binding_rejected', reason: 'access_removed',
       }).failureCause : { phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: 'team_access_removed' },
     } : undefined;
+    const startupReason = "Claude couldn't start: Claude Agent SDK process exited during initialization (exitCode=47)";
     const providerIssue: SessionRuntimeIssueV1 | undefined = 'providerRefusal' in row ? {
       v: 1, scope: 'primary_session', status: 'failed',
-      code: 'materializedImageRefusal' in row ? 'browser_media_unavailable' : 'model_not_found',
+      code: 'startupRefusal' in row ? 'agent_startup_transport_failed'
+        : 'materializedImageRefusal' in row ? 'browser_media_unavailable' : 'model_not_found',
       source: 'agent_session_error', occurredAt: 2,
+      ...('startupRefusal' in row ? { failureCause: { code: 'agent_startup_transport_failed',
+        phase: 'client_start', failureReason: 'unclassified_provider_error', providerErrorCode: 47 } } : {}),
     } : undefined;
     const configIssue: SessionRuntimeIssueV1 | undefined = 'runtimeConfigCause' in row ? {
       v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
@@ -86,7 +92,14 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       accepted.add(request.body.localId);
       return { didWrite: true, pending: { localId: request.body.localId }, requestedAction: request.body.requestedAction };
     });
-    app.get(`/v2/sessions/${sessionId}/messages/by-local-id/:localId`, async () => {
+    app.get<{ Params: { localId: string } }>(`/v2/sessions/${sessionId}/messages/by-local-id/:localId`, async request => {
+      if ('startupRefusal' in row && request.params.localId === `${localId}:runtime_issue`) {
+        return { message: { id: 'startup-diagnostic', localId: request.params.localId,
+          seq: 4, sidechainId: null, messageRole: 'event', createdAt: 2, updatedAt: 2,
+          content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', provider: 'claude',
+            data: { type: 'message', message: startupReason } }, meta: { source: 'runtime', runtimeIssueV1: providerIssue } } } } };
+      }
+      if ('earlierBlocked' in row) return { message: null };
       expect(accepted.has(localId)).toBe(true);
       if ((providerIssue && !('materializedBeforeRefusal' in row)) || 'runtimeConfigBlock' in row) return { message: null };
       const issue = 'materializedImageRefusal' in row ? providerIssue : inputDeliveryIssue;
@@ -105,7 +118,14 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       : { v: 1, status: 'unavailable' });
     app.post(replyPath, async () => ({ v: 1, ok: true, progress: { ...providerReply, disposition: 'inline' } }));
     app.get(`/v2/sessions/${sessionId}/messages/reply-capability`, async () => ({ v: 1, protocolVersions: [1] }));
+    const earlierId = 'c0d8cfa4-3950-4409-8aa2-d1963c6068e2';
     app.get(pendingPath, async () => {
+      if ('earlierBlocked' in row) return { pending: [
+        { localId: earlierId, status: 'queued', position: 0, messageRole: 'user', personMessageAt: 1,
+          requestedAction: { v: 1, kind: 'steer_if_active' }, deliveryState: 'blocked', deliveryBlockedReason: reason },
+        { localId, status: 'queued', position: 1, messageRole: 'user', personMessageAt: 2,
+          requestedAction: { v: 1, kind: 'steer_if_active' } },
+      ] };
       refusalCommitted = true;
       return { ...(recipient ? { recipient } : {}), pending: [{
         localId, status: 'queued', requestedAction: { v: 1, kind: 'send_now' },
@@ -131,9 +151,9 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       const settlementResult = {
         status: 'failed', localId, code: 'session_input_turn_failed', runtimeIssueV1: inputDeliveryIssue,
       };
-      const sent = await send(true, localId);
-      if (!providerIssue && !('runtimeConfigBlock' in row)) expect(sent).toMatchObject({ ok: false, code: 'wait_failed', admissionResult });
-      if (inputDeliveryIssue || providerIssue || 'runtimeConfigBlock' in row) {
+      const sent = 'earlierBlocked' in row ? null : await send(true, localId);
+      if (!providerIssue && !('runtimeConfigBlock' in row) && !('earlierBlocked' in row)) expect(sent).toMatchObject({ ok: false, code: 'wait_failed', admissionResult });
+      if (inputDeliveryIssue || providerIssue || 'runtimeConfigBlock' in row || 'earlierBlocked' in row) {
         const credentials = { token: 'requester', encryption: null };
         const deps = createCliActionDeps({
           credentials, token: credentials.token, mode: 'plain', ctx: null, sessionId, serverHttpBaseUrl: origin,
@@ -152,7 +172,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
           }),
         });
         const execute = (reply: 'none' | 'wait', inputId: string) => runWithServerHttpBaseUrl(origin, () => executor.execute(SESSION_MESSAGE_SEND_ACTION_ID_V1,
-          { sessionId, localId: inputId, message: 'Run pwd', reply, timeoutSeconds: 1, requestedAction: { v: 1, kind: 'send_now' } },
+          { sessionId, localId: inputId, message: 'Run pwd', reply, timeoutSeconds: 1, ...('earlierBlocked' in row ? {} : { requestedAction: { v: 1, kind: 'send_now' } }) },
           { surface: 'cli', authority: 'present_user', defaultSessionId: sessionId }));
         const control = await execute('none', 'action-admission-control');
         expect(control, JSON.stringify(control)).toMatchObject({ ok: true, result: {
@@ -161,7 +181,14 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
         if (inputDeliveryIssue) expect.soft(sent).toMatchObject({ settlementResult });
         if ('refusalDuringRead' in row) refusalCommitted = false;
         const action = await execute('wait', localId);
-        if ('runtimeConfigBlock' in row) {
+        if ('startupRefusal' in row) {
+          expect(action).toMatchObject({ ok: false, errorCode: 'session_input_turn_failed', error: startupReason,
+            details: { runtimeIssueV1: providerIssue } });
+        } else if ('earlierBlocked' in row) {
+          expect(action).toMatchObject({ ok: false, errorCode: 'session_reply_timeout',
+            error: expect.stringContaining(earlierId), details: { admission: { status: 'accepted', localId } } });
+          expect(action).toMatchObject({ error: expect.stringContaining('Remove') });
+        } else if ('runtimeConfigBlock' in row) {
           expect(action, JSON.stringify(action)).toMatchObject({ ok: false, errorCode: reason,
             details: { admission: { status: 'accepted', localId }, ...(configIssue ? { runtimeIssueV1: configIssue } : {}) } });
         } else {
@@ -171,7 +198,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
           });
         }
       }
-      if (!recipient && !providerIssue && !('runtimeConfigBlock' in row)) {
+      if (!recipient && !providerIssue && !('runtimeConfigBlock' in row) && !('earlierBlocked' in row)) {
         for (const observeReply of [false, true]) {
           expect(await runWithServerHttpBaseUrl(origin, () => waitForSessionInputResult({
             credentials: { token: 'requester', encryption: null }, idOrPrefix: sessionId,

@@ -1971,8 +1971,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       initialResumeId: initialResumeId || undefined,
       strictInitialResume: initialResumeId.length > 0,
       onPromptFailure: async (error, context) => {
-        if (error instanceof RuntimeInputRejectionError) {
-          await runtimeFailureTranscriptProjector(error.rejection);
+        const rejection = context?.startupRejection ?? (error instanceof RuntimeInputRejectionError ? error.rejection : undefined);
+        if (rejection) {
+          await runtimeFailureTranscriptProjector(rejection);
           return;
         }
         await surfacePrimarySessionRuntimeIssue({

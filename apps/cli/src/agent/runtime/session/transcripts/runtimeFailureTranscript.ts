@@ -11,6 +11,10 @@ import { isForegroundTurnRuntimeTranscriptEvent } from '@happier-dev/agent-sessi
 import { commitRequiredRuntimeTranscriptMessage, commitRuntimeTurnFailureMarker,
   type RuntimeTranscriptProjectionSession, type RuntimeTranscriptProjectionResult } from './projectRuntimeTranscriptEvent';
 
+export function runtimeFailureDiagnosticLocalId(inputOrTurnId: string): string {
+  return `${inputOrTurnId}:runtime_issue`;
+}
+
 type FailureMarkerReceipt = NonNullable<Extract<RuntimeTranscriptProjectionResult, { projected: true }>['terminalSourceMessage']>;
 
 type RuntimeFailureEvent = Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>
@@ -105,7 +109,7 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
       const native = readNativeFailureReason({ ...failure, failureCause }, issue);
       for (const id of ids) {
         // A failed turn still needs its cause after a partial assistant reply.
-        const diagnosticId = `${id}:runtime_issue`;
+        const diagnosticId = runtimeFailureDiagnosticLocalId(id);
         if (!causeAlreadyVisible && !projectedDiagnostics.has(diagnosticId)) {
           await commitRequiredRuntimeTranscriptMessage({
             session: params.session, provider: params.provider,

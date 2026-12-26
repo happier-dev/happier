@@ -789,6 +789,32 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     }));
   });
 
+  it('publishes the startup diagnostic for the exact input before settling its refusal', async () => {
+    const runtime = createRuntime();
+    // Claude rejects opening the replacement before a native turn exists.
+    const failure = Object.assign(new Error('Agent process exited during initialization (exitCode=47)'), {
+      failureCause: { code: 'agent_startup_transport_failed', phase: 'client_start',
+        failureReason: 'unclassified_provider_error', providerErrorCode: 47,
+        providerErrorMessage: 'Agent process exited during initialization (exitCode=47)' },
+    });
+    runtime.resetOrDisposeRuntime.mockRejectedValueOnce(failure);
+    const onPromptFailure = vi.fn<NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure']>>();
+    const { observeProviderInputSettlement } = await runSingleSpecialCommand({
+      text: '/clear', localId: 'failed-clear', agentMessageType: 'claude', runtime, onPromptFailure,
+    });
+    expect(onPromptFailure).toHaveBeenCalledExactlyOnceWith(failure, expect.objectContaining({
+      startupRejection: expect.objectContaining({ kind: 'input-rejected', inputIds: ['failed-clear'],
+        diagnostic: expect.objectContaining({ details: expect.objectContaining({
+          failureCause: expect.objectContaining({ phase: 'client_start', providerErrorCode: 47 }),
+        }) }),
+      }),
+    }));
+    expect(onPromptFailure).toHaveBeenCalledBefore(observeProviderInputSettlement);
+    expect(observeProviderInputSettlement).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'rejected_before_effect', localId: 'failed-clear' }),
+    );
+  });
+
   it('retains safe source coordinates when runtime startup fails without exposing private error text or paths', async () => {
     const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => undefined);
     const privateText = 'PRIVATE_RUNTIME_PROMPT_AND_CREDENTIAL';

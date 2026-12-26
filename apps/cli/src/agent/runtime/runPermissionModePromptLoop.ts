@@ -30,6 +30,7 @@ import type { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { resolveAppendSystemPromptBaseOverride } from '@/agent/runtime/permissions/appendSystemPrompt';
 import {
   isRuntimeTurnFailureAlreadySurfaced,
+  type RuntimeInputRejectionError,
   type RuntimeTurnOperations,
   type RuntimeTurnMessage,
   type RuntimeTurnPromptMeta,
@@ -654,6 +655,7 @@ export async function runPermissionModePromptLoop(opts: {
   onPromptFailure?: (error: unknown, context?: Readonly<{
     preparingPrompt: boolean;
     startupPhase: 'turn_start' | 'turn';
+    startupRejection?: RuntimeInputRejectionError['rejection'];
   }>) => void | Promise<void>;
   startRuntimeBeforeFirstPrompt?: boolean;
   onAfterStart?: (() => void | Promise<void>) | null;
@@ -2209,6 +2211,7 @@ export async function runPermissionModePromptLoop(opts: {
         shouldSendReady = false;
         continue;
       }
+      let reportedStartupRejection = false;
       if (preTurnFailure) {
         const issue = !preTurnFailure.reason
           ? classifyPrimarySessionRuntimeIssue({
@@ -2234,6 +2237,24 @@ export async function runPermissionModePromptLoop(opts: {
                 message: preparation?.message ?? issue.sanitizedPreview,
                 details: { v: 1, source: issue.source, ...(issue.failureCause ? { failureCause: issue.failureCause } : {}) },
               } } : {}) };
+        if (opts.onPromptFailure && issue?.failureCause?.phase === 'client_start'
+          && settlement.diagnostic && !message.message.hostContextOnly && !isRuntimeTurnFailureAlreadySurfaced(error)) {
+          const [firstInputId, ...otherInputIds] = readQueuedPromptDeliveryIdentity(message.message).localIds;
+          if (firstInputId !== undefined) {
+            // Publish the exact input's diagnostic before Home settles its Reply.
+            reportedStartupRejection = true;
+            try {
+              await opts.onPromptFailure(error, {
+                preparingPrompt: promptFailurePhase !== 'runtime_start', startupPhase: 'turn_start',
+                startupRejection: { kind: 'input-rejected', sessionId: opts.session.sessionId,
+                  inputIds: [firstInputId, ...otherInputIds], emittedAtMs: issue.occurredAt,
+                  diagnostic: settlement.diagnostic, retryable: settlement.retryable },
+              });
+            } catch {
+              logger.infoFile('[PermissionModePromptLoop] Could not publish the startup diagnostic');
+            }
+          }
+        }
         await observePreTurnFailureSettlement({
           session: opts.session,
           message: message.message,
@@ -2280,10 +2301,12 @@ export async function runPermissionModePromptLoop(opts: {
           sourceLocations: projectProviderFailureSourceLocations(diagnostic),
           ...(preparation?.preparationCause ? { preparationCause: preparation.preparationCause } : {}),
         });
-        await opts.onPromptFailure?.(error, {
-          preparingPrompt: !beganTurn && promptFailurePhase !== 'runtime_start',
-          startupPhase: beganTurn ? 'turn' : 'turn_start',
-        });
+        if (!reportedStartupRejection) {
+          await opts.onPromptFailure?.(error, {
+            preparingPrompt: !beganTurn && promptFailurePhase !== 'runtime_start',
+            startupPhase: beganTurn ? 'turn' : 'turn_start',
+          });
+        }
         handledPreTurnFailure = !beganTurn;
       }
     } finally {
