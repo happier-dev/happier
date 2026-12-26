@@ -3056,14 +3056,9 @@ describe('ApiSessionClient durable mutation outbox', () => {
       },
     });
 
-    await waitForAsyncCondition(async () => (
-      deliveredFields.length > 0
-      || (await readPersistedOutboxDeadLetters('s1')).some((entry) => (
-        Boolean(entry)
-        && typeof entry === 'object'
-        && (entry as Record<string, unknown>).mutationId === 'dependent-after-evicted-prerequisite'
-      ))
-    ));
+    // The flush writes the dead-letter marker before retiring the queue row.
+    // Wait for both writes before checking the persisted outcome.
+    await outbox.flush('flush');
 
     expect(deliveredFields).toEqual([]);
     await expect(readPersistedOutboxDeadLetters('s1')).resolves.toEqual(expect.arrayContaining([
