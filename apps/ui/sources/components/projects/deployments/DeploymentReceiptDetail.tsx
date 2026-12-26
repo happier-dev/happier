@@ -398,7 +398,8 @@ export const DeploymentReceiptDetail = React.memo(
       : homeStorageUnavailable ? t('projects.deployments.receipt.homeStorageUnavailable')
       : railpackRecovery?.text
       ?? nativeComposeCause
-      ?? (recovery && (facts.failure?.nativeActivation || recovery.nextAction.destination === 'registryCredentials') ? recovery.remedy
+      ?? (recovery && (('remedyIsCause' in recovery && recovery.remedyIsCause)
+        || facts.failure?.nativeActivation || recovery.nextAction.destination === 'registryCredentials') ? recovery.remedy
       : facts.failure ? resolveActionExecutionErrorMessage(facts.failure, recovery ? '' : (failureCode ?? ''))
       : t('workflows.recovery.causeNotRecorded'));
     // A failed step whose log this page opens says the cause itself: from first paint the banner drops the remedy that only

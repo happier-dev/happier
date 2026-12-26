@@ -40,7 +40,7 @@ import { createActionOperationStore } from '@/daemon/actionOperations/actionOper
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
-import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { readDeploymentChildResult } from '../../deploymentChild';
 import { readDeploymentUniformTargetLinkRevisionV1 } from '../../deploymentUniformProof';
@@ -1011,10 +1011,12 @@ it.each(['action_forbidden', 'outcome_unknown'] as const)(
     expect(receipt.content.machineResults[0]).toMatchObject({ activation: 'succeeded', currentDeploymentId: receipt.deployment.id });
 });
 
-it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingBaseline', 'missingPlatform', 'missingVariant', 'lostAck', 'buildLostAck', 'incompleteBuild', 'baselineObserve', 'baselineObserveLostAck', 'keepPartialBaselineObserve', 'joiningNoRoute', 'joiningWriteRejected', 'joiningHealthy', 'joiningAddedBackupBinding', 'joiningStored', 'joiningStoredEdited', 'joiningChangedRepository', 'joiningChangedStored', 'joiningChangedConfiguration', 'joiningChangedVariableBinding', 'joiningMixed', 'joiningMultiple', 'joiningUnhealthy', 'joiningRouteRefused', 'scalingTunnel'] as const)('keeps %s transport settlement truthful without early aggregate success or uncertain replay', async mode => {
+it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingBaseline', 'missingPlatform', 'missingVariant', 'lostAck', 'buildLostAck', 'incompleteBuild', 'transportSource', 'transportBuild', 'transportBeforeActivation', 'transportAfterActivation', 'baselineObserve', 'baselineObserveLostAck', 'keepPartialBaselineObserve', 'joiningNoRoute', 'joiningWriteRejected', 'joiningHealthy', 'joiningAddedBackupBinding', 'joiningStored', 'joiningStoredEdited', 'joiningChangedRepository', 'joiningChangedStored', 'joiningChangedConfiguration', 'joiningChangedVariableBinding', 'joiningMixed', 'joiningMultiple', 'joiningUnhealthy', 'joiningRouteRefused', 'scalingTunnel'] as const)('keeps %s transport settlement truthful without early aggregate success or uncertain replay', async mode => {
     const enrollJoining = mode.startsWith('joining') && mode !== 'joiningNoRoute' && mode !== 'joiningWriteRejected';
     const changedSource = mode === 'joiningChangedRepository' || mode === 'joiningChangedStored';
     const scalingTunnel = mode === 'scalingTunnel';
+    const buildInterrupted = mode === 'transportSource' || mode === 'transportBuild';
+    const activationInterrupted = mode === 'transportBeforeActivation' || mode === 'transportAfterActivation';
     const environment = createDeploymentEnvironmentDetailV1();
     const noticeBoundary = ['offline', 'unknown', 'staleSettlement', 'revokedSettlement'].includes(mode) ? createSettlementNoticeHttpBoundary('https://home.test') : null;
     if (mode === 'unknown' || mode === 'staleSettlement') environment.environment.protection = 'production';
@@ -1115,7 +1117,7 @@ it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingB
     }
     const builtImages = structuredClone(receipt.content.images);
     const immutableUniform = structuredClone(uniform);
-    if (mode === 'buildLostAck' || mode === 'incompleteBuild' || mode === 'baselineObserve' || mode === 'keepPartialBaselineObserve'
+    if (buildInterrupted || mode === 'buildLostAck' || mode === 'incompleteBuild' || mode === 'baselineObserve' || mode === 'keepPartialBaselineObserve'
         || mode === 'joiningHealthy') {
         environment.environment.buildMachineId = 'builder-c';
         receipt.content.buildMachineId = 'builder-c';
@@ -1137,6 +1139,14 @@ it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingB
     const retentionMachines: string[] = [];
     let retentionInFlight = 0;
     let peakRetention = 0;
+    const disconnectAfterStage = (machineId: string, installationId: string, ref: 'source' | 'build' | 'activate') => {
+        receipt.content.ownServer!.stageLogs = [{ machineId, installationId, relativePath: '.happier/deploy.log',
+            steps: [{ ref, range: { start: 0, end: null } }] }];
+        receipt.deployment.revision++;
+        return readDeploymentChildResult({
+            ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, error: 'RPC target disconnected after request submission',
+        });
+    };
     const request: OwnServerDeploymentRequest = { actionId: 'deployments.deploy', input: {
         serverId: 'home', environmentId: environment.environment.id, expectedRevision: environment.environment.revision,
         targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: 'transport-rollout',
@@ -1182,6 +1192,7 @@ it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingB
             expect(dispatched.filter(phase => !phase.startsWith('observe:'))).toEqual(enrollJoining
                 ? mode === 'joiningMultiple' ? ['restore:machine-c', 'restore:machine-d', 'enroll']
                     : ['restore:machine-c', 'enroll'] : scalingTunnel ? ['enroll'] : []);
+            if (buildInterrupted) return disconnectAfterStage('builder-c', 'installation-c', mode === 'transportSource' ? 'source' : 'build');
             receipt.content.images = builtImages;
             const builderId = receipt.content.buildMachineId;
             const builderInstallationId = builderId === 'builder-c' ? 'installation-c' : 'installation-a';
@@ -1216,6 +1227,9 @@ it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingB
                 return { ok: false, errorCode: 'rollback_image_unavailable', error: 'rollback_image_unavailable' };
             }
             if (mode === 'missingBaseline' || mode === 'missingPlatform' || mode === 'missingVariant' || mode === 'incompleteBuild') return { ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable' };
+            if (activationInterrupted && input.phase === 'activate') {
+                return disconnectAfterStage(input.machineId, input.installationId, mode === 'transportAfterActivation' ? 'activate' : 'source');
+            }
             if (input.phase === 'activate' && input.machineId === 'machine-a' && mode !== 'joiningNoRoute' && !enrollJoining) { beginActivation(); await activationGate; }
             if (input.phase !== 'observe' && input.machineId === 'machine-b' && mode !== 'joiningNoRoute'
                 && mode !== 'baselineObserve' && mode !== 'keepPartialBaselineObserve' && !enrollJoining && !scalingTunnel) {
@@ -1321,6 +1335,23 @@ it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingB
         } });
         expect(dispatched).toEqual(['observe:machine-a', 'observe:machine-b', 'observe:machine-c']);
         expect(buildDispatches).toBe(0);
+        return;
+    }
+    if (buildInterrupted || activationInterrupted) {
+        const outcome = await target.execute(request);
+        if (mode === 'transportAfterActivation') {
+            expect(outcome).toMatchObject({ ok: true, state: 'outcome_unknown' });
+            expect(receipt.content.failure).toMatchObject({ code: 'outcome_unknown', phase: 'activate' });
+        } else {
+            expect(outcome).toMatchObject({ ok: false, errorCode: 'machine_unavailable' });
+            expect(receipt.deployment.state).toBe('failed');
+            expect(receipt.content.failure).toMatchObject({
+                code: 'machine_unavailable', phase: mode === 'transportBuild' ? 'build' : 'source',
+                effectAttempted: false,
+            });
+        }
+        expect(link.activeDeploymentId).toBe('uniform-v1');
+        expect(dispatched.filter(phase => !phase.startsWith('observe:'))).toEqual(activationInterrupted ? ['activate:machine-a'] : []);
         return;
     }
     if (mode === 'incompleteBuild') {

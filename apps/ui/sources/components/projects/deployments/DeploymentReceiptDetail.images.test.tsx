@@ -13,6 +13,7 @@ function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploym
 }
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
 import { t } from '@/text';
 import {
@@ -641,6 +642,45 @@ describe('Environment Build Logs', () => {
         coldReads: { environments: 0, environment: 0, history: 0, receipt: 1 },
         afterRetry: { environments: 0, environment: 0, history: 0, receipt: 2 },
       });
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+});
+
+describe('Receipt → lost connection during preparation', () => {
+  it.each([
+    { phase: 'source', title: 'Couldn’t get the source' },
+    { phase: 'build', title: 'The build failed' },
+  ] as const)('explains that $phase stopped while the incumbent kept serving', async ({ phase, title }) => {
+    const base = createDeploymentReceiptDetailV1();
+    const content = DeploymentOwnServerContentV1Schema.parse({ ...base.content, failure: {
+      code: 'machine_unavailable', phase, effectAttempted: false,
+      failureCause: { phase: 'deployment.child', errorClass: 'RpcError', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, httpStatus: null },
+    } });
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+      state: 'failed', predecessorDeploymentId: 'incumbent',
+    }), content });
+    const detail = createDeploymentEnvironmentDetailV1();
+    const controller = createDeploymentReadControllerV1({ scope, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: detail }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    const screen = await renderScreen(<AccountNoticeInvestigationBoundary><DeploymentReceiptDetail controller={controller}
+      environmentId={detail.environment.id} deploymentId={receipt.deployment.id} environmentName="Production"
+      demand={{ mounted: true, visible: true, focused: true }} accountId={scope.accountId} serverId={scope.serverId}
+      readLogs={null} onBack={() => {}} rollback={null} cancel={null} deploy={null} phone={false} linkPath={null}
+      review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} /></AccountNoticeInvestigationBoundary>);
+    try {
+      await act(async () => { await waitForTestEvent(screen.subscribe,
+        () => screen.findByTestId('project-deployments.receipt.outcome.failed'), node => node !== null); });
+      const banner = screen.findAll(node => node.props.testID === 'project-deployments.receipt.outcome.failed'
+        && node.props.description !== undefined)[0]!;
+      expect(banner.props.title).toBe(title);
+      expect(String(banner.props.description).split('\n')).toEqual([
+        'Happier lost its connection to the computer during this step. You can deploy again.',
+        t('projects.deployments.failureNothingChanged', { machine: t('projects.deployments.aMachine') }),
+      ]);
     } finally { await screen.unmount(); controller.retire(); }
   });
 });

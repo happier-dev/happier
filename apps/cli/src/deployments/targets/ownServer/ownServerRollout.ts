@@ -15,7 +15,7 @@ import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/n
 import { MIGRATION_STEP } from './migration';
 import { settleRunningDeploymentSteps } from '@/daemon/local/services/launch/nativeComposeProgress';
 import { createActionExecuteFailureError, ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { readDeploymentUniformTargetLinkRevisionV1 } from '../../deploymentUniformProof';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
@@ -34,6 +34,11 @@ export function projectOwnServerCandidateCleanupFailure(result: ActionExecuteFai
     if (!message) return result;
     log?.(message);
     return { ...result, error: message };
+}
+
+function normalizeChildOutcome(outcome: OwnServerDeploymentResult): OwnServerDeploymentResult {
+    return !outcome.ok && outcome.errorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN
+        ? { ...outcome, errorCode: 'outcome_unknown' } : outcome;
 }
 
 export type OwnServerRolloutResult = OwnServerDeploymentResult & Readonly<{
@@ -126,6 +131,21 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             : { ...projected, ...previous, code, phase };
         return DeploymentReceiptFailureV1Schema.parse(projectDeploymentFailureRecoveryV1(authored));
     };
+    const interruptedPreparation = (outcome: OwnServerDeploymentResult, machineId: string | undefined): DeploymentReceiptFailureV1 | undefined => {
+        if (outcome.ok || outcome.errorCode !== RPC_ERROR_CODES.OUTCOME_UNKNOWN || initial.signal.aborted
+            || backupRecovery || joining.length > 0 || reconcileTunnelConnectorsOnly
+            || hasNativeDeploymentCommitStartedV1(receipt.content)) return;
+        const building = receipt.content.ownServer?.stageLogs?.some(log => log.machineId === machineId
+            && log.steps.some(step => step.ref === 'build' && step.range.end === null));
+        return { code: 'machine_unavailable', phase: building ? 'build' : 'source', effectAttempted: false,
+            failureCause: outcome.failureCause ?? {
+                phase: 'deployment.child', errorClass: 'RpcError', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, httpStatus: null,
+            } };
+    };
+    const finishInterruptedPreparation = (failure: DeploymentReceiptFailureV1) =>
+        // The child's signed activation marker uses this same receipt revision.
+        // If it won the write, this transition cannot claim the incumbent was untouched.
+        write('failed', { ...receipt.content, steps: settleRunningDeploymentSteps(receipt.content.steps, 'failed'), failure });
     const preserveFailure = async (machineId: string, installationId: string, phase: 'activate' | 'restore' | 'cleanup', dispatched: ActionExecuteFailure) => {
         const code = dispatched.errorCode;
         const previous = member(machineId);
@@ -158,7 +178,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             ...localAdmitted(target),
         })));
         await read();
-        return results;
+        return results.map(normalizeChildOutcome);
     };
     const dispatch = async (target: DeploymentTargetLinkHeaderV1['members'][number], phase: 'activate' | 'restore' | 'observe' | 'cleanup', selectedDeploymentId: string) => {
         initial.signal.throwIfAborted();
@@ -180,8 +200,9 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                 targetLinkId: receipt.deployment.targetLinkId, affectedServices, context }) ?? Promise.resolve(null) }) : undefined;
         if (expectation && approval) await expectation(approval.runtimeProjections?.find(projection =>
             projection.machineId === target.machineId && projection.installationId === target.installationId)?.services ?? approval.services);
-        const dispatched = await host.dispatchMember!({ request, machineId: target.machineId,
+        const childOutcome = await host.dispatchMember!({ request, machineId: target.machineId,
             installationId: target.installationId, phase, selectedDeploymentId, ...localAdmitted(target) });
+        const dispatched = normalizeChildOutcome(childOutcome);
         await expectation?.([]);
         await read();
         if (!current()) return dispatched;
@@ -212,6 +233,10 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             // This failed activation authored its cleanup step, and the
             // child response carries the separate cleanup diagnostic.
             return phase === 'activate' && cleanup?.state === 'failed' ? dispatched : result();
+        }
+        if (phase === 'activate' && !dispatched.ok) {
+            const interruption = interruptedPreparation(childOutcome, target.machineId);
+            if (interruption) return { ...dispatched, interruption };
         }
         if (!dispatched.ok && phase !== 'observe') {
             const preserved = await preserveFailure(target.machineId, target.installationId, phase, dispatched);
@@ -407,14 +432,19 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                 failure: { code: 'deployment_executor_unavailable', phase: 'build' } });
             const beforeBuildRevision = receipt.deployment.revision;
             const buildOperationId = receipt.deployment.actionOperationId;
-            const built = await host.dispatchBuild(request, receipt.deployment);
+            const childOutcome = await host.dispatchBuild(request, receipt.deployment);
+            const built = normalizeChildOutcome(childOutcome);
             await read();
             if (!current()) return finishChild(built, 'build');
             const complete = isOwnServerBuildReceiptComplete(receipt.content)
                 && receipt.deployment.actionOperationId === buildOperationId && receipt.deployment.revision > beforeBuildRevision;
-            if (!complete) return await write(!built.ok && built.errorCode === 'outcome_unknown' ? 'outcome_unknown' : 'failed',
-                { ...receipt.content, failure: projectFailure('build', built.ok ? 'deployment_image_unavailable' : built.errorCode,
-                    built.ok ? undefined : built) });
+            if (!complete) {
+                const interruption = interruptedPreparation(childOutcome, receipt.content.buildMachineId);
+                if (interruption) return await finishInterruptedPreparation(interruption);
+                return await write(!built.ok && built.errorCode === 'outcome_unknown' ? 'outcome_unknown' : 'failed',
+                    { ...receipt.content, failure: projectFailure('build', built.ok ? 'deployment_image_unavailable' : built.errorCode,
+                        built.ok ? undefined : built) });
+            }
         }
         if (admitted.environment.environment.telemetryMachineId && host.reconcileTelemetryDomains) {
             // Reconcile any stale native telemetry Domain on the controller root
@@ -431,6 +461,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             const executed = await dispatch(target, 'activate', receipt.deployment.id);
             if (unresolvedTransitionWrite) return unresolvedTransitionWrite;
             if (!current()) return finishChild(executed);
+            if ('interruption' in executed && executed.interruption) return await finishInterruptedPreparation(executed.interruption);
             const row = member(target.machineId);
             if (!executed.ok && executed.errorCode === 'outcome_unknown' || row?.activation === 'outcome_unknown') return await write('outcome_unknown');
             if (!executed.ok || row?.activation !== 'succeeded' || row.health === 'unhealthy' || row.health === 'unknown') {

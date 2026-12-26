@@ -98,7 +98,7 @@ import { createDeploymentMemberVersionProjectionV1, deploymentDomainProbeVantage
     projectDeploymentDomainHealthFactsV1 } from '@happier-dev/deployments';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { readRpcErrorCode, RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { buildDeploymentChildMachineReadProof, callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -726,6 +726,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             if (stop.signal.aborted) return failure('cancelled');
             return readChildResult(await sendChild(job, context, signal));
         } catch (error) {
+            if (readRpcErrorCode(error) === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return failure(RPC_ERROR_CODES.OUTCOME_UNKNOWN, error);
             if (readRpcRequestDisposition(error) === 'outcomeUnknown') return failure('outcome_unknown', error);
             return stop.signal.aborted ? failure('cancelled') : failure(errorCode(error), error);
         } finally {

@@ -2472,6 +2472,13 @@ its next write returns the Receipt to `running` and its real result settles it.
 Home refuses this after a Stop, while other work is in progress, or once a newer
 Receipt exists for the target. A controller process that restarted does not resume.
 
+When the controller loses its connection to a native child during preparation,
+the receipt names the source or build step if the same receipt revision still
+shows activation has not begun and no earlier rollout step changed what was
+serving. The running version keeps serving, and the person can deploy again.
+If activation may have begun, the receipt follows the same outcome-unknown
+settlement and take-up described above.
+
 In development, preparation or admission for a different native request
 reconciles an unfinished receipt on its captured controller installation for the
 same requester. A retry of that receipt intent leaves its revision to the original

@@ -7,6 +7,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectActionFailureRecoveryV1, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import { OpenProjectInputV1Schema, OpenProjectRefusalV1Schema, type OpenProjectInputV1 } from '../projects/openProjectV1.js';
 import { DeploymentIdentifierV1Schema } from './deploymentIdentifiersV1.js';
+import { RPC_ERROR_CODES } from '../rpc/errorIdentity.js';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from './deploymentActionIdsV1.js';
 
 const DeploymentMoveStorageFailureDetailsV1Schema = z.strictObject({
@@ -60,7 +61,7 @@ export type DeploymentFailureRecoveryNextActionV1 = Readonly<{
     statefulService?: string;
 }>;
 export type DeploymentFailureRecoveryPresentationV1 = Readonly<{
-    requiredFact: string; remedy: string; nextAction: DeploymentFailureRecoveryNextActionV1;
+    requiredFact: string; remedy: string; nextAction: DeploymentFailureRecoveryNextActionV1; remedyIsCause?: true;
 }>;
 
 /** Sentences that name something: the values stay beside the text, so another language can place them. */
@@ -505,6 +506,7 @@ const cases = {
     compose_file_unreadable: recovery('Happier can’t read this Compose file. Check its YAML, then try again.', 'review', 'Correct Compose file'),
     folder_compose_missing: recovery('The folder has no Compose file at the chosen path. Add it there and deploy again, or deploy from a repository: Happier can build an app without a Compose file from one.', 'review', 'Review deployment'),
     folder_compose_unreadable: recovery('Happier could not read the Compose file in this folder. Check the file and its permissions, then deploy again.', 'review', 'Review deployment'),
+    preparation_connection_lost: { ...recovery('Happier lost its connection to the computer during this step. You can deploy again.', 'machines', 'Check machines'), remedyIsCause: true },
     source_remote_unreadable: recovery('Happier couldn’t read this branch from its Git host. Check the internet connection and Git sign-in of the computer that deploys, then try again.', 'source', 'Open Source details'),
     private_network_interface_missing: recovery('This Machine has no ready native interface for the selected private network. Configure the network’s native interface on the Machine, then use Add address in Domains to review the private route again.', 'domains', 'Open Domains'),
     collector_private_binding_unconfirmed: recovery('The Machine could not confirm the collector’s private firewall binding. In Domains, use Add address for the telemetry collector and review the private route again.', 'domains', 'Open Domains'),
@@ -512,7 +514,8 @@ const cases = {
     unknown: fallback,
 } as const;
 
-type SelectedRecovery = Readonly<{ remedy: string; nextAction: DeploymentFailureRecoveryNextActionV1; sentence?: DeploymentRecoveryNamedSentenceV1 }>;
+type SelectedRecovery = Readonly<{ remedy: string; nextAction: DeploymentFailureRecoveryNextActionV1;
+    sentence?: DeploymentRecoveryNamedSentenceV1; remedyIsCause?: true }>;
 
 function recoveryFor(details: Record<string, unknown>, errorCode?: string, request?: DeploymentRefusalRequestV1,
     actionCause?: ActionFailureCauseV1): SelectedRecovery {
@@ -559,6 +562,8 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     // A recorded typed cause (an unconfirmed transition's Home refusal) is more specific than the outcome code it settled as.
     const failureCause = actionCause ?? (isRecord(details.failureCause) ? details.failureCause
         : isRecord(failure?.failureCause) ? failure.failureCause : undefined);
+    if ((errorCode ?? details.code) === 'machine_unavailable' && details.effectAttempted === false
+        && failureCause?.errorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return cases.preparation_connection_lost;
     if (errorCode === 'deployment_source_unavailable'
         && failureCause?.phase === DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1) return pullRequestHeadRecovery;
     if (failureCause?.phase === 'deployment.source.acquire') {
@@ -753,7 +758,7 @@ export function readDeploymentFailureRecoveryV1(errorCode: string, details?: unk
                 // The press's own request mode outranks the generic Source sentence a refusal may have stored.
                 : supersededRemedies.has(authored) || authored === fallback.remedy
                     || selected === pullRequestHeadRecovery || selected === previewParentRecovery ? selected.remedy : authored,
-        nextAction: selected.nextAction };
+        nextAction: selected.nextAction, ...(selected.remedyIsCause ? { remedyIsCause: true } : {}) };
 }
 
 /**
