@@ -17492,7 +17492,7 @@ settingsSession: {
         accountServiceHomeApprovalRequired: 'Aprovação necessária',
         accountServiceHomeConnectionFailed: 'Falha na conexão',
     accountServicePreferredHome: 'Preferido',
-    accountServicePreferredHomeMissing: 'Esta Casa já não está associada à sua conta. Atualize suas Casas antes de escolher a preferida.',
+    accountServicePreferredHomeMissing: 'Este Home já não está associado à sua conta. Atualize seus Homes antes de escolher o preferido.',
     accountServiceSetPreferredHome: 'Definir como preferido',
     accountServiceRemoveHome: ({ accountService }: { accountService?: string }) => accountService ? `Remover dos meus Homes de ${accountService}` : 'Remover dos meus Homes',
     accountServiceRemoveHomeConfirmTitle: ({ label, accountService }: { label: string; accountService?: string }) => accountService ? `Remover ${label} de ${accountService}?` : `Remover ${label} dos seus Homes associados?`,

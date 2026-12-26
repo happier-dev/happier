@@ -176,7 +176,8 @@ describe('i18n integrity', () => {
         // composed locale sees those fields and Traditional Chinese's merged overrides.
         for (const { code, root } of locales) {
             const extraKeys = flattenTranslationLeaves(root).map(({ key }) => key)
-                .filter((key) => !englishKeys.has(key));
+                // An approval sentence is its own English text and key; actionTitles.test.ts checks these tables.
+                .filter((key) => !englishKeys.has(key) && !key.startsWith('actionPresentation.approvalSummaries.'));
             expect(extraKeys, code).toEqual([]);
         }
     });

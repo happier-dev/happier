@@ -11649,7 +11649,7 @@ return { inputPickerTranslations };
 const Domain_machineAddTranslations = (() => {
 type MachineAddTranslation = Shared_machineAddTranslations.MachineAddTranslation;
 
-const machineAddTranslations = { pl: { newMachine: 'Nowa maszyna', waiting: 'Oczekiwanie na połączenie', connected: 'Połączono', failed: 'Nie udało się dodać maszyny', cancelled: 'Anulowano', cannotReachHost: 'Nie można połączyć się z maszyną. Sprawdź adres i dostęp SSH.', choosePath: 'Wybierz sposób dodania maszyny', switchHome: 'Wróć do tego domu, aby kontynuować' } } satisfies Pick<Record<'en' | 'ru' | 'pl' | 'es' | 'fr' | 'it' | 'pt' | 'ca' | 'de' | 'zh-Hans' | 'zh-Hant' | 'ja', MachineAddTranslation>, "pl">;
+const machineAddTranslations = { pl: { newMachine: 'Nowa maszyna', waiting: 'Oczekiwanie na połączenie', connected: 'Połączono', failed: 'Nie udało się dodać maszyny', cancelled: 'Anulowano', cannotReachHost: 'Nie można połączyć się z maszyną. Sprawdź adres i dostęp SSH.', choosePath: 'Wybierz sposób dodania maszyny', switchHome: 'Wróć do tego Home, aby kontynuować' } } satisfies Pick<Record<'en' | 'ru' | 'pl' | 'es' | 'fr' | 'it' | 'pt' | 'ca' | 'de' | 'zh-Hans' | 'zh-Hant' | 'ja', MachineAddTranslation>, "pl">;
 
 return { machineAddTranslations };
 })();

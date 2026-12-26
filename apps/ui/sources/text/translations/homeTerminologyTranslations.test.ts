@@ -102,6 +102,7 @@ const HOME_PRODUCT_NOUN_KEYS = [
     'personalHome.settings.summaryTitle', 'newSession.temporaryComputer.target.home', 'settingsAccount.currentHome',
     'settingsAccount.logoutSubtitle',
     'newApp.machineHomeMismatch', 'projects.sources.setupAddHomeToOpenLink',
+    'settingsAccount.accountServicePreferredHomeMissing', 'machineAdd.switchHome',
 ] as const;
 
 const NATIVE_HOME_NOUN = /zuhause|maison|foyer|hogar|\bcas[ae]\b|\bllar|\bdom(u|em|ie)?\b|(^|[^а-яё])дом(а|ом|е|у)?([^а-яё]|$)|ホーム|之家|家庭/i;

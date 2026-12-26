@@ -7,7 +7,7 @@ import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/ac
 import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
-import { resolveActionSummary, resolveActionTitle } from './actionTitles';
+import { resolveActionSummary, resolveActionTitle, resolveApprovalPhrase } from './actionTitles';
 import { getTranslationValue, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { zhHantApprovalSummaries } from './translations/actionTitles/zh-Hant';
 import { SUPPORTED_LANGUAGE_CODES } from './_all';
@@ -145,7 +145,10 @@ it('provides every Protocol approval phrase and its named places in each transla
         await preloadTranslations(language);
         const summaries = (language === 'zh-Hant' ? zhHantApprovalSummaries
             : getTranslationValue('actionPresentation.approvalSummaries', language)) as Readonly<Record<string, ApprovalSummaryTranslation>>;
+        setPreferredLanguageFromSettings(language);
         const invalid = [...templates].filter(template => {
+            // Some phrases reuse a text the App already has.
+            if (!Object.hasOwn(summaries, template) && !places(template).length && resolveApprovalPhrase(template, {}) !== template) return false;
             if (!Object.hasOwn(summaries, template)) return true;
             const translation = summaries[template];
             const variants = typeof translation === 'string' ? [translation] : Object.values(translation);
@@ -153,4 +156,5 @@ it('provides every Protocol approval phrase and its named places in each transla
         });
         expect(invalid, language).toEqual([]);
     }
+    setPreferredLanguageFromSettings('en');
 });
