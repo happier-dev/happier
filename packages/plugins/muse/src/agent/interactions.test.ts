@@ -39,7 +39,7 @@ async function expectNativeApprovalApplied(
     params: unknown,
 ) {
     const response = await invokeHomeRpc(fixture, RPC_METHODS.SESSION_PERMISSION_RESPOND, params);
-    const audit = await fixture.readAudit();
+    const audit = await fixture.waitForAudit(audit => audit.decisionCount > 0);
     expect({ response, decisionCount: audit.decisionCount, released: audit.released })
         .toEqual({ response: undefined, decisionCount: 1, released: true });
 }
@@ -809,7 +809,7 @@ it.each(['shell stages', 'shell then network', 'three shell stages'] as const)(
                 await invokeHomeRpc(fixture, permissionActionId, {
                     id: seenIds[0], nativeChoice: { requirementId: JSON.stringify(stages[0].requirementId), choiceId: 'allow_once' },
                 });
-                expect((await fixture.readAudit()).decisionCount).toBe(1);
+                expect((await fixture.waitForAudit(audit => audit.decisionCount > 0)).decisionCount).toBe(1);
             }
             const nativeChoice = { requirementId: nativeChoices!.requirementId, choiceId: 'allow_once' };
             if (network) {
