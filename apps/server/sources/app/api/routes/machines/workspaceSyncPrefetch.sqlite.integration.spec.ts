@@ -10,8 +10,9 @@ import {
     encodePlainMachineStoredContent,
     signMachineInstallationProof,
 } from '@happier-dev/protocol';
-import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import {
     SOCKET_RPC_EVENTS,
     WorkspaceSyncSeedRoutingV1Schema,
@@ -605,6 +606,46 @@ describe('Workspace-sync canonical Machine prefetch and admission reuse on SQLit
         expect(revokedWithoutMode.value).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
         expect(revokedWithoutMode.machineQueries).toEqual([{ action: 'findFirst' }]);
         expect(emitWithAck).toHaveBeenCalledTimes(2);
+    });
+
+    it('requires Manage on the destination when the source owner releases a direct link', async () => {
+        const fx = await createHandoffFixture();
+        const { readCurrentWorkspaceSyncHandoffWriterTarget } = await import('@/app/auth/externalActionExecutionAuthorization');
+        await db.machine.update({ where: { id: fx.target.id }, data: {
+            accountId: fx.stranger.id,
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const grant = await db.machineGrant.create({ data: {
+            principalKind: 'account', machineId: fx.target.id, accountId: fx.owner.id,
+            accessLevel: 'admin', createdByAccountId: fx.stranger.id,
+        } });
+        const requestId = randomUUID();
+        const target = { kind: 'machine' as const, machineId: fx.source.id };
+        const envelope = { v: 1 as const, requestId, target, input: {
+            v: 1, sourceWorkspaceRefId: 'source-folder', targetMachineId: fx.target.id,
+            targetPath: fx.prepareRouting.target.targetRootPath, mode: 'keep_both_in_sync',
+            contentPolicy: createDefaultWorkspaceContentPolicyV1(), destinationIntent: 'use_existing',
+        } };
+        const root = await auth.mintExternalActionExecutionAuthorization({
+            accountId: fx.owner.id, serverIdentityId: fx.root.binding.serverIdentityId,
+            authentication: { kind: 'account', tokenEpoch: fx.owner.tokenEpoch },
+            actionId: 'workspace.sync.relationship.create', machineId: fx.source.id, target, requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        });
+        const release = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({
+            ...fx.prepareRouting,
+            source: { ...fx.prepareRouting.source, sourceSessionId: undefined, operationId: requestId, originalActionEnvelope: envelope },
+            target: { ...fx.prepareRouting.target, operationId: requestId, phase: 'release' },
+        });
+        const read = () => readCurrentWorkspaceSyncHandoffWriterTarget(root, release);
+        expect(await read()).toMatchObject({ target: {
+            actorAccountId: fx.owner.id, custodianAccountId: fx.stranger.id, machineId: fx.target.id, role: 'manage',
+        } });
+        await db.machineGrant.update({ where: { id: grant.id }, data: { accessLevel: 'view' } });
+        expect(await read()).toBeNull();
+        await db.machineGrant.delete({ where: { id: grant.id } });
+        expect(await read()).toBeNull();
     });
 
     it('reuses resolved source/target admissions for custodian writer on signed handoff release without duplicate checks', async () => {

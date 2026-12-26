@@ -293,11 +293,13 @@ describe('isSignedWorkspaceSyncRequesterPhaseV1', () => {
     expect(phasesOf('projects.open')).toEqual([]);
   });
 
-  it('leaves the source owner\'s own link requests to the installed writer', () => {
-    for (const actionId of ['workspace.sync.relationship.create', 'projects.worker.copy.inspect', 'workspace.sync.conflict.inspect', 'workspace.sync.conflict.resolve', 'projects.worker.copy.retire']) {
+  it('keeps the source owner’s admission for a link release', () => {
+    for (const actionId of ['workspace.sync.relationship.create', 'workspace.sync.relationship.replace', 'session.handoff']) {
+      expect(phasesOf(actionId, { accountId: 'owner' })).toEqual(['release']);
+    }
+    for (const actionId of ['projects.worker.copy.inspect', 'workspace.sync.conflict.inspect', 'workspace.sync.conflict.resolve', 'projects.worker.copy.retire']) {
       expect(phasesOf(actionId, { accountId: 'owner' })).toEqual([]);
     }
-    expect(phasesOf('session.handoff', { accountId: 'owner' })).toEqual(['release']);
     expect(socketProtocol.isSignedWorkspaceSyncRequesterPhaseV1({ target: { phase: 'inspect' } }, undefined)).toBe(false);
   });
 });

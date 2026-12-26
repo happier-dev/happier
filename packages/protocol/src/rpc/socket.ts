@@ -366,7 +366,7 @@ export function isSignedWorkspaceSyncHandoffReleaseV1(
  * A cleanup phase that carries its person's own signed request: Home and the target computer then admit that person,
  * as they did when the link was made. A handoff or a link's creation releases, a look at the copy or at a conflict inspects, and a retirement
  * inspects, reads dependencies and removes. Settling a conflict looks again and then writes, and has no other transport.
- * The source owner's own link requests keep the installed writer's transport, which already names the same person.
+ * A link's release keeps its Action admission even when the caller owns the source, since the target may belong to another Account.
  */
 export function isSignedWorkspaceSyncRequesterPhaseV1(
   routing: Pick<WorkspaceSyncTargetRoutingV1, 'phase'> | Readonly<{ target: Pick<WorkspaceSyncTargetRoutingV1, 'phase'> }> | null | undefined,
@@ -374,9 +374,10 @@ export function isSignedWorkspaceSyncRequesterPhaseV1(
 ): boolean {
   if (isSignedWorkspaceSyncHandoffReleaseV1(routing, authorization)) return true;
   const binding = authorization?.binding;
-  if (!routing || !binding || binding.accountId === binding.custodianAccountId) return false;
+  if (!routing || !binding) return false;
   const phase = 'target' in routing ? routing.target.phase : routing.phase;
   if (phase === 'release') return isWorkspaceSyncRelationshipWriteActionId(binding.actionId);
+  if (binding.accountId === binding.custodianAccountId) return false;
   if (phase === 'resolve') {
     return isWorkspaceSyncConflictResolveActionIdV1(binding.actionId)
       || !isProjectWorkerCopyRetireActionIdV1(binding.actionId) && readWorkspaceSyncCopyRetirementReceiptV1(binding) !== null;

@@ -877,6 +877,34 @@ it.skipIf(process.platform !== 'linux').each([false, true])(
   }
 });
 
+it.skipIf(process.platform !== 'linux').each([false, true])(
+  'links an encrypted folder owned by the requester to another Account (retry after a refused commit: %s)', async refuseCommit => {
+  executionBoundary.member = false;
+  let commitsRefused = 0;
+  const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', socketIo, remoteTarget: true,
+    sourceCustodianAccountId: 'member-a', targetCustodianAccountId: 'requester', accountMode: 'e2ee',
+    sourceResourceMode: 'e2ee', targetResourceMode: 'e2ee', workerCleanCopy: true, originalActionHomeHttp: true,
+    readTargetRpcResponse: ({ method }) => {
+      if (!refuseCommit || commitsRefused !== 0 || !method.endsWith(`:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE}`)) return;
+      commitsRefused++;
+      return { errorCode: 'target_unavailable', error: 'Target commit unavailable' };
+    },
+  });
+  const { purpose: _purpose, ...replica } = setup.request.actionInput;
+  await rm(setup.targetPath, { recursive: true });
+  const link = async (operationId: string) => setup.executeNativeRelationshipAction(
+    await setup.prepareInvocation({ ...setup.request, operationId, actionInput: replica }));
+  if (refuseCommit) {
+    const failed = await link('owner-link-failed');
+    expect(commitsRefused).toBe(1);
+    expect(failed).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+  }
+  const created = await link('owner-link');
+  expect(created, JSON.stringify({ created, target: setup.targetRpcDiagnostics }))
+    .toMatchObject({ ok: true, result: { created: true } });
+  expect(await readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+});
+
 it.skipIf(process.platform !== 'linux')('creates a second Worker copy after recovering an earlier relationship at SOURCE startup', async () => {
   executionBoundary.member = false;
   const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', socketIo, remoteTarget: true,
