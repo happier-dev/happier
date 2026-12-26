@@ -32,6 +32,22 @@ test('RU2 surface opens resolve through the suite CLI and replay measured ADE ma
   }
 });
 
+test('an opening with Sessions reports the first usable Session beside the App frame', async t => {
+  const temp = await createTempFixture(t, { prefix: 'perf-first-session-' });
+  const script = fileURLToPath(new URL('./perf.mjs', import.meta.url));
+  const observations = temp.path('observations.json');
+  const report = temp.path('report.json');
+  await writeFile(observations, JSON.stringify({ fixture: 'small', flows: {
+    cold: { requests: [], frames: [], windowMs: 9000, readyMs: 2487, firstSessionMs: 5803 },
+  } }));
+  const capture = await runNodeCapture([script, 'run', '--suite', 'bytes', '--flow', 'cold', '--observations', observations, '--out', report]);
+  assert.equal(capture.code, 0, capture.stderr);
+  const { cold } = JSON.parse(await readFile(report, 'utf8')).flows;
+  assert.equal(cold.timing.firstSessionMs, 5803);
+  const { formatBytesTable } = await import('./request-census.mjs');
+  assert.match(formatBytesTable({ flows: { cold: { ...cold, ...cold.timing } } }), /\| cold \| 2487 \/ Session 5803 \|/);
+});
+
 test('RU2 journey definitions open the intended surface and reject unbound fixtures', async () => {
   const { readJourneyDefinition } = await import('./journeys/registry.mjs');
   for (const [flow, path] of [

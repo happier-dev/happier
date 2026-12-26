@@ -1197,7 +1197,7 @@ export function formatCensusTable(run) {
 
 const kib = value => Number.isFinite(value) ? (value / 1024).toFixed(1) : '—';
 export function formatBytesTable(run) {
-  const lines = ['| flow | ready ms (composer / first row / first streamed text) | requests | preflights | up KiB | HTTP down wire KiB (whole-flow body) | HTTP down decoded KiB | repeated responses (KiB) | assets (cached) | asset wire KiB | WS frames down/up (≥1 KiB, max B) | WS down KiB | WS down if deflated KiB (per msg / shared ctx) | WS up KiB | top routes by wire KiB | top socket types by KiB |',
+  const lines = ['| flow | ready ms (frame or composer / first Session / first row / first streamed text) | requests | preflights | up KiB | HTTP down wire KiB (whole-flow body) | HTTP down decoded KiB | repeated responses (KiB) | assets (cached) | asset wire KiB | WS frames down/up (≥1 KiB, max B) | WS down KiB | WS down if deflated KiB (per msg / shared ctx) | WS up KiB | top routes by wire KiB | top socket types by KiB |',
     '|---|---:|---:|---:|---:|---:|---:|---|---|---:|---|---:|---|---:|---|---|'];
   for (const [flow, row] of Object.entries(run.flows)) {
     if (row.status !== 'ok' || !row.bytes) { lines.push(`| ${flow} | ${row.status} |`); continue; }
@@ -1207,7 +1207,7 @@ export function formatBytesTable(run) {
     const topRoutes = Object.entries(row.routeBytes ?? {}).sort((x, y) => (y[1][wire] ?? -1) - (x[1][wire] ?? -1)).slice(0, 4)
       .map(([key, value]) => `${key} ×${value.count} ${kib(value[wire])}/${kib(value.decoded)}`).join('; ');
     const topSocket = Object.entries(row.socketBytes ?? {}).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([key, value]) => `${key} ${kib(value)}`).join('; ');
-    const ready = [row.readyMs, row.firstRowMs && `row ${row.firstRowMs}`, row.firstTextMs && `text ${row.firstTextMs}`].filter(v => v != null && v !== '').join(' / ');
+    const ready = [row.readyMs, row.firstSessionMs && `Session ${row.firstSessionMs}`, row.firstRowMs && `row ${row.firstRowMs}`, row.firstTextMs && `text ${row.firstTextMs}`].filter(v => v != null && v !== '').join(' / ');
     lines.push(`| ${flow} | ${ready} | ${row.requests} | ${b.preflights} | ${kib(b.up)} | ${kib(wholeFlow ? b.httpBodyWire : b.httpEncoded)} | ${kib(b.httpDecoded)} | ${b.repeatedResponses} (${kib(b.repeatedEncoded)}) | ${b.assets} (${b.assetsCached}) | ${kib(b.assetEncoded)} | ${b.wsFramesDown}/${b.wsFramesUp} (${b.wsDownFramesOver1KiB}, ${b.wsDownMaxFrame}) | ${kib(b.wsDown)} | ${kib(b.wsDownDeflatedAlone)} / ${kib(b.wsDownDeflatedShared)} | ${kib(b.wsUp)} | ${topRoutes} | ${topSocket} |`);
   }
   return lines.join('\n');

@@ -42,7 +42,7 @@ async function loadComparison(ref, runs, cwd) {
 }
 
 function timingRow(row) {
-  return Object.fromEntries(['windowMs', 'readyMs', 'firstRowMs', 'firstTextMs', 'startMs', 'stopMs']
+  return Object.fromEntries(['windowMs', 'readyMs', 'firstSessionMs', 'firstRowMs', 'firstTextMs', 'startMs', 'stopMs']
     .filter(field => Number.isFinite(row[field]) && row[field] >= 0).map(field => [field, row[field]]));
 }
 
