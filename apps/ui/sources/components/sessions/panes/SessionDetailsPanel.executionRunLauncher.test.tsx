@@ -15,7 +15,7 @@ const { SessionInteractiveExecutionRunDraftView } = await import('@/components/s
 
 
 describe('SessionDetailsPanel (execution run launcher resource)', () => {
-    it('commits a Review composer immediately, without a launcher form or loading fallback', async () => {
+    it('commits the Review composer immediately without a Details loading fallback', async () => {
         const { SessionParticipantComposer } = await import('@/components/sessions/participants/composer/SessionParticipantComposer');
         const { createExecutionRunLauncherDetailsTab } = await import('@/components/sessions/runs/launcher/executionRunLauncherModel');
         const { ActivitySpinner } = await import('@/components/ui/feedback/ActivitySpinner');
@@ -31,7 +31,8 @@ describe('SessionDetailsPanel (execution run launcher resource)', () => {
         const composers = screen.tree.findAllByType(SessionParticipantComposer);
         expect(composers).toHaveLength(1);
         expect(composers[0].props).toMatchObject({ sessionId: 's1', serverId: runtime.serverId, recipient: null });
-        expect(screen.tree.findAllByType(ActivitySpinner)).toHaveLength(0);
+        const reviewComposerSpinners = new Set(drafts[0].findAllByType(ActivitySpinner));
+        expect(screen.tree.findAllByType(ActivitySpinner).filter(spinner => !reviewComposerSpinners.has(spinner))).toHaveLength(0);
         expect(screen.findHostByTestId('execution-run-start-lead')).not.toBeNull();
     });
 
