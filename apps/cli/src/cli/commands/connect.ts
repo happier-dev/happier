@@ -1,6 +1,6 @@
 import chalk from 'chalk';
 import { readCredentials } from '@/persistence';
-import { ApiClient } from '@/api/api';
+import { ApiClient, ConnectedServiceCredentialReferencedByGroupError } from '@/api/api';
 import type { CloudConnectTarget, CloudConnectTargetStatus } from '@/cloud/connectTypes';
 import { AGENTS } from '@/backends/catalog';
 import { promptInput } from '@/terminal/prompts/promptInput';
@@ -14,6 +14,7 @@ import { resolveConnectAuthIntent } from './connect/resolveConnectAuthIntent';
 import { resolveConnectTargetServiceIds } from './connect/resolveConnectTargetServiceIds';
 import { storeConnectedServiceCredentialForAccount } from '@/cloud/connectedServices/storeConnectedServiceCredentialForAccount';
 import { runConnectedServiceImport } from '@/cloud/connectedServices/connectedServiceImport';
+import { disconnectConnectedServiceProfile } from '@/cloud/connectedServices/disconnectConnectedServiceProfile';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fail, info, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
@@ -27,7 +28,7 @@ import { fail, info, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-co
  * - connect gemini: Store Gemini OAuth (gemini)
  */
 export async function handleConnectCommand(args: string[]): Promise<void> {
-    const { includeExperimental, subcommand, options } = parseConnectArgs(args);
+    const { includeExperimental, subcommand, target: targetName, help, options } = parseConnectArgs(args);
 
     const allTargets = await loadConnectTargets({ includeExperimental: true });
     const visibleTargets = includeExperimental ? allTargets : allTargets.filter((t) => t.status === 'wired');
@@ -36,7 +37,7 @@ export async function handleConnectCommand(args: string[]): Promise<void> {
       [target.id, ...target.aliases ?? []].map((name) => [name.toLowerCase(), target] as const),
     ));
 
-    if (!subcommand || subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
+    if (help || !subcommand || subcommand === 'help') {
         showConnectHelp(visibleTargets, { includeExperimental });
         return;
     }
@@ -47,7 +48,12 @@ export async function handleConnectCommand(args: string[]): Promise<void> {
       return;
     }
 
-    const target = targetById.get(normalized);
+    if (options.disconnect && !targetName) {
+      console.error(chalk.red('Usage: happier connect disconnect <target> --profile <id>'));
+      process.exit(1);
+    }
+
+    const target = targetById.get((targetName ?? normalized).toLowerCase());
     const visibleTarget = target && (includeExperimental || target.status === 'wired') ? target : undefined;
     if (!visibleTarget) {
       const hiddenTarget = target;
@@ -56,7 +62,7 @@ export async function handleConnectCommand(args: string[]): Promise<void> {
         console.error(chalk.gray(`Run: happier connect --all ${hiddenTarget.id}`));
         process.exit(1);
       }
-      console.error(chalk.red(`Unknown connect target: ${subcommand}`));
+      console.error(chalk.red(`Unknown connect target: ${targetName ?? subcommand}`));
       showConnectHelp(visibleTargets, { includeExperimental });
       process.exit(1);
     }
@@ -88,6 +94,7 @@ ${targetLines}
   happier connect --all ...    Include experimental providers
   happier connect <target> --profile <id>      Store under a specific profile (default: default)
   happier connect <target> --import --source <id>  Import a native login on this machine
+  happier connect disconnect <target> --profile <id>  Remove a stored profile (add --remove-from-pools if a pool uses it)
   happier connect <target> --paste             Headless mode: paste redirect URL
   happier connect <target> --device            Use device-code auth (Codex)
   happier connect codex --api-key              Store an OpenAI API key
@@ -121,6 +128,10 @@ function formatTargetLine(target: CloudConnectTarget): string {
 }
 
 async function handleConnectVendor(target: CloudConnectTarget, options: ConnectParsedOptions): Promise<void> {
+    if (options.disconnect) {
+      await handleConnectDisconnect(target, options);
+      return;
+    }
     console.log(`\n${sectionTitle(`Connecting ${target.vendorDisplayName} to Happier cloud`)}\n`);
 
     // Check if authenticated
@@ -225,6 +236,37 @@ async function handleConnectVendor(target: CloudConnectTarget, options: ConnectP
       target.postConnect?.(postConnectPayload);
     }
     process.exit(0);
+}
+
+async function handleConnectDisconnect(target: CloudConnectTarget, options: ConnectParsedOptions): Promise<void> {
+    const credentials = await readCredentials();
+    if (!credentials) {
+        console.log(warn('Not authenticated with Happier'));
+        console.log(chalk.gray('  Please run "happier auth login" first'));
+        process.exit(1);
+    }
+
+    const api = await ApiClient.create(credentials);
+    const { serviceId } = resolveConnectAuthIntent({ targetId: target.id, options });
+    try {
+      const result = await disconnectConnectedServiceProfile({
+        api,
+        serviceId,
+        profileId: options.profileId,
+        cleanupGroupReferences: options.removeFromPools === true,
+      });
+      console.log(result === 'removed'
+        ? ok(`${target.displayName} profile ${options.profileId} removed (${serviceId})`)
+        : warn(`No stored ${target.displayName} credential for profile ${options.profileId} (${serviceId})`));
+      process.exit(0);
+    } catch (error) {
+      if (error instanceof ConnectedServiceCredentialReferencedByGroupError) {
+        console.log(warn(`Profile ${options.profileId} is still used by an account pool.`));
+        console.log(chalk.gray('  Re-run with --remove-from-pools to take it out of the pools and remove it.'));
+        process.exit(1);
+      }
+      throw error;
+    }
 }
 
 /**

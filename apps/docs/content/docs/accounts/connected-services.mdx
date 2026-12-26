@@ -79,6 +79,10 @@ In the CLI:
 - `happier connect codex ...`
 - `happier connect claude ...`
 - `happier connect gemini`
+- `happier connect disconnect <target> --profile <id>` removes a stored profile.
+  Add `--remove-from-pools` when an account pool still uses it, and `--api-key`
+  (Claude or Codex) when the profile holds an API key rather than a subscription
+  login. Removing a profile that is already gone succeeds without changes.
 
 ## Google Antigravity in development builds
 

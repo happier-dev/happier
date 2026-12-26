@@ -17,6 +17,7 @@ import {
   type ConnectedServiceAuthGroupV1,
   type ConnectedServiceCredentialRecordV1,
   type ConnectedServiceCredentialRevisionBoundaryV1,
+  type ConnectedServiceCredentialRevisionV1,
   type ConnectedServiceId,
   type SealedConnectedServiceCredentialV1,
 } from '@happier-dev/protocol';
@@ -52,6 +53,14 @@ export function isConnectedServiceAuthGroupUnavailableError(error: unknown): boo
   );
 }
 
+export class ConnectedServiceCredentialReferencedByGroupError extends Error {
+  readonly code = 'connect_credential_referenced_by_group';
+  constructor(readonly serviceId: ConnectedServiceId, readonly profileId: string) {
+    super(`Connected service credential is still used by an account pool (${serviceId}/${profileId})`);
+    this.name = 'ConnectedServiceCredentialReferencedByGroupError';
+  }
+}
+
 export class ConnectedServiceCredentialUnsupportedFormatError extends Error {
   readonly serviceId: ConnectedServiceId;
   readonly profileId: string;
@@ -85,6 +94,15 @@ export type ConnectedServiceCredentialPlainResponse = Readonly<{
   content: { t: 'plain'; v: ConnectedServiceCredentialRecordV1 };
 }> & ConnectedServiceCredentialRevisionBoundaryV1;
 
+export type DeleteConnectedServiceCredentialParams = Readonly<{
+  serviceId: ConnectedServiceId;
+  profileId: string;
+  mode: 'e2ee' | 'plain';
+  expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
+  cleanupGroupReferences?: boolean;
+  signal?: AbortSignal;
+}>;
+
 export type ConnectedServiceCredentialApi = Readonly<{
   getAccountEncryptionMode?: (options?: Readonly<{
     refresh?: boolean;
@@ -100,6 +118,7 @@ export type ConnectedServiceCredentialApi = Readonly<{
     profileId: string;
     signal?: AbortSignal;
   }) => Promise<ConnectedServiceCredentialPlainResponse | null>;
+  deleteConnectedServiceCredential?: (params: DeleteConnectedServiceCredentialParams) => Promise<void>;
 }>;
 
 export type ConnectedServiceAuthGroupApi = Readonly<{
@@ -162,6 +181,7 @@ export function createConnectedServiceCredentialApi(
     }),
     getConnectedServiceCredentialSealed: async (params) => getConnectedServiceCredentialSealed({ token, ...params }),
     getConnectedServiceCredentialPlain: async (params) => getConnectedServiceCredentialPlain({ token, ...params }),
+    deleteConnectedServiceCredential: async (params) => deleteConnectedServiceCredential({ token, ...params }),
     listConnectedServiceAuthGroups: async (params) => listConnectedServiceAuthGroups({ token, ...params }),
     getConnectedServiceAuthGroup: async (params) => getConnectedServiceAuthGroup({ token, ...params }),
   };
@@ -329,6 +349,43 @@ export async function getConnectedServiceCredentialPlain(params: Readonly<{
       error,
     });
     throw new Error(`Failed to get connected service credential: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+/**
+ * Deletes a stored credential (the profile record) behind the revision guard.
+ * A missing credential is treated as already removed so the call is idempotent.
+ */
+export async function deleteConnectedServiceCredential(params: DeleteConnectedServiceCredentialParams & Readonly<{ token: string }>): Promise<void> {
+  const serverUrl = resolveServerHttpBaseUrl();
+  const serviceId = encodeURIComponent(params.serviceId);
+  const profileId = encodeURIComponent(params.profileId);
+  const version = params.mode === 'plain' ? 'v3' : 'v2';
+  const query = new URLSearchParams();
+  if (params.cleanupGroupReferences) query.set('cleanupGroupReferences', 'true');
+  query.set('expectedCredentialRevision', params.expectedCredentialRevision);
+
+  try {
+    await axios.delete(
+      `${serverUrl}/${version}/connect/${serviceId}/profiles/${profileId}/credential?${query.toString()}`,
+      {
+        headers: authHeaders(params.token),
+        timeout: resolveConnectedServicesServerApiTimeoutMs(),
+        signal: params.signal,
+      },
+    );
+  } catch (error: unknown) {
+    const status = readAxiosStatus(error);
+    if (status === 404) return;
+    if (status === 409 && readAxiosErrorCode(error) === 'connect_credential_referenced_by_group') {
+      throw new ConnectedServiceCredentialReferencedByGroupError(params.serviceId, params.profileId);
+    }
+    logServerEndpointFailure({
+      logger,
+      operation: 'Failed to delete connected service credential',
+      error,
+    });
+    throw new Error(`Failed to remove connected service credential: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
 }
 

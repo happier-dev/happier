@@ -10,11 +10,15 @@ export type ConnectParsedOptions = Readonly<{
   token: boolean;
   import?: boolean;
   source?: string | null;
+  disconnect?: boolean;
+  removeFromPools?: boolean;
 }>;
 
 export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
   includeExperimental: boolean;
   subcommand: string | null;
+  target: string | null;
+  help: boolean;
   options: ConnectParsedOptions;
 }> {
   const includeExperimental = args.includes('--all') || args.includes('--experimental');
@@ -26,6 +30,8 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
   const apiKey = args.includes('--api-key') || args.includes('--api_key');
   const token = args.includes('--token');
   const nativeImport = args.includes('--import');
+  const removeFromPools = args.includes('--remove-from-pools');
+  const help = args.includes('--help') || args.includes('-h');
   const sourceFlagIdx = args.findIndex((a) => a === '--source');
   const source = sourceFlagIdx !== -1 ? String(args[sourceFlagIdx + 1] ?? '').trim() : '';
   if (sourceFlagIdx !== -1 && (!source || source.startsWith('--'))) throw new Error('--source requires a source id');
@@ -56,6 +62,7 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
     '--timeout',
     '--import',
     '--source',
+    '--remove-from-pools',
   ]);
   const valuesConsumedByFlags = new Set<number>([
     profileFlagIdx !== -1 ? profileFlagIdx + 1 : -1,
@@ -66,12 +73,20 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
   const positional = args
     .filter((_a, idx) => !valuesConsumedByFlags.has(idx))
     .filter((a) => !knownFlags.has(a))
-    .filter((a) => !a.startsWith('--'));
+    .filter((a) => !a.startsWith('-'));
 
   const subcommand = positional[0] ?? null;
+  const disconnect = subcommand?.toLowerCase() === 'disconnect';
+  const target = disconnect ? positional[1] ?? null : subcommand;
+  if (disconnect && nativeImport) throw new Error('disconnect cannot be combined with --import');
+  if (disconnect && (paste || device || noOpen || args.includes('--timeout'))) throw new Error('disconnect cannot be combined with interactive authentication options');
+  if (disconnect && (!profileId || profileId.startsWith('--'))) throw new Error('disconnect requires --profile <id>');
+  if (removeFromPools && !disconnect) throw new Error('--remove-from-pools requires the disconnect subcommand');
   return {
     includeExperimental,
     subcommand,
+    target,
+    help,
     options: {
       profileId: profileId || 'default',
       paste,
@@ -84,6 +99,8 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
       token,
       import: nativeImport,
       source: source || null,
+      disconnect,
+      removeFromPools,
     },
   };
 }
