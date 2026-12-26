@@ -19,6 +19,7 @@ import {
 } from "./machineAccess";
 
 import { clearRequesterSignInRenewalInTx, publishRequesterSignInRenewalInTx } from '@/app/session/secretGrants/requesterSignInRenewal';
+import { publishPlainGuestInputWakeForAccessChangeInTx } from '@/app/session/pending/publishPendingMutation';
 import { deleteSessionRequesterSignInGrantsInTx } from '@/app/session/secretGrants/requesterSignInGrant';
 
 const captured = Symbol("Machine access impact");
@@ -232,6 +233,7 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
     const residencyChanges: string[] = [];
     const fullEnded = new Map<string, string[]>();
     const fullRestored = new Map<string, string[]>();
+    const restrictedAfterFull = new Map<string, string[]>();
     for (const [machineId, before] of beforeByMachine) {
         const changed = new Set<string>();
         const revoked = new Set<string>();
@@ -245,6 +247,9 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
             residencyChanged = true;
             if (beforeAccess.effectiveAccessClass === 'full' && afterAccess.effectiveAccessClass !== 'full') {
                 fullEnded.set(accountId, [...fullEnded.get(accountId) ?? [], machineId]);
+                if (afterAccess.effectiveAccessClass === 'restricted') {
+                    restrictedAfterFull.set(machineId, [...restrictedAfterFull.get(machineId) ?? [], accountId]);
+                }
             } else if (beforeAccess.effectiveAccessClass === 'restricted' && afterAccess.effectiveAccessClass === 'full') {
                 fullRestored.set(machineId, [...fullRestored.get(machineId) ?? [], accountId]);
             }
@@ -316,6 +321,13 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
                 });
             });
         }
+    }
+    for (const machineId of new Set([...fullRestored.keys(), ...restrictedAfterFull.keys()])) {
+        const computer = graph.get(machineId);
+        if (!computer?.installationId) continue;
+        await publishPlainGuestInputWakeForAccessChangeInTx(tx, {
+            machineId, custodianAccountId: computer.accountId, installationId: computer.installationId,
+        }, [...fullRestored.get(machineId) ?? [], ...restrictedAfterFull.get(machineId) ?? []]);
     }
     return { changedAccountIds: [...changedAccountIds], revokedAccountIds: [...revokedAccountIds], roles, sources };
 }

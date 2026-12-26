@@ -8,12 +8,13 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { log } from '@/utils/logging/log';
-import { mapPendingActivationAuthorization, mapPendingActivationFailureDetails, readPendingActivationTargetsInTx, type PendingActivationTarget } from './pendingActivationAuthorization';
+import { mapPendingActivationAuthorization, mapPendingActivationFailureDetails, readPendingActivationTargetsInTx, readWaitingGuestStartPublicationsInTx, type PendingActivationTarget, type ProvenMachineInstallation } from './pendingActivationAuthorization';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
 import type { ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { getDbProviderFromEnv } from '@/config/databaseProvider';
 import { db } from '@/storage/db';
-import { inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readPendingManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
@@ -229,6 +230,32 @@ export async function emitPendingActivationHint(params: {
     activationTarget: PendingActivationTarget;
 }): Promise<void> {
     await publishPendingActivationHint(params, await loadPendingActivationPublicationState(params.sessionId));
+}
+
+/** A Plain guest's retained start can be used under the new grant without an App sign-in renewal. */
+export async function publishPlainGuestInputWakeForAccessChangeInTx(
+    tx: Tx, computer: ProvenMachineInstallation, accountIds: readonly string[],
+): Promise<void> {
+    const sessions = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const keys = await tx.accessKey.findMany({
+            where: { machineId: computer.machineId, accountId: { in: [...chunk] },
+                session: { encryptionMode: 'plain', active: false, pendingActivationStatus: 'waiting' } },
+            select: { sessionId: true },
+        });
+        for (const key of keys) sessions.add(key.sessionId);
+    }
+    const starts = await readWaitingGuestStartPublicationsInTx(tx, computer, [...sessions]);
+    const guests = new Set(accountIds);
+    for (const { accountId, machinePublication, requestId, pendingVersion } of starts) {
+        if (!guests.has(accountId)) continue;
+        afterTx(tx, () => {
+            void emitMachinePendingActivationHint(machinePublication, requestId, pendingVersion).catch(() => {
+                log({ module: 'pending-activation', level: 'warn', machineId: computer.machineId,
+                    sessionId: machinePublication.target.sessionId }, 'Could not wake waiting guest input after Computer access changed');
+            });
+        });
+    }
 }
 
 /** An App renewed this stopped Session's sign-in. Wake only the installation its waiting input already selected. */

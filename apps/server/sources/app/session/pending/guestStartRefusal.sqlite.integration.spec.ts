@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SessionPendingRequesterBootstrapResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
@@ -8,12 +8,14 @@ import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
 import { createFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { eventRouter } from '@/app/events/eventRouter';
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { mapPendingActivationFailureDetails } from './pendingActivationAuthorization';
-import { enqueuePendingMessage } from './pendingMessageService';
+import { enqueuePendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from './pendingMessageService';
 
 describe('a computer says that it cannot start a guest Session', () => {
     const homeId = 'srv_01234567890123456789012345678901';
@@ -80,6 +82,91 @@ describe('a computer says that it cannot start a guest Session', () => {
         return { start: session.pendingActivationStatus, message: message.status, delivery: message.deliveryState, reason: message.deliveryBlockedReason };
     }
     const stillWaiting = { start: 'waiting', message: 'queued', delivery: null, reason: null };
+    async function changeAccess(ownerId: string, guestId: string, machineId: string, accessClass: 'full' | 'restricted') {
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: ownerId, machineId,
+            principal: { kind: 'account', accountId: guestId }, level: 'view', accessClass }))).toMatchObject({ kind: 'saved' });
+    }
+
+    it.each([
+        { before: 'restricted', after: 'full' },
+        { before: 'full', after: 'restricted' },
+    ] as const)('offers the same waiting input to the last computer after $before becomes $after', async ({ before, after }) => {
+        const [owner, guest] = [await account(), await account()];
+        const place = await computer(owner.id, guest.id);
+        const otherPlace = await computer(owner.id, guest.id);
+        await changeAccess(owner.id, guest.id, place.id, before);
+        const sessionId = await stoppedSession(guest.id, place);
+        const first = await send(guest.id, sessionId, place.id);
+        const second = await send(guest.id, sessionId, place.id);
+        const other = await send(guest.id, await stoppedSession(guest.id, otherPlace), otherPlace.id);
+        const starts = SessionPendingRequesterBootstrapResponseV1Schema.parse(await ask(owner.id, place, waiting));
+        if (!('waitingStarts' in starts) || starts.waitingStarts.length !== 1) throw new Error('Expected one waiting start');
+        const [start] = starts.waitingStarts;
+        const emit = vi.spyOn(eventRouter, 'emitEphemeral');
+        try {
+            await changeAccess(owner.id, guest.id, place.id, after);
+            await vi.waitFor(() => expect(emit).toHaveBeenCalledWith({
+                userId: owner.id,
+                recipientFilter: { type: 'machine-only', machineId: place.id },
+                payload: { type: 'pending-activation-requested', requestId: start!.requestId, requestedAt: start!.requestedAt,
+                    pendingVersion: expect.any(Number), target: { accountId: guest.id, homeId, sessionId,
+                        machineId: place.id, installationId: place.installationId } },
+            }));
+            const offers = emit.mock.calls.map(([event]) => event.payload).filter(payload => payload.type === 'pending-activation-requested');
+            expect(offers).toEqual([expect.objectContaining({ requestId: start!.requestId })]);
+        } finally {
+            emit.mockRestore();
+        }
+        const rows = await db.sessionPendingMessage.findMany({ where: { sessionId }, orderBy: { position: 'asc' } });
+        expect(rows.map(row => row.localId)).toEqual([first.requestId, second.requestId]);
+        expect(rows.every(row => row.status === 'queued' && row.deliveryState === null)).toBe(true);
+        expect(await state(other)).toEqual(stillWaiting);
+    });
+
+    it('explains why two inputs still cannot start after Full returns and this computer keeps nothing', async () => {
+        const [owner, guest] = [await account(), await account()];
+        const place = await computer(owner.id, guest.id);
+        const sessionId = await stoppedSession(guest.id, place);
+        await changeAccess(owner.id, guest.id, place.id, 'restricted');
+        const first = await send(guest.id, sessionId, place.id);
+        const second = await send(guest.id, sessionId, place.id);
+        await changeAccess(owner.id, guest.id, place.id, 'full');
+        const starts = SessionPendingRequesterBootstrapResponseV1Schema.parse(await ask(owner.id, place, waiting));
+        if (!('waitingStarts' in starts) || !starts.waitingStarts[0]) throw new Error('Expected a waiting start');
+        const { accountId: _accountId, ...start } = starts.waitingStarts[0];
+        expect(await ask(owner.id, place, refuse(start))).toEqual({ v: 1, ok: true });
+        const session = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
+        expect(mapPendingActivationFailureDetails(session)).toEqual({ reason: 'identity-unavailable' });
+        const rows = await db.sessionPendingMessage.findMany({ where: { sessionId }, orderBy: { position: 'asc' } });
+        expect(rows.map(row => row.localId)).toEqual([first.requestId, second.requestId]);
+        for (const row of rows) expect(row).toMatchObject({
+            status: 'queued', deliveryState: null,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'private-prompt' } } },
+        });
+
+        // The guest starts on the same computer. Its publisher must take the original queue, without resending either input.
+        const binding = { accountId: guest.id, sessionId, machineId: place.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({
+            socket: {}, binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 },
+        });
+        if (registered.status !== 'registered') throw new Error('Expected the original computer to publish');
+        const publisher = { actorUserId: guest.id, sessionId,
+            publisherAuthority: { ...binding, committedFence: registered.committedFence } };
+        const take = () => materializeNextPendingMessage({ ...publisher, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
+        for (const localId of [first.requestId, second.requestId]) {
+            const claim = await take();
+            expect(claim).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+            if (!claim.ok || !claim.didMaterialize) throw new Error('Expected the next input');
+            expect(await settlePendingInputAdmission({ ...publisher, localId,
+                decision: { kind: 'admit', finalContent: claim.message.content } }))
+                .toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+            expect(await resolveAcceptedPendingDelivery({ ...publisher, localId })).toMatchObject({ ok: true, didResolve: true });
+        }
+        expect(await take()).toMatchObject({ ok: true, didMaterialize: false, pendingCount: 0 });
+        const transcript = await db.sessionMessage.findMany({ where: { sessionId }, orderBy: { seq: 'asc' }, select: { localId: true } });
+        expect(transcript.map(row => row.localId)).toEqual([first.requestId, second.requestId]);
+    });
     it('only accepts the current waiting start for a stopped Session', async () => {
         const [owner, guest] = [await account(), await account()];
         const place = await computer(owner.id, guest.id);

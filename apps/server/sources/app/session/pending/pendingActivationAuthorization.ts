@@ -510,20 +510,30 @@ export type ProvenMachineInstallation = Readonly<{ custodianAccountId: string; m
  */
 export async function readWaitingGuestStartsInTx(tx: Tx, computer: ProvenMachineInstallation,
     sessionIds: readonly string[]): Promise<readonly WaitingRequesterStartV1[]> {
-    const stopped: string[] = [];
+    return (await readWaitingGuestStartPublicationsInTx(tx, computer, sessionIds))
+        .map(({ accountId, requestId, machinePublication: { target, requestedAt } }) =>
+            ({ sessionId: target.sessionId, requestId, requestedAt, accountId }));
+}
+
+export async function readWaitingGuestStartPublicationsInTx(tx: Tx, computer: ProvenMachineInstallation,
+    sessionIds: readonly string[]) {
+    const stopped = new Map<string, number>();
     for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 4 })) {
-        stopped.push(...(await tx.session.findMany({ where: { id: { in: [...chunk] }, accountId: { not: computer.custodianAccountId },
+        const rows = await tx.session.findMany({ where: { id: { in: [...chunk] }, accountId: { not: computer.custodianAccountId },
             active: false, pendingActivationStatus: 'waiting', publisherGeneration: { gt: 0 } },
-            select: { id: true, accountId: true, runtimeMachineTarget: true } })).filter(session => {
+            select: { id: true, accountId: true, runtimeMachineTarget: true, pendingVersion: true } });
+        for (const session of rows) {
             const last = readRetainedSessionMachineBinding(session);
-            return last?.machineId === computer.machineId && last.installationId === computer.installationId;
-        }).map(session => session.id));
+            if (last?.machineId === computer.machineId && last.installationId === computer.installationId) {
+                stopped.set(session.id, session.pendingVersion);
+            }
+        }
     }
-    return [...await readPendingActivationTargetsInTx(tx, stopped)].flatMap(([sessionId, { accountId, requestId, machinePublication }]) =>
+    return [...await readPendingActivationTargetsInTx(tx, [...stopped.keys()])].flatMap(([sessionId, { accountId, requestId, machinePublication }]) =>
         machinePublication?.target.machineId === computer.machineId
         && machinePublication.target.installationId === computer.installationId
         && machinePublication.custodianAccountId === computer.custodianAccountId
-            ? [{ sessionId, requestId, requestedAt: machinePublication.requestedAt, accountId }] : []);
+            ? [{ requestId, accountId, machinePublication, pendingVersion: stopped.get(sessionId)! }] : []);
 }
 
 export async function reconcilePendingActivationAuthorizationForRemovedRequestInTx(params: Readonly<{

@@ -151,6 +151,7 @@ import {
     type ProvenMachineInstallation,
 } from "@/app/session/pending/pendingActivationAuthorization";
 import { hasFullGuestSignInAccessInTx } from '@/app/session/secretGrants/requesterSignInGrant';
+import { wasFullAccessRestoredForWaitingStartInTx } from '@/app/session/secretGrants/requesterSignInRenewal';
 import { emitPendingChanged, type PendingResetStartWakeTarget } from "@/app/session/pending/publishPendingMutation";
 import { readSessionMachineBindingStateInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { assertManagedWakeOriginCurrentInTx } from '@/app/machines/managed/managedWake';
@@ -4455,6 +4456,7 @@ export async function markPendingActivationFailed(params: Readonly<{
     try {
         return await inTx(async (tx) => pendingPublicationResult<MarkPendingActivationFailedResult>(async () => {
             await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId]);
+            let retainQueueForManualStart = false;
             if (params.managedController) {
                 const { target, custodianAccountId } = params.managedController;
                 const row = await tx.managedMachine.findUnique({ where: { id: target.managedId } });
@@ -4479,9 +4481,17 @@ export async function markPendingActivationFailed(params: Readonly<{
                 if (start?.requestId !== params.requestId || start.requestedAt !== params.requestedAt) {
                     return { ok: false, error: "session-not-found" } as const;
                 }
-                // Full access can renew the requester's sign-in after the computer checks what it kept.
-                if (await hasFullGuestSignInAccessInTx(tx, { machineId: params.guestStartComputer.machineId, accountId: start.accountId })) {
-                    return { ok: false, error: "session-not-found" } as const;
+                const { machineId, installationId } = params.guestStartComputer;
+                if (await hasFullGuestSignInAccessInTx(tx, { machineId, accountId: start.accountId })) {
+                    const { encryptionMode } = await tx.session.findUniqueOrThrow({
+                        where: { id: params.sessionId }, select: { encryptionMode: true },
+                    });
+                    // An encrypted renewal can bring a new sign-in. A new Full send can also be starting it.
+                    // A Plain input waiting across this restoration can only use what the computer kept.
+                    retainQueueForManualStart = encryptionMode === 'plain' && await wasFullAccessRestoredForWaitingStartInTx(tx, {
+                        machineId, installationId, accountId: start.accountId, requestedAt: start.requestedAt,
+                    });
+                    if (!retainQueueForManualStart) return { ok: false, error: "session-not-found" } as const;
                 }
             } else {
                 const authority = await assertSessionOwnerInTx({ tx, accountId: params.actorUserId, sessionId: params.sessionId });
@@ -4497,7 +4507,7 @@ export async function markPendingActivationFailed(params: Readonly<{
             });
             const blockedReason = params.failureCode === 'runtime_start_failed' && params.failureDetails?.reason === 'spawn-rejected'
                 ? 'runtime_config_blocked' : 'session_input_target_unavailable';
-            if (didFail && params.failureCode === 'runtime_start_failed' && params.failureDetails
+            if (didFail && !retainQueueForManualStart && params.failureCode === 'runtime_start_failed' && params.failureDetails
                 && await blockUnclaimedPendingInputInTx(tx, params.sessionId, params.requestId, blockedReason) === 'blocked') {
                 // Keep the exact failed activation stamp for diagnostics and retries.
                 const state = await applyPendingSessionStateChange({ tx, sessionId: params.sessionId, pendingBlockedCountDelta: 1 });

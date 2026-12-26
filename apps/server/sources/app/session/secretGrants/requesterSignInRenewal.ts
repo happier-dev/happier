@@ -28,6 +28,18 @@ export async function clearRequesterSignInRenewalInTx(tx: Tx, machineIdsByAccoun
         OR: [...machineIdsByAccount].map(([accountId, machineIds]) => ({ accountId, entityId: { in: machineIds.map(entityId) } })) } });
 }
 
+/** The renewal row also dates the access change for a proved waiting start. */
+export async function wasFullAccessRestoredForWaitingStartInTx(tx: Tx, input: Readonly<{
+    accountId: string; machineId: string; installationId: string; requestedAt: number;
+}>): Promise<boolean> {
+    const change = await tx.accountChange.findUnique({
+        where: { accountId_kind_entityId: { accountId: input.accountId, kind: 'account', entityId: entityId(input.machineId) } },
+        select: { hint: true },
+    });
+    const renewal = readRenewal(input.machineId, change?.hint);
+    return renewal !== null && renewal.installationId === input.installationId && input.requestedAt <= renewal.restoredAt;
+}
+
 const waiting = { archivedAt: null, active: false, encryptionMode: 'e2ee', pendingActivationStatus: 'waiting' } as const;
 
 export async function readWaitingRequesterSignInRenewalsInTx(tx: Tx, accountId: string, machineIds?: readonly string[]) {
