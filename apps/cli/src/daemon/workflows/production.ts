@@ -3739,7 +3739,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           });
         },
       } : {}),
-      codeModePlacement: placement?.kind === 'in_place' ? 'sandbox' : 'machine',
+      codeModePlacement: placement?.kind === 'in_place' || (placement?.kind === 'machine' && placement.configuredSandbox)
+        ? 'sandbox' : 'machine',
       ...(workspaceSource ? { codeModeWorkspaceSource: workspaceSource } : {}),
       onReviewEntered: async ({ runId }) => await params.onReviewEntered?.({ runId }),
       ...(accepted.resultDelivery?.kind === 'originating_discussion' ? { resolveDiscussionReplyParent: async ({ runId, invocation }) => {

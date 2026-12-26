@@ -1250,6 +1250,45 @@ async function commandOutputAdmissionFixture(mode: 'plain' | 'e2ee', fault?: 're
 }
 
 describe('production workflow coordinator', () => {
+  it.each(['machine', 'configuredSandbox'] as const)('runs a saved Code step only at its selected %s placement', async selected => {
+    const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+    const coordinate = createProductionWorkflowRunCoordinator({
+      token: 'token', accountId, machineId, storage,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveMaterializationHost: productionMaterializationHost,
+      prepareAcceptedWorkspaceTarget: input => prepareWorkflowAcceptedWorkspaceTarget({
+        ...input, inspectLocation: async () => null,
+      }),
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+      execution: productionExecution(),
+      onCommittedTransition: () => {},
+    });
+    const configuredSandbox = selected === 'configuredSandbox' ? {
+      kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'shared-kept',
+      provisioner: { pluginId: 'happier.machine.test', localId: 'sandbox' }, presetId: 'development',
+    } : undefined;
+    const result = await coordinate({ runId, attempt: 0, expectedRevision: 0, automationId: 'automation-1',
+      accountCurrentness, automationCause: { kind: 'manual', invokedAt: 1 }, causeWorkDepth: 0,
+      definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+        executionTarget: { kind: 'session' },
+        workspace: { directory: process.cwd(), sessionPlacement: {
+          kind: 'machine', target: { serverId: 'server-1', machineId }, configuredSandbox,
+        } },
+        inlineDefinition: { version: 1, defaults: {}, inputs: [],
+          blocks: [{ kind: 'code', id: 'check', input: [], code: 'return { outcome: "continue", data: "controller" };' }],
+        },
+      } }),
+    });
+    if (selected === 'machine') {
+      expect(result).toMatchObject({ state: 'succeeded' });
+    } else {
+      expect(result).toMatchObject({ state: 'failed', reason: 'workspace_unavailable' });
+    }
+  });
+
   it.each(['plain', 'e2ee'] as const)('sends no storage request for equal pending facts and retains input admission (%s)', async mode => {
     const { store, boundary, key, execution } = await commandOutputAdmissionFixture(mode);
     const before = boundary.calls.length;
