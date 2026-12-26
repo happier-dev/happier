@@ -41,7 +41,6 @@ export type MessagingActionInputById = {
         };
     } | {
         kind: 'sessionSubagentCommand';
-        sessionId: SessionTargetV1<true>;
         command: {
             [x: string]: unknown;
             kind: 'agent_team_delete';
@@ -53,6 +52,7 @@ export type MessagingActionInputById = {
             memberId: string;
             memberLabel?: string | undefined;
         };
+        sessionId: SessionTargetV1<true>;
         idempotencyKey: string;
     } | {
         sessionId: SessionTargetV1<true>;

@@ -61,13 +61,13 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.connections.create_contribution": {
+        action: 'createContribution';
         machineId?: string | undefined;
         displayName: null | string;
         connectionId: string;
-        action: 'createContribution';
         savedSecretId: null | string;
-        enable: boolean;
         contributionKey: string;
+        enable: boolean;
         authoringReview?: undefined | {
             candidateId: null | string;
             fingerprint: string;
@@ -79,8 +79,8 @@ export type ProvidersActionInputById = {
         roleModels?: Record<string, string> | null | undefined;
     };
     readonly "providers.connections.create_custom": {
-        connectionId: string;
         action: 'createCustom';
+        connectionId: string;
         savedSecretId: null | string;
         template: ActionDtoShape_606eac3cdd2b56d4;
         enable: boolean;
@@ -103,9 +103,9 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.connections.update": {
         expectedRevision: number;
+        action: 'update';
         displayName?: string | undefined;
         connectionId: string;
-        action: 'update';
         deployment?: ActionDtoShape_8a38464082810d9b;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         displayNameMode?: 'automatic' | 'custom' | undefined;
@@ -117,37 +117,37 @@ export type ProvidersActionInputById = {
     readonly "providers.connections.endpoint.set": {
         scope: 'account' | 'machine';
         expectedRevision: number;
+        action: 'setEndpointOverride';
         endpointTemplateId: string;
         connectionId: string;
-        action: 'setEndpointOverride';
         baseUrl?: null | string | undefined;
         publicHeaders?: Record<string, string> | null | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.duplicate": {
         mode: 'asCustom' | 'sameSource';
+        action: 'duplicate';
         displayName: string;
         connectionId: string;
-        action: 'duplicate';
         newConnectionId: string;
         machineId?: string | undefined;
     };
     readonly "providers.connections.delete": {
-        connectionId: string;
         action: 'delete';
+        connectionId: string;
         machineId?: string | undefined;
     };
     readonly "providers.connections.enabled.set": {
         scope: 'account' | 'connection' | 'machine';
         enabled: boolean;
-        connectionId: string;
         action: 'setEnabled';
+        connectionId: string;
         machineId?: string | undefined;
     };
     readonly "providers.connections.secrets.bind": {
         scope: 'account' | 'machine';
-        connectionId: string;
         action: 'bindSecret';
+        connectionId: string;
         savedSecretId: null | string;
         credentialSlotId: string;
         machineId?: string | undefined;
@@ -211,15 +211,15 @@ export type ProvidersActionInputById = {
         forceRefresh: true;
     };
     readonly "providers.models.manual.add": {
-        connectionId: string;
-        action: 'manualAdd';
         models: ActionDtoShape_971b63ef35e394f2[];
+        action: 'manualAdd';
+        connectionId: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };
     readonly "providers.models.manual.remove": {
-        connectionId: string;
         action: 'manualRemove';
+        connectionId: string;
         modelId: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;

@@ -114,8 +114,8 @@ export type SessionLifecycleActionInputById = {
     };
     readonly "session.handoff": {
         sessionId?: SessionTargetV1<true> | undefined;
-        targetMachineId?: string | undefined;
         targetPath?: string | undefined;
+        targetMachineId?: string | undefined;
         workspaceAction?: undefined | ActionDtoShape_b2a4f4152723f9c0 | ActionDtoShape_3eec608d806f747f | {
             kind: 'linked_workspace';
         } | {
