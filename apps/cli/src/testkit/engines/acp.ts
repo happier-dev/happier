@@ -74,7 +74,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     let launchEnv: Readonly<Record<string, string | undefined>> = {};
     let live: { socket: Socket; sessionId: string; promptId: Message['id']; turnId: number } | null = null;
     const answers = new Map<Message['id'], { socket: Socket; resolve(result: Message['result']): void; reject(error: Error): void }>();
-    let recordedApproval: Promise<Message['result']> | undefined;
+    let recordedApproval: Promise<void> | undefined;
     let recordedStop: (() => void) | undefined;
     const write = (socket: Socket, message: object) => { socket.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`); };
     const readLive = () => { if (!live) throw new Error('The vendor has no running turn'); return live; };
@@ -390,8 +390,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           },
           async replay(frames, onStop) {
             if (recordedApproval) {
-              const { outcome } = await recordedApproval;
-              if (outcome?.optionId !== 'once') throw new Error('The recorded command was not approved once');
+              await recordedApproval;
               recordedApproval = undefined;
             }
             const { socket, sessionId, promptId } = readLive();
@@ -401,8 +400,13 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             });
             const emit = () => {
               for (const frame of recorded) {
-                if (frame.method && frame.id !== undefined) {
-                  recordedApproval = new Promise((resolve, reject) => answers.set(frame.id, { socket, resolve, reject }));
+                if (frame.method === 'session/request_permission' && frame.id !== undefined) {
+                  const option = (frame.params.options as readonly { kind: string; optionId: string }[])
+                    .find(item => item.kind === 'allow_once');
+                  const reply = new Promise<Message['result']>((resolve, reject) => answers.set(frame.id, { socket, resolve, reject }));
+                  recordedApproval = reply.then(({ outcome }) => {
+                    if (!option || outcome?.optionId !== option.optionId) throw new Error('The recorded command was not approved once');
+                  });
                   void recordedApproval.catch(() => undefined);
                 } else if (!frame.method && frame.result && (frame.id === undefined || frame.id === promptId)) {
                   endTurn({ result: frame.result });

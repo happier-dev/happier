@@ -1,0 +1,41 @@
+{
+  "agent": "Droid",
+  "cli": "1.40.0",
+  "madeWith": "Isolated Factory Droid ACP with QA model gpt-6-luna.",
+  "name": "shows the approved command and its answer",
+  "input": "Use your shell tool now to run exactly: printf sample-approval. Report its result.",
+  "steps": [
+    {
+      "frames": [
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"session_info_update","title":"Run printf sample-approval command","updatedAt":"2026-12-26T10:18:31.927Z"}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call","toolCallId":"recorded-1_0","title":"printf sample-approval","kind":"execute","name":"Execute","status":"pending","rawInput":{"summary":"Run requested shell command","command":"printf sample-approval","riskLevel":"low"}}}},
+        {"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"$conversation","options":[{"optionId":"proceed_once","name":"Allow","kind":"allow_once"},{"optionId":"cancel","name":"No, cancel","kind":"reject_once"}],"toolCall":{"toolCallId":"recorded-1_0","title":"printf sample-approval","kind":"execute","name":"Execute","rawInput":{"summary":"Run requested shell command","command":"printf sample-approval","riskLevel":"low"}}}}
+      ],
+      "approve": true
+    },
+    {
+      "frames": [
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"usage_update","used":12775,"size":250000}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-1_0","name":"Execute","status":"in_progress","rawOutput":"sample-approval","content":[{"type":"content","content":{"type":"text","text":"sample-approval"}}]}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-1_0","name":"Execute","status":"in_progress","rawOutput":"sample-approval","content":[{"type":"content","content":{"type":"text","text":"sample-approval"}}]}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-1_0","name":"Execute","status":"completed","rawOutput":"sample-approval\n\n[Process exited with code 0]","content":[{"type":"content","content":{"type":"text","text":"sample-approval\n\n[Process exited with code 0]"}}]}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Result"},"messageId":"00000000-0000-4000-8000-000000000002"}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":":"},"messageId":"00000000-0000-4000-8000-000000000002"}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" `"},"messageId":"00000000-0000-4000-8000-000000000002"}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"sample"},"messageId":"00000000-0000-4000-8000-000000000002"}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"-"},"messageId":"00000000-0000-4000-8000-000000000002"}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"approval"},"messageId":"00000000-0000-4000-8000-000000000002"}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"`"},"messageId":"00000000-0000-4000-8000-000000000002"}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" ("},"messageId":"00000000-0000-4000-8000-000000000002"}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"exit"},"messageId":"00000000-0000-4000-8000-000000000002"}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" code"},"messageId":"00000000-0000-4000-8000-000000000002"}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" 0"},"messageId":"00000000-0000-4000-8000-000000000002"}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":")."},"messageId":"00000000-0000-4000-8000-000000000002"}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"usage_update","used":12814,"size":250000}}},
+        {"jsonrpc":"2.0","id":"$prompt","result":{"stopReason":"end_turn"}}
+      ],
+      "status": "completed",
+      "shown": "sample-approval"
+    }
+  ]
+}
