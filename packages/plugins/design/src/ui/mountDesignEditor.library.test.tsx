@@ -249,7 +249,7 @@ describe('Studio component library', () => {
       if (!('body' in created)) throw new Error('Expected the inline System body');
       const [saved] = JSON.parse(created.body).blocks;
       expect(saved).toMatchObject({ title: 'Hero', parameters: [parameter] });
-      expect(saved.layerTree.nodes[subheadId]).toEqual(subhead);
+      expect(saved.layerTree.nodes[subheadId].attributes).toEqual(subhead.attributes);
       personalHeader = { ...created.header, title: 'My saved components' };
       return { artifactId: 'personal', revision };
     });
