@@ -18,6 +18,7 @@ export const DESKTOP_SETTINGS = defineSettingsPage({
                 captureShortcut: { storage: desktopCapturePreferenceBinding('captureShortcut') },
                 instantWindowShortcut: { storage: desktopCapturePreferenceBinding('instantWindowShortcut') },
                 recordingShortcut: { storage: desktopCapturePreferenceBinding('recordingShortcut') },
+                voiceShortcut: { storage: desktopCapturePreferenceBinding('voiceShortcut') },
                 captureSound: {},
                 captureIncludeWindowText: {},
                 captureIncludeWindowShadow: { storage: desktopCapturePreferenceBinding('includeWindowShadow') },

@@ -3568,6 +3568,7 @@ function deferActionPort<T>(create: () => T): () => T {
       if ('ok' in modules) return modules;
       const [{ executeVoiceConversationAction }, { router }, { resolveHref }, { openWorkspaceHrefOrElse }] = modules;
       const outcome = await executeVoiceConversationAction(actionId, input, { signal: context.signal,
+        presentUser: context.surface === 'ui' && context.authority === 'present_user',
         run: { scope: accountContext.accountLifetime.scope, sessionId: context.defaultSessionId ?? null },
         isCurrent: () => accountContext.accountLifetime.isCurrent() && !context.signal?.aborted, navigate: async (href) => {
         accountContext.assertCurrent();

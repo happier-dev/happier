@@ -356,7 +356,7 @@ export function subscribeNativeCapture(handler: (state: NativeCaptureSnapshot) =
     return listenDesktopHostEvent('desktopCapture://state', handler);
 }
 
-export type NativeCaptureBindingKey = 'captureShortcut' | 'instantWindowShortcut' | 'recordingShortcut';
+export type NativeCaptureBindingKey = 'captureShortcut' | 'instantWindowShortcut' | 'recordingShortcut' | 'voiceShortcut';
 export type NativeCapturePreferenceKey = NativeCaptureBindingKey | 'libraryFolder';
 export type NativeCaptureShortcutSnapshot = Readonly<{
     backend: 'native' | 'portal';

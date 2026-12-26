@@ -4,8 +4,9 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { getDesktopHostWindowLabel, isDesktopHost } from '@/utils/platform/desktopHost';
-import { DESKTOP_VOICE_TOGGLE, emitDesktopWindowActionResult, executeDesktopWindowActionWithResult, listenDesktopWindowAction } from '@/utils/platform/desktopWindowActionBridge';
+import { DESKTOP_VOICE_HOLD, DESKTOP_VOICE_TOGGLE, emitDesktopWindowActionResult, executeDesktopWindowActionWithResult, listenDesktopWindowAction } from '@/utils/platform/desktopWindowActionBridge';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import type { VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
 import {
     useVoiceAttemptControl,
@@ -33,9 +34,26 @@ function PrimaryVoiceKeyboardControls({ enabled }: Readonly<{ enabled: boolean }
         if (!isDesktopHost()) return;
         let disposed = false;
         let stop: (() => void) | undefined;
+        let held: VoiceHeldInput | null = null;
+        const finishHold = (phase: 'release' | 'cancel') => {
+            const gesture = held;
+            held = null;
+            if (gesture) fireAndForget(gesture[phase](), { tag: 'VoiceKeyboardRuntime.hold' });
+        };
         fireAndForget(listenDesktopWindowAction(request => {
-            if (request.actionIdentifier !== DESKTOP_VOICE_TOGGLE || !request.requestId) return;
+            if (disposed) return;
             const { enabled: available, control: latest } = current.current;
+            if (!request.requestId && request.windowLabel === 'main') {
+                if (request.actionIdentifier === DESKTOP_VOICE_HOLD) {
+                    const phase = request.data?.phase;
+                    if (phase === 'press' && !held && (available || latest.canStop)) held = latest.beginHoldToTalk();
+                    else if (phase === 'release' || phase === 'cancel') finishHold(phase);
+                } else if (request.actionIdentifier === DESKTOP_VOICE_TOGGLE && (available || latest.canStop)) {
+                    fireAndForget(latest.onToggle(), { tag: 'VoiceKeyboardRuntime.toggle' });
+                }
+                return;
+            }
+            if (request.actionIdentifier !== DESKTOP_VOICE_TOGGLE || !request.requestId) return;
             const requestId = request.requestId;
             fireAndForget((async () => {
                 const ok = (available || latest.canStop) && await latest.onToggle();
@@ -43,7 +61,7 @@ function PrimaryVoiceKeyboardControls({ enabled }: Readonly<{ enabled: boolean }
                     phase: 'settled', ok: ok === true, ...(ok ? {} : { errorCode: 'target_unavailable', error: 'target_unavailable' }) });
             })(), { tag: 'VoiceKeyboardRuntime.toggle' });
         }).then(release => { if (disposed) release(); else stop = release; }), { tag: 'VoiceKeyboardRuntime.listen' });
-        return () => { disposed = true; stop?.(); };
+        return () => { disposed = true; stop?.(); finishHold('cancel'); };
     }, []);
     // A gate changing during an admitted attempt must not remove the way to End it.
     useKeyboardShortcutHandlers(enabled || control.canStop ? { 'voice.toggle': control.onToggle } : {});

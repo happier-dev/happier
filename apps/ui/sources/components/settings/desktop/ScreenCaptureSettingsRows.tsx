@@ -23,10 +23,11 @@ export type CaptureShortcutRow = Readonly<{
     status: CaptureSettingsRead<unknown>['status'];
     /** The keys that work now, already in the person's platform spelling. */
     label: string | null;
-    /** What stopped a new binding, or why this platform can't bind one. */
+    /** How the shortcut works or what stopped a new binding. */
     note: string | null;
     /** Off, the row explains and can't record (Wayland's instant window shortcut). */
     editable: boolean;
+    removable?: boolean;
 }>;
 
 /** The Screen capture section (lab has no frame; the reference is this page). */
@@ -42,6 +43,7 @@ export function ScreenCaptureSettingsRows(props: Readonly<{
     onChooseFolder: () => void;
     onShowFolder: () => void;
     onRecordShortcut: (key: NativeCaptureBindingKey) => void;
+    onRemoveVoiceShortcut?: () => void;
     permissions: Readonly<{ screen: NativeCapturePermissionState; windowText: NativeCapturePermissionState }> | null;
     onOpenPermission: (subject: 'screen' | 'window_text') => void;
     onReopen: () => void;
@@ -71,6 +73,11 @@ export function ScreenCaptureSettingsRows(props: Readonly<{
                                 testID={`settings-capture-record-${key}`}
                             />
                         ) : null}
+                        {row.removable && props.onRemoveVoiceShortcut ? (
+                            <RoundButton size="small" capsuleHeight={ACTION_HEIGHT} display="secondary"
+                                title={t('common.remove')} accessibilityLabel={`${t('common.remove')} · ${title}`}
+                                onPress={props.onRemoveVoiceShortcut} testID="settings-capture-remove-voiceShortcut" />
+                        ) : null}
                     </View>
                 )}
                 showChevron={false}
@@ -84,6 +91,7 @@ export function ScreenCaptureSettingsRows(props: Readonly<{
                     {shortcut('captureShortcut', settings.captureShortcut)}
                     {shortcut('instantWindowShortcut', settings.instantWindowShortcut)}
                     {shortcut('recordingShortcut', settings.recordingShortcut)}
+                    {shortcut('voiceShortcut', settings.voiceShortcut)}
                     <SettingRow
                         setting={settings.captureSound}
                         subtitle={t('screenCapture.settings.soundDescription')}

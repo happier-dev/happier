@@ -57,7 +57,7 @@ import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCa
 
 const registry = createDefaultVoiceProviderRegistry();
 
-async function readConversation(target: VoiceStartIntent = { kind: 'default' }): Promise<Readonly<{
+async function readConversation(target: VoiceStartIntent = { kind: 'default' }, presentUser = false): Promise<Readonly<{
     ownsVoiceRuntime: boolean;
     voice: VoiceConversationStatus;
     idleTarget: VoiceIdleTarget;
@@ -154,7 +154,7 @@ async function readConversation(target: VoiceStartIntent = { kind: 'default' }):
         targetSessionAddress: ended ? visibleEnded?.targetSessionAddress ?? null
             : binding?.targetSessionAddress ?? capturedTarget,
         canStart: control.canStart, canStop: control.canStop, canMute: control.canMute,
-        canCommitInput: control.canCommitInput === true, canHoldToTalk: state.localSettings.voiceHoldToTalkEnabled === true
+        canCommitInput: control.canCommitInput === true, canHoldToTalk: (presentUser || state.localSettings.voiceHoldToTalkEnabled === true)
             && (snapshot.status === 'connected' ? snapshot.canHoldToTalk === true
                 : control.canStart && capabilities?.holdToTalk === true),
         muted: control.muted, canDismissFailedAttempt: control.canDismissFailedAttempt === true,
@@ -187,14 +187,16 @@ export async function executeVoiceConversationAction(
     input: unknown,
     deps: Readonly<{ navigate: (href: unknown) => void | Promise<void>; isCurrent?: () => boolean; signal?: AbortSignal;
         /** Where a Run named without its Session is looked up. */
-        run?: Readonly<{ scope: ServerAccountScope; sessionId: string | null }> }>,
+        run?: Readonly<{ scope: ServerAccountScope; sessionId: string | null }>;
+        /** The person's controls decide whether to offer a hold, including a configured desktop shortcut. */
+        presentUser?: boolean }>,
 ): Promise<Readonly<{ status: 'completed'; voice: VoiceConversationStatus; permission?: MicrophonePermissionState }>
     | Readonly<{ status: 'unavailable'; code: string; voice: VoiceConversationStatus; permission?: MicrophonePermissionState }>> {
     const parsed = VoiceConversationActionInputSchemas[actionId].safeParse(input);
     const requested = parsed.success && 'target' in parsed.data ? parsed.data.target : undefined;
     // What to watch is not where a call starts.
     const current = await readConversation(!requested || requested.kind === 'run' || requested.kind === 'marked_region' || 'sessionId' in requested
-        ? undefined : requested);
+        ? undefined : requested, deps.presentUser);
     const unavailable = (code: string) => ({ status: 'unavailable' as const, code, voice: current.voice,
         ...(actionId === 'ui.voice_global.setup.microphone.permission.request' ? { permission: 'unknown' as const } : {}) });
     if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
@@ -406,7 +408,7 @@ export async function executeVoiceConversationAction(
         }
     }
     if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
-    const resultVoice = (await readConversation(current.idleTarget)).voice;
+    const resultVoice = (await readConversation(current.idleTarget, deps.presentUser)).voice;
     if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
     return startFailureCode
         ? { status: 'unavailable', code: startFailureCode, voice: resultVoice }

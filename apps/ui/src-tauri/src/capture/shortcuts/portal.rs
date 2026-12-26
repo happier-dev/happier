@@ -16,6 +16,7 @@ fn id(key: CaptureBindingKey) -> &'static str {
         CaptureBindingKey::CaptureShortcut => "capture",
         CaptureBindingKey::InstantWindowShortcut => "capture-window",
         CaptureBindingKey::RecordingShortcut => "record",
+        CaptureBindingKey::VoiceShortcut => "voice",
     }
 }
 fn key(id_value: &str) -> Option<CaptureBindingKey> {
@@ -80,8 +81,11 @@ async fn run(
         let shortcuts = KEYS.into_iter().map(|key| {
             let description = match key { CaptureBindingKey::CaptureShortcut => "Capture screenshot",
                 CaptureBindingKey::InstantWindowShortcut => "Capture frontmost window",
-                CaptureBindingKey::RecordingShortcut => "Record screen" };
-            let preferred = bindings.get(key).and_then(registration::portal_hint);
+                CaptureBindingKey::RecordingShortcut => "Record screen",
+                CaptureBindingKey::VoiceShortcut => "Start or end Voice" };
+            // A native hold key never becomes a toggle implicitly when changing desktop sessions.
+            let preferred = if key == CaptureBindingKey::VoiceShortcut { None }
+                else { bindings.get(key).and_then(registration::portal_hint) };
             NewShortcut::new(id(key), description).preferred_trigger(preferred.as_deref())
         }).collect::<Vec<_>>();
         // BindShortcuts is one call per session. The portal owns persistence and

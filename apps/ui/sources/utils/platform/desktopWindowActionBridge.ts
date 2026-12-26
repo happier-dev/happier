@@ -16,6 +16,7 @@ export const DESKTOP_CAPTURE_OPEN_SESSION = 'screenCapture.session.open';
 export const DESKTOP_CAPTURE_OPEN_SETTINGS = 'screenCapture.settings.open';
 /** A keyboard intent; the primary renderer retains the single Voice lifecycle and microphone. */
 export const DESKTOP_VOICE_TOGGLE = 'desktop.voice.toggle';
+export const DESKTOP_VOICE_HOLD = 'desktop.voice.hold';
 export type DesktopWindowActionRequest = Readonly<{
     windowLabel: DesktopActionWindowLabel;
     /** An admitted data-realm continuation; the native bridge removes this before delivery. */

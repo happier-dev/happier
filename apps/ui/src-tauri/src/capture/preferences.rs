@@ -4,7 +4,7 @@ use std::{fs, io::Write, path::PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum CaptureBindingKey { CaptureShortcut, InstantWindowShortcut, RecordingShortcut }
+pub enum CaptureBindingKey { CaptureShortcut, InstantWindowShortcut, RecordingShortcut, VoiceShortcut }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -12,17 +12,19 @@ pub struct Bindings {
     pub capture_shortcut: Option<String>,
     pub instant_window_shortcut: Option<String>,
     pub recording_shortcut: Option<String>,
+    pub voice_shortcut: Option<String>,
 }
 impl Default for Bindings {
     fn default() -> Self {
-        Self { capture_shortcut: Some("CmdOrCtrl+Shift+2".into()), instant_window_shortcut: None, recording_shortcut: None }
+        Self { capture_shortcut: Some("CmdOrCtrl+Shift+2".into()), instant_window_shortcut: None, recording_shortcut: None, voice_shortcut: None }
     }
 }
 impl Bindings {
     pub fn get(&self, key: CaptureBindingKey) -> Option<&str> {
         match key { CaptureBindingKey::CaptureShortcut => self.capture_shortcut.as_deref(),
             CaptureBindingKey::InstantWindowShortcut => self.instant_window_shortcut.as_deref(),
-            CaptureBindingKey::RecordingShortcut => self.recording_shortcut.as_deref() }
+            CaptureBindingKey::RecordingShortcut => self.recording_shortcut.as_deref(),
+            CaptureBindingKey::VoiceShortcut => self.voice_shortcut.as_deref() }
     }
 }
 
@@ -55,6 +57,7 @@ impl CapturePreferences {
             CaptureBindingKey::CaptureShortcut => next.bindings.capture_shortcut = binding,
             CaptureBindingKey::InstantWindowShortcut => next.bindings.instant_window_shortcut = binding,
             CaptureBindingKey::RecordingShortcut => next.bindings.recording_shortcut = binding,
+            CaptureBindingKey::VoiceShortcut => next.bindings.voice_shortcut = binding,
         }
         self.persist(next)?;
         Ok(true)

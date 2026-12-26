@@ -176,7 +176,7 @@ function SettingsScene(props: Readonly<{ reopen: boolean }>) {
         <View style={styles.settingsPage} testID="screen-capture-specimen">
             <ItemList style={styles.settingsList}>
                 <ScreenCaptureSettingsRows
-                    shortcuts={{ captureShortcut: SHORTCUT, instantWindowShortcut: UNSET, recordingShortcut: UNSET }}
+                    shortcuts={{ captureShortcut: SHORTCUT, instantWindowShortcut: UNSET, recordingShortcut: UNSET, voiceShortcut: UNSET }}
                     sound={sound}
                     onSoundChange={setSound}
                     includeWindowText={text}

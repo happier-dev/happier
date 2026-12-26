@@ -37,12 +37,13 @@ pub async fn desktop_capture_preference(app: AppHandle, state: State<'_, Capture
         CapturePreferenceKey::CaptureShortcut => p.bindings().capture_shortcut,
         CapturePreferenceKey::InstantWindowShortcut => p.bindings().instant_window_shortcut,
         CapturePreferenceKey::RecordingShortcut => p.bindings().recording_shortcut,
+        CapturePreferenceKey::VoiceShortcut => p.bindings().voice_shortcut,
     }))).await
 }
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum CapturePreferenceKey { CaptureShortcut, InstantWindowShortcut, RecordingShortcut, LibraryFolder }
+pub enum CapturePreferenceKey { CaptureShortcut, InstantWindowShortcut, RecordingShortcut, VoiceShortcut, LibraryFolder }
 
 pub(super) fn publish_preference(app: &AppHandle, key: &str, value: Option<&str>) {
     use tauri::Emitter;

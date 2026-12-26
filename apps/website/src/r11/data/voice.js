@@ -1023,7 +1023,7 @@ export default {
         ],
         [
           'Can I summon Voice without opening a coding Session?',
-          'Yes. Start Global Voice by shortcut, hold-to-talk, hands-free or text from anywhere in Happier. Ask for a brief, handle a named request, or reveal the right Session and return to it later.',
+          'Yes. Start Global Voice by shortcut, hold-to-talk, hands-free or text from anywhere in Happier. Ask for a brief, handle a named request, or reveal the right Session and return to it later. Where desktop global shortcuts are supported, assign a Voice shortcut to hold to talk in the background with a supported service or to start and end Voice on Wayland.',
         ],
         [
           'Can Voice see what is on my screen?',

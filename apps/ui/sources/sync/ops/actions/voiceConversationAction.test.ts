@@ -8,6 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const platformBoundary = vi.hoisted(() => ({ os: 'web', openSettings: vi.fn(async () => undefined) }));
 const nativeCredentialValues = vi.hoisted(() => new Map<string, string>());
+const desktopEvents = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
+vi.mock('@tauri-apps/api/event', () => ({
+    listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
+        desktopEvents.set(name, handler);
+        return () => { desktopEvents.delete(name); };
+    },
+}));
 // Native credentials use the OS keychain, separate from the browser storage installed by the Home harness.
 vi.mock('expo-secure-store', () => ({
     getItemAsync: async (key: string) => nativeCredentialValues.get(key) ?? null,
@@ -983,6 +990,88 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             expect(commits()).toHaveLength(1);
             expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
         } finally { await hook.unmount(); await lifecycle.dispose(); }
+    });
+    it('drives the primary conversation from native hold and toggle events', async () => {
+        const secureStorage = (await import('@/dev/testkit/mocks/desktopSecureStorage')).createDesktopSecureStorageBoundary();
+        vi.stubGlobal('__TAURI_INTERNALS__', {
+            metadata: { currentWindow: { label: 'main' } },
+            invoke: async (command: string, args?: Record<string, unknown>) => command.startsWith('desktop_secure_storage_')
+                ? secureStorage.invoke(command, args) : null,
+        });
+        runtimeCleanup.push(async () => { vi.unstubAllGlobals(); });
+        const { lifecycle, micTrack, micTracks, sent, serverId } = await createHarness(false);
+        const { VoiceKeyboardRuntime } = await import('@/components/voice/attempt/VoiceKeyboardRuntime');
+        const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
+        storage.setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: false } }));
+        let accountReady = false;
+        function Runtime() {
+            accountReady = useMountedActionExecution({ serverId, accountId: 'voice-action-account' }).ready;
+            return React.createElement(VoiceKeyboardRuntime);
+        }
+        const send = (actionIdentifier: string, data = {}) => desktopEvents.get('desktopWindow://action')!({
+            payload: { windowLabel: 'main', actionIdentifier, data },
+        });
+        const hold = (phase: string) => send('desktop.voice.hold', { phase });
+        const commits = () => sent().filter(value => value.type === 'input_audio_buffer.commit');
+        let screen: RenderScreenResult | undefined;
+        try {
+            screen = await renderScreen(React.createElement(Runtime));
+            await act(async () => { await vi.waitFor(() => {
+                expect(desktopEvents.has('desktopWindow://action')).toBe(true);
+                expect(accountReady).toBe(true);
+            }); });
+            await act(async () => { hold('press'); hold('release'); });
+            expect(lifecycle.getSnapshot().status).toBe('disconnected');
+            expect(micTracks).toHaveLength(0);
+
+            let releasedWhileConnecting = false;
+            const stop = lifecycle.subscribe(() => {
+                if (!releasedWhileConnecting && lifecycle.getSnapshot().status === 'connecting') {
+                    releasedWhileConnecting = true;
+                    hold('release');
+                }
+            });
+            try {
+                await act(async () => { hold('press'); });
+                await vi.waitFor(() => {
+                    expect(releasedWhileConnecting).toBe(true);
+                    expect(lifecycle.getSnapshot().status).toBe('disconnected');
+                });
+                expect(micTracks.some(track => track.enabled)).toBe(false);
+            } finally { stop(); }
+
+            await act(async () => { hold('press'); });
+            await vi.waitFor(() => expect(lifecycle.getSnapshot().status).toBe('connected'));
+            await vi.waitFor(() => expect(micTrack().enabled).toBe(true));
+            await act(async () => { hold('release'); });
+            await vi.waitFor(() => expect(commits()).toHaveLength(1));
+            expect(micTrack().enabled).toBe(false);
+
+            await act(async () => {
+                send('desktop.voice.toggle');
+                await vi.waitFor(() => expect(lifecycle.getSnapshot().status).toBe('disconnected'));
+            });
+            await act(async () => {
+                send('desktop.voice.toggle');
+                await vi.waitFor(() => expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canHoldToTalk: true }));
+            });
+
+            // Use an already-open conversation to exercise native cancellation.
+            const beforeCancel = sent().length;
+            await act(async () => {
+                hold('press');
+                await vi.waitFor(() => expect(lifecycle.getSnapshot().inputHeld).toBe(true));
+            });
+            await act(async () => {
+                hold('cancel');
+                await vi.waitFor(() => expect(lifecycle.getSnapshot().inputHeld).toBeFalsy());
+            });
+            expect(sent().slice(beforeCancel).some(event => event.type === 'input_audio_buffer.commit')).toBe(false);
+            expect(lifecycle.getSnapshot().status).toBe('connected');
+        } finally {
+            await screen?.unmount();
+            await lifecycle.dispose();
+        }
     });
     it('types to Voice from its card, starting it from rest with the microphone closed and then in the same call', async () => {
         const { lifecycle, sent, serverId, answerInText } = await createHarness(false);

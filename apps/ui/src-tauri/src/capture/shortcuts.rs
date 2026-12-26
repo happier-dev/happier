@@ -17,10 +17,11 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState as
 mod portal;
 
 pub const SHORTCUT_EVENT: &str = "desktopCapture://shortcuts";
-const KEYS: [CaptureBindingKey; 3] = [
+const KEYS: [CaptureBindingKey; 4] = [
     CaptureBindingKey::CaptureShortcut,
     CaptureBindingKey::InstantWindowShortcut,
     CaptureBindingKey::RecordingShortcut,
+    CaptureBindingKey::VoiceShortcut,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -67,6 +68,7 @@ pub struct ShortcutSnapshot {
 struct Shortcuts {
     snapshot: Mutex<ShortcutSnapshot>,
     editing: Arc<AtomicBool>,
+    voice_gesture: Mutex<registration::KeyGesture>,
     #[cfg(target_os = "linux")]
     portal: Mutex<Option<tokio::sync::mpsc::UnboundedSender<portal::Command>>>,
 }
@@ -138,6 +140,7 @@ pub fn install(app: &AppHandle) {
     if !app.manage(Shortcuts {
         snapshot: Mutex::new(initial),
         editing: Arc::new(AtomicBool::new(false)),
+        voice_gesture: Mutex::default(),
         #[cfg(target_os = "linux")]
         portal: Mutex::new(None),
     }) {
@@ -223,7 +226,19 @@ impl registration::OsRegistration for Native<'_> {
         let key = self.key;
         self.app
             .global_shortcut()
-            .on_shortcut(shortcut, move |app, _, event| {
+            .on_shortcut(shortcut, move |app, shortcut, event| {
+                if key == CaptureBindingKey::VoiceShortcut {
+                    let state = app.state::<Shortcuts>();
+                    let mut gesture = state.voice_gesture.lock().unwrap();
+                    match event.state {
+                        KeyState::Pressed if !editing.load(Ordering::Acquire) && gesture.press(shortcut.id()) =>
+                            dispatch_voice(app, VoiceShortcut::Press),
+                        KeyState::Released if gesture.release(shortcut.id()) =>
+                            dispatch_voice(app, VoiceShortcut::Release),
+                        _ => {}
+                    }
+                    return;
+                }
                 if event.state == KeyState::Released {
                     held.store(false, Ordering::Release);
                     return;
@@ -235,11 +250,43 @@ impl registration::OsRegistration for Native<'_> {
             .map_err(|_| registration::Failure::Conflict)
     }
     fn unregister(&mut self, chord: &str) -> Result<(), registration::Failure> {
+        let shortcut = chord.parse::<Shortcut>().map_err(|_| registration::Failure::Unavailable)?;
         self.app
             .global_shortcut()
-            .unregister(chord)
-            .map_err(|_| registration::Failure::Unavailable)
+            .unregister(shortcut)
+            .map_err(|_| registration::Failure::Unavailable)?;
+        if self.key == CaptureBindingKey::VoiceShortcut {
+            let state = self.app.state::<Shortcuts>();
+            let mut gesture = state.voice_gesture.lock().unwrap();
+            if gesture.release(shortcut.id()) {
+                dispatch_voice(self.app, VoiceShortcut::Cancel);
+            }
+        }
+        Ok(())
     }
+}
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum VoiceShortcut {
+    Press,
+    Release,
+    Cancel,
+    Toggle,
+}
+fn dispatch_voice(app: &AppHandle, event: VoiceShortcut) {
+    use crate::desktop_window::{emit_primary_window_action, DesktopWindowActionPayload, MAIN_WINDOW_LABEL};
+    let (action_identifier, data) = match event {
+        VoiceShortcut::Toggle => ("desktop.voice.toggle", serde_json::json!({})),
+        phase => ("desktop.voice.hold", serde_json::json!({ "phase": phase })),
+    };
+    let _ = emit_primary_window_action(app, DesktopWindowActionPayload {
+        window_label: MAIN_WINDOW_LABEL.into(),
+        target_window_label: None,
+        request_id: None,
+        action_identifier: action_identifier.into(),
+        data,
+        intent: None,
+    });
 }
 fn dispatch(app: &AppHandle, key: CaptureBindingKey) {
     use super::triggers::{self, CaptureIntent};
@@ -247,6 +294,8 @@ fn dispatch(app: &AppHandle, key: CaptureBindingKey) {
         CaptureBindingKey::CaptureShortcut => CaptureIntent::Still,
         CaptureBindingKey::InstantWindowShortcut => CaptureIntent::Frontmost,
         CaptureBindingKey::RecordingShortcut => CaptureIntent::Recording,
+        // The Wayland portal path only consumes activation.
+        CaptureBindingKey::VoiceShortcut => return dispatch_voice(app, VoiceShortcut::Toggle),
     };
     triggers::dispatch(app, intent);
 }
@@ -298,6 +347,7 @@ pub fn update_binding(
                     CaptureBindingKey::CaptureShortcut => "captureShortcut",
                     CaptureBindingKey::InstantWindowShortcut => "instantWindowShortcut",
                     CaptureBindingKey::RecordingShortcut => "recordingShortcut",
+                    CaptureBindingKey::VoiceShortcut => "voiceShortcut",
                 };
                 super::preference_commands::publish_preference(app, name, requested.as_deref());
             }
@@ -370,6 +420,12 @@ pub fn shutdown(app: &AppHandle) {
         return;
     };
     state.editing.store(true, Ordering::Release);
+    {
+        let mut gesture = state.voice_gesture.lock().unwrap();
+        if gesture.cancel() {
+            dispatch_voice(app, VoiceShortcut::Cancel);
+        }
+    }
     #[cfg(target_os = "linux")]
     if let Some(sender) = state.portal.lock().unwrap().take() {
         let _ = sender.send(portal::Command::Close);
@@ -379,6 +435,27 @@ pub fn shutdown(app: &AppHandle) {
 
 // Kept dependency-free so the registration contract can be tested without a GUI.
 mod registration {
+    #[derive(Default)]
+    pub struct KeyGesture(Option<u32>);
+
+    impl KeyGesture {
+        pub fn press(&mut self, id: u32) -> bool {
+            if self.0.is_some() {
+                return false;
+            }
+            self.0 = Some(id);
+            true
+        }
+
+        pub fn release(&mut self, id: u32) -> bool {
+            self.0 == Some(id) && self.cancel()
+        }
+
+        pub fn cancel(&mut self) -> bool {
+            self.0.take().is_some()
+        }
+    }
+
     #[cfg(any(target_os = "linux", test))]
     pub fn portal_hint(chord: &str) -> Option<String> {
         let mut parts = chord.split('+').map(str::trim).collect::<Vec<_>>();
@@ -504,6 +581,23 @@ mod registration {
     mod tests {
         use super::*;
         use std::collections::HashSet;
+        #[test]
+        fn release_or_removal_completes_only_the_current_voice_press() {
+            let mut gesture = KeyGesture::default();
+            assert!(!gesture.release(1));
+            assert!(gesture.press(1));
+            assert!(!gesture.press(1));
+            assert!(!gesture.release(2));
+            assert!(gesture.release(1));
+            assert!(!gesture.release(1));
+            assert!(gesture.press(2));
+            assert!(!gesture.release(1));
+            assert!(gesture.cancel());
+            assert!(!gesture.release(2));
+            assert!(!gesture.cancel());
+            assert!(gesture.press(2));
+            assert!(gesture.release(2));
+        }
         #[derive(Default)]
         struct Desktop {
             occupied: HashSet<String>,

@@ -72,6 +72,14 @@ pub struct DesktopWindowActionPayload {
 }
 
 #[cfg(desktop)]
+pub(crate) fn emit_primary_window_action<R: Runtime>(
+    app: &AppHandle<R>,
+    payload: DesktopWindowActionPayload,
+) -> tauri::Result<()> {
+    app.emit_to(MAIN_WINDOW_LABEL, ACTION_EVENT, payload)
+}
+
+#[cfg(desktop)]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DesktopWindowActionIntent {
@@ -131,7 +139,7 @@ pub fn desktop_window_emit_action<R: Runtime>(
         &payload.window_label,
         matches!(payload.intent, Some(DesktopWindowActionIntent::Retry)),
     )?;
-    app.emit_to(MAIN_WINDOW_LABEL, ACTION_EVENT, payload)
+    emit_primary_window_action(&app, payload)
         .map_err(|error| error.to_string())
 }
 

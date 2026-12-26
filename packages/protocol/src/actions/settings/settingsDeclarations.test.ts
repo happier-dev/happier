@@ -159,7 +159,7 @@ it('offers only the canonical Dictation recognition language to Settings Actions
 it('declares capture preferences at their native or local device owner', () => {
   for (const [anchor, owner] of [
     ['desktop.captureShortcut', 'captureShortcut'], ['desktop.instantWindowShortcut', 'instantWindowShortcut'],
-    ['desktop.recordingShortcut', 'recordingShortcut'], ['desktop.captureFolder', 'libraryFolder'],
+    ['desktop.recordingShortcut', 'recordingShortcut'], ['desktop.voiceShortcut', 'voiceShortcut'], ['desktop.captureFolder', 'libraryFolder'],
   ]) expect(readBuiltInSettingDeclarationV1(anchor)).toMatchObject({ pageId: 'desktop', storage: {
     scope: 'local', kind: 'localOwner', owner: 'desktopCapturePreferenceBinding', options: [owner], access: 'read_write',
   } });

@@ -4,6 +4,7 @@ import * as React from 'react';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { showKeyboardShortcutCapturePrompt } from '@/components/settings/keyboard/showKeyboardShortcutCapturePrompt';
 import {
+    configureNativeCaptureShortcuts,
     openNativeCapturePermissionSettings,
     pickCaptureLibraryFolder,
     readCaptureLibraryFolder,
@@ -16,18 +17,12 @@ import { formatKeybindingLabel, parseKeybindingRule } from '@/keyboard/bindings'
 import { resolveKeyboardPlatform } from '@/keyboard/runtime';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { recordDesktopCaptureShortcut } from './desktopCapturePreferenceBinding';
 import { DESKTOP_SETTINGS } from './desktopSettings';
 import { ScreenCaptureSettingsRows, type CaptureShortcutRow } from './ScreenCaptureSettingsRows';
 import { useScreenCaptureSettings, type CaptureSettingsRead } from './useScreenCaptureSettings';
-
-const KEYS: readonly NativeCaptureBindingKey[] = ['captureShortcut', 'instantWindowShortcut', 'recordingShortcut'];
-const SETTINGS = {
-    captureShortcut: DESKTOP_SETTINGS.settings.captureShortcut,
-    instantWindowShortcut: DESKTOP_SETTINGS.settings.instantWindowShortcut,
-    recordingShortcut: DESKTOP_SETTINGS.settings.recordingShortcut,
-} as const;
 
 /** Native bindings spell the primary modifier CmdOrCtrl; everything the person reads says it their way. */
 function formatNativeBinding(binding: string, platform: ReturnType<typeof resolveKeyboardPlatform>): string {
@@ -45,16 +40,25 @@ export function projectCaptureShortcutRows(
         const binding = snapshot?.bindings.find((candidate) => candidate.key === key);
         const portal = snapshot?.backend === 'portal';
         const noInstant = portal && key === 'instantWindowShortcut';
+        const voice = key === 'voiceShortcut';
+        const rowStatus = voice && status === 'ready' && !binding ? 'failed' : status;
+        const portalSettings = voice && portal && !snapshot.configureSupported;
         return {
-            status,
-            label: status === 'ready' && binding?.active ? formatNativeBinding(binding.active, platform) : null,
+            status: rowStatus,
+            label: rowStatus === 'ready' && binding?.active
+                ? (voice && portal ? binding.active : formatNativeBinding(binding.active, platform)) : null,
             note: noInstant ? t('screenCapture.settings.notOnWayland')
+                : portalSettings && rowStatus === 'ready' ? t('screenCapture.settings.voiceShortcutSystemSettings')
                 : binding?.failure === 'conflict' ? t('screenCapture.settings.conflict')
-                : binding?.failure ? t('screenCapture.settings.refused') : null,
-            editable: !noInstant && status === 'ready',
+                : binding?.failure ? t('screenCapture.settings.refused')
+                : voice && rowStatus === 'ready'
+                    ? t(portal ? 'screenCapture.settings.voiceShortcutToggle' : 'screenCapture.settings.voiceShortcutHold') : null,
+            editable: !noInstant && !portalSettings && rowStatus === 'ready',
+            ...(voice && !portal && rowStatus === 'ready' && binding?.active ? { removable: true } : {}),
         };
     };
-    return { captureShortcut: row('captureShortcut'), instantWindowShortcut: row('instantWindowShortcut'), recordingShortcut: row('recordingShortcut') };
+    return { captureShortcut: row('captureShortcut'), instantWindowShortcut: row('instantWindowShortcut'),
+        recordingShortcut: row('recordingShortcut'), voiceShortcut: row('voiceShortcut') };
 }
 
 /** Mounted only in the desktop app, so its native reads start with the page and end with it. */
@@ -71,11 +75,15 @@ export const ScreenCaptureSettingsSection = React.memo(function ScreenCaptureSet
     }, [chosenFolder]);
 
     const record = async (key: NativeCaptureBindingKey) => {
+        if (key === 'voiceShortcut' && shortcuts.status === 'ready' && shortcuts.value.backend === 'portal') {
+            await configureNativeCaptureShortcuts();
+            return;
+        }
         const value = await recordDesktopCaptureShortcut(() => showKeyboardShortcutCapturePrompt({
             title: t(`screenCapture.settings.${key}`),
             platform,
         }));
-        if (value !== null) await setSetting(SETTINGS[key], value);
+        if (value !== null) await setSetting(DESKTOP_SETTINGS.settings[key], value);
     };
     return (
         <ScreenCaptureSettingsRows
@@ -91,7 +99,8 @@ export const ScreenCaptureSettingsSection = React.memo(function ScreenCaptureSet
                 if (path) void setSetting(DESKTOP_SETTINGS.settings.captureFolder, path);
             })}
             onShowFolder={() => void showCaptureLibraryFolder()}
-            onRecordShortcut={(key) => void record(key)}
+            onRecordShortcut={(key) => fireAndForget(record(key), { tag: 'ScreenCaptureSettingsSection.shortcut' })}
+            onRemoveVoiceShortcut={() => void setSetting(DESKTOP_SETTINGS.settings.voiceShortcut, null)}
             permissions={permissions.status === 'ready' ? permissions.value : null}
             onOpenPermission={(subject) => void openNativeCapturePermissionSettings(subject)}
             onReopen={() => void relaunchForCapturePermission()}
