@@ -107,6 +107,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let rejectInsertAfter: number | undefined;
     let quiescenceQueries: number;
     let loseInsertResponse: boolean;
+    let queryLogUnavailable: boolean;
     let failClear: boolean;
     let onClear: ((signal: AbortSignal) => Response) | undefined;
     let terminalInsertIds: Set<string>;
@@ -130,6 +131,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         rejectInsertAfter = undefined;
         quiescenceQueries = 0;
         loseInsertResponse = false;
+        queryLogUnavailable = false;
         failClear = false;
         onClear = undefined;
         terminalInsertIds = new Set();
@@ -220,6 +222,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             }
             if (sql.includes('FROM system.query_log')) {
                 quiescenceQueries++;
+                if (queryLogUnavailable) return new Response('Unknown table system.query_log', { status: 404 });
                 const queryIds = parseClickHouseStringArrayParam(input.searchParams.get('param_queryIds'));
                 return new Response(queryIds.filter(id => terminalInsertIds.has(id))
                     .map(id => JSON.stringify({ query_id: id })).join('\n'));
@@ -1050,10 +1053,14 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
     });
 
-    it('retains the charge for an accepted event when ClickHouse loses its response', async () => {
+    it.each([
+        { availability: 'available', unavailable: false },
+        { availability: 'unavailable', unavailable: true },
+    ])('cleans up a stored event after a lost response with the query log $availability', async ({ unavailable }) => {
         await start();
         const f = await fixture();
         const events = [{ id: 'lost-insert-response', name: 'purchase', actorId }];
+        queryLogUnavailable = unavailable;
         loseInsertResponse = true;
         const original = await ingest(f, { origin }, events);
         expect(original.statusCode).toBe(503);
@@ -1067,6 +1074,9 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(retry.json()).toMatchObject({ ok: true, accepted: 0 });
         expect(writes).toHaveLength(1);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+        expect(await db.simpleCache.count({
+            where: { key: { startsWith: `hosted-analytics.inflight.v1:source:${f.sourceId}:${f.environmentId}:event:` } },
+        })).toBe(0);
     });
 
     it('refunds the original billing period when a recovered write is confirmed absent', async () => {
@@ -1206,6 +1216,46 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(delayed.json()).toMatchObject({ ok: true, accepted: 0 });
         expect(writes).toHaveLength(1);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+    });
+
+    it.each([
+        { batch: 'all-duplicate', distinct: false, expire: false },
+        { batch: 'mixed', distinct: true, expire: false },
+        { batch: 'all-duplicate after the write deadline', distinct: false, expire: true },
+    ])('charges each stored visit once when the third sender batch is $batch', async ({ distinct, expire }) => {
+        await start();
+        const f = await fixture();
+        const visit = { id: 'shared-visit', name: '$pageview', actorId };
+        const distinctVisit = { ...visit, id: 'distinct-visit' };
+        const submit = () => ingest(f, { origin }, [visit]);
+        const replies: Array<[number, number]> = [];
+
+        onReadExisting = async () => {
+            // The first sender's read has captured an empty result. Let the second sender finish first.
+            onReadExisting = undefined;
+            const second = await submit();
+            replies.push([second.statusCode, second.json().accepted]);
+
+            // The first sender has now charged again and is waiting on its second read.
+            onReadExisting = async () => {
+                onReadExisting = undefined;
+                if (expire) clickhouseNowSeconds += 61;
+                const third = await ingest(f, { origin }, distinct ? [visit, distinctVisit] : [visit]);
+                replies.push([third.statusCode, third.json().accepted]);
+            };
+        };
+        const first = await submit();
+        replies.push([first.statusCode, first.json().accepted]);
+
+        const expectedIds = distinct ? [visit.id, distinctVisit.id] : [visit.id];
+        expect(replies).toEqual([[200, 1], [200, expectedIds.length - 1], [200, 0]]);
+        expect([...rows.values()].map(row => row.id)).toEqual(expectedIds);
+        expect(writes.flatMap(batch => batch.map(row => row.id))).toEqual(expectedIds);
+        expect(await db.simpleCache.count({ where: { OR: [
+            { key: { startsWith: `hosted-analytics.inflight.v1:source:${f.sourceId}:${f.environmentId}:` } },
+            { key: { startsWith: `hosted-analytics.quiescence.v1:source:${f.sourceId}:${f.environmentId}:` } },
+        ] } })).toBe(0);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: expectedIds.length });
     });
 
     it('stores and charges every visit when different batches arrive together', async () => {

@@ -76,6 +76,19 @@ function submittedInsert(value: string) {
     return bounded ? { queryId: bounded[2]!, writeBefore: Number(bounded[1]) } : { queryId: value };
 }
 
+async function deleteSubmittedClaims(groups: ReadonlyMap<string, string[]>): Promise<void> {
+    const clauses = [...groups].flatMap(([value, keys]) =>
+        [...portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 3 })]
+            .map(chunk => ({ key: { in: [...chunk] }, value })));
+    for (const batch of portableQueryChunks({
+        values: clauses,
+        bindingsPerValue: clause => clause.key.in.length + 1,
+        fixedBindings: 2,
+    })) {
+        await db.simpleCache.deleteMany({ where: { OR: [...batch] } });
+    }
+}
+
 async function insertSimpleCacheIfAbsentInTx(
     tx: Tx,
     rows: readonly Readonly<{ key: string; value: string; createdAt: Date }>[],
@@ -311,18 +324,26 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
         }
         const duplicateKeys = claims.filter(claim => existing.has(claim.event.id)).map(claim => claim.key);
         const fresh = claims.filter(claim => !existing.has(claim.event.id));
-        if (!fresh.length) {
-            if (duplicateKeys.length) {
-                try {
-                    for (const keyChunk of portableQueryChunks({ values: duplicateKeys, bindingsPerValue: 1, fixedBindings: 1 })) {
-                        await db.simpleCache.deleteMany({ where: { key: { in: [...keyChunk] } } });
-                    }
-                } catch {
-                    log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_inflight_release_failed' });
+        if (duplicateKeys.length) {
+            try {
+                const remaining = await db.simpleCache.findMany({
+                    where: { key: { in: duplicateKeys } },
+                    select: { key: true, value: true },
+                });
+                const values = new Map(remaining.map(({ key, value }) => [key, value]));
+                const groups = groupClaimKeys([...values.keys()], key => values.get(key)!);
+                const submitted = new Set([...groups.keys()].map(value => readSubmittedClaim(value).submission));
+                // Only a terminal record for this query proves it reached ClickHouse. An expired
+                // prepayment can still belong to a delayed request that has a refund to make.
+                const inserts = [...submitted].map(value => ({ queryId: submittedInsert(value).queryId }));
+                if (inserts.length && await clickhouse.hasQuiescentInserts(inserts)) {
+                    await deleteSubmittedClaims(groups);
                 }
+            } catch {
+                log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_inflight_release_failed' });
             }
-            return { status: 200, body: { ok: true, accepted: 0 } };
         }
+        if (!fresh.length) return { status: 200, body: { ok: true, accepted: 0 } };
 
         const freshKeys = fresh.map(claim => claim.key);
         const queryId = randomUUID();
@@ -520,16 +541,19 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 cleanupSubmissionKeys.push(...unwritten.map(claim => claim.key), batchKey);
             } else {
                 try {
-                    // A failed or partial acknowledgement cannot identify which rows reached storage.
-                    if (accepted === undefined && !await clickhouse.hasQuiescentInserts([{ queryId, writeBefore, failure }])) {
-                        return storeUnavailable;
-                    }
+                    // A stored row confirms this attempt's charge. An absent row can be refunded only
+                    // after the insert has finished, so check quiescence before looking up the rows.
+                    const quiescent = accepted !== undefined || await clickhouse
+                        .hasQuiescentInserts([{ queryId, writeBefore, failure }])
+                        .catch(() => {
+                            log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
+                            return false;
+                        });
                     const written = await clickhouse.existingEventIds(partition, unwritten.map(claim => claim.event.id));
                     confirmed = written.size;
-                    cleanupSubmissionKeys.push(
-                        ...unwritten.filter(claim => written.has(claim.event.id)).map(claim => claim.key),
-                        batchKey,
-                    );
+                    cleanupSubmissionKeys.push(...unwritten.filter(claim => written.has(claim.event.id)).map(claim => claim.key));
+                    if (!quiescent) return storeUnavailable;
+                    cleanupSubmissionKeys.push(batchKey);
                     await refund(unwritten.filter(claim => !written.has(claim.event.id)).map(claim => claim.key));
                 } catch {
                     log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
@@ -539,29 +563,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             return accepted === undefined ? storeUnavailable : { status: 200, body: { ok: true, accepted } };
         } finally {
             try {
-                const cleanupClauses: Array<Readonly<{ keys: readonly string[]; value?: string }>> = [];
-                for (const [value, keys] of groupClaimKeys(cleanupSubmissionKeys, valueOf)) {
-                    for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 3 })) {
-                        cleanupClauses.push({ keys: chunk, value });
-                    }
-                }
-                for (const chunk of portableQueryChunks({ values: duplicateKeys, bindingsPerValue: 1, fixedBindings: 2 })) {
-                    cleanupClauses.push({ keys: chunk });
-                }
-                // Cleanup is independent for each claim and only removes the value this attempt owned.
-                for (const clauseBatch of portableQueryChunks({
-                    values: cleanupClauses,
-                    bindingsPerValue: entry => entry.keys.length + (entry.value === undefined ? 0 : 1),
-                    fixedBindings: 2,
-                })) {
-                    await db.simpleCache.deleteMany({
-                        where: {
-                            OR: clauseBatch.map(entry => entry.value === undefined
-                                ? { key: { in: [...entry.keys] } }
-                                : { key: { in: [...entry.keys] }, value: entry.value }),
-                        },
-                    });
-                }
+                await deleteSubmittedClaims(groupClaimKeys(cleanupSubmissionKeys, valueOf));
             } catch {
                 log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_inflight_release_failed' });
             }
