@@ -81,6 +81,7 @@ export type VoiceControlsActionInputById = {
     readonly "ui.voice_global.watch.start": {
         target: {
             kind: 'marked_region';
+            mode?: 'continuous' | 'once' | undefined;
         } | ActionDtoShape_a15bd8e5d6b7f7c5 | ActionDtoShape_07cf7febdec961ca;
     } & {
         clientId?: string | undefined;
