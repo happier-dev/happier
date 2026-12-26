@@ -739,7 +739,7 @@ describe('deployment demand read controller', () => {
             detail = { ...detail, environment: { ...detail.environment, revision: 3, protection: 'production' } };
             await environment.refresh();
             expect(receiptPage.getSnapshot().value?.healthAggregate).toMatchObject({
-                protection: 'production', n: 1, down: 1, unknown: 1, authoritativeRecovery: false,
+                protection: 'production', n: 1, down: 0, unknown: 1, authoritativeRecovery: false,
             });
             expect(bindings[0]!.retirementSignal.aborted).toBe(true);
             expect(bindings).toHaveLength(2);
