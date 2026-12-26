@@ -16,6 +16,21 @@ it('declines Plan mode on an open Pi Session', () => withPiEngine(async engine =
   } finally { await conversation.dispose(); }
 }));
 
+it('reports unconfirmed delivery once when Pi exits before replying to a kept Run message', () => withPiEngine(async engine => {
+  const conversation = await startRun(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.finishTurn();
+    await conversation.outcome();
+    // The audit's lost-send probe killed Pi after the prompt reached its RPC input.
+    engine.vendor.loseNextAnswer();
+    await expect(conversation.send('Do this once')).rejects.toThrow(
+      /^execution_run_send_outcome_unknown: .*may have been accepted/i,
+    );
+    expect(engine.vendor.prompts.filter(prompt => prompt.text.includes('Do this once'))).toHaveLength(1);
+  } finally { await conversation.dispose(); }
+}));
+
 // What Pi 1.11.0 answers in RPC mode with an empty home: without a model, with a chosen one, and its text for no model.
 const LOGIN_HELP = 'Use /login to log into a provider via OAuth or API key. See:\n  /opt/pi/docs/providers.md\n  /opt/pi/docs/models.md';
 it.each([['Session', openSession], ['background Run', startRun]] as const)('tells a person who is not signed in to Pi so in a %s', async (_surface, start) => {

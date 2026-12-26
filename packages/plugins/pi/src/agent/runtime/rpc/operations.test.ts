@@ -400,7 +400,7 @@ describe('createPiRuntimeOperations', () => {
 
   it.each([
     ['session', 'session'], ['executionRun', 'session'], ['session', 'action'], ['executionRun', 'action'], ['session', 'raw'], ['executionRun', 'raw'],
-  ] as const)('preserves typed prompt transport failures through the %s rejection (%s cause)', async (kind, causeKind) => {
+  ] as const)('preserves typed prompt transport failures when delivery to %s is unconfirmed (%s cause)', async (kind, causeKind) => {
     const actionCause = { phase: 'providers.launch', errorClass: 'TypeError', errorCode: null, httpStatus: 503 } as const;
     const rawActionCause = { phase: 'agent.turn', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: null } as const;
     const failureCause = causeKind === 'raw'
@@ -416,8 +416,8 @@ describe('createPiRuntimeOperations', () => {
       ? await createPiRuntimeOperations({ ...params, sessionId: 'typed-cause-session' })
       : await createPiExecutionRunConversation(params);
     try {
-      await expect(runtime.send({ inputIds: ['typed-cause-input'], input: { text: 'hello' }, delivery: { kind: 'newTurn', turnId: 'typed-cause-turn' } })).resolves.toMatchObject({
-        status: 'rejected', diagnostic: { details: { failureCause } },
+      await expect(runtime.send({ inputIds: ['typed-cause-input'], input: { text: 'hello' }, delivery: { kind: 'newTurn', turnId: 'typed-cause-turn' } })).rejects.toMatchObject({
+        kind: 'possible_write', failureCause,
       });
     } finally { await runtime.dispose(); }
   });
@@ -2400,6 +2400,7 @@ describe('createPiRuntimeOperations', () => {
         inputIds: ['pi-input-buffered-response-loss'],
         delivery: { kind: 'newTurn', turnId: 'pi-turn-buffered-response-loss' },
       });
+      const unknown = expect(prompt).rejects.toMatchObject({ kind: 'possible_write' });
       await Promise.resolve();
       await Promise.resolve();
       await emit(capture, {
@@ -2412,10 +2413,7 @@ describe('createPiRuntimeOperations', () => {
       await emit(capture, invalidRecord);
       await emitExit(capture, { exitCode: 1, signal: null, stdout: '', stderr: '' });
 
-      await expect(prompt).resolves.toMatchObject({
-        status: 'rejected',
-        diagnostic: expect.objectContaining({ code: 'pi_input_outcome_unknown' }),
-      });
+      await unknown;
       expect(capture.written).toHaveLength(1);
       expect(events.filter((event) => event.kind === 'input-accepted')).toEqual([]);
       expect(events.filter((event) => event.kind === 'input-rejected')).toEqual([]);
@@ -2734,11 +2732,10 @@ describe('createPiRuntimeOperations', () => {
       const capture: Capture = { specs: [], written: [] };
       const { runtime, send } = await open(capture);
       const sent = send();
+      const unknown = expect(sent).rejects.toMatchObject({ kind: 'possible_write' });
       await waitForWrittenCount(capture, 1);
       await emitExit(capture, { exitCode: 1, signal: null, stdout: '', stderr: '' });
-      await expect(sent).resolves.toMatchObject({
-        status: 'rejected', retryable: false, diagnostic: { code: 'pi_input_outcome_unknown' },
-      });
+      await unknown;
       expect(countPrompts(capture)).toBe(1);
       await runtime.dispose();
     });
@@ -2775,6 +2772,7 @@ describe('createPiRuntimeOperations', () => {
         inputIds: ['pi-input-44'],
         delivery: { kind: 'newTurn', turnId: 'pi-turn-44' },
       });
+      const unknown = expect(prompt).rejects.toMatchObject({ kind: 'possible_write' });
       await Promise.resolve();
       await Promise.resolve();
       await emit(capture, { type: 'agent_start' });
@@ -2786,10 +2784,7 @@ describe('createPiRuntimeOperations', () => {
       });
       await emitExit(capture, { exitCode: 1, signal: null, stdout: '', stderr: '' });
 
-      await expect(prompt).resolves.toMatchObject({
-        status: 'rejected',
-        diagnostic: expect.objectContaining({ code: 'pi_input_outcome_unknown' }),
-      });
+      await unknown;
       expect(events.filter((event) => event.kind === 'input-accepted')).toEqual([]);
       await runtime.dispose();
     } finally {
@@ -2975,13 +2970,12 @@ describe('createPiRuntimeOperations', () => {
         inputIds: ['pi-input-response-loss'],
         delivery,
       });
+      const unknown = expect(prompt).rejects.toMatchObject({ kind: 'possible_write' });
       await Promise.resolve();
       await Promise.resolve();
       await emitExit(capture, { exitCode: 1, signal: null, stdout: '', stderr: '' });
 
-      await expect(prompt).resolves.toMatchObject({
-        status: 'rejected', retryable: false, diagnostic: { code: 'pi_input_outcome_unknown' },
-      });
+      await unknown;
       expect(capture.written).toHaveLength(1);
       expect(events.some((event) => event.kind === 'input-rejected')).toBe(false);
       await runtime.dispose();

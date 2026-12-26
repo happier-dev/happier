@@ -342,7 +342,7 @@ class PiRpcSubmissionOutcomeUnknownError extends Error {
   readonly failureCause: ReturnType<typeof projectSessionRuntimeFailureCause>;
 
   constructor(error: Error) {
-    super(error.message, { cause: error });
+    super('Pi did not confirm whether it accepted this message.', { cause: error });
     this.failureCause = projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn');
     this.name = 'PiRpcSubmissionOutcomeUnknownError';
   }
@@ -1583,6 +1583,9 @@ function createPiConversationRuntime(params: Readonly<{
           : outcomeUnknown
             ? { kind: 'unknown', diagnostic: reason }
             : { kind: 'rejected', diagnostic: reason, retryable: false }, publishCustody);
+        // A non-admitted result is a definitive refusal to the host. A lost
+        // reply after dispatch has to take its ambiguous-delivery path.
+        if (outcomeUnknown) throw error;
         return {
           status: 'rejected',
           diagnostic: reason,
