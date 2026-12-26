@@ -250,7 +250,7 @@
   "plugins.channels.surface.historyGapBaselineFailedTitle": "Nie udało się ukryć powiadomienia",
   "plugins.channels.surface.historyGapBaselineFailedDescription": "Powiadomienie o niepełnej historii pozostaje widoczne. Odśwież połączenie przed ponowną próbą.",
   "plugins.channels.surface.historyGapBaselineUnknownTitle": "Nie udało się potwierdzić ukrycia powiadomienia",
-  "plugins.channels.surface.historyGapBaselineUnknownDescription": "Żądanie może już mieć zostane. Odśwież bieżące połączenie przed ponownym próbą.",
+  "plugins.channels.surface.historyGapBaselineUnknownDescription": "Żądanie mogło już zostać zastosowane. Odśwież bieżące połączenie przed ponowną próbą.",
   "plugins.channels.surface.connectionTransferWith": "Przenieś przez {provider}",
   "plugins.channels.surface.connectionTransfer": "Przenieś połączenie",
   "plugins.channels.surface.connectionTransferTitle": "Przenieś połączenie",

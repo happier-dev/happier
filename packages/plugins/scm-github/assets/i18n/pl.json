@@ -182,7 +182,7 @@
   "plugins.github.ui.checksLabel": "Sprawdzanie raportów GitHub dla tego pull requesta",
   "plugins.github.ui.checkSurfaceUnavailable": "Jedna powierzchnia sprawdzania nie mogła być odczytana",
   "plugins.github.ui.checkSuiteIncomplete": "Ta suita sprawdzania jest większa niż GitHub będzie ją wyświetlać",
-  "plugins.github.ui.checkSuiteIncomplete.description": "Wiersze poniżej są rzeczywiste, ale nie są one calej suitki.",
+  "plugins.github.ui.checkSuiteIncomplete.description": "Poniższe wiersze pokazują rzeczywiste wyniki, ale nie obejmują całego zestawu kontroli.",
   "plugins.github.ui.atHead": "W tej części",
   "plugins.github.ui.checksUnknown": "Nie można określić sprawdzania",
   "plugins.github.ui.checksUnknown.description": "GitHub nie odpowiedziała na ten commit, więc tu nic nie mówi o tym, że sprawdzanie zakończyło się pomyślnie.",
