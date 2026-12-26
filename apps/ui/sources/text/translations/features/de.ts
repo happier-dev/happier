@@ -25883,6 +25883,7 @@ const de = completeWorkspaceSyncTranslation({
     error: {
         componentUnavailable: 'Die Arbeitsbereichssynchronisierung ist in diesem Build nicht verfügbar. Installiere die erforderliche Komponente und versuche es erneut.',
         machineOffline: 'Der Zielcomputer ist nicht verfügbar. Verbinde ihn erneut und versuche es noch einmal.',
+        machineCarrierUnavailable: 'Die sichere Verbindung zwischen diesen Computern ist nicht verfügbar.',
         machinesUnreachable: 'Diese Computer erreichen sich nicht, auch nicht über das Relay dieses Home. Prüfe, ob eine Firewall oder ein VPN einen von beiden blockiert, und versuche es dann erneut.',
         machinesUnreachableNoRelay: 'Diese Computer erreichen sich nicht. Verbinde beide mit demselben Netzwerk oder bitte die Person, die dieses Home betreibt, ein Relay zuzulassen. Versuche es dann erneut.',
         destinationNeedsPreparation: 'Der Zielordner muss vorbereitet werden, bevor die Synchronisierung beginnen kann.',

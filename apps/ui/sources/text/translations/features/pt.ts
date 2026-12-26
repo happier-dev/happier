@@ -26353,6 +26353,7 @@ const pt = completeWorkspaceSyncTranslation({
     error: {
         componentUnavailable: 'A sincronização do espaço de trabalho não está disponível nesta compilação. Instala o componente necessário e tenta novamente.',
         machineOffline: 'O computador de destino não está disponível. Volta a ligá-lo e tenta novamente.',
+        machineCarrierUnavailable: 'A conexão segura entre estes computadores não está disponível.',
         machinesUnreachable: 'Estes computadores não conseguem ligar-se entre si, nem através do relay deste Home. Verifica se alguma firewall ou VPN bloqueia um deles e tenta novamente.',
         machinesUnreachableNoRelay: 'Estes computadores não conseguem ligar-se entre si. Liga-os à mesma rede ou pede a quem gere este Home que permita um relay. Depois, tenta novamente.',
         destinationNeedsPreparation: 'A pasta de destino precisa de ser preparada antes de iniciar a sincronização.',

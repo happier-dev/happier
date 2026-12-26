@@ -48,7 +48,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime session.handoff seed transp
       abort: async () => {},
     }));
     const token = [Buffer.from('{}').toString('base64url'), Buffer.from('{"sub":"guest"}').toString('base64url'), 'sig'].join('.');
-    const createRuntime = (withSignedSeed: boolean) => createProductionDaemonWorkspaceSyncRuntime({
+    const createRuntime = (withSignedSeed: boolean, withCarrier = true) => createProductionDaemonWorkspaceSyncRuntime({
       happyHomeDir: dir,
       activeServerDir: join(dir, 'server'),
       activeServerId: 'home',
@@ -56,7 +56,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime session.handoff seed transp
       releaseChannel: 'publicdev',
       credentials: { token, encryption: null },
       ...(withSignedSeed ? { callWorkspaceSeedExport } : {}),
-      openMachineCarrierTunnel,
+      ...(withCarrier ? { openMachineCarrierTunnel } : {}),
       requestDirectTransferPayloadFile,
     }, {
       createTargetAuthority: ((deps: Parameters<ProductionDaemonWorkspaceSyncFactories['createTargetAuthority']>[0]) => {
@@ -167,6 +167,11 @@ describe('createProductionDaemonWorkspaceSyncRuntime session.handoff seed transp
       code: 'workspace_sync_update_required',
     });
     expect(callMachineRpc).not.toHaveBeenCalled();
+
+    createRuntime(true, false);
+    await expect(capturedDeps!.bootstrap!.materializeRemoteSeed!(seedRequest)).rejects.toMatchObject({
+      code: 'machine_carrier_unavailable',
+    });
   });
 
   it('opens sealed workspace sync seed content on SOURCE after Home strips carrierPublicKey from workspaceSyncSeedRouting', async () => {

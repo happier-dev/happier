@@ -26396,6 +26396,7 @@ const pl = completeWorkspaceSyncTranslation({
     error: {
         componentUnavailable: 'Synchronizacja obszaru roboczego nie jest dostępna w tej kompilacji. Zainstaluj wymagany składnik i spróbuj ponownie.',
         machineOffline: 'Komputer docelowy jest niedostępny. Połącz go ponownie i spróbuj jeszcze raz.',
+        machineCarrierUnavailable: 'Bezpieczne połączenie między tymi komputerami jest niedostępne.',
         machinesUnreachable: 'Te komputery nie mogą się ze sobą połączyć, nawet przez relay tego Home. Sprawdź, czy zapora sieciowa lub VPN nie blokuje któregoś z nich, i spróbuj ponownie.',
         machinesUnreachableNoRelay: 'Te komputery nie mogą się ze sobą połączyć. Podłącz oba do tej samej sieci albo poproś osobę prowadzącą ten Home, aby zezwoliła na relay. Potem spróbuj ponownie.',
         destinationNeedsPreparation: 'Folder docelowy wymaga przygotowania przed rozpoczęciem synchronizacji.',

@@ -1,5 +1,6 @@
 import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readWorkspaceSyncRuntimeErrorCode } from '@/workspaces/sync/workspaceSyncSidecarLifecycle';
+import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 import { startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { assertWorkspaceSyncResolutionExportSucceeded, assertWorkspaceSyncSeedExportSucceeded, prepareAdmittedWorkspaceSyncTransfer, prepareSignedWorkspaceSyncSeed, workspaceSyncSeedCopyProgress, type CallWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
@@ -1046,7 +1047,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               }
             }).finally(() => linkRoot?.release());
         }
-        if (!input.openMachineCarrierTunnel || !input.requestDirectTransferPayloadFile) {
+        if (!input.openMachineCarrierTunnel) throw machineCarrierUnavailableError();
+        if (!input.requestDirectTransferPayloadFile) {
           throw compositionError('target_bootstrap_offline', 'Workspace sync source seed is unavailable');
         }
         const seedRequest = {

@@ -1364,7 +1364,7 @@ export async function bootstrapMachineSyncRuntime(
     const handoffAccountId = storedCredentials && readAccountIdFromToken(storedCredentials.token);
     const handoffServerId = configuration.activeServerId;
     const peerMediationApi = params.peerMediationApi;
-    const handoffOpenCarrier = storedCredentials && handoffAccountId && peerMediationApi ? createWorkspaceMachineCarrierTunnelOpen({
+    const handoffOpenCarrier = storedCredentials && handoffAccountId && peerMediationApi && params.machineIrohRuntime ? createWorkspaceMachineCarrierTunnelOpen({
       accountId: handoffAccountId, localMachineId: params.machineId, runtime: params.machineIrohRuntime,
       resolveTrustRoots: params.resolvePeerMediationTrustRoots ?? (() => []),
       resolveVerifiedHomeId: async () =>
@@ -1449,7 +1449,7 @@ export async function bootstrapMachineSyncRuntime(
           : {}),
       },
       {
-        acquireSessionHandoffPayloadTransport,
+        ...(handoffOpenCarrier ? { acquireSessionHandoffPayloadTransport } : {}),
         sessionHandoffLocalInstallationId: handoffInstallationId,
         secretSources: params.secretSources,
         savedSecretOperationContext: params.savedSecretOperationContext,

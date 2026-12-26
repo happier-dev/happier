@@ -26385,6 +26385,7 @@ const ca = completeWorkspaceSyncTranslation({
     error: {
         componentUnavailable: 'La sincronització de l’espai de treball no està disponible en aquesta compilació. Instal·la el component necessari i torna-ho a provar.',
         machineOffline: 'L’ordinador de destinació no està disponible. Torna’l a connectar i torna-ho a provar.',
+        machineCarrierUnavailable: 'La connexió segura entre aquests ordinadors no està disponible.',
         machinesUnreachable: 'Aquests ordinadors no es poden connectar entre si, ni tan sols amb el relay d’aquest Home. Comprova que cap tallafoc ni VPN en bloquegi cap i torna-ho a provar.',
         machinesUnreachableNoRelay: 'Aquests ordinadors no es poden connectar entre si. Connecta’ls a la mateixa xarxa o demana a qui gestiona aquest Home que permeti un relay. Després, torna-ho a provar.',
         destinationNeedsPreparation: 'Cal preparar la carpeta de destinació abans d’iniciar la sincronització.',

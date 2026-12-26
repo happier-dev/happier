@@ -88,6 +88,7 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
       loadSessionMetadata,
       stopSessionForHandoff: stop,
       resolveServerFeaturesSnapshot: () => features,
+      acquirePayloadTransport: async () => { throw new Error('Preflight attempted a payload transfer'); },
       admitExistingSessionState: async () => null,
       requesterBootstrapBoundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.invalid', happyHomeDir: activeServerDir,
         getObservedServerIdentityId: () => 'home' },

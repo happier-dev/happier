@@ -32,6 +32,7 @@ import {
 
 import type { RpcHandlerManager } from '../../rpc/RpcHandlerManager';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 import { createSessionLifecycleRpcActionExecutor } from '@/rpc/handlers/sessionLifecycleActionExecutor';
 import {
   registerSessionLifecycleRpcHandlers,
@@ -560,6 +561,10 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
         agentBundle ? { bundleFormat: agentBundle.format } : {})
         ?? (agentBundle && await readSessionHandoffBundleRefusal(agentBundle));
       if (refusal) return { ok: false, ...refusal };
+      if (!params.acquirePayloadTransport) {
+        const unavailable = machineCarrierUnavailableError();
+        return { ok: false, errorCode: unavailable.code, error: unavailable.message };
+      }
     }
     return {
       protocolVersion: 3,

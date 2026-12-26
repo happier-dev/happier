@@ -1,4 +1,4 @@
-import { chmod, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -13,6 +13,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createWorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
+import { computeWorkspaceSyncPolicyDigest } from '@/workspaces/sync/workspaceSyncTypes';
 
 import { createTrackedSessionHandoffCoordinator } from './createTrackedSessionHandoffCoordinator';
 
@@ -34,7 +35,10 @@ describe('a move to a computer whose Agent version cannot open the conversation'
     { source: 'opencode v2.6.7', target: '1.19.6', names: /OpenCode 2\b.*OpenCode 1\b/u },
     { source: '1.14.41', target: '1.19.6', names: null },
     { source: '1.19.6', target: null, names: null },
-  ])('from $source to $target is decided before the source starts', async ({ source, target, names }) => {
+    { source: '1.19.6', target: '1.19.6', names: null, missingCarrier: 'conversation' },
+    { source: '1.19.6', target: '1.19.6', names: null, missingCarrier: 'copy_once' },
+    { source: '1.19.6', target: '1.19.6', names: null, missingCarrier: 'filled_copy_once' },
+  ])('from $source to $target is decided before the source starts ($missingCarrier)', async ({ source, target, names, missingCarrier }) => {
     await withTempDir('handoff-agent-version-', async root => {
       const executable = join(root, 'opencode');
       const install = async (version: string) => {
@@ -58,10 +62,11 @@ describe('a move to a computer whose Agent version cannot open the conversation'
         authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
       registerMachineSessionHandoffRpcHandlers({ rpcHandlerManager: receiving, localMachineId: 'target',
         runtimeConfig: { activeServerDir: root },
+        ...(!missingCarrier ? { acquirePayloadTransport: async () => { throw new Error('Preflight attempted a payload transfer'); } } : {}),
         readHandoffTargetMachineMetadata: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }) });
-      const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'server-1',
-        readCredentials: async () => ({ token: 'owner-token', encryption: null }),
-        callMachine: async ({ method, request }) => {
+      const callMachine = vi.fn<NonNullable<Parameters<typeof createTrackedSessionHandoffCoordinator>[0]['callMachine']>>(
+        async ({ method, request }) => {
+          if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3) return { ok: false, errorCode: 'workspace_capture_started' };
           expect(method).toBe(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET);
           // The same process stands in for the other computer, which has its own OpenCode.
           if (target === null) await unlink(executable);
@@ -69,15 +74,25 @@ describe('a move to a computer whose Agent version cannot open the conversation'
           return await receiving.invokeLocal(method, request, { rpcContext: { machineAdmission: {
             actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'target',
             installationId: 'target-installation', role: 'manage', encryptionMode: 'plain' } } });
-        },
+        });
+      const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'server-1',
+        readCredentials: async () => ({ token: 'owner-token', encryption: null }),
+        callMachine,
         workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never,
           bootstrap: async () => { throw new Error('Unexpected workspace bootstrap'); } }),
       });
       await install(source);
       const start = vi.fn(async () => ({ ok: false as const, errorCode: 'source_started', error: 'source_started' }));
+      const targetPath = join(root, 'target');
+      await mkdir(targetPath);
+      if (missingCarrier === 'filled_copy_once') await writeFile(join(targetPath, 'keep.txt'), 'existing work');
+      const copyOnce = missingCarrier === 'copy_once' || missingCarrier === 'filled_copy_once';
+      const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
 
       const result = await coordinate({ operationId: 'version-check',
-        actionInput: { sessionId, targetMachineId: 'target', targetPath: '/target', stateTransfer: 'transfer' },
+        actionInput: { sessionId, targetMachineId: 'target', targetPath, stateTransfer: 'transfer',
+          ...(copyOnce ? { accountServerId: 'server-1',
+            workspaceAction: { kind: 'copy_once', contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } } : {}) },
         start, signal: new AbortController().signal, publishOwnerUpdate: vi.fn() });
 
       // Another Account's own question gets no answer about this computer's Agent.
@@ -86,7 +101,11 @@ describe('a move to a computer whose Agent version cannot open the conversation'
         agentBundle: { agentId: 'opencode', format: 'v1' },
       }, { rpcContext: { machineAdmission: { actorAccountId: 'mallory', custodianAccountId: 'alice', machineId: 'target',
         installationId: 'target-installation', role: 'use', encryptionMode: 'plain' } } })).toMatchObject({ protocolVersion: 3 });
-      if (target === null) {
+      if (missingCarrier) {
+        expect(result).toMatchObject({ ok: false, errorCode: 'machine_carrier_unavailable' });
+        expect(callMachine.mock.calls.map(([request]) => request.method)).toEqual([RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET]);
+        expect(start).not.toHaveBeenCalled();
+      } else if (target === null) {
         expect(result).toMatchObject({ ok: false, errorCode: 'agent_cli_missing' });
         expect(start).not.toHaveBeenCalled();
       } else if (names) {

@@ -16377,6 +16377,7 @@ const enWorkspaceSync = {
       'Workspace sync is unavailable in this build. Install the required component, then try again.',
     machineOffline:
       'The destination machine is unavailable. Reconnect it, then try again.',
+    machineCarrierUnavailable: 'The secure connection between these computers is unavailable.',
     machinesUnreachable: 'These machines can’t reach each other, even through this Home’s relay. Check that no firewall or VPN blocks either one, then try again.',
     machinesUnreachableNoRelay: 'These machines can’t reach each other. Connect both to the same network, or ask the person who runs this Home to allow a relay. Then try again.',
     destinationNeedsPreparation:
