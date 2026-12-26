@@ -1,6 +1,6 @@
 import type { TracedMessage } from '../reducerTracer';
 import type { ReducerState } from '../reducer';
-import { isStreamingToolResultMessage } from '../helpers/streamingToolResult';
+import { readToolResultProgressOffset } from '../helpers/streamingToolResult';
 import { applyToolResultUpdateToReducerMessage } from '../helpers/applyToolResultUpdateToReducerMessage';
 import { bufferOrphanToolResult } from '../helpers/orphanToolResults';
 import type { ToolResultUpdate } from '../helpers/toolResultUpdateTypes';
@@ -74,11 +74,14 @@ export function runToolResultsPhase(params: Readonly<{
                     const messageId = mainMessageId ?? sidechain?.messageId;
                     if (!messageId) {
                         const toolResult = toToolResultUpdate(c);
+                        const offset = readToolResultProgressOffset(msg);
+                        // Orphans with equal timestamps drain in lexical key order, progress before completion.
+                        const phase = offset === null ? 'final' : String(offset).padStart(String(Number.MAX_SAFE_INTEGER).length, '0');
                         bufferOrphanToolResult({
                             state,
                             toolUseId: c.tool_use_id,
                             result: {
-                                key: `${msg.id}:${contentIndex}:${isStreamingToolResultMessage(msg) ? 0 : 1}`,
+                                key: `${msg.id}:${contentIndex}:${phase}`,
                                 createdAt: msg.createdAt,
                                 meta: resultMeta,
                                 toolResult,

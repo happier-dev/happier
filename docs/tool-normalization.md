@@ -71,7 +71,9 @@ The CLI forwards progress as `stdoutChunk` with `_stream: true`. On completion, 
 
 A final value that starts with all previously streamed text replaces it. Otherwise the CLI appends the final value. A provider that repeats the entire prefix as a genuine new chunk can therefore lose that repetition. An explicit `rawOutput.stdout` removes the ambiguity.
 
-The CLI reuses the same transcript row for progress and completion. The UI deduplicates these two phases separately so the final result can close a running tool. Older clients that deduplicate both phases together may need a session reload to show the saved result.
+The CLI reuses the same transcript row for progress and completion. Each terminal progress result can carry `_streamOffset`, the UTF-16 length of stdout before this chunk. The UI uses the offset to ignore redelivery while keeping identical text at different positions. Progress without an offset shares the first chunk’s identity. The final result has a separate identity and supplies the complete output. Older clients that deduplicate both phases together may need a session reload to show the saved result.
+
+Grok preserves terminal output deltas through throttling and string limits because a later update may omit the text. Its usual limits still apply to other fields.
 
 ### Codex local-control: where tool events come from
 

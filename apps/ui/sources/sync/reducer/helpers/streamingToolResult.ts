@@ -1,10 +1,13 @@
 import type { NormalizedMessage } from '../../typesRaw';
 
-// A durable ACP result row can carry progress first and a final result under the same id.
-export function isStreamingToolResultMessage(message: NormalizedMessage): boolean {
-  if (message.role !== 'agent' || message.content.length !== 1) return false;
+// Legacy progress shares one identity per row. New ACP deltas carry the UTF-16
+// length of the preceding stdout, so equal text at two offsets is still distinct.
+export function readToolResultProgressOffset(message: NormalizedMessage): number | null {
+  if (message.role !== 'agent' || message.content.length !== 1) return null;
   const result = message.content[0];
-  return result?.type === 'tool-result' && coerceStreamingToolResultChunk(result.content) !== null;
+  if (result?.type !== 'tool-result' || !coerceStreamingToolResultChunk(result.content)) return null;
+  const offset: unknown = result.content._streamOffset;
+  return typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
 }
 
 export function coerceStreamingToolResultChunk(

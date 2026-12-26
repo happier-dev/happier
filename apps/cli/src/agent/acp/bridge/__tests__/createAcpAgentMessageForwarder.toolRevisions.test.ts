@@ -200,12 +200,17 @@ describe('ACP update lifecycle → stable transcript revision integration', () =
   it('keeps streamed history out of call revisions without dropping repeated deltas', () => {
     const { ctx, sent } = createTerminalContext();
     const update = { sessionUpdate: 'tool_call_update', toolCallId: 'repeated', kind: 'execute' };
-    for (const data of ['first ', 'ha', 'ha']) {
+    for (const data of ['😀', 'ha', 'ha']) {
       handleToolCallUpdate({ ...update, status: 'in_progress', meta: { terminal_output: { data } } }, ctx);
     }
-    expect(JSON.stringify(ctx.toolCalls.get(update.toolCallId)?.snapshot)).not.toContain('first ');
+    expect(JSON.stringify(ctx.toolCalls.get(update.toolCallId)?.snapshot)).not.toContain('😀');
+    expect(sent.filter((body) => body.type === 'tool-result')).toMatchObject([
+      { output: { stdoutChunk: '😀', _streamOffset: 0 } },
+      { output: { stdoutChunk: 'ha', _streamOffset: 2 } },
+      { output: { stdoutChunk: 'ha', _streamOffset: 4 } },
+    ]);
     handleToolCallUpdate({ ...update, status: 'completed' }, ctx);
-    expect(sent.at(-1)).toMatchObject({ type: 'tool-result', output: { stdout: 'first haha' } });
+    expect(sent.at(-1)).toMatchObject({ type: 'tool-result', output: { stdout: '😀haha' } });
   });
 
   it('preserves exact opaque call ids instead of collapsing whitespace-distinct identities', () => {

@@ -63,7 +63,7 @@ describe('transcript reducer stable tool-call revisions', () => {
             .not.toHaveProperty('staleOnly');
     });
 
-    it.each(['main', 'sidechain', 'before call'])('accepts a final result on the same row as progress (%s)', (scope) => {
+    it.each(['main', 'sidechain', 'before call', 'buffered progress', 'legacy'])('accepts a final result on the same row as progress (%s)', (scope) => {
         const state = createReducer();
         const sidechainId = scope === 'sidechain' ? 'parent' : undefined;
         const call = {
@@ -84,20 +84,29 @@ describe('transcript reducer stable tool-call revisions', () => {
                 uuid: 'stable-result-uuid', parentUUID: null,
             }],
         });
-        const chunk = result({ stdoutChunk: 'first ', _stream: true, _terminal: true });
-        const final = result({ stdout: 'first last', _terminal: true });
+        const progress = (stdoutChunk: string, offset: number) => result({
+            stdoutChunk, _stream: true, _terminal: true,
+            ...(scope === 'legacy' ? {} : { _streamOffset: offset }),
+        });
+        const final = result({ stdout: 'go12345678haha!', _terminal: true });
         const tool = () => {
             const ids = sidechainId ? state.sidechainToolIdToMessageId : state.toolIdToMessageId;
             return state.messages.get(ids.get('opaque-tool-call-id')!)?.tool;
         };
 
-        if (scope !== 'before call') reducer(state, [call]);
-        reducer(state, [chunk]);
-        reducer(state, [chunk]);
-        if (scope !== 'before call') expect(tool()).toMatchObject({ state: 'running', result: { stdout: 'first ' } });
+        if (scope === 'main' || scope === 'sidechain' || scope === 'legacy') reducer(state, [call]);
+        for (const chunk of [progress('go', 0), progress('12345678', 2), progress('ha', 10), progress('ha', 12)]) {
+            reducer(state, [chunk]);
+            reducer(state, [chunk]);
+        }
+        if (scope === 'buffered progress') reducer(state, [call]);
+        if (scope !== 'before call') {
+            const stdout = scope === 'legacy' ? 'go' : 'go12345678haha';
+            expect(tool()).toMatchObject({ state: 'running', result: { stdout } });
+        }
         reducer(state, [final]);
         if (scope === 'before call') reducer(state, [call]);
-        expect(tool()).toMatchObject({ state: 'completed', result: { stdout: 'first last' } });
+        expect(tool()).toMatchObject({ state: 'completed', result: { stdout: 'go12345678haha!' } });
         expect(reducer(state, [final]).messages).toHaveLength(0);
     });
 

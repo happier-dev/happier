@@ -142,7 +142,13 @@ function buildTerminalResult(
   };
 }
 
-function emitTerminalOutputFromMeta(data: string, update: SessionUpdate, ctx: HandlerContext, toolCallId: string): void {
+function emitTerminalOutputFromMeta(
+  data: string,
+  offset: number,
+  update: SessionUpdate,
+  ctx: HandlerContext,
+  toolCallId: string,
+): void {
   const toolName = ctx.toolCalls.get(toolCallId)?.toolName
     ?? ctx.transport.extractToolNameFromId?.(toolCallId)
     ?? (typeof update.kind === 'string' ? update.kind : 'unknown');
@@ -150,7 +156,7 @@ function emitTerminalOutputFromMeta(data: string, update: SessionUpdate, ctx: Ha
     type: 'tool-result',
     toolName,
     callId: toolCallId,
-    result: { stdoutChunk: data, _stream: true, _terminal: true },
+    result: { stdoutChunk: data, _stream: true, _streamOffset: offset, _terminal: true },
   });
 }
 
@@ -194,7 +200,9 @@ export function projectToolCallUpdate(
     terminalResult: buildTerminalResult(merged, terminalData, previous?.terminalStdout),
   });
   if (!accepted) return { handled: true };
-  if (terminalChunk) emitTerminalOutputFromMeta(terminalChunk, update, ctx, toolCallId);
+  if (terminalChunk) {
+    emitTerminalOutputFromMeta(terminalChunk, previous?.terminalStdout?.length ?? 0, update, ctx, toolCallId);
+  }
 
   return {
     handled: true,
