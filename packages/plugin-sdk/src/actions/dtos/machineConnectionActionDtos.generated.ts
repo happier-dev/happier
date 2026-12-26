@@ -387,6 +387,12 @@ export type MachineConnectionActionResultById = {
                         proxyReason: 'invalid_home_proxy_configuration';
                     } | {
                         carrier: null;
+                        readinessRefusal: {
+                            status: number;
+                            retryable: boolean;
+                        };
+                    } | {
+                        carrier: null;
                         waitingReason: 'home_identity_mismatch' | 'home_unreachable';
                     };
                 };
