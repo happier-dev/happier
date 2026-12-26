@@ -49,7 +49,7 @@ export type ManagedLifecycleState =
       deleteAt?: number }>
   | Readonly<{ kind: 'storageUnknown' }>
   /** `deletedAt`: when a Delete the person asked for was seen to have ended it. `deletable`: its access to the Home hasn't ended yet. */
-  | Readonly<{ kind: 'absent'; deletedAt?: number; deletable?: true }>
+  | Readonly<{ kind: 'absent'; deletedAt?: number; deletable?: true; refusal?: string }>
   /** Its provider doesn't find it with the connection as it is now. Another account's key says that of a computer that still runs. */
   | Readonly<{ kind: 'notFound'; provider?: string }>
   | Readonly<{ kind: 'expired' }>
@@ -282,8 +282,9 @@ export function describeManagedLifecycleState(
         word: t('managedMachines.inspect.notCreated') };
     // An ended resource can't come back; creating another is its own step through the configurator.
     case 'absent':
-      return { ...present('neutral', { detail: state.deletedAt === undefined ? t('managedPower.resourceAbsent')
-        : t('files.pane.page.deletedAt', { time: formatAsOfTime(state.deletedAt) }) },
+      return { ...present(state.refusal ? 'warning' : 'neutral', { cause: state.refusal,
+        detail: state.deletedAt === undefined ? t('managedPower.resourceAbsent')
+          : t('files.pane.page.deletedAt', { time: formatAsOfTime(state.deletedAt) }) },
       // Archive keeps a cloud computer signed in, so until its Delete that is the one action that ends it, last.
       state.deletable ? ['createAnother', 'deleteNow'] : ['remove', 'createAnother']), word: t('managedPower.ended') };
     case 'notFound':

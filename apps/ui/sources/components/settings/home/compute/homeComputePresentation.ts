@@ -2,6 +2,7 @@ import type { HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
 import type { HomeComputeProviderV1, HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
 
+import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
 import { managedSizeDimensions } from '@/components/settings/machines/managed/managedConfigurationPresentation';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -59,12 +60,12 @@ export function homeComputeTotals(read: HomeComputeReadV1) {
   };
 }
 
-/** What the provider wants from the operator before it starts anything again; null when it said nothing the operator can act on. */
+/** The last unsuccessful Start's reason in the operator's provider row. */
 export function homeComputeStartRefusal(row: HomeComputeProviderRow): string | null {
   switch (row.lastStart?.code) {
     case 'native_billing_required': return t('homeGovernance.compute.billUnpaid');
     case 'native_authorization_failed': return t('homeGovernance.compute.refusedKey');
-    default: return null;
+    default: return row.lastStart?.code ? describeManagedCreationFailureCode({ code: row.lastStart.code }) ?? null : null;
   }
 }
 

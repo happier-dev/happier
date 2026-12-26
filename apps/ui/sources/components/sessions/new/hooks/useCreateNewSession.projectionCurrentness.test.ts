@@ -1187,14 +1187,17 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         { made: 'the Home', reload: 'after the Session started', later: null, pressedAgain: true },
         { made: 'the Home', reload: 'after the Session started', later: 'Written after Send', pressedAgain: true },
         { made: 'the Home', reload: 'after the Session started', later: null, pressedAgain: true, arrived: false },
-        { made: 'the Home', reload: 'while the Home still worked', later: null, stopped: 'failure' },
+        { made: 'the Home', reload: 'while the Home still worked', later: null, stopped: 'failure',
+            failure: { code: 'guest_payload_missing', copy: 'managedMachines.creation.homeFilesMissing', retainedNative: true } as const },
+        { made: 'the Home', reload: 'while the Home still worked', later: null, stopped: 'failure',
+            failure: { code: 'dedicated_identity_unsupported', copy: 'managedMachines.creation.serverImageUnsupported', retainedNative: false } as const },
         { made: 'the Home', reload: 'after the Session started', later: 'Written after Send' },
         { made: 'its controller', reload: 'before its request was answered', later: null, deleted: 'before the answer' },
         { made: 'the Home', reload: 'while the Home still worked', later: null, deleted: 'before the answer' },
         { made: 'the Home', reload: 'after the Session started', later: null, deleted: 'while its Session is looked up' },
         { made: 'its controller', reload: 'before its request was answered', later: null, arrived: false },
         { made: 'the Home', reload: 'after the Session started', later: null, arrived: false },
-    ])('settles the draft of a start on a computer made by $made after a reload $reload (newer text: $later, deleted: $deleted, stopped: $stopped, first message arrived: $arrived, disk: $disk, pressed again: $pressedAgain)', async ({ made, reload, later, deleted, stopped, arrived = true, disk, pressedAgain = false }) => {
+    ])('settles the draft of a start on a computer made by $made after a reload $reload (newer text: $later, deleted: $deleted, stopped: $stopped, refusal: $failure.code, first message arrived: $arrived, disk: $disk, pressed again: $pressedAgain)', async ({ made, reload, later, deleted, stopped, failure, arrived = true, disk, pressedAgain = false }) => {
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const { deleteSessionDraft, flushSessionDraft, flushSessionDraftLocally, getSessionComposerDraftSnapshot, listNewSessionDraftProjections, reloadSessionDraftFromLocalPersistence,
             resetSessionDraftRepositoryForTests, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -1256,6 +1259,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             });
             onTestFinished(() => storageWrite.mockRestore());
         }
+        const homeRequestIds: string[] = [];
         if (home) managedConsentHttp = async (path, init) => {
             if (path === managedMachineActionEndpointPathV1('machines.managed.birth.get')) {
                 // A Session produced for this request can be found by its creation tag before the computer links to it.
@@ -1265,7 +1269,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 if (disk) {
                     durableBeforeAdmission = committed;
                 }
-                managedAcquireRequests.push(JSON.parse(String(init?.body)).originalActionEnvelope.input);
+                const envelope = JSON.parse(String(init?.body)).originalActionEnvelope;
+                homeRequestIds.push(envelope.requestId);
+                managedAcquireRequests.push(envelope.input);
                 return await new Promise<Response>(() => {});
             }
             if (path === '/v1/machines/managed/controller/admit-control' && managedMachine) {
@@ -1351,6 +1357,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 selectedMachineId: pressedAgain ? 'm1' : null,
                 selectedMachine: pressedAgain ? createMachineFixture({ id: 'm1', storageMode: 'plain' }) : null,
                 promptStore: createNewSessionPromptStore(later ?? draft()!.input),
+                ...(failure ? { authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp',
+                    prompt: draft()!.input, agentTarget: null, profileId: '', permissionMode: 'default', connectedServices: null }) } : {}),
                 launchUserAttemptId: draft()?.launchUserAttemptId, router: { push: vi.fn(), replace },
                 onManagedMachineAcquisitionChange: () => {},
                 onManagedMachineEnrolled: async () => {},
@@ -1393,7 +1401,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     const run = () => {
                         const current = composer.getCurrent();
                         return presentNewSessionManagedRun({ selection, acquisition, select: () => {},
-                            progress: current.managedMachineCreationProgress, retainedMachine: current.retainedManagedMachine,
+                            progress: current.managedMachineCreationProgress, retainedMachine: current.retainedManagedMachine ?? undefined,
                             retryCreation: current.retryManagedMachineCreation, cancel: current.cancelManagedMachineCreation });
                     };
                     if (stopped?.startsWith('cancel')) {
@@ -1415,17 +1423,39 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     await vi.waitFor(() => expect(drafts!.findByTestId(`session-draft-launching:new-session:${draftId}`)).toBeTruthy());
                     await vi.waitFor(() => expect(run()).toMatchObject({ kind: 'run', failure: null, onCancel: expect.any(Function),
                         steps: expect.arrayContaining([expect.objectContaining({ id: 'install', state: 'running' })]) }));
-                    if (stopped === 'failure') {
+                    if (failure) {
+                        const { t } = await import('@/text');
+                        const { managedCreationState } = await import('@/components/settings/machines/managed/managedCreationPresentation');
+                        const { describeManagedLifecycleState } = await import('@/components/settings/machines/managed/managedLifecyclePresentation');
+                        if (failure.retainedNative) {
+                            const { replaceManagedMachinePresetLaunchNameV1, projectManagedMachinePresetForRecipientV1 } =
+                                await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+                            const withNativeResource = replaceManagedMachinePresetLaunchNameV1({ presetId: preset.id, mode: 'plain',
+                                launchName: launch.name, content, nativeResult: { kind: 'bound', resource } });
+                            managedPresetContent = projectManagedMachinePresetForRecipientV1({
+                                content: withNativeResource, recipients: [], recipientAccountId: 'account-a',
+                            });
+                        }
                         await act(async () => {
-                            managedMachine = { ...row(false), creationState: 'canceled', homeCreation: { errorCode: 'credential_unavailable' } };
+                            managedMachine = { ...row(false), creationState: 'canceled', desired: 'delete', allocation: 'confirmed-absent',
+                                intentRevision: 1, observation: { availability: 'absent', observedAt: 2 },
+                                homeCreation: { errorCode: failure.code } };
                             publishHomeAccountChange(runtime.serverId, undefined, { source: 'socket', managedMachineChangedIds: ['made'] });
                         });
                         await vi.waitFor(() => expect(composer.getCurrent().managedMachineCreationProgress).toMatchObject({
-                            kind: 'failed', managedId: 'made', code: 'credential_unavailable',
+                            kind: 'failed', managedId: 'made', code: failure.code,
                         }));
+                        expect(run()).toMatchObject({ kind: 'run', busy: false, failure: { cause: t(failure.copy) } });
+                        expect(describeManagedLifecycleState(managedCreationState(composer.getCurrent().retainedManagedMachine!.machine)))
+                            .toMatchObject({ cause: t(failure.copy) });
                         expect(drafts!.findByTestId(`session-draft-launching:new-session:${draftId}`)).toBeNull();
                         expect(draft()?.input).toBe('Submitted work');
                         expect(replace).not.toHaveBeenCalled();
+                        await act(async () => { void composer.getCurrent().handleCreateSession(); });
+                        await vi.waitFor(() => expect(managedAcquireRequests).toHaveLength(2));
+                        expect(homeRequestIds).toEqual([requestId, expect.any(String)]);
+                        expect(homeRequestIds[1]).not.toBe(requestId);
+                        expect(managedAcquireRequests.at(-1)).toMatchObject({ agentStart: { initialInput: { text: 'Submitted work' } } });
                         return;
                     }
                     await act(async () => {
@@ -1486,6 +1516,42 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             resetSessionDraftRepositoryForTests();
         }
     });
+    it('keeps the Home refusal when cleanup finishes before the open composer reads the admitted computer', async () => {
+        const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const { createManagedMachineSelectionDraft } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
+        const { receipt: { launch, controller: _controller, ...facts } } = await createManagedDraft();
+        const preset = { id: 'guest-preset', revision: 1, homeId: runtime.serverIdentityId };
+        const content = { t: 'plain' as const, v: { v: 1 as const, name: launch.name, launch } };
+        const selection = createManagedMachineSelectionDraft({ selection: { kind: 'preset', ...preset },
+            receipt: { ...facts, launch }, presetContentOverride: { content }, presetOrigin: { ...preset, homeCreates: true }, archiveEffect: 'keep' });
+        managedConsentHttp = async (path, init) => {
+            if (path !== '/v1/machines/managed/controller/admit') return null;
+            const envelope = JSON.parse(String(init?.body)).originalActionEnvelope;
+            managedAcquireRequests.push(envelope.input);
+            managedMachine = ManagedMachineV1Schema.parse({
+                id: 'ended', homeId: preset.homeId, custodianAccountId: 'account-a',
+                preset: { id: preset.id, revision: preset.revision, contentEncryptionMode: 'plain' },
+                creationRequestId: envelope.requestId, homeCreation: { errorCode: 'guest_payload_missing' },
+                creationState: 'canceled', allocation: 'confirmed-absent', desired: 'delete', desiredWhen: 'now', intentRevision: 1,
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            });
+            managedPresetContent = { content, recipientEnvelope: null };
+            return Response.json({ machine: managedMachine, presetContent: { content, recipients: [] }, replayed: false });
+        };
+        const composer = await mount(null, { managedMachineSelection: selection,
+            authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Submitted work',
+                agentTarget: null, profileId: '', permissionMode: 'default', connectedServices: null }),
+            selectedMachineId: null, selectedMachine: null, promptStore: createNewSessionPromptStore('Submitted work'),
+            onManagedMachineAcquisitionChange: () => {},
+            onManagedMachineEnrolled: async () => { throw new Error('unexpected_enrollment'); } });
+        try {
+            await act(async () => { await composer.getCurrent().handleCreateSession(); });
+            expect(managedAcquireRequests).toHaveLength(1);
+            expect(composer.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', managedId: 'ended', code: 'guest_payload_missing' });
+            expect(composer.params.promptStore.getPrompt()).toBe('Submitted work');
+        } finally { await composer.unmount(); }
+    });
+
     // Owner ruling 2026-12-05: the creation stands above the draft's composer; no Session exists until the machine is ready.
     it('keeps a refused creation on the draft with its ways forward, and Retry sends the same draft again', async () => {
         const { presentNewSessionManagedRun } = await import('./screenModel/newSessionManagedRun');

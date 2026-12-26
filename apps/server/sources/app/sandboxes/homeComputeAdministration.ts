@@ -16,7 +16,7 @@ import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeC
 import { COMPUTE_ROUTED_SETTING_KEYS, HomeSettingsMutationAbortError, setHomeSettingsInTx } from '@/app/home/settings/homeSettings';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
-import { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { ManagedMachineError, readManagedAdmissionState } from '@/app/machines/managed/managedRows';
 import { openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 import { createHostedMachineAccountContext, createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy,
     readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
@@ -83,14 +83,20 @@ export async function readHomeCompute(input: HomeComputeSettingsRead & Readonly<
             const last = await tx.hostedSandboxLease.findFirst({ where: { provider: entry.id,
                 OR: [{ startedAt: { not: null }, status: { not: 'failed' } },
                     { status: 'failed', ...(refusal?.isEnded ? { endedAt: { gt: new Date(refusal.at) } } : {}) }] }, orderBy: { createdAt: 'desc' },
-                select: { status: true, startedAt: true, createdAt: true } });
+                select: { accountId: true, managedMachineId: true, status: true, startedAt: true, createdAt: true } });
+            // A failed reservation can name the same refusal the Home already recorded on the unjoined creation.
+            const failedCreation = last?.status === 'failed' && (!refusal || refusal.isEnded) ? await tx.managedMachine.findFirst({
+                where: { id: last.managedMachineId, custodianAccountId: last.accountId, enrolledMachineId: null },
+                select: { admittedInput: true },
+            }) : null;
+            const code = failedCreation ? readManagedAdmissionState(failedCreation.admittedInput).homeCreation?.errorCode : undefined;
             const { on, millicredits } = usage.get(entry.id)!;
             const provider = described[index];
             providers.push({ entry, ...(provider ? { name: provider.name, service: provider.service } : {}),
                 hasKey: Object.hasOwn(keys, entry.id), running: on, stopped: stopped.get(entry.id) ?? 0,
                 standardHoursThisMonth: millicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR,
                 ...(refusal && !refusal.isEnded ? { lastStart: { result: 'failed' as const, code: refusal.code, at: refusal.at } } : last ? { lastStart: { result: last.status === 'failed' ? 'failed' : 'started',
-                    at: (last.startedAt ?? last.createdAt).getTime() } } : {}) });
+                    at: (last.startedAt ?? last.createdAt).getTime(), ...(code && code !== 'creation_canceled' ? { code } : {}) } } : {}) });
         }
         return { ok: true, result: { revision: input.revision, isDeploymentLocked: ENTRIES.some(entry => readServerConfigRaw(process.env, entry)),
             providers, choices, access: readHomeComputeAccess(input.env), plansDecide: resolveHomeComputerPlans(input.env, input.now).plansDecide } };

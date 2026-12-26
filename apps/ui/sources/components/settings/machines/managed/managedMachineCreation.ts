@@ -104,7 +104,7 @@ function managedHomeEnrollmentProgress(machine: ManagedMachineReadSnapshotV1): E
 export function readManagedHomeCreationProgress(machine?: ManagedMachineReadSnapshotV1): Extract<ManagedMachineCreationProgress, {
     kind: 'enrollment_pending' | 'failed' | 'ready';
 }> | undefined {
-    if (!machine?.homeCreation || machine.archivedAt !== undefined || machine.desired === 'delete' && machine.desiredWhen === 'now') return;
+    if (!machine?.homeCreation || machine.archivedAt !== undefined) return;
     if (isManagedHomeCreationPending(machine)) return managedHomeEnrollmentProgress(machine);
     const code = machine.homeCreation.errorCode;
     if (code) return code === 'creation_canceled' ? undefined : { kind: 'failed', managedId: machine.id, code };
@@ -507,7 +507,9 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         input.onAcquisitionChange(acquisition);
     }
     if (deletes && alreadyAdmitted && isManagedMachineGone(alreadyAdmitted)) return alreadyDeleted(alreadyAdmitted.id);
-    if (!deletes && alreadyAdmitted?.creationState !== undefined && alreadyAdmitted.creationState !== 'active') return fail('enrollment_retired');
+    if (!deletes && alreadyAdmitted && alreadyAdmitted.creationState !== 'active') {
+        return fail(homeCreationFailure(alreadyAdmitted, input.scope.serverId) ?? 'enrollment_retired');
+    }
     if (!acquisition.managedId || input.retryInstallation) {
         if (input.retryInstallation && (!alreadyAdmitted?.resource || alreadyAdmitted.allocation !== 'bound')) return fail('installation_retry_unavailable');
         const actionId = input.retryInstallation ? 'machines.managed.bootstrap.retry' as const : 'machines.managed.acquire' as const;
@@ -655,7 +657,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     const operationError = observedOperation?.state === 'failed' ? observedOperation.error : undefined;
     if (deletes && isManagedMachineGone(machine)) return alreadyDeleted(machine.id);
     if (!deletes && machine.creationState !== 'active' || machine.allocation === 'confirmed-absent') {
-        return fail(operationError?.errorCode ?? 'enrollment_retired');
+        return fail(operationError?.errorCode ?? homeCreationFailure(machine, input.scope.serverId) ?? 'enrollment_retired');
     }
     // The Home makes this one itself and the computer starts the Session, so this app only follows the row.
     if (machine.homeCreation?.pending && !deletes) {

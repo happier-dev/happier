@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { HomeAuditListResultV1Schema, HomeComputeMachinesListResultV1Schema, HomeComputeReadV1Schema } from '@happier-dev/protocol/home/governance';
 import { registerHomeSettingsRoutes } from '@/app/api/routes/home/homeSettingsRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
@@ -308,6 +309,27 @@ it.each([
         await db.hostedSandboxLease.update({ where: { managedMachineId: managedId }, data: { endedAt: new Date(Date.now() + 1) } });
         expect(await shown()).toMatchObject({ result: 'failed' });
     }
+}, 60_000);
+
+it('keeps the guest package refusal on the computer after cleanup and tells the operator', async () => {
+    const home = await openHome();
+    expect((await home.connect()).status).toBe(200);
+    const { managedId, isAt, worker } = await orderComputer(home, (url, init) =>
+        new URL(String(url)).pathname.startsWith('/v1/runtime/guest-cli/payloads/')
+            ? Promise.resolve(new Response(null, { status: 404 })) : home.web.request(url, init));
+    await isAt('failed');
+    const read = async () => {
+        const response = await home.owner.post(managedMachineActionEndpointPathV1('machines.managed.get'), { homeId, managedId });
+        expect(response.status, response.text).toBe(200);
+        return unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(response.body));
+    };
+    await vi.waitFor(async () => expect(await read()).toMatchObject({
+        desired: 'delete', allocation: 'confirmed-absent', homeCreation: { errorCode: 'guest_payload_missing' },
+    }));
+    expect(home.web.state.created).toBe(1);
+    expect(home.web.sandboxes.size).toBe(0);
+    expect((await home.read()).providers[0]?.lastStart).toMatchObject({ result: 'failed', code: 'guest_payload_missing' });
+    await worker.stop();
 }, 60_000);
 
 it('keeps a computer in the list whose provider has not deleted it yet', async () => {

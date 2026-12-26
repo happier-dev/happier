@@ -196,9 +196,12 @@ export function managedConfirmedAbsenceState(machine: Pick<ManagedMachineReadSna
     // A preset's machine never carries its native identity: that it joined, or that its Delete saw it gone, says it was made.
     const deletedAt = machine.creationState !== 'canceled' && machine.desired === 'delete' && machine.observation?.availability === 'absent'
         ? machine.observation.observedAt : undefined;
-    return machine.resource || machine.enrolledMachineId || deletedAt !== undefined
-        ? { kind: 'absent', ...(deletedAt === undefined ? {} : { deletedAt }) } : machine.creationState === 'canceled'
-            ? { kind: 'creationCanceled', ...(refusal ? { refusal } : {}) } : { kind: 'notCreated', ...(refusal ? { refusal } : {}) };
+    if (machine.resource || machine.enrolledMachineId || deletedAt !== undefined) {
+        return { kind: 'absent', ...(deletedAt === undefined ? {} : { deletedAt }),
+            ...(machine.creationState === 'canceled' && !machine.enrolledMachineId && refusal ? { refusal } : {}) };
+    }
+    return machine.creationState === 'canceled'
+        ? { kind: 'creationCanceled', ...(refusal ? { refusal } : {}) } : { kind: 'notCreated', ...(refusal ? { refusal } : {}) };
 }
 
 function managedBilling(machine: ManagedMachineReadSnapshotV1) {

@@ -4,7 +4,7 @@ import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/
 
 import type { ManagedRunPresentation } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
-import { selectManagedMachineCreationRetryAction } from '@/components/settings/machines/managed/managedMachineCreation';
+import { readManagedHomeCreationProgress, selectManagedMachineCreationRetryAction } from '@/components/settings/machines/managed/managedMachineCreation';
 import {
   isManagedCreationInterrupted,
   managedCreationStages,
@@ -85,8 +85,11 @@ export function presentNewSessionManagedRun(
   if (!draft || !selection) return null;
   const { progress } = draft;
   const removalFailed = progress.kind === 'failed' && progress.removalFailed === true;
-  // The person deleted it, maybe from a composer that is gone: nothing is left to retry or cancel.
-  if ((progress.kind === 'idle' || progress.kind === 'failed' && !removalFailed) && draft.retainedMachine?.machine.desired === 'delete') return null;
+  const made = draft.retainedMachine?.machine;
+  const deleting = made?.desired === 'delete';
+  // A Home refusal remains the result of Send while the Home removes the computer.
+  const refusedByHome = deleting && readManagedHomeCreationProgress(made)?.kind === 'failed';
+  if (deleting && !refusedByHome && (progress.kind === 'idle' || progress.kind === 'failed' && !removalFailed)) return null;
   const receipt = readManagedMachineSelectionReceipt(selection);
   const machineName =
     readManagedMachineSelectionName(selection) ?? t('common.machine');
@@ -98,13 +101,12 @@ export function presentNewSessionManagedRun(
   });
   // No controller: the app that pressed Send creates, installs and joins it, so this device must stay open (58d U5).
   const device = receipt && !receipt.controller ? readMachineAddDevice() : null;
-  const made = draft.retainedMachine?.machine;
   // A failed or interrupted creation's Cancel removes what it allocated; the draft keeps its text either way.
   const editSettings = draft.editSettings;
   const forward = {
     onChooseAnother: draft.changeMachine,
     onEditSettings: editSettings ? () => editSettings(draft.creationScope) : undefined,
-    onCancel: draft.cancel,
+    onCancel: refusedByHome ? undefined : draft.cancel,
     // Nothing runs anymore, so what the button does is delete the computer that is left.
     ...((made ? made.allocation === 'bound' || made.allocation === 'may-exist' : progress.kind === 'failed' && progress.managedId)
       ? { cancelLabel: t('common.delete') } : {}),

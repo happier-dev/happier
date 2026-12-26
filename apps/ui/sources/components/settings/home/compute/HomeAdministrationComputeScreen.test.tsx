@@ -150,14 +150,17 @@ describe('Cloud computers', () => {
         expect(line('second')).toBe('homeGovernance.compute.startFailed\nhomeGovernance.compute.stateActive · homeGovernance.compute.noPrice');
     });
 
-    it('says at the provider that its bill is unpaid, in the list and on its own page', async () => {
-        const home = await openHome({ read: { providers: [provider('first', boat, { lastStart: { result: 'failed', at: Date.now(), code: 'native_billing_required' } })] } });
+    it.each([
+        ['native_billing_required', 'homeGovernance.compute.billUnpaid'],
+        ['guest_payload_missing', 'managedMachines.creation.homeFilesMissing'],
+    ])('shows a refused start (%s) in the list and on the provider page', async (code, reason) => {
+        const home = await openHome({ read: { providers: [provider('first', boat, { lastStart: { result: 'failed', at: Date.now(), code } })] } });
         const list = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
         await appears(list, 'home-compute-provider:first');
-        expect(list.getTextContent()).toContain('homeGovernance.compute.billUnpaid');
+        expect(list.getTextContent()).toContain(reason);
         const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
         await appears(page, 'home-compute-last-start');
-        expect(page.getTextContent()).toContain('homeGovernance.compute.billUnpaid');
+        expect(page.getTextContent()).toContain(reason);
     });
 
     it.each([[25, 'homeGovernance.compute.ofAmount(amount=$25.00)'], [undefined, 'homeGovernance.compute.thisMonth']] as const)(
