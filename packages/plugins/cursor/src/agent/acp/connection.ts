@@ -32,7 +32,18 @@ export const CURSOR_ACP_RUNTIME_DEFINITION = Object.freeze({
     projectOutputFailureNotice: text => projectCursorAccountOutputFailure(text) ?? projectCursorUsageLimitNotice(text),
     projectTerminalEvidence: projectCursorWorkspaceTrustEvidence,
     projectOutputDiagnostic: (text, turn) => {
-      if (turn?.turnText !== '') return turn?.stopReason === 'end_turn' ? projectCursorUsageLimitNotice(text) : null;
+      if (turn?.turnText !== '') {
+        if (turn?.stopReason !== 'end_turn') return null;
+        // Cursor reports these transport resets as a standalone final paragraph with no ACP error metadata.
+        if (/(?:^|\n\n)Error: RetriableError: \[(?:unavailable|aborted)\] read ECONNRESET$/u.test(text)) {
+          return {
+            code: 'cursor_provider_connection_reset',
+            severity: 'error',
+            message: 'Cursor lost its connection before finishing the answer.',
+          };
+        }
+        return projectCursorUsageLimitNotice(text);
+      }
       switch (turn.stopReason) {
         case 'end_turn':
           return {
