@@ -9,10 +9,8 @@ import { configuration } from '@/configuration';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MachineMetadataChange } from './machineMetadataPublication';
 import { logger } from '@/ui/logger';
-import {
-    observeInstalledInfrastructureDeclarationChanges,
-    readInstalledInfrastructureServices,
-} from '@/daemon/local/services/launch/installedInfrastructureObservation';
+import { readInstalledInfrastructureServices } from '@/daemon/local/services/launch/installedInfrastructureObservation';
+import { observeInstalledInfrastructureDeclarationChanges } from '@/daemon/local/services/launch/installedInfrastructureDeclarationChanges';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { attachInfrastructureServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
 

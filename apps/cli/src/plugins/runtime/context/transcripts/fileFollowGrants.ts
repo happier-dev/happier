@@ -16,7 +16,7 @@ import type { JsonlFollowerMetricEvent, JsonlFollowerSource } from '@/api/sessio
 import { logger } from '@/ui/logger';
 
 import { PluginContextServiceError } from '../errors';
-import { normalizePluginFileFollowPolicy } from './fileFollow';
+import { normalizePluginFileFollowPolicy } from './fileFollowPolicy';
 
 export type TranscriptFileFollowPathGrantReason =
     | 'providerTranscriptSource'

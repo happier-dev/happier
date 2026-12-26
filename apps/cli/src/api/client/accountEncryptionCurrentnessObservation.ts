@@ -1,6 +1,6 @@
 import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { buildPromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { readApprovalProfileCatalogInvalidation, type ApprovalProfileCatalogInvalidation } from '@/settings/profiles/hydrateProfileCatalog';
+import { readApprovalProfileCatalogInvalidation, type ApprovalProfileCatalogInvalidation } from '@/settings/profiles/approvalProfileCatalogInvalidation';
 import { createAccountEncryptionCurrentnessObservation, projectAccountEncryptionIdentity, sameAccountEncryptionIdentity,
     waitForAccountEncryptionObservation, type AccountE2eeCustody, type AccountEncryptionIdentity } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';

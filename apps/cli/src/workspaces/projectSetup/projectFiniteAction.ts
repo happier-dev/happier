@@ -62,7 +62,7 @@ import { readProjectDefinitionFileBytes } from './nativeDefinitionFiles';
 import { readProjectEffectiveDefinition } from './projectEffectiveDefinition';
 import { readProjectManifest } from './projectManifestFile';
 import type { ProjectDotenvPreparation } from './projectDotenv';
-import { createProjectRuntimeDotenvPreparation, isProjectCheckoutReadAsMember, withProjectMemberWorkspaceSource } from './projectSetupReadiness';
+import { createProjectRuntimeDotenvPreparation, isProjectCheckoutReadAsMember, withProjectMemberWorkspaceSource } from './projectMemberWorkspaceSource';
 import { startProjectSetupAutostartServices } from './projectSetupAutostart';
 import { readLiteralCommandExecutedFiles } from './literalCommandFiles';
 import { prepareProjectSetup, resolveProjectSetupConfigEnvironment, type PreparedProjectSetupCommand, type PreparedProjectSetupPlan } from './projectSetupPreparation';

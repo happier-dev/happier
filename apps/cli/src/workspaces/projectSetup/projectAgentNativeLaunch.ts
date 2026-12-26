@@ -15,7 +15,7 @@ import { ProjectSetupConsentFailureDetailsV1Schema } from '@happier-dev/protocol
 import { validatePath } from '@/rpc/handlers/pathSecurity';
 import { confineWorkspaceTargetPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import { createProjectDotenvPreparation, type ProjectDotenvPreparation } from './projectDotenv';
-import { createProjectRuntimeDotenvPreparation, withProjectMemberWorkspaceSource } from './projectSetupReadiness';
+import { createProjectRuntimeDotenvPreparation, withProjectMemberWorkspaceSource } from './projectMemberWorkspaceSource';
 import { isProjectNativeProcessUncertain } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
 import { ProjectNativeToolchainUncertainError } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import { startProjectSetupAutostartServices, type ProjectSetupAutostartContext } from './projectSetupAutostart';

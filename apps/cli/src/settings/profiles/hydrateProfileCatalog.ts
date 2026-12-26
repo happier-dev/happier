@@ -1,7 +1,6 @@
 import { sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { $ZodError } from 'zod/v4/core';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
-import { artifactKindsMayIncludeKindV1, readArtifactKindsChangeHintV1, type ChangeEntry } from '@happier-dev/protocol/changes';
 import type { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { logger } from '@/ui/logger';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
@@ -13,7 +12,7 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { captureSavedSecretOperationContext } from '@/settings/secrets/forwardedSavedSecretOperationContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, loadReadableApprovalProfilesV1, listReadableApprovalProfilesV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { loadReadableApprovalProfilesV1, listReadableApprovalProfilesV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { commitActiveApprovalProfileCatalog } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { beginActiveProfileCatalogRefresh, commitActiveProfileCatalog, getActiveAccountSettingsSnapshot,
@@ -101,17 +100,6 @@ export async function refreshDemandedActiveProfileCatalog(input: Readonly<{ toke
   const credentials = await readStoredCredentials();
   if (!credentials || !sameAccountSignIn(credentials.token, input.token)) return;
   await refreshCapturedProfileCatalog({ credentials, signal: input.signal }, true);
-}
-
-export type ApprovalProfileCatalogInvalidation = Readonly<{ artifactIds?: readonly string[] }>;
-
-/** Shared Artifact kind routing for active and requester-owned approval catalogs. */
-export function readApprovalProfileCatalogInvalidation(changes: readonly ChangeEntry[]): ApprovalProfileCatalogInvalidation | null {
-  const changed = changes.filter(change => change.kind === 'artifact'
-    && artifactKindsMayIncludeKindV1(readArtifactKindsChangeHintV1(change.hint), [APPROVAL_PROFILE_ARTIFACT_KIND_V1]));
-  if (!changed.length) return null;
-  return changed.every(change => !artifactKindsMayIncludeKindV1(readArtifactKindsChangeHintV1(change.hint), []))
-    ? { artifactIds: [...new Set(changed.map(change => change.entityId))] } : {};
 }
 
 const pendingApprovalProfiles = new Map<string | SavedSecretOperationContextV1, Promise<readonly ReadableApprovalProfileV1[]>>();

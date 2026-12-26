@@ -17,7 +17,6 @@ import { createMachineServiceControlAction } from '@/session/actions/cliActionDe
 import { createMachineServicesRuntime } from './machineServices';
 import { selectVisibleMachineProjectServices } from './machineServiceDisclosure';
 import {
-    observeInstalledInfrastructureDeclarationChanges,
     openSystemdUnitDbusMonitor,
     readInstalledCloudflaredService,
     readInstalledInfrastructureServices,
@@ -26,6 +25,7 @@ import {
     type InstalledInfrastructureIo,
     type SystemdUnitMonitorEvent,
 } from './installedInfrastructureObservation';
+import { observeInstalledInfrastructureDeclarationChanges } from './installedInfrastructureDeclarationChanges';
 import type { DockerEngineEventSource } from './dockerEngineObservation';
 
 const CONTAINER_ID = 'a'.repeat(64);

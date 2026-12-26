@@ -49,7 +49,7 @@ import type { OwnServerDeploymentTargetHostInput, OwnServerDeploymentRuntime } f
 import { withdrawFirewallPermitForHost } from './privateServicePublicationHost';
 import { readEnvironmentDomainSecretLaunchAdmissionForHost } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
-import { notifyInstalledInfrastructureDeclarationChanged } from '@/daemon/local/services/launch/installedInfrastructureObservation';
+import { notifyInstalledInfrastructureDeclarationChanged } from '@/daemon/local/services/launch/installedInfrastructureDeclarationChanges';
 import { createCloudflareConnectorSetupSteps, createCloudflareConnectorRemovalSteps,
     ensureNativeCloudflareConnector, observeNativeCloudflareConnector, removeNativeCloudflareConnector,
     type MachineSetupApplyResultV1 } from '@happier-dev/cli-common/machineSetup';

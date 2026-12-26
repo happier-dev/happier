@@ -18,7 +18,7 @@ import { PROJECT_DEFINITION_INSPECT_ACTION_ID, PROJECT_WORKTREE_PORTS_REASSIGN_A
 import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import { readDaemonTerminalPtyConfig } from '@/terminal/pty/config';
 import { createProjectDotenvPreparation } from '@/workspaces/projectSetup/projectDotenv';
-import { createProjectRuntimeDotenvPreparation } from '@/workspaces/projectSetup/projectSetupReadiness';
+import { createProjectRuntimeDotenvPreparation } from '@/workspaces/projectSetup/projectMemberWorkspaceSource';
 
 // Only OS permissions and process launch are replaced. The framed worker,
 // read port, source lifetime and canonical Project inspection remain real.

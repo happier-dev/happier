@@ -13,6 +13,7 @@ import type { InfrastructureServiceDeclaration } from '@/plugins/runtime/invocat
 import { readNativeComposeEngine } from './nativeComposeEngine';
 import { observeDockerEngine, openDockerEngineEvents, type DockerEngineEventSource } from './dockerEngineObservation';
 import { readInstalledCaddyService } from './installedCaddyObservation';
+import { notifyInstalledInfrastructureDeclarationChanged } from './installedInfrastructureDeclarationChanges';
 
 const unknown: ManagedServiceNativeObservationV1 = { phase: 'unknown', readiness: 'not_reported', endpoint: null };
 const stopped: ManagedServiceNativeObservationV1 = { phase: 'stopped', readiness: 'not_ready', endpoint: null };
@@ -62,18 +63,6 @@ export type InstalledInfrastructureServiceRead =
 export type InstalledInfrastructureSourceRead =
     | Readonly<{ sourceId: string; status: 'ready'; declarations: readonly InfrastructureServiceDeclaration[] }>
     | Readonly<{ sourceId: string; status: 'absent' | 'unavailable' }>;
-
-const declarationListeners = new Set<(machineId: string) => void>();
-
-/** Wakes on settled native install/replace/removal of any infrastructure service. */
-export function notifyInstalledInfrastructureDeclarationChanged(machineId: string): void {
-    for (const listener of declarationListeners) listener(machineId);
-}
-
-export function observeInstalledInfrastructureDeclarationChanges(listener: (machineId: string) => void): () => void {
-    declarationListeners.add(listener);
-    return () => { declarationListeners.delete(listener); };
-}
 
 function currentEnv(): Record<string, string> {
     return Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));

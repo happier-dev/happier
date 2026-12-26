@@ -5,18 +5,11 @@ import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo
 import type { InfrastructureServiceDeclaration } from '@/plugins/runtime/invocation/services/infrastructureManagedServices';
 import { readNativeComposeEngine } from './nativeComposeEngine';
 import { observeDockerEngine, openDockerEngineEvents } from './dockerEngineObservation';
-import {
-    notifyInstalledInfrastructureDeclarationChanged,
-} from './installedInfrastructureObservation';
+import { notifyInstalledInfrastructureDeclarationChanged } from './installedInfrastructureDeclarationChanges';
 
 const unknown: ManagedServiceNativeObservationV1 = { phase: 'unknown', readiness: 'not_reported', endpoint: null };
 const stopped: ManagedServiceNativeObservationV1 = { phase: 'stopped', readiness: 'not_ready', endpoint: null };
 const running: ManagedServiceNativeObservationV1 = { phase: 'running', readiness: 'not_reported', endpoint: null };
-
-/** Wakes on the recipe's settled native install/replace, after its effect. */
-export function notifyInstalledCaddyDeclarationChanged(machineId: string): void {
-    notifyInstalledInfrastructureDeclarationChanged(machineId);
-}
 
 /** Inventory and events use the installed daemon's exact Docker profile. This
  * capture reads one positively recipe-owned occurrence and never launches Caddy. */
@@ -64,7 +57,7 @@ export async function readInstalledCaddyService(machineId: string, signal: Abort
                         if (lifetime.aborted) return;
                         const row = rows?.[0];
                         const matches = typeof row === 'object' && row !== null && 'configurationMatches' in row ? row.configurationMatches : undefined;
-                        if (rows?.length === 0 || matches === false) notifyInstalledCaddyDeclarationChanged(machineId);
+                        if (rows?.length === 0 || matches === false) notifyInstalledInfrastructureDeclarationChanged(machineId);
                         const state = typeof row === 'object' && row !== null && 'State' in row ? row.State : undefined;
                         const phase = typeof state === 'object' && state !== null && 'Status' in state ? state.Status : undefined;
                         observation = matches === true ? phase === 'running' ? running

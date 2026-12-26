@@ -58,7 +58,7 @@ import { privateServiceForwardAcquisitionError, projectDeploymentFailure } from 
 import { openDeploymentBackupDestinationForHost, prepareOwnServerPreMigrationBackupOperandsForHost, prepareOwnServerBackupRunOperandsForHost, prepareOwnServerBackupRepositoryOperandsForHost } from './backupDestination';
 import { materializeCaddyInitialConfigV1 } from './caddyRouteMaterialization';
 import { enrollOwnServerAppServices } from './appEnrollment';
-import { notifyInstalledCaddyDeclarationChanged } from '@/daemon/local/services/launch/installedCaddyObservation';
+import { notifyInstalledInfrastructureDeclarationChanged } from '@/daemon/local/services/launch/installedInfrastructureDeclarationChanges';
 export { openDeploymentBackupDestinationForHost, prepareOwnServerPreMigrationBackupOperandsForHost, prepareOwnServerBackupRunOperandsForHost } from './backupDestination';
 
 type LaunchInput = Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0];
@@ -852,7 +852,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                     caddyObservation: { privateNetworks: [...request.privateNetworks] },
                                     runNative: run, native, elevation, signal });
                             } }));
-                        notifyInstalledCaddyDeclarationChanged(host.machineId);
+                        notifyInstalledInfrastructureDeclarationChanged(host.machineId);
                         return result;
                     });
                 } };

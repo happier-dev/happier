@@ -20,7 +20,6 @@ function makeRefresher(name: string, shouldFail = false) {
 vi.mock('@/settings/profiles/hydrateProfileCatalog', () => ({
   refreshDemandedActiveProfileCatalog: makeRefresher('profiles', true),
   refreshDemandedActiveApprovalProfileCatalog: makeRefresher('approvalProfiles'),
-  readApprovalProfileCatalogInvalidation: vi.fn(),
 }));
 vi.mock('@/providers/settings/hydrate', () => ({
   refreshDemandedActiveProviderConnectionsCatalog: makeRefresher('providerConnections'),

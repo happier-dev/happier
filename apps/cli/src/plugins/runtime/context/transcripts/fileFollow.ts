@@ -20,11 +20,9 @@ import {
     normalizeTranscriptFileFollowAbsolutePath,
     resolveTranscriptFileFollowRealPath,
 } from './fileFollowGrants';
+import { normalizePluginFileFollowPolicy, normalizePositiveInteger } from './fileFollowPolicy';
 
 type WatchFile = (file: string, onFileChange: (file: string) => void) => () => void;
-
-const MIN_POLL_INTERVAL_MS = 25;
-const MAX_POLL_INTERVAL_MS = 60_000;
 
 type TranscriptFileFollowAccessRequest = Readonly<{
     path: string;
@@ -261,52 +259,6 @@ function notifyPluginResetHandler(input: AgentTranscriptFileFollowInput, event: 
         return;
     }
     Promise.resolve(input.onReset({ reason: event.reason })).catch(() => undefined);
-}
-
-export function normalizePluginFileFollowPolicy(
-    input: AgentTranscriptFileFollowInput['policy'],
-    base: JsonlFollowPolicyInputV1 | undefined,
-): JsonlFollowPolicyInputV1 {
-    const normalized = { ...(base ?? {}) };
-    if (input?.pollIntervalMs !== undefined) {
-        const pollIntervalMs = normalizeBoundedPollInterval(input.pollIntervalMs, 'pollIntervalMs');
-        normalized.activeBurstPollIntervalMs = pollIntervalMs;
-        normalized.activeFallbackPollIntervalMs = pollIntervalMs;
-        normalized.idleFallbackPollIntervalMs = pollIntervalMs;
-    }
-    if (input?.missingFileRetryIntervalMs !== undefined) {
-        normalized.missingFileRetryIntervalMs = normalizeBoundedPollInterval(
-            input.missingFileRetryIntervalMs,
-            'missingFileRetryIntervalMs',
-        );
-    }
-    if (input?.maxDrainRowsPerTick !== undefined) {
-        normalized.maxDrainRowsPerTick = normalizePositiveInteger(input.maxDrainRowsPerTick, 'maxDrainRowsPerTick');
-    }
-    if (input?.maxDrainBytesPerTick !== undefined) {
-        normalized.maxDrainBytesPerTick = normalizePositiveInteger(input.maxDrainBytesPerTick, 'maxDrainBytesPerTick');
-    }
-    return normalized;
-}
-function normalizeBoundedPollInterval(value: number, fieldName: string): number {
-    const normalized = normalizePositiveInteger(value, fieldName);
-    if (normalized < MIN_POLL_INTERVAL_MS || normalized > MAX_POLL_INTERVAL_MS) {
-        throw new PluginContextServiceError(
-            'PLUGIN_TRANSCRIPTS_FILE_FOLLOW_POLICY_INVALID',
-            `ctx.transcripts.fileFollow.follow policy.${fieldName} must be between ${MIN_POLL_INTERVAL_MS} and ${MAX_POLL_INTERVAL_MS}`,
-        );
-    }
-    return normalized;
-}
-
-function normalizePositiveInteger(value: number, fieldName: string): number {
-    if (!Number.isFinite(value) || value <= 0) {
-        throw new PluginContextServiceError(
-            'PLUGIN_TRANSCRIPTS_FILE_FOLLOW_POLICY_INVALID',
-            `ctx.transcripts.fileFollow.follow policy.${fieldName} must be a positive integer`,
-        );
-    }
-    return Math.trunc(value);
 }
 
 async function resolveFollowFilePath(params: Readonly<{
