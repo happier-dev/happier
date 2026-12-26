@@ -817,6 +817,20 @@ test('of the runs that wait for a worker, the one that has waited longest goes f
   assert.deepEqual(order, ['long', 'late']);
 });
 
+test('a run whose place another one took meanwhile asks again and starts', { skip }, t => {
+  const { base, repo, env, launcher: command } = checkout(t);
+  // The launcher sorts the answers before it takes a place. Here another one asks the worker again at that moment.
+  const sort = execFileSync('bash', ['-c', 'command -v sort'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'bin/sort'), `#!/bin/bash
+[ -e ${base}/late ] || { touch ${base}/late; for one in ${repo}/.git/direct-tests/answers/w.large.*; do
+  case $one in *.lock) ;; *) sed -i "1s/.*/$(($(date +%s) + 1))/" "$one" ;; esac; done; }
+exec ${sort} "$@"
+`, { mode: 0o755 });
+  const late = spawnSync(command, ['--worker', '--', 'echo', 'started'], { cwd: repo, env, encoding: 'utf8', timeout: 25_000 });
+  assert.equal(late.stdout.trim(), 'started', late.stderr);
+  assert.ok(existsSync(join(base, 'late')));
+});
+
 test('the types of one package go before the small runs that came earlier', { skip, timeout: 60_000 }, async t => {
   const { base, repo, env, worker, launcher: command } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', smallPlaces: 1 }], commandExecution: { targets: ['w'] } }));

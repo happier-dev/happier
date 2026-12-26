@@ -678,14 +678,14 @@ ask_worker() {
 free_places() { cat "$@" 2>/dev/null | awk '/^[0-9]+ [0-9]+$/ { places += $2 } END { print places + 0 }'; }
 
 # Of the places in the answer of the worker, one is for this launcher. Who comes too late asks again.
-take_place() { # worker
-  local file; file=$(cat "$own/file.$1")
+# In a shell of its own, which gives the lock back however it ends: a launcher that kept it waited for itself, and all others for it.
+take_place() ( # worker
+  file=$(cat "$own/file.$1")
   exec 5>"$file.lock"; lock 5
-  [ "$(head -n 1 "$file" 2>/dev/null)" = "$(head -n 1 "$own/answer.$1")" ] || return 1
+  [ "$(head -n 1 "$file" 2>/dev/null)" = "$(head -n 1 "$own/answer.$1")" ] || exit 1
   awk -v takes="$(needed_memory "$size")" 'FNR == 2 { if (--$2 < 1) exit 1; $1 = ($1 > takes ? $1 - takes : 0) } { print }' "$file" >"$own/taken" \
     && cp "$own/taken" "$file.new" && mv "$file.new" "$file" || rm -f "$file"
-  exec 5>&-
-}
+)
 
 # What every script on a worker starts with.
 prelude() {
