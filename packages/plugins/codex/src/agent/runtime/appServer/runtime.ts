@@ -1961,7 +1961,9 @@ export function createCodexAppServerRuntime(
     subagents: params.host.subagents,
     logger: params.host.logger,
     // Runs deliver child transcript events under the host's active parent turn.
-    publish: (event) => publishRuntimeEvent(pendingTurn ? { ...event, turnId: pendingTurn.sessionTurnId } : event),
+    publish: (event) => publishRuntimeEvent(params.happierSessionId === undefined && pendingTurn
+      ? { ...event, turnId: pendingTurn.sessionTurnId }
+      : event),
     observeReasoning: observeAssistantReasoningNotification,
     readFailureMessage: (notificationParams) => createErrorFromAppServerNotification(notificationParams, null).message,
   });
