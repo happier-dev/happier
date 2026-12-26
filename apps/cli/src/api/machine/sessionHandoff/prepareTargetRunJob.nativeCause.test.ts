@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -56,4 +56,53 @@ it('retains the native import cause through durable settlement and result-get af
     expect(JSON.stringify(result)).not.toContain(root);
     expect(JSON.stringify(result)).not.toContain(bundle.remoteSessionId);
   } finally { log.mockRestore(); await runtime.dispose(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); }
+});
+
+it.skipIf(process.platform === 'win32')('uses the handoff folder and reports a temporary OpenCode server exit', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'handoff-opencode-exit-'));
+  const targetPath = join(root, 'target');
+  const launcherPath = join(root, 'launcher');
+  const executable = join(root, 'opencode');
+  await Promise.all([mkdir(targetPath), mkdir(launcherPath)]);
+  await writeFile(executable, `#!/bin/sh
+if [ "$1" = --version ]; then printf '1.19.6\\n'; exit 0; fi
+if [ "$1" != serve ]; then exit 2; fi
+pwd -P > serve-cwd.txt
+printf 'private startup detail\\n' >&2
+exit 42
+`, { mode: 0o700 });
+  vi.stubEnv('HAPPIER_OPENCODE_PATH', executable);
+  vi.stubEnv('HAPPIER_STACK_INVOKED_CWD', launcherPath);
+  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.opencode'] } });
+  try {
+    const activeServerDir = join(root, 'server');
+    const sourceExportStore = createSessionHandoffSourceExportStore({ activeServerDir });
+    const handoffId = 'opencode_service_exit';
+    const jobId = 'prepare_opencode_service_exit';
+    const remoteSessionId = 'ses_0199b7a4c3f0AbCdEfGhIjKlMn';
+    const agentBundle = await sourceExportStore.writeAgentBundleFile({ handoffId, agentBundle: {
+      agentId: 'opencode', remoteSessionId,
+      exportJsonBase64: Buffer.from(JSON.stringify({ info: { id: remoteSessionId, directory: launcherPath }, messages: [] })).toString('base64'),
+    } });
+    await sourceExportStore.save({ handoffId, exportedAtMs: 1, sourceMachineId: 'source', targetMachineId: 'source', agentBundle });
+    const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    const request = { handoffId, sourceMachineId: 'source', targetMachineId: 'source', targetPath,
+      negotiatedTransportStrategy: 'server_routed_stream' as const, sourceSessionStorageMode: 'persisted' as const, endpointCandidates: [] };
+    await runSessionHandoffPrepareTargetJob({ activeServerDir, jobId, handoffId,
+      createdAtMs: 1, request, actualTransportStrategy: 'server_routed_stream',
+      pendingStatus: { handoffId, jobId, status: 'pending', phase: 'staging_target', recoveryActions: [] },
+      prepareJobStore, sourceExportStore, prepareTargetJobLeaseOwnerId: `test:${process.pid}`,
+      importSessionBundle: (bundle, targetPath, sessionStorageMode) => importSessionHandoffAgentBundle({ bundle, targetPath, sessionStorageMode }) });
+    expect((await readFile(join(targetPath, 'serve-cwd.txt'), 'utf8')).trim()).toBe(await realpath(targetPath));
+    const handler = createSessionHandoffPrepareTargetResultGetActionHandler({
+      prepareJobStore, readPersistedPrepareJob, isTerminalHandoffStatus,
+      invalidRequest: () => ({ ok: false, errorCode: 'invalid_request' }) });
+    const result = SessionHandoffPrepareTargetResultGetResponseSchema.parse(await handler({ handoffId }));
+    expect(result).toMatchObject({ ok: false, errorCode: 'awaiting_recovery',
+      failureCause: { phase: expect.stringMatching(/^managed_service\./), errorCode: 'plugin_managed_server_process_exited' },
+      error: expect.stringContaining('plugin_managed_server_process_exited') });
+    expect(JSON.stringify(result)).not.toContain('private startup detail');
+    expect(JSON.stringify(result)).not.toContain(root);
+  } finally { await runtime.dispose(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); }
 });

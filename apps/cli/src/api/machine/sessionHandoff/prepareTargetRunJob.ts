@@ -324,13 +324,17 @@ export async function runSessionHandoffPrepareTargetJob(
       const failedAtMs = Date.now();
       const currentJob = await prepareJobStore.read(jobId);
       const typedImportFailure = resolveTypedImportFailure(error);
+      const cause = projectActionFailureCauseV1(error, 'session_handoff.target_import', { allowUnknownErrorCode: true });
+      const serviceCause = cause.phase.startsWith('managed_service.') ? cause : undefined;
       const lastErrorCode = typedImportFailure?.code ?? resolvePrepareTargetFailureCode(error);
       const missingAgent = lastErrorCode === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
       const lastErrorMessage = typedImportFailure
         ? resolveTypedImportFailureMessage(typedImportFailure)
         : missingAgent
           ? 'The Agent is not installed on the destination.'
-          : error instanceof Error ? error.message : 'Failed to prepare handoff target';
+          : serviceCause
+            ? `The destination Agent's temporary service could not start (${serviceCause.errorCode ?? serviceCause.phase}).`
+            : error instanceof Error ? error.message : 'Failed to prepare handoff target';
       const { failure: _previousFailure, ...currentStatusWithoutFailure } =
         currentJob?.status ?? pendingStatus;
       const failedStatus: SessionHandoffStatus = {
@@ -352,7 +356,7 @@ export async function runSessionHandoffPrepareTargetJob(
         ...(lastErrorCode ? { lastErrorCode } : {}),
         lastErrorMessage,
         ...(error instanceof SessionHandoffTypedImportError ? { diagnostics: error.diagnostics } : {}),
-        ...(typedImportFailure || missingAgent ? { failureCause: projectActionFailureCauseV1(error, 'session_handoff.target_import', { allowUnknownErrorCode: true }) } : {}),
+        ...(typedImportFailure || missingAgent || serviceCause ? { failureCause: cause } : {}),
         status: failedStatus,
       }));
       if (typedImportFailure) {

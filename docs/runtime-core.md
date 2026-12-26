@@ -4493,6 +4493,11 @@ operation read and exact replay. This requires the target-job producer to attach
 the diagnostics to the Action failure. The current result-get carrier supplies
 the native code alone.
 
+When a temporary destination service fails to start during import, the target
+job retains the managed service owner's typed cause. The existing
+`awaiting_recovery` result carries that cause to the requester without exposing
+the process's raw startup output.
+
 In 0.3 development, the Target handoff capture carries private-checkout
 refusals in the existing Project Open shape. Its failure cause retains the
 checkout owner's reason. The direct reply and current operation reads and

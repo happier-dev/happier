@@ -90,6 +90,7 @@ export function createSessionHandoffPrepareTargetResultGetActionHandler(
         return {
           ok: false,
           errorCode: statusCode,
+          ...(persistedJob.failureCause ? { failureCause: persistedJob.failureCause } : {}),
           error: persistedJob.lastErrorMessage ?? `Prepare-target job is ${statusCode}`,
         } as const;
       }

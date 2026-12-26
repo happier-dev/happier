@@ -338,7 +338,7 @@ export const openCodeHandoffSurface = {
         }
         return imported;
       } catch (error) {
-        if (isMissingAgent(error)) throw error;
+        if (isMissingAgent(error) || (isPluginError(error) && error.data.failureCause)) throw error;
         return {
           ok: false,
           code: 'target_import_failed',

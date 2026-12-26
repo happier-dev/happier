@@ -148,7 +148,7 @@ export async function prepareMemberSessionHandoffImport(
                 failureCause: record.failureCause,
                 diagnostics: record.diagnostics,
               })
-            : Object.assign(new Error(record.message), { code: record.code });
+            : Object.assign(new Error(record.message), { code: record.code, failureCause: record.failureCause });
         }
         return await projectImportedSessionHandoffState({
           value: record.value,
