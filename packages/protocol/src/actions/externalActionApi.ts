@@ -77,7 +77,7 @@ import { deploymentOperationForRootActionV1, isDeploymentDomainChildActionIdV1, 
   isDeploymentEnvironmentMetadataReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1,
   DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1,
-  DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1,
+  DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1,
   DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentNativeReadActionIdV1, isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { DeploymentReviewedCandidateV1Schema } from '../deployments/deploymentCandidatePublicationV1.js';
@@ -2264,6 +2264,9 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     && value.actionId !== DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1
     && !(native && 'kind' in native && (native.kind === 'backup' || native.kind === 'restore')
       && ('authentication' in value || value.accountId === value.custodianAccountId))
+    && !(value.accountId === value.custodianAccountId
+      && (native && 'kind' in native && native.kind === 'promote'
+        || value.actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && publication?.environmentId === value.environmentId))
     && !('authentication' in value && (value.deploymentChildRoot === true || value.actionId === 'deployments.teardown'
       || value.actionId === 'deployments.restart' || value.actionId === 'deployments.receipts.observe')))
     || value.target.kind !== 'machine')) {

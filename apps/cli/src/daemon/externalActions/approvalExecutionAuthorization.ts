@@ -11,7 +11,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { readRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isManagedEnrollmentPolicyChildAccountCustody, isOriginalOwnAccountActionCustody, readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { admitOwnApiTokenAccountRoot, prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { admitOwnApiTokenAccountRoot, keepsOpenedTokenDeploymentRoot, prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { openExternalActionRequestV2, type ExternalActionApiTokenContentAccessV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -36,7 +36,9 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
     Promise<ActionExecutorContext['actionsSettings'] | null>;
   daemonWorkSignal: AbortSignal;
 }>): NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']> {
-  const prepareRequesterContext: NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']> = async ({ authorization, approvedAction, originalActionEnvelope, signal }) => {
+  type Request = Parameters<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>[0];
+  type Prepared = NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>>>;
+  const prepareRequesterContext: (request: Request) => Promise<(Prepared & Readonly<{ openedTokenInput?: unknown }>) | null> = async ({ authorization, approvedAction, originalActionEnvelope, signal }) => {
     if ('credentialId' in authorization.binding) {
       // Artifact decoding drops private ports. Rebuild the same signed
       // HTTP custody used at ingress without lending Account credentials.
@@ -107,9 +109,9 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
             ...(openedOwnAccountRoot ? { openedOwnAccountRoot } : {}), resolveEncryption: input.resolveEncryption });
         if (!content) {
           releaseAccess?.();
-          return !plain && !access && !openedOwnAccountRoot ? { authorization: projected } : null;
+          return !plain && !access && !openedOwnAccountRoot ? { authorization: projected, openedTokenInput: actionInput } : null;
         }
-        return { authorization: projected, dispose: async () => { content.dispose(); releaseAccess?.(); } };
+        return { authorization: projected, openedTokenInput: actionInput, dispose: async () => { content.dispose(); releaseAccess?.(); } };
       } catch (error) {
         releaseAccess?.();
         throw error;
@@ -159,8 +161,9 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
   };
   return async request => {
     const workflowRequester = input.prepareWorkflowRequester?.(request);
-    const prepared: Awaited<ReturnType<typeof prepareRequesterContext>> = workflowRequester ?? await prepareRequesterContext(request);
-    if (!prepared) return null;
+    const requesterContext: Awaited<ReturnType<typeof prepareRequesterContext>> = workflowRequester ?? await prepareRequesterContext(request);
+    if (!requesterContext) return null;
+    const { openedTokenInput, ...prepared } = requesterContext;
     try {
       let authorization = prepared.authorization;
       const binding = authorization.binding;
@@ -196,7 +199,9 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         if (!projected) { await prepared.dispose?.(); return null; }
         authorization = projected;
       }
-      authorization = retainVerifiedExternalActionRequester({ authorization, isCurrent });
+      authorization = retainVerifiedExternalActionRequester({ authorization, isCurrent,
+        ...(openedTokenInput !== undefined && keepsOpenedTokenDeploymentRoot(binding)
+          ? { openedCiDeploymentRoot: structuredClone(openedTokenInput) } : {}) });
       // The approved step names its Run to Home, as a step without an Ask does.
       if (workflowRequester) authorization = admitAcceptedWorkflowRunAuthorization(authorization, workflowRequester.runId);
       if (authorization.invocationTransportKey && await readReviewedExternalActionInput({ authorization,

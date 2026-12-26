@@ -96,7 +96,7 @@ import { isExternalActionRequestAbort, readSessionInputAdmissionDiagnostic, refu
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isSessionStopChildRootV1, isSessionStopChildV1, readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { readDeploymentChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
-import { deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isManagedEnrollmentPolicyChildActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
@@ -1528,6 +1528,22 @@ export function isGuestApiTokenActionCustody(binding: ExternalActionExecutionAut
     || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return false;
   // Every other Action's local work chooses its folder and system user from the sign-in, which a key doesn't bring.
   return binding.actionId === ACTION_INVOKE_ACTION_ID_V1;
+}
+
+/**
+ * A person's own API key or assistant connection asks their own computer for a deployment. Steps on another
+ * computer go out with this computer's sign-in, as its scheduled work does. The key's signed request bounds each step.
+ */
+export function isOwnApiTokenDeploymentCustody(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return 'credentialId' in binding && binding.deploymentChildRoot === true && binding.accountId === binding.custodianAccountId
+    && !binding.sessionActionOrigin && !binding.workflowActionOrigin;
+}
+
+/** A key's Deploy or Rollback keeps its opened request, so its steps on this computer are checked against it. */
+export function keepsOpenedTokenDeploymentRoot(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return 'credentialId' in binding && Boolean(binding.deploymentChildRoot)
+    && (binding.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || binding.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1)
+    && !binding.workflowActionOrigin && !binding.sessionActionOrigin;
 }
 
 /** A Local History read by an API key of somebody who doesn't own the Machine. It uses no Account, only this Machine's store. */

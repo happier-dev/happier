@@ -1242,12 +1242,7 @@ class AuthModule {
         }
         const comparison = input.deploymentReadAdmission && 'telemetryComparison' in input.deploymentReadAdmission
             ? input.deploymentReadAdmission.telemetryComparison : undefined;
-        const environmentId = metadataEnvironmentId ?? comparison?.environmentId
-            ?? (input.actionId === 'deployments.deploy' || input.actionId === 'deployments.rollback' || input.actionId === 'action.operations.get'
-                || domainRoot || nativeMemberRoot || ingressUpdateRoot || configureRoot || telemetryRoot
-                || 'authentication' in input && (input.actionId === 'deployments.promote'
-                    || input.actionId === 'deployments.teardown')
-                ? nativeAdmission?.environmentId : undefined);
+        const environmentId = metadataEnvironmentId ?? comparison?.environmentId ?? nativeAdmission?.environmentId;
         if (input.environmentId !== undefined && input.environmentId !== environmentId) {
             throw refuse('environment_mismatch');
         }

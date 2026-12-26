@@ -6,18 +6,25 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import {
+  DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
+  DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1,
+  DEPLOYMENT_RESTART_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { createCredentialedAccountArtifactStore } from '../../../../../../cli/src/api/artifacts/accountArtifactStore';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '../../../../../../cli/src/api/clientCompatibility/cliClientCompatibility';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { createDaemonApprovalExecutionAuthorizationPreparer } from '../../../../../../cli/src/daemon/externalActions/approvalExecutionAuthorization';
 import { executeExternalAction } from '../../../../../../cli/src/daemon/externalActions/executeExternalAction';
 import { createHostActionOperationRuntime } from '../../../../../../cli/src/daemon/actionOperations/createHostActionOperationRuntime';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '../../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createDaemonDeploymentActionDeps } from '../../../../../../cli/src/deployments/createDaemonDeploymentActionDeps';
 import { createOwnServerDockerBoundary } from '../../../../../../cli/src/deployments/targets/ownServer/ownServerDeployment.testkit';
+import { resolveOwnServerDeploymentIdentityForHost } from '../../../../../../cli/src/deployments/targets/ownServer/paths';
 import { createOwnServerDeploymentRuntimeForHost } from '../../../../../../cli/src/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
 import { readRequesterDeploymentArtifactStore } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createFilesystemEffectAdmission } from '../../../../../../cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
@@ -26,7 +33,10 @@ import { pluginReloadController } from '../../../../../../cli/src/plugins/runtim
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '../../../../../../cli/src/server/serverProfiles';
 import { createCliActionExecutorHarness } from '../../../../../../cli/src/session/actions/createCliActionExecutorHarness';
 import { createCliActionDeps } from '../../../../../../cli/src/session/actions/createCliActionDeps';
+import { createCliApprovalsArtifactStore } from '../../../../../../cli/src/session/actions/approvals/artifactStore';
+import { createCliActionExecutorFromCredentials } from '../../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
+import { registerAccountSettingsRoutes } from '../account/registerAccountSettingsRoutes';
 import { registerAutomationActionIndexRoutes } from '../automations/registerAutomationActionIndexRoutes';
 import { createUnavailableActionTransportDeps } from '../../../../../../cli/src/testkit/actionTransportDeps';
 import { projectSourceRoutes } from '../projects/projectSourceRoutes';
@@ -391,6 +401,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
       registerDeploymentRoutes(typed);
       artifactsRoutes(typed);
       registerAccountEncryptionRoutes(typed);
+      if (remoteMcp) registerAccountSettingsRoutes(typed);
       featuresRoutes(typed);
       const readChildRouting = (request: FastifyRequest) => {
         if (request.method !== 'GET' || request.url !== `/v1/machines/${f.controller.id}`) return;
@@ -425,7 +436,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
       const origin = await typed.listen({ host: '127.0.0.1', port: 0 });
       await withConfiguredDaemonTestHome({ prefix: 'ci-activate-controller-', env: {
         HAPPIER_SERVER_URL: origin, HAPPIER_ACTIVE_SERVER_ID: f.serverId, PATH: `${tools}${delimiter}${process.env.PATH ?? ''}`,
-      } }, async () => {
+      } }, async ({ homeDir }) => {
         const profile = await addServerProfile({ name: 'ci-home', serverUrl: origin, webappUrl: origin });
         await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact',
           descriptor: { v: 1, homeServerIdentityId: f.serverId, canonicalServerUrl: origin, revision: 1,
@@ -560,34 +571,115 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
                 accountId, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, 'Remote deployment'),
                 grant: { ...grant, oauth },
               });
-            const call = async (token: string, actionId: string = DEPLOYMENT_DEPLOY_ACTION_ID_V1, args: object = { sha }) => {
+            const call = async (token: string, actionId: ActionId, input: object, machineId?: string) => {
+              const firstForward = forwarded.mock.calls.length;
               const response = await typed.inject(remoteMcpTestRequest({
                 method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${token}` },
                 payload: { jsonrpc: '2.0', id: 1, method: 'tools/call',
-                  params: { name: 'action_execute', arguments: {
-                    actionId, machineId: f.controller.id,
-                    input: { serverId: f.serverId, environmentId: f.environmentId, requestKey: crypto.randomUUID(), ...args },
-                  } } },
+                  params: { name: 'action_execute', arguments: { actionId, ...(machineId ? { machineId } : {}), input } } },
               }));
               expect(response.statusCode).toBe(200);
               const { result } = response.json<{ result: { content: [{ text: string }] } }>();
-              return JSON.parse(result.content[0].text) as { errorCode?: string; details?: { artifactId?: string }; state?: string };
+              const answer = JSON.parse(result.content[0].text) as { errorCode?: string; details?: { artifactId?: string; status?: string } };
+              const admitted = forwarded.mock.calls.slice(firstForward)
+                .map(([call]) => ExternalActionDaemonDispatchRequestSchema.safeParse(call.callParams))
+                .flatMap(request => request.success && request.data.actionId === actionId
+                  ? [request.data.executionAuthorization?.binding.environmentId] : []);
+              return { answer, admitted };
             };
             const connected = await connect(f.account.id, API_TOKEN_FULL_GRANT_V1);
-            const withoutDeploy = await connect(f.account.id, { ...API_TOKEN_FULL_GRANT_V1,
+            const withoutGrant = await connect(f.account.id, { ...API_TOKEN_FULL_GRANT_V1,
               actions: { families: [], ids: [DEPLOYMENT_ROLLBACK_ACTION_ID_V1] } });
             const otherAccount = await connect(foreign.account.id, API_TOKEN_FULL_GRANT_V1);
             const restricted = await connect(f.account.id, ciDeploymentGrant(sibling.id));
-            expect(await call(withoutDeploy.token)).toMatchObject({ errorCode: 'credential_scope_denied' });
-            expect(await call(otherAccount.token)).toMatchObject({ errorCode: 'target_not_local' });
-            expect(await call(restricted.token)).toMatchObject({ errorCode: 'credential_scope_denied' });
-            artifactRefusals.length = 0;
-            const requested = await call(connected.token);
-            expect(requested, JSON.stringify(artifactRefusals)).toMatchObject({ errorCode: 'approval_required', details: { status: 'open' } });
-            const approvalId = requested.details?.artifactId;
-            if (!approvalId) throw new Error('Expected the MCP approval Artifact');
-            expect(await db.artifact.findUnique({ where: { id: approvalId } }))
-              .toMatchObject({ accountId: f.account.id, approvalState: 'open' });
+            const address = { serverId: f.serverId, environmentId: f.environmentId };
+            const requestKey = () => ({ requestKey: crypto.randomUUID() });
+            const deploy = { ...address, ...requestKey(), sha };
+            const teardown = { ...address, ...requestKey(), reason: 'manual' };
+            for (const [actionId, input] of [[DEPLOYMENT_DEPLOY_ACTION_ID_V1, deploy], [DEPLOYMENT_TEARDOWN_ACTION_ID_V1, teardown]] as const) {
+              expect(await call(withoutGrant.token, actionId, input, f.controller.id))
+                .toMatchObject({ answer: { errorCode: 'credential_scope_denied' }, admitted: [] });
+              expect(await call(otherAccount.token, actionId, input, f.controller.id))
+                .toMatchObject({ answer: { errorCode: 'target_not_local' }, admitted: [] });
+              expect(await call(restricted.token, actionId, input, f.controller.id))
+                .toMatchObject({ answer: { errorCode: 'credential_scope_denied' }, admitted: [] });
+            }
+            const member = { ...address, deploymentId: receipt.id, targetLinkId: receipt.targetLinkId,
+              machineId: f.controller.id, installationId };
+            const { revision } = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } });
+            const { environmentInstanceId, projectName } = await resolveOwnServerDeploymentIdentityForHost({
+              happierHomeDir: homeDir, serverId: f.serverId, environmentId: f.environmentId,
+            });
+            const matrix = [
+              { action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, input: { ...address, ...requestKey(), deploymentId: receipt.id },
+                bound: [f.environmentId], outcome: 'approval_required' },
+              { action: DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, input: { ...member, expectedRevision: revision, configRevision: 1 },
+                bound: [f.environmentId], outcome: 'approval_required' },
+              { action: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, input: { ...member, expectedRevision: revision,
+                source: { kind: 'repository', snapshotId: 'snapshot' }, mode: 'prepare' },
+                bound: [f.environmentId], outcome: 'approval_required' },
+              { action: DEPLOYMENT_RESTART_ACTION_ID_V1, input: { ...member, expectedGeneration: receipt.id,
+                service: { kind: 'deployment', machineId: f.controller.id, environmentId: f.environmentId,
+                  environmentInstanceId, composeService: 'app', serviceId: environmentInstanceId + '/app' } },
+                bound: [f.environmentId], outcome: 'approval_required' },
+              // Promotion binds the admitted destination Environment.
+              { action: DEPLOYMENT_PROMOTE_ACTION_ID_V1, input: { ...address, ...requestKey(), environmentId: sibling.id,
+                sourceEnvironmentId: f.environmentId, sourceDeploymentId: receipt.id, artifact: 'image' },
+                bound: [sibling.id], outcome: 'deployment_conflict' },
+              // Domain mutation has a signed Account admission. Bindings is Home-owned.
+              { action: DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1, input: { ...address, ...requestKey(), domainId: 'domain',
+                expectedRevision: revision, expectedDomainRevision: 1 }, bound: [], outcome: 'credential_scope_denied' },
+              { action: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, input: { ...address, expectedRevision: revision,
+                set: [{ purpose: 'variable', name: 'PORT', phase: 'runtime', source: { kind: 'value', value: '3000' } }], remove: [] },
+                bound: [], outcome: 'approval_required' },
+              { action: DEPLOYMENT_DEPLOY_ACTION_ID_V1, input: deploy, bound: [f.environmentId], outcome: 'approval_required' },
+              { action: DEPLOYMENT_TEARDOWN_ACTION_ID_V1, input: teardown, bound: [f.environmentId], outcome: 'approval_required' },
+            ];
+
+            const approver = { token: await auth.createToken(f.account.id, undefined, {
+              signIn: 'new', kind: 'account', authority: 'present_user',
+            }), encryption: null };
+            const store = createCliApprovalsArtifactStore({ credentials: approver, credentialsServerId: f.serverId, serverHttpBaseUrl: origin });
+            const person = createCliActionExecutorFromCredentials({
+              ...createDaemonDeploymentActionDeps({ ...host, runtime: native }),
+              runActionOperation: operations.runActionOperation,
+              prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+                machineId: f.controller.id, serverId: f.serverId, serverBaseUrl: origin,
+                resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: f.controller.id, serverIdentityId: f.serverId }),
+                daemonWorkSignal: new AbortController().signal,
+              }),
+              credentials: approver, machineId: f.controller.id, serverId: f.serverId, serverApiUrl: origin,
+              serverIdentityId: f.serverId, pluginActionExecutionOwner: 'current_process',
+              externalActionMachineRequestPrivateKey: f.installationPrivateKey, externalActionMachineInstallationId: installationId,
+            });
+            for (const { action, input, bound, outcome } of matrix) {
+              artifactRefusals.length = 0;
+              const { answer, admitted } = await call(connected.token, action, input,
+                action === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 ? undefined : f.controller.id);
+              expect.soft(answer, action + ': ' + JSON.stringify(artifactRefusals)).toMatchObject({ errorCode: outcome });
+              expect.soft(admitted, action).toEqual(bound);
+              if (action !== DEPLOYMENT_DEPLOY_ACTION_ID_V1 && action !== DEPLOYMENT_TEARDOWN_ACTION_ID_V1) continue;
+              const isTeardown = action === DEPLOYMENT_TEARDOWN_ACTION_ID_V1;
+              expect.soft(answer, action).toMatchObject({ details: { status: 'open', artifactId: expect.any(String) } });
+              const artifactId = answer.details?.artifactId;
+              if (!artifactId) continue;
+              expect(await db.artifact.findUnique({ where: { id: artifactId } }))
+                .toMatchObject({ accountId: f.account.id, approvalState: 'open' });
+              // mcpDeploymentApproval.composed.integration.spec.ts carries an approved Deploy, Promote and Teardown to their end.
+              if (!isTeardown) continue;
+              expect(await docker.readContainerIds(projectName)).not.toEqual([]);
+              const decided = await runWithServerHttpBaseUrl(origin, () => person.execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+                { artifactId, decision: 'approve' }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                  serverId: f.serverId, serverIdentityId: f.serverId, runtimeAccountId: f.account.id }));
+              const stored = await runWithServerHttpBaseUrl(origin, () => store.approvalsGet({ artifactId, serverId: f.serverId }));
+              expect(decided).toMatchObject({ ok: true });
+              expect(stored).toMatchObject({ decision: { kind: 'approve' } });
+              const receipts = await db.deployment.findMany({ where: { environmentId: f.environmentId, requestKey: teardown.requestKey },
+                select: { state: true, requestedByAccountId: true, operation: true } });
+              expect(stored).toMatchObject({ status: 'executed', execution: { ok: true } });
+              expect(receipts).toEqual([{ state: 'succeeded', requestedByAccountId: f.account.id, operation: 'teardown' }]);
+              expect(await docker.readContainerIds(projectName)).toEqual([]);
+            }
 
             return;
           }
@@ -661,7 +753,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
     'activates a %s exact-SHA scoped CI Deploy from a %s image on the admitted installation',
     (mode, source) => exerciseCiActivate(mode, source), 120_000);
 
-  it('opens Deploy approval on the admitted runtime Machine for an OAuth-connected MCP client',
+  it('binds the admitted Environment and records Deploy and Teardown approvals from an OAuth-connected MCP client',
     () => exerciseCiActivate('plain', 'registry', false, true), 120_000);
 
   it('settles a failed receipt without native effects when Home refuses the local Activate child',

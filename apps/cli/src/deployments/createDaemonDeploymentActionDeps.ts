@@ -108,7 +108,9 @@ import { createExternalActionAuthorizedRequestHeaders, createExternalActionMachi
     readExternalActionInstalledMachineResult } from '@/api/externalActionExecutionAuthorization';
 import { retainLocalDeploymentChildContext } from '@/api/deploymentChildExecutionAuthorization';
 import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
-import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { isApiTokenActionDecidedByEnvironmentV1, isApiTokenGrantTargetMemberV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isOwnApiTokenDeploymentCustody, projectInstalledCredentialsForCall, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { captureRequesterCurrentnessRefusal } from '@/daemon/sessionEncryption/requesterCurrentness';
@@ -644,16 +646,35 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             || opened?.authoredBy === 'account' && opened.header.environmentId === environmentId;
         return { secretAnchor, trusted };
     };
+    // A person's own key brings no sign-in, so its steps are sent with this computer's, projected as for
+    // this computer's own Workflow steps. The key's signed request stays the root of every step, and a key limited
+    // to computers reaches no other one, unless its Environment decides.
+    const withStepSignIn = async (context: ActionExecutorContext, job: DeploymentChildRpcV1): Promise<ActionExecutorContext> => {
+        const root = readRetainedVerifiedExternalActionRequester(context.externalActionExecutionAuthorization);
+        const installationId = readInstallationIdentityIfExistsSync()?.installationId;
+        if (!root || !installationId || readRequesterAccountActionTransportContext(root.authorization)
+            || !('grant' in root.authorization.binding) || !isOwnApiTokenDeploymentCustody(root.authorization.binding)) return context;
+        const { accountId, serverIdentityId, grant, actionId, environmentId } = root.authorization.binding;
+        const environmentDecides = environmentId !== undefined && isApiTokenActionDecidedByEnvironmentV1(grant, actionId, true)
+            && grant.targets?.environments?.includes(environmentId);
+        if (!environmentDecides && !isApiTokenGrantTargetMemberV1(grant, { kind: 'machine', machineId: job.machineId })) return context;
+        const authorization = await projectRequesterAccountActionAuthorization({ authorization: root.authorization, serverIdentityId,
+            ...(context.signal ? { signal: context.signal } : {}),
+            bootstrap: { credentials: projectInstalledCredentialsForCall(host.installedCredentials ?? host.credentials, root.authorization),
+                serverHttpBaseUrl: host.serverHttpBaseUrl, isCurrent: root.isCurrent,
+                attribution: { accountId, serverId: host.serverId, machineId: host.machineId, installationId } } });
+        return authorization ? { ...context, externalActionExecutionAuthorization:
+            retainVerifiedExternalActionRequester({ ...root, authorization }) } : context;
+    };
     const sendChild = async (job: DeploymentChildRpcV1, context: ActionExecutorContext, effectSignal = context.signal): Promise<unknown> => {
         await assertCurrent(context);
         const authorization = context.externalActionExecutionAuthorization;
-        const requester = readRequesterAccountActionTransportContext(authorization);
         const identity = readInstallationIdentityIfExistsSync();
         const originalActionEnvelope = context.originalActionEnvelope;
         const target = context.externalActionTarget;
         const isNativeDeployEffect = job.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1
             && (job.kind === 'build' || job.kind === 'member' && job.phase === 'activate');
-        const isRetainedCiChild = !requester && authorization
+        const isRetainedCiChild = authorization && !readRequesterAccountActionTransportContext(authorization)
             && readRetainedVerifiedExternalActionRequester(authorization)?.openedCiDeploymentRoot !== undefined
             && (job.kind === 'build' || job.kind === 'member' || job.kind === 'retention');
         // Keep a co-located native effect inside the admitted receipt's operation.
@@ -689,6 +710,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             return deploymentChild(job, retainLocalDeploymentChildContext({ ...context, signal: effectSignal,
                 externalActionExecutionAuthorization: authorization }, job, proof));
         }
+        const stepContext = await withStepSignIn(context, job);
+        const requester = readRequesterAccountActionTransportContext(stepContext.externalActionExecutionAuthorization);
         if (!authorization || !requester || !identity || !originalActionEnvelope) {
             logger.warn('[Deployment] child dispatch refused', {
                 rpc: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD,
@@ -702,7 +725,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         return callExactMachineRpc({ credentials: requester.credentials, serverUrl: requester.serverHttpBaseUrl,
             machineId: job.machineId, method: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, request: job,
             requireCurrentMachine: true, requiredMachineKind: 'persistent', timeoutMs: null, waitForResultOnCancel: true,
-            externalAction: { context, effectActionId: job.actionId, installationId: identity.installationId, privateKey: identity.privateKey },
+            externalAction: { context: stepContext, effectActionId: job.actionId, installationId: identity.installationId, privateKey: identity.privateKey },
             ...(context.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),
             ...(effectSignal ? { signal: effectSignal } : {}) });
     };
