@@ -58,7 +58,6 @@ const ACP_TERMINAL_PREVIEWS: Readonly<Record<string, string>> = Object.freeze({
   acp_stop_refusal: 'The agent refused to answer.',
   acp_stop_max_tokens: 'The agent stopped at its output limit.',
   acp_stop_max_turn_requests: 'The agent stopped at its request limit.',
-  acp_empty_response: 'The agent finished without a response.',
 });
 
 export function readAcpTerminalPreview(code: string | undefined): string | undefined {

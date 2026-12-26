@@ -1497,6 +1497,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         if (message.name === 'thinking') {
           const payload = isRecord(message.payload) ? message.payload : null;
           const text = typeof payload?.text === 'string' ? payload.text : '';
+          if (text.trim()) turn.hasVisibleOutput = true;
           if (text) publish({ kind: 'message-delta', turnId, channel: 'reasoning', text }, message);
           return;
         }
@@ -1637,10 +1638,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }));
   }
 
-  function stoppedTurnDiagnostic(code: string, providerErrorCode: string) {
+  function stoppedTurnDiagnostic(code: string, stopReason: string) {
+    const providerErrorCode = `acp_stop_${stopReason}`;
     return {
       ...diagnostic(code, readAcpTerminalPreview(providerErrorCode)),
-      details: { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode } },
+      details: { stopReason, failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode } },
     };
   }
 
@@ -1655,6 +1657,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         const verdict = answeredVerdict?.turn === current && answeredVerdict.outcome === outcome ? answeredVerdict : null;
         answeredVerdict = null;
         const failure = current.cancelCause ? null : verdict ? verdict.failure : classifyAnsweredTurnFailure(current, outcome);
+        const stopReason = outcome?.kind === 'completed' ? outcome.stopReason : undefined;
+        const lengthStop = stopReason && stopReason !== 'end_turn'
+          ? stoppedTurnDiagnostic('acp_turn_failed', stopReason) : undefined;
         const notice = current.outputFailureNotice;
         const consumedNotice = failure === notice?.diagnostic ? notice : undefined;
         if (!consumedNotice) flushOutputFailureNotice(current);
@@ -1672,7 +1677,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         } else if (outcome?.kind === 'refused') {
           const refusal = outcome.error
             ? diagnostic('acp_turn_refused', outcome.error.message, outcome.error)
-            : stoppedTurnDiagnostic('acp_turn_refused', 'acp_stop_refusal');
+            : stoppedTurnDiagnostic('acp_turn_refused', 'refusal');
           publish({
             kind: 'turn-failed',
             turnId: turn.turnId,
@@ -1694,15 +1699,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
               outcome.kind === 'failed' ? outcome.error : undefined,
             ),
           });
-        } else if (outcome?.kind === 'completed' && outcome.stopReason !== 'end_turn') {
-          const limit = stoppedTurnDiagnostic('acp_turn_failed', `acp_stop_${outcome.stopReason}`);
-          publish({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: {
-            ...limit, details: { ...limit.details, stopReason: outcome.stopReason },
-          } });
-        } else if (outcome?.kind === 'completed' && !current.hasVisibleOutput) {
-          publish({ kind: 'turn-failed', turnId: turn.turnId,
-            diagnostic: stoppedTurnDiagnostic('acp_turn_failed', 'acp_empty_response') });
+        } else if (lengthStop && !executionRunRequest) {
+          publish({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: lengthStop });
         } else {
+          if (stopReason === 'end_turn' && !current.hasVisibleOutput) {
+            publish({ kind: 'transcript-message-committed', role: 'assistant', turnId: turn.turnId,
+              messageId: `${turn.turnId}:acp-empty-answer`, text: 'The agent finished without returning an answer.' });
+          }
           if (current.providerCheckpoint !== null && !current.providerCheckpointAmbiguous) {
             publish({
               kind: 'turn-rollback-boundary',
@@ -1710,7 +1713,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
               providerCheckpoint: current.providerCheckpoint,
             });
           }
-          publish({ kind: 'turn-complete', turnId: turn.turnId });
+          publish({ kind: 'turn-complete', turnId: turn.turnId, ...(lengthStop ? { lengthStop } : {}) });
         }
         activeTurn = null;
         await backend.catchUpProviderTurns();
