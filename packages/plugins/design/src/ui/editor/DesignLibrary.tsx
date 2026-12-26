@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactAccessActionOutputSchemasV1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { Button, Field, FlowSheet, ModalCardFooterActions, Row, Stack, TextField } from '@happier-dev/plugin-ui';
 
@@ -14,7 +14,8 @@ import type { DesignParameterV1 } from '../../artifacts/designParameterSchema.js
 import { designParameterDefaultValue, projectDesignPlacementParameters } from '../../artifacts/designParameters.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
-import { matchesDesignCatalogSearch } from '../native/designCatalog.js';
+import { chooseDesignArtifactFolder, designArtifactFolderName } from '../designArtifactFolder.js';
+import { matchesDesignCatalogSearch, type DesignCatalogRow } from '../native/designCatalog.js';
 import { DESIGN_PARAMETER_FIELD_CSS, DesignParameterField } from './DesignFill.js';
 import type { DesignLayerInsertTarget } from './designLayerCommands.js';
 import type { DesignParameterValue } from './designBulkRows.js';
@@ -28,6 +29,8 @@ export type DesignLibraryDestination = Readonly<{
   artifactId?: string;
   title: string;
   context?: string;
+  publicAudience?: DesignCatalogRow['publicAudience'];
+  audience?: string;
 }>;
 
 export type DesignLibrarySaveCatalog = Readonly<{
@@ -45,6 +48,7 @@ export type DesignLibrarySaveRequest = Readonly<{
   destination: DesignLibraryDestination;
   library?: DesignLibrarySaveSnapshot;
   forkFromId?: string;
+  folderId?: string;
   frameId: string;
   nodeId: string;
   title: string;
@@ -250,7 +254,7 @@ export function DesignSaveToLibrary({
 }) {
   const [catalog, setCatalog] = useState<DesignLibrarySaveCatalog | null>(null);
   const [mode, setMode] = useState<'existing' | 'new' | 'fork'>('existing');
-  const [libraryName, setLibraryName] = useState('');
+  const [draft, setDraft] = useState<{ name: string; folder?: { id: string; name?: string } }>({ name: '' });
   const [forkFromId, setForkFromId] = useState('');
   const destinations = catalog?.destinations;
   // A placed copy goes back to its own component; any other layer starts as a new one.
@@ -283,6 +287,29 @@ export function DesignSaveToLibrary({
     return () => request.abort();
   }, [open, save, catalogAttempt, placedFrom]);
   const libraryId = mode === 'existing' ? destination?.artifactId : undefined;
+  const { hostApi } = save.presentation;
+  const publicAudience = destination?.publicAudience;
+  useEffect(() => {
+    if (!open || !libraryId) return;
+    const request = new AbortController();
+    void hostApi.executeAction('artifact.access.grants.list', { artifactId: libraryId, requestedAudience: [] }, { signal: request.signal })
+      .then(result => {
+        if (request.signal.aborted) return;
+        const roster = ArtifactAccessActionOutputSchemasV1['artifact.access.grants.list'].safeParse(result).data;
+        if (!roster) return;
+        const names = roster.grants.map(grant => grant.display.name ?? grant.display.username).filter(Boolean).join(', ');
+        const sharedWithTeam = roster.owner?.kind === 'team' || roster.memberTeamIds?.length || roster.grants.some(grant => grant.principal.kind === 'team');
+        const audience = sharedWithTeam
+          ? say('plugins.design.ui.sharedWithTeam', 'Shared with Team')
+          : publicAudience === 'retained' || roster.inheritedAudienceAccess || roster.grants.length
+            ? names || say('plugins.design.ui.shared', 'Shared')
+            : publicAudience === 'none' && roster.access === 'owner'
+              ? say('plugins.design.ui.onlyYou', 'Only you')
+              : undefined;
+        setDestination(current => current?.artifactId === libraryId ? { ...current, audience } : current);
+      }).catch(() => undefined);
+    return () => request.abort();
+  }, [open, libraryId, hostApi, publicAudience]);
   const pickComponent = useCallback((block: LibraryBlock | undefined) => {
     setComponentId(block?.id ?? '');
     setTitle(block?.title ?? source.name);
@@ -314,8 +341,8 @@ export function DesignSaveToLibrary({
   const editableParameters = parameters.filter(({ key }) => !excludedParameters.has(key));
   const visibleDestinations = destinations?.filter((row) => matchesDesignCatalogSearch(row, destinationQuery, row.context)) ?? [];
   const name = title.trim();
-  const newName = libraryName.trim();
-  const target = mode === 'existing' ? destination : newName ? { title: newName } : undefined;
+  const newName = draft.name.trim();
+  const target: DesignLibraryDestination | undefined = mode === 'existing' ? destination : newName ? { title: newName } : undefined;
   const canSave = open && !!target && !!name && !saving && (!libraryId || !!library) && (mode !== 'fork' || !!forkFromId);
   const submit = () => {
     if (!target || !canSave) return;
@@ -326,6 +353,7 @@ export function DesignSaveToLibrary({
         destination: target,
         ...(library ? { library } : {}),
         ...(mode === 'fork' ? { forkFromId } : {}),
+        ...(draft.folder ? { folderId: draft.folder.id } : {}),
         ...(updating ? { blockId: updating.id } : {}),
         frameId: source.frameId,
         nodeId: source.nodeId,
@@ -351,6 +379,21 @@ export function DesignSaveToLibrary({
         }
         setSaving(false);
       });
+  };
+  const chooseFolder = async () => {
+    const { signal } = new AbortController();
+    setSaving(true);
+    setFailed(undefined);
+    try {
+      const id = await chooseDesignArtifactFolder(hostApi, signal, draft.folder?.id ?? null);
+      if (id === undefined) return;
+      const name = id === null ? undefined : await designArtifactFolderName(hostApi, id, signal, true);
+      setDraft(current => ({ ...current, folder: id === null ? undefined : { id, name } }));
+    } catch (error) {
+      setFailed(await refusalText(error, say('plugins.design.ui.theFolderPickerCouldNot', 'The folder picker could not open.')));
+    } finally {
+      setSaving(false);
+    }
   };
   const reach = target && updating
     ? say('plugins.design.ui.updatesComponentIn', 'Updates {title} in {library}. Designs that use it can take the update.', { title: updating.title, library: target.title })
@@ -462,8 +505,8 @@ export function DesignSaveToLibrary({
           </Field>
         ) : null}
         {mode !== 'existing' ? (
-          <TextField label={say('plugins.design.ui.libraryName', 'Library name')} value={libraryName} required disabled={saving}
-            onChange={setLibraryName} onSubmitEditing={submit} />
+          <TextField label={say('plugins.design.ui.libraryName', 'Library name')} value={draft.name} required disabled={saving}
+            onChange={name => setDraft(current => ({ ...current, name }))} onSubmitEditing={submit} />
         ) : null}
         {components.length ? (
           <Field label={say('plugins.design.ui.component', 'Component')}>
@@ -474,6 +517,16 @@ export function DesignSaveToLibrary({
             </select>
           </Field>
         ) : null}
+        {target ? <Field label={say('plugins.design.ui.access', 'Access')}>
+          <span>{target.artifactId
+            ? destination?.audience ?? say('plugins.design.ui.unknown', 'Unknown')
+            : say('plugins.design.ui.onlyYou', 'Only you')}</span>
+        </Field> : null}
+        {hostApi.selectActionInput ? <Field label={say('plugins.design.ui.folder', 'Folder')}>
+          <Button title={draft.folder?.name ?? (draft.folder ? say('plugins.design.ui.chosen', 'Chosen') : say('plugins.design.ui.none', 'None'))}
+            variant="secondary" disabled={saving} onPress={() => void chooseFolder()} />
+          <span className="dce-hint">{say('plugins.design.ui.onlyYouSeeHowYou', 'Only you see how you file. Sharing a design never shares your folders.')}</span>
+        </Field> : null}
         <TextField label={say('plugins.design.ui.name2', 'Name')} value={title} required onChange={setTitle} onSubmitEditing={submit} />
         <TextField label={say('plugins.design.ui.category', 'Category')} value={category} placeholder={say('plugins.design.ui.cards', 'Cards')} onChange={setCategory} onSubmitEditing={submit} />
         {parameters.length ? (

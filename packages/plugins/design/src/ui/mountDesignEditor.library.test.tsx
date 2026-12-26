@@ -3,7 +3,7 @@ import { act } from 'react';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactActionInputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
@@ -67,6 +67,7 @@ async function mount(
   work: DesignWorkV1,
   executeAction: (id: string, input: unknown, options?: { signal: AbortSignal; requestId?: string }) => Promise<unknown>,
   extra?: Partial<Parameters<typeof mountDesignEditor>[0]>,
+  handlers?: PluginUiTestkitHostHandlers,
 ) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   // A desktop Studio window: the docked Insert panel, the Inspector and the canvas tools fit side by side.
@@ -80,6 +81,7 @@ async function mount(
     authorPlugin: { id: manifest.id, version: manifest.version },
     surface: () => null,
     surfaceContext: createSurfaceContextFixture(),
+    handlers,
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),
   });
   let detach: (() => void) | undefined;
@@ -237,6 +239,10 @@ describe('Studio component library', () => {
     };
     const revision = { headerVersion: 1, bodyVersion: 1 };
     let personalHeader: Record<string, unknown> | undefined;
+    let folderAttempts = 0;
+    let placedFolder: string | null = null;
+    const status = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
+    const filed = vi.fn();
     const create = vi.fn((value: unknown) => {
       const created = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
       expect(created.header).toMatchObject({ kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Personal library' });
@@ -260,8 +266,9 @@ describe('Studio component library', () => {
         throw new Error(id);
       } } },
     } as unknown as PluginAccountActionContext;
-    const { host, statuses } = await mount(work, async (id, value) => {
+    const { host } = await mount(work, async (id, value) => {
       if (id === 'discussion.list') return emptyDiscussions;
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision, blocks: [{ id: 'hero', revision: 1, title: 'Hero' }] };
       if (id === 'artifact.list') return {
         items: [
           { artifactId: 'other', access: 'owner', header: { title: 'Unrelated System' } },
@@ -278,7 +285,24 @@ describe('Studio component library', () => {
         return designBlockActions[DESIGN_BLOCK_ACTION_IDS.put].run(value as Parameters<typeof designBlockActions[typeof DESIGN_BLOCK_ACTION_IDS.put]['run']>[0], context);
       }
       throw new Error(id);
-    }, { readProjectLibrary: async () => undefined });
+    }, { readProjectLibrary: async () => undefined, onStatus: status }, {
+      selectActionInput: ({ request }) => {
+        expect(request).toMatchObject({ hostAction: { action: 'artifact.folder.set', projection: 'artifactFolder' } });
+        return { kind: 'artifactFolder', folderId: 'components' };
+      },
+      executeAction: ({ action, input }) => {
+        if (action === 'artifact.access.grants.list') throw new PluginError({ code: 'permission_denied', message: 'Access unavailable' });
+        if (action === 'artifact.folders.list') return { status: 'ready', revision: 5 + folderAttempts, coverage: 'complete',
+          items: [{ id: 'launch', name: 'Launch', parentId: null }, { id: 'components', name: 'Components', parentId: 'launch' }],
+          placements: [], nextCursor: null };
+        if (action !== 'artifact.folder.set') throw new Error(String(action));
+        const filing = input as { artifactId: string; folderId: string; expectedRevision: number };
+        filed(filing);
+        if (folderAttempts++ === 0) return { status: 'conflict' };
+        placedFolder = filing.folderId;
+        return { status: 'updated', revision: 7 };
+      },
+    });
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
     await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
     const dialog = host.querySelector(librarySheet)!;
@@ -288,13 +312,26 @@ describe('Studio component library', () => {
     const save = button(dialog, 'Save to library')!;
     expect(create).not.toHaveBeenCalled();
     expect(dialog.querySelector('button[aria-label="Save to: Personal library"]')).not.toBeNull();
+    expect(dialog.textContent).toContain('Only you see how you file');
+    expect(dialog.textContent).toContain('AccessOnly you');
+    await act(async () => button(dialog, 'None')!.click());
+    expect(dialog.textContent).toContain('Launch / Components');
     expect(save.getAttribute('aria-disabled')).not.toBe('true');
     await act(async () => save.click());
-    expect(statuses.at(-1)).toBe('Saved Hero to Personal library.');
+    expect(status.mock.lastCall?.[0]).toContain('It was saved, but the folders changed');
     expect(create).toHaveBeenCalledOnce();
+    expect(placedFolder).toBeNull();
+    await act(async () => status.mock.lastCall?.[1]?.run());
+    expect(placedFolder).toBe('components');
+    expect(filed.mock.calls).toEqual([
+      [{ artifactId: 'personal', folderId: 'components', expectedRevision: 5 }],
+      [{ artifactId: 'personal', folderId: 'components', expectedRevision: 6 }],
+    ]);
+    expect(status.mock.lastCall?.[0]).toBe('Saved Hero to Personal library.');
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
     await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
     expect(host.querySelector('button[aria-label="Save to: My saved components"]')).not.toBeNull();
+    expect(host.querySelector(librarySheet)?.textContent).toContain('AccessUnknown');
     expect(create).toHaveBeenCalledOnce();
   });
 

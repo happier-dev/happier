@@ -25,6 +25,7 @@ export type DesignCatalogRow = Readonly<{
   team: boolean;
   writable?: true;
   personalLibrary?: true;
+  publicAudience?: 'none' | 'retained' | 'unknown';
   hasBinaryBody?: true;
   seq?: number;
   updatedAt: number;
@@ -75,6 +76,7 @@ export function readDesignCatalogPage(
     const team = ArtifactDocumentV1Schema.shape.sharedWithTeamScope.safeParse(item.sharedWithTeamScope);
     const teamShared = team.success && team.data !== undefined;
     const projectKey = typeof item.header.projectKey === 'string' ? item.header.projectKey : undefined;
+    const publicAudience = kind === 'system' ? ArtifactDocumentV1Schema.shape.publicAudience.parse(item.publicAudience) : undefined;
     rows.push({
       kind,
       id: item.artifactId,
@@ -86,6 +88,7 @@ export function readDesignCatalogPage(
         yours: access.data === 'owner',
       },
       team: teamShared,
+      ...(publicAudience === undefined ? {} : { publicAudience }),
       ...(access.success && hasResourceAccessLevelV1(access.data, 'edit') ? { writable: true as const } : {}),
       ...(kind === 'system' && access.data === 'owner' && teamId === null && !teamShared && projectKey === undefined && isPersonalDesignLibraryHeader(item.header)
         ? { personalLibrary: true as const }

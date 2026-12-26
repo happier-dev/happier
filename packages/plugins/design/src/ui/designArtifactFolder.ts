@@ -3,6 +3,7 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { errorMessage } from './designMessages.js';
 import { say } from './designText.js';
+import { designFolderTree } from './native/designHomeFolders.js';
 
 export type DesignArtifactFolderHost = Pick<PluginUiHostApi, 'selectActionInput' | 'executeAction'>;
 
@@ -17,9 +18,12 @@ export async function chooseDesignArtifactFolder(host: DesignArtifactFolderHost 
 }
 
 /** The name of a folder just chosen (it may have been created in the picker); undefined when the list can't be read. */
-export async function designArtifactFolderName(host: DesignArtifactFolderHost, folderId: string, signal: AbortSignal): Promise<string | undefined> {
+export async function designArtifactFolderName(host: DesignArtifactFolderHost, folderId: string, signal: AbortSignal, includePath = false): Promise<string | undefined> {
     const listed = await host.executeAction('artifact.folders.list', {}, { signal }).catch(() => undefined);
-    return listed && listed.status !== 'unavailable' ? listed.items.find(folder => folder.id === folderId)?.name : undefined;
+    if (!listed || listed.status === 'unavailable') return;
+    if (!includePath) return listed.items.find(folder => folder.id === folderId)?.name;
+    const path = designFolderTree(listed.items, [], new Map()).path(folderId);
+    return path.length ? path.map(folder => folder.name).join(' / ') : undefined;
 }
 
 /** Keep the successful save visible if the separate personal folder write refuses. */

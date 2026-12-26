@@ -806,6 +806,28 @@ describe('Design Home (native)', () => {
     expect(view.text()).toContain('Launch');
   });
 
+  it('opens the marked personal Components from Home and ignores a Team namesake', async () => {
+    const personal = { ...header('personal', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'My saved components', { designPersonalLibrary: true }), access: 'owner' };
+    const team = { ...header('team-library', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'My saved components', { designPersonalLibrary: true }),
+      access: 'owner', owner: { kind: 'team', teamId: 'launch-team' } };
+    let failed = true;
+    const view = await mount(renderHome, (id, input) => {
+      if (id !== 'artifact.list' || input.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) return catalog(id, input);
+      if (failed) throw new Error('Systems unavailable');
+      return list([team, personal]);
+    });
+    expect(await view.page.queryByRole('button', { name: 'Components' })).toBeUndefined();
+    failed = false;
+    await view.press('Try again');
+    await view.press('Components');
+    expect(view.opened).toEqual([studio('system/personal', { systemTab: 'components' })]);
+    expect(view.calls.some(call => call.id === 'artifact.create')).toBe(false);
+
+    const teamOnly = await mount(renderHome, (id, input) => id === 'artifact.list' && input.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1
+      ? list([team]) : catalog(id, input));
+    expect(await teamOnly.page.queryByRole('button', { name: 'Components' })).toBeUndefined();
+  });
+
   it('opens a Work in the Studio canvas and a Design system in its Soul preview through openSurface', async () => {
     const view = await mount(renderHome, catalog);
     await view.pressStarting('Pricing');

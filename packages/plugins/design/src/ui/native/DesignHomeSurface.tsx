@@ -764,6 +764,7 @@ export function DesignHomePage({
   const serverId = useSurfaceContext().accountScope?.serverId;
   const works = useCatalog(hostApi, 'work');
   const systems = useCatalog(hostApi, 'system');
+  const personalLibrary = systems.catalog.error ? undefined : systems.catalog.rows.find(row => row.personalLibrary);
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState<DesignCatalogScope>('all');
   const [chosenOwner, setChosenOwner] = useState('all');
@@ -1261,7 +1262,15 @@ export function DesignHomePage({
               }}
             />
           </ContentInset>
-          <ContentInset>{scopeControl}</ContentInset>
+          <ContentInset>
+            <Row gap="small" wrap>
+              {scopeControl}
+              {personalLibrary ? (
+                <Button title={say('plugins.design.ui.components', 'Components')} variant="secondary" size="small"
+                  onPress={() => openDesignStudio(hostApi, designStudioSystemPath(personalLibrary.id), studioLaunch({ systemTab: 'components' }))} />
+              ) : null}
+            </Row>
+          </ContentInset>
           {folderPath ? <ContentInset>{folderPath}</ContentInset> : null}
           <HomeFolderCards folders={folderCards} tree={tree} onOpen={setChosenFolder}
             canCollapse={!search && visibleRows.length > 0}

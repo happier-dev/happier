@@ -30,6 +30,7 @@ import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID, designAct
 import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
 import { listDesignArtifacts, readDesignSystemDocument, type DesignStoreCopy } from './designArtifactReads.js';
 import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
+import { fileDesignArtifact } from './designArtifactFolder.js';
 import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from './DesignStoreUpdate.js';
 import { readDesignCatalogPage, type DesignCatalogRow } from './native/designCatalog.js';
 import type { DesignLibraryContents, DesignLibraryDestination, DesignLibraryDestinationPage, DesignLibraryInsertItem, DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
@@ -1836,6 +1837,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       destination: {
         artifactId: row.id,
         title: row.title,
+        publicAudience: row.publicAudience,
         ...(attached ? { context: say('plugins.design.ui.projectLibrary', 'Project library') }
           : row.team ? { context: say('plugins.design.ui.sharedWithTeam', 'Shared with Team') } : row.projectKey ? { context: say('plugins.design.ui.linkedToAProject', 'Linked to a Project') } : {}),
       },
@@ -1940,16 +1942,25 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (writes === 0) render();
       }
     }
+    const savedLibraryId = artifactId ?? (isRecord(result) && typeof result.artifactId === 'string' ? result.artifactId : undefined);
+    const savedMessage = blockId && artifactId
+      ? say('plugins.design.ui.updatedComponentIn', 'Updated {title} in {library}. Designs that use it can take the update.',
+        { title: request.title, library: request.destination.title })
+      : say('plugins.design.ui.savedTo', 'Saved {title} to {title2}.', { title: request.title, title2: request.destination.title });
+    async function fileSavedLibrary() {
+      if (!request.folderId || !savedLibraryId) return;
+      const warning = await fileDesignArtifact(input.libraryPresentation?.hostApi, request.folderId, savedLibraryId, input.signal);
+      if (warning) input.onStatus(warning, { label: say('plugins.design.ui.retry', 'Retry'), run: fileSavedLibrary });
+      else input.onStatus(savedMessage);
+    }
     if (blockId && artifactId) {
       // The copy that was just published is the new revision: link it to that one, so it does not ask to be updated.
       const own = projectDesignLibraryPlacements(committed ?? work, libraries).behind.filter(row =>
         row.frameId === request.frameId && row.nodeId === request.nodeId && row.blockId === blockId);
       if (own.length) await updateLibraryPlacements(own, true);
-      input.onStatus(say('plugins.design.ui.updatedComponentIn', 'Updated {title} in {library}. Designs that use it can take the update.',
-        { title: request.title, library: request.destination.title }));
-      return;
     }
-    input.onStatus(say('plugins.design.ui.savedTo', 'Saved {title} to {title2}.', { title: request.title, title2: request.destination.title }));
+    input.onStatus(savedMessage);
+    await fileSavedLibrary();
   }
 
   const libraryInsert = {
