@@ -1,6 +1,7 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import type { SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { RetainedArmedWorkflowV1Schema, sealRetainedArmedWorkflowV1,
@@ -14,6 +15,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 export async function createRetainedArmedWorkflowFixture(holder: RetainedArmedWorkflowHolderV1, installationXWingSeed: Uint8Array,
   signIns?: RetainedArmedWorkflowV1['signIns'], session?: RetainedArmedWorkflowV1['session'],
   start: Readonly<{ agentTarget?: AgentExecutionTargetV1; directory?: string; accountXWingPublicKey?: Uint8Array;
+    capabilitySelection?: SessionCapabilitySelectionV1;
     roleId?: string; roles?: RetainedArmedWorkflowV1['roles'] }> = {}) {
   const accountCurrentness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'guest-content-key' };
   const accountXWingPublicKey = start.accountXWingPublicKey ?? (await createXWingDraft11Recipient(new Uint8Array(32).fill(1))).publicKey;
@@ -25,7 +27,8 @@ export async function createRetainedArmedWorkflowFixture(holder: RetainedArmedWo
     definition: { inlineDefinition: { version: 1, inputs: [], defaults: session ? { conversation: { kind: 'origin_session' } }
       : start.roleId ? { roleId: start.roleId }
         : { agentTarget: start.agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-      blocks: [{ id: 'step', kind: 'step', input: [], document: { text: 'private words', references: [], attachments: [] }, result: { kind: 'text' } }] },
+      blocks: [{ id: 'step', kind: 'step', input: [], document: { text: 'private words', references: [], attachments: [] }, result: { kind: 'text' },
+        ...(start.capabilitySelection ? { execution: { capabilitySelection: start.capabilitySelection } } : {}) }] },
       workspace: { directory: session ? process.cwd() : start.directory ?? '/workspace' }, executionTarget: { kind: 'session' } },
     workflowCopy: { children: {} }, ...(signIns ? { signIns } : {}), ...(session ? { session } : {}),
     ...(start.roles ? { roles: start.roles } : {}),

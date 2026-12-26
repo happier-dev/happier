@@ -9,6 +9,7 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { areSessionMcpSelectionsEquivalent } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
 import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { selectPromptStackSystemAppendEntriesV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { selectStartSkills } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
@@ -221,6 +222,9 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     const hasChosenSkills = sessionInput.capabilitySelection?.skills &&
       (await selectStartSkills({ spawnInput: sessionInput, readSkillRules: async () => null })).selected.length > 0;
     const hasChosenPrompts = selectPromptStackSystemAppendEntriesV1({ surface: 'coding', sessionEntries: sessionInput.promptStack }).length > 0;
+    const mcp = sessionInput.capabilitySelection?.mcp;
+    // The guest picked a tool server, but this held Run cannot read their tool list.
+    const toolListUnreadable = guestRecipient && mcp && !areSessionMcpSelectionsEquivalent(mcp, { ...mcp, forceIncludeServerIds: [] });
     retainRestrictedSessionBirthCarrier(authorization, { birth,
       startValues: {
         ...(ownAgent ? { agent: ownAgent.definition } : {}),
@@ -229,6 +233,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
         ...(startKeyNames.length > 0 ? { secretEnvironmentNames: startKeyNames } : {}),
         ...(skillsIncomplete || hasChosenSkills ? { skillsIncomplete: true } : {}),
         ...(promptsIncomplete || hasChosenPrompts ? { prompts: { inheritedBlocks: [], sessionBlocks: [], incomplete: true } } : {}),
+        ...(toolListUnreadable ? { mcp: { servers: [], unreadable: true } } : {}),
       },
       workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
       // The Session's own process reads its key back from here, as every Session of another person does.

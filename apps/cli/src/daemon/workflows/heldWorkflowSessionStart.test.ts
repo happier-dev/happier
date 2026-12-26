@@ -1,7 +1,8 @@
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { AcpCatalogDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
-import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { refuseStartToolServers } from '@/daemon/agentRuntime/prepareAdmittedSessionMcp';
 import { readBroughtPromptSources } from '@/daemon/agentRuntime/readAdmittedSessionPromptSources';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
@@ -141,6 +142,7 @@ async function createFixture(homeNames: keyof typeof secrets,
   const folderChecks: unknown[] = [];
   const home = { installationXWingPk: installed.installationXWingPk, recipientChanged: false, accessEnded: false, servesKeyCopy: false, keyCopy: null as string | null, grants: new Array<SessionSecretGrantRequestV1>() };
   const births: z.infer<typeof SessionBirthSchema>[] = [];
+  const toolNotices: Parameters<Parameters<typeof refuseStartToolServers>[1]>[0][] = [];
   const bearers = new Set<string>();
   // The Home: it names one Session per tag and keeps what it was given.
   const rows = new Map<string, ReturnType<typeof createSessionRecordFixture>>();
@@ -243,7 +245,7 @@ async function createFixture(homeNames: keyof typeof secrets,
     api: { getOrCreateSession: async () => { throw new Error('The owner of the computer must not create this Session'); } },
     credentials: { token: token('alice'), encryption: null }, directory: '/repo', onCommitted: () => { order.push('receipt'); },
     options: options ?? { directory: '/repo', spawnActionContext: { externalActionExecutionAuthorization: authorization } } });
-  return { rows, installation, home, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, admission, runDataKey, order, folderChecks, births, bearers, post, prepare, launch };
+  return { rows, installation, home, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, admission, runDataKey, order, folderChecks, births, toolNotices, bearers, post, prepare, launch };
 }
 
 /** The Workflow startup of this computer up to the Session launch, for one prepared step. */
@@ -285,6 +287,9 @@ async function runStartup(f: Awaited<ReturnType<typeof createFixture>>, started:
         const committed = await f.launch(started, { ...request,
           spawnActionContext: { ...options?.localActionContext, ...operation }, projectSetupOperation: operation });
         if (!committed.ok) return committed.result;
+        await refuseStartToolServers(readAdmittedSessionStartValues(started.authorization)?.mcp, async notice => {
+          f.toolNotices.push(notice);
+        });
         // The Session runs now, and the Home serves the guest's own sign-in its key.
         Object.assign([...f.rows.values()].find(({ id }) => id === committed.session.sessionId)!, { active: true });
         f.home.servesKeyCopy = true;
@@ -427,6 +432,60 @@ const sentChoices = (createSession: 'allowed' | 'off') => rememberRequesterActio
   actions: createSession === 'off' ? { 'session.spawn_new': { disabledSurfaces: ['agent'] } } : {} }) });
 
 describe('prepareHeldWorkflowSessionStart', () => {
+  it.each([
+    { includes: [], notice: false },
+    { includes: ['saved-tool'], notice: true },
+    { includes: ['selected-and-excluded'], notice: false },
+  ])('reports the unreadable tool list only for an effective choice ($includes)', async ({ includes, notice }) => {
+    await withGuestRun('guest', async f => {
+      sentChoices('allowed');
+      const opened = await runActionSteps(f, [{ id: 'open', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: createSessionInput({
+        capabilitySelection: { mcp: { managedServersEnabled: false, forceIncludeServerIds: includes, forceExcludeServerIds: ['selected-and-excluded'] } },
+      }) }]);
+      expect(opened.run).toMatchObject({ state: 'succeeded' });
+      expect(f.toolNotices).toEqual(notice ? [{ v: 1, items: [{
+        kind: 'mcp_server', name: 'Saved MCP servers', code: 'mcp_catalog_unavailable',
+      }] }] : []);
+    });
+  });
+
+  it('starts a scheduled Session and reports its unreadable tool list once', async () => {
+    await withGuestRun('guest', async f => {
+      const { installationId } = f.installation;
+      const seed = await readOrCreateInstallationXWingSeed(f.installation);
+      const holder = { homeId, accountId: 'bob', automationId: '44444444-4444-8444-8444-444444444444',
+        triggerId: '55555555-5555-4555-8555-555555555555', machineId, installationId };
+      const { armedWorkflow, accountCurrentness, automationCause } = await createRetainedArmedWorkflowFixture(holder, seed, undefined, undefined, {
+        directory: process.cwd(), accountXWingPublicKey: f.held.accountXWingPublicKey,
+        capabilitySelection: { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: ['saved-tool'], forceExcludeServerIds: [] } },
+      });
+      const ended = new AbortController();
+      const result = await runRetainedArmedWorkflow<unknown, WorkflowClaimForCoordination>({ homeId, happyHomeDir: configuration.happyHomeDir, installationXWingSeed: seed,
+        home: { token: token('alice'), serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://home.test' },
+        claim: { runId, automationId: holder.automationId, attempt: 1, expectedRevision: 1, accountCurrentness, automationCause, definitionEnvelope: 'sealed-for-the-guest' },
+        requester: { credentials: f.guest, attribution: { serverId: homeId, accountId: 'bob', machineId, installationId },
+          armedWorkflow: { triggerId: holder.triggerId, sealedStart: armedWorkflow } },
+        run: async (claim, credentials) => {
+          const storage = createWorkflowRunStorageTestkit({ accountId: 'bob', machineId, runId, state: 'claimed',
+            origin: { kind: 'automation', automationId: holder.automationId, cause: claim.automationCause! } });
+          const coordinate = await installGuestCoordinator(f, credentials, storage, () => ended.abort(), {
+            [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]: { protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {
+              claude: { id: 'claude', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
+                capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+            } } },
+            [RPC_METHODS.CAPABILITIES_DETECT]: { protocolVersion: 1, results: { 'cli.claude': {
+              ok: true, checkedAt: 1, data: { installed: true, version: null, latestVersion: null,
+                update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
+                platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] },
+            } } },
+          });
+          return await coordinate({ ...claim, causeWorkDepth: 0, expectedRevision: storage.run().revision, signal: ended.signal });
+        } }).catch((error: unknown) => { if (!ended.signal.aborted) throw error; });
+      expect(f.births, JSON.stringify([result, f.order])).toHaveLength(1);
+      expect(f.toolNotices).toEqual([{ v: 1, items: [{ kind: 'mcp_server', name: 'Saved MCP servers', code: 'mcp_catalog_unavailable' }] }]);
+    });
+  });
+
   it('opens the Session of the Action step "Create Session" as the guest, with its first message', async () => {
     await withGuestRun('guest', async f => {
       sentChoices('allowed');
