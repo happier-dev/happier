@@ -221,7 +221,10 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
     expect(store.list().some((row) => row.blockId === 'run-failure')).toBe(false);
   });
 
-  it('D-R1: requeued paused Group cancelled online stops body work and runs outstanding Group always and root alwaysAtEnd', async () => {
+  it.each([
+    { mode: 'requeued', groupCleanup: step('group-cleanup'), expectedCleanup: ['group-cleanup'] },
+    { mode: 'reclaim with quiet Group cleanup', groupCleanup: { kind: 'finish', id: 'group-finish', outcome: 'no_work' } as const, expectedCleanup: [] },
+  ] as const)('runs root Always and keeps Cancelled after $mode', async ({ mode, groupCleanup, expectedCleanup }) => {
     const baseStore = createInMemoryWorkflowCoordinatorStore();
     let control: 'running' | 'pause_requested' | 'cancel_requested' = 'running';
     const store = {
@@ -236,7 +239,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
           kind: 'group',
           id: 'group',
           body: [step('work-1'), step('work-2')],
-          always: [step('group-cleanup')],
+          always: [groupCleanup],
         },
       ],
       {
@@ -302,11 +305,15 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       workDepth: 0,
       executionTarget,
       authorization,
+      ...(mode === 'reclaim with quiet Group cleanup' ? { cancelCleanup: true } : {}),
     });
 
     expect(cancelled.state).toBe('cancelled');
-    expect(executed).toEqual(['work-1', 'group-cleanup', 'run-cleanup']);
-    expect(baseStore.list().find((row) => row.blockId === 'group')?.lifecycle).toBe('cancelled');
+    expect(executed).toEqual(['work-1', ...expectedCleanup, 'run-cleanup']);
+    if (mode === 'requeued') {
+      expect(baseStore.list().find((row) => row.blockId === 'group')?.lifecycle).toBe('cancelled');
+    }
+    expect(baseStore.list().find((row) => row.blockId === groupCleanup.id)?.lifecycle).toBe('completed');
     expect(baseStore.list().some((row) => row.blockId === 'run-failure')).toBe(false);
   });
 

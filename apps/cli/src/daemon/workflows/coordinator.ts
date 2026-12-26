@@ -1982,6 +1982,7 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
     try {
       await execute();
     } catch (error) {
+      if (error instanceof WorkflowFinishNoWorkTermination) return;
       const failure = workflowHandlerFailure(error);
       if (!failure) throw error;
       cleanupFailure ??= failure.code;
