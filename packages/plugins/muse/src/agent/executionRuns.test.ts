@@ -21,7 +21,11 @@ import {
 import { createAcpExecutionRunRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createMuseAgentRuntime } from './runtime.js';
-import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
+import {
+  createStablePluginExecService,
+  readPluginExecProcessCustodyForHost,
+  type PluginExecProcessCustodyForHost,
+} from '@/plugins/runtime/invocation/services/exec';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { loadRetainedAgentRuntimeLeaf } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
@@ -88,6 +92,7 @@ async function withDetachedRun(
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'muse-detached-owner', session: 'fixture-terminal' })).toString('base64url')}.signature`, encryption: null };
   let admitted: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
   let host: Host | undefined;
+  let custody: PluginExecProcessCustodyForHost | undefined;
   try {
     admitted = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
       pluginIds: ['happier.agent.muse'],
@@ -124,6 +129,8 @@ async function withDetachedRun(
         return undefined;
       },
     });
+    const processCustody = readPluginExecProcessCustodyForHost(exec);
+    custody = processCustody;
     const runId = randomUUID();
     const lease: NativeAgentRuntimeLeaseIdentity = {
       pluginId: 'happier.agent.muse', pluginVersion: registered.pluginVersion,
@@ -171,7 +178,11 @@ async function withDetachedRun(
     const messages: AgentMessage[] = [];
     host.subscribeMessages(message => messages.push(message));
     await body({ host, runId, messages, usage, registry, launchCount: () => launched,
-      close: () => host!.dispose(), audit: () => readMuseMspProcessAudit(auditPath) });
+      async close() {
+        await host!.dispose();
+        await processCustody.waitForSettlement();
+      },
+      audit: () => readMuseMspProcessAudit(auditPath) });
   } finally {
     try { await host?.dispose(); }
     finally {
@@ -179,6 +190,8 @@ async function withDetachedRun(
       try { await admitted?.dispose(); }
       finally {
         await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));
+        // Run disposal can return before the native child finishes its final audit write.
+        await custody?.waitForSettlement();
         await rm(scratch, { recursive: true, force: true });
       }
     }
@@ -189,7 +202,10 @@ it('runs the SDK finite and retained conversation contract through Muse MSP', as
   const scratch = await mkdtemp(join(tmpdir(), 'happier-muse-run-contract-'));
   const signal = new AbortController().signal;
   const runtime = createMuseAgentRuntime();
-  const contexts: Array<ReturnType<typeof createAcpExecutionRunRuntimeContextFixture>> = [];
+  const fixtures: Array<{
+    context: ReturnType<typeof createAcpExecutionRunRuntimeContextFixture>;
+    custody: PluginExecProcessCustodyForHost;
+  }> = [];
   const replies = { finite: 0, retained: 0 };
   const pluginId = 'happier.agent.muse';
   const cwd = process.cwd();
@@ -203,7 +219,7 @@ it('runs the SDK finite and retained conversation contract through Muse MSP', as
         directory: scratch, signal, services: { ...createUnavailablePluginServices(), exec },
         protocols: { acp: { async open() { throw new Error('Muse uses MSP'); } } },
       });
-      contexts.push(context);
+      fixtures.push({ context, custody: readPluginExecProcessCustodyForHost(exec) });
       return (runtime.sessions?.open as AgentConversationOpener)(request, context.context);
     }, kind => ({
       signal,
@@ -214,7 +230,10 @@ it('runs the SDK finite and retained conversation contract through Muse MSP', as
       replies[kind] += 1;
     });
   } finally {
-    await Promise.all(contexts.map(context => context.dispose()));
+    await Promise.all(fixtures.map(async ({ context, custody }) => {
+      await context.dispose();
+      await custody.waitForSettlement();
+    }));
     await rm(scratch, { recursive: true, force: true });
   }
 });
