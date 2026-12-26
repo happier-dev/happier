@@ -244,8 +244,7 @@ it('derives isolated source daemon projections while keeping committed-output ch
     // the fixture graph. Native sidecars and lazy built-in Actions are separate
     // entries with no part in locating and loading these plugins.
     const projected = await readCliSourceEntries({ repoDir: repoRoot, projectionRoot, manifest: {}, transform });
-    expect(projected.pluginMetadata).toHaveLength(1);
-    expect(projected.pluginMetadata[0]?.manifest.runtime.agentFactories).toEqual([factory]);
+    expect(projected.pluginMetadata).toMatchObject([{ manifest: { runtime: { agentFactories: [factory] } } }]);
     const runtimeDir = join(repoRoot, 'runtime');
     await build({
       entryPoints: projected.entries, outdir: runtimeDir, bundle: true, splitting: true, format: 'esm', platform: 'node',
