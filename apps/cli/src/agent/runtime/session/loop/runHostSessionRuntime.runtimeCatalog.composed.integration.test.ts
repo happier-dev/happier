@@ -9203,12 +9203,10 @@ describe('runHostSessionRuntime', () => {
     expect(requestGracefulRemoteHandoff).toHaveBeenCalledWith('pending_queue_after_terminal_boundary');
   });
 
-  it('does not silently retry a failed terminal handoff while pending rows remain queued', async () => {
+  it('can retry a terminal handoff when the pending queue wakes again', async () => {
     const harness = createHarness();
-    const requestGracefulRemoteHandoff = vi.fn(async () => ({
-      ok: false,
-      detail: 'switch handler unavailable',
-    }));
+    const requestGracefulRemoteHandoff = vi.fn(async (): Promise<{ ok: boolean; detail?: string }> => ({ ok: true }))
+      .mockResolvedValueOnce({ ok: false, detail: 'switch handler unavailable' });
     const publishedStates: Array<Record<string, unknown>> = [];
     const emptyAgentState: Record<string, unknown> = {};
     harness.session.peekPendingMessageQueueV2Count = vi.fn(async () => 1);
@@ -9264,12 +9262,15 @@ describe('runHostSessionRuntime', () => {
     }>) => {
       await terminalBoundary;
       expect(await params.beforePendingMaterialize?.()).toBe(false);
+      expect(requestGracefulRemoteHandoff).toHaveBeenCalledOnce();
+      // The next queue wake can request handoff, but still must leave the row for remote mode.
       expect(await params.beforePendingMaterialize?.()).toBe(false);
     };
 
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
 
-    expect(requestGracefulRemoteHandoff).toHaveBeenCalledTimes(1);
+    expect(requestGracefulRemoteHandoff).toHaveBeenCalledTimes(2);
+    expect(requestGracefulRemoteHandoff).toHaveBeenNthCalledWith(2, 'pending_queue_after_terminal_boundary');
     expect(publishedStates.some((state) => 'pendingHandoffV1' in ((state.terminalControl as Record<string, unknown> | undefined) ?? {}))).toBe(false);
     expect(JSON.stringify(publishedStates)).not.toContain('switch handler unavailable');
   });
