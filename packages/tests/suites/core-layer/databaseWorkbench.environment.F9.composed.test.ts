@@ -13,7 +13,7 @@ import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATA
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { AutomationEventActionHttpPathsV1 } from '@happier-dev/protocol/automations/event';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { connectUiActionClient, pressUiEnvironmentDatabaseAction } from '@happier-tests/ui-action-client';
+import { connectUiActionClient, pressUiEnvironmentDatabaseAction, readUiMachineProjection } from '@happier-tests/ui-action-client';
 import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
@@ -131,6 +131,12 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
       return result.result;
     }
     const { item, catalogId } = await owner.withPersonActionClient(async execute => {
+      // Join the serving Machine's registry projection before taking the App's list snapshot.
+      await readUiMachineProjection({
+        serverId: fixture.serverId,
+        machineId: machine.target.machineId,
+        sections: ['familiesById.registrySources'],
+      });
       async function readCatalog(actionId: 'registries.sources.list' | 'registries.items.read', input: unknown) {
         const result = await execute(actionId, input, {
           externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
@@ -141,7 +147,7 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
       const catalog = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list']
         .parse(await readCatalog('registries.sources.list', { kind: 'app' }))
         .sources.find(source => 'packageContent' in source && source.origin.pluginId === 'happier.deployment.templates');
-      if (!catalog) throw new Error('F9 setup daemon omitted the shipped app catalog');
+      if (!catalog) throw new Error('F9 setup App list omitted the shipped app catalog');
       const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await readCatalog('registries.items.read', {
         kind: 'app', sourceId: catalog.id, itemId: 'postgresql',
       }));
