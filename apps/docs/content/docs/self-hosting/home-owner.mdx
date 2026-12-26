@@ -8,18 +8,17 @@ policy. A Home with no active owner cannot be administered at all, so it needs a
 safe way to get its first one.
 
 <Callout type="warning">
-  This command is present in the current 0.3 development source. It is not evidence that an
+  These commands are present in the current 0.3 development source. It is not evidence that an
   installed stable or preview server already includes Home Administration; check the version
   and release notes for the server binary you are running.
 </Callout>
 
-Signing up never makes anyone an owner. There is no "first account wins" rule and no
-standing bootstrap token or setup password to leak or forget. Instead, the first owner is
-chosen by somebody who already has shell access to the deployment, in one of three ways:
+On an operator-run Home, signing up never grants ownership. Use one of the
+following methods, depending on how the Home is hosted.
 
 - **From the app, with a one-time code** the server prints on request (below).
-- **From the computer that hosts a Personal Home**: Home Administration shows **Make me the
-  owner**, which runs the command below on that computer for you.
+- **From the desktop app on the computer that hosts a managed Personal Home**, choose
+  **Make me the owner** to claim it for the Account you are signed in with.
 - **From the shell**, naming the Account with `--claim-home-owner`.
 
 ## Claim from the app with a one-time code
@@ -40,18 +39,16 @@ It prints one JSON line with the code and when it expires, then exits:
 }
 ```
 
-Then sign in to the Home in Happier, open **Settings → Homes → your Home → Home
-Administration**, paste the code, and choose **Claim**. The Account you are signed in with
-becomes the owner.
+Sign in to the Home in Happier. Open **Settings → Homes**, select the Home, and
+open **Home administration**. On **Overview**, look for **This Home has no owner yet**.
+Paste the code and choose **Claim**. The Account you are signed in with becomes the owner.
 
 - The code works **once** and expires after **15 minutes**. Printing a new code replaces
   the previous one.
-- It is printed only when you ask for it — never at startup — so it does not end up in
-  your server logs.
-- A Home that already has an owner prints no code (`"status": "already_owned"`, exit `1`).
-- Every failed attempt shows the same message — a mistyped, used or expired code, or a Home
-  that already has an owner, all read alike — so guessing learns nothing. Attempts are
-  rate-limited per address.
+- The server prints the code to standard output only when you run the command.
+- The server refuses invalid, used and expired codes, and refuses redemption if the Home
+  already has an owner. These refusals share the same message. The default limit is
+  **10 redemption requests per minute per IP address**.
 - The claim is recorded in the Home's Activity with your name.
 
 ## Establish the first owner from the shell
@@ -97,20 +94,30 @@ must currently have **no active owner**, and the named Account must exist and be
 
 ## Results and exit codes
 
-The command exits `0` only when it actually claimed ownership. Every refusal exits nonzero
-and says exactly why, so a provisioning script cannot mistake one for success.
+For `--claim-home-owner`, the result is the same whether you claim the first owner or
+explicitly request recovery.
 
 | `result.status` | Exit | Meaning |
 | --- | --- | --- |
 | `claimed` | `0` | The named Account is now a Home owner. |
 | `already_owned` | `1` | This Home already has an active owner. Promote further owners from [Home administration](/self-hosting/home-administration) instead. |
-| `target_inactive` | `1` | The Account exists but is disabled or retired. Re-enable it first. |
+| `target_inactive` | `1` | The Account is disabled or retired. Re-enable a disabled Account, or choose another active Account. |
 | `target_not_found` | `1` | No Account on this Home has that ID. |
+
+For `--print-home-claim-code`, the result is one of the following.
+
+| `result.status` | Exit | Meaning |
+| --- | --- | --- |
+| `minted` | `0` | The result includes the new code and its expiry. |
+| `already_owned` | `1` | The Home already has an active owner. No code is printed. |
+
+An invalid claim argument exits `1` with an error on standard error and no JSON result.
 
 ## What ownership does and does not grant
 
-Becoming a Home owner grants governance only: administering Accounts, Home roles, Team
-creation policy, and sign-in policy.
+Home owners can manage roles, disable or delete Accounts, administer Teams and control
+who can create them. They can also change the Home’s sign-in, feature, retention and
+other settings that the deployment leaves editable.
 
 It does **not** grant Team membership, access to anyone's Sessions, or any encryption key
 material. Recovering ownership of a Home therefore does not give you access to its
@@ -119,10 +126,10 @@ server does not hold.
 
 ## Personal Home
 
-A managed Personal Home assigns its owner during setup, so you should not need this command.
-If a Personal Home somehow has no owner — for example several people joined before anyone
-was made owner — open Home Administration in the desktop app on the computer that hosts it
-and choose **Make me the owner**, or use either command above.
+A managed Personal Home can assign ownership during setup when it has just one
+active Account and no active owner. If it still has no owner, open **Home
+administration** in the desktop app on the computer that hosts it and choose
+**Make me the owner**, or use either command above.
 
 ## Related
 

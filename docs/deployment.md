@@ -6612,6 +6612,22 @@ endpoint; cross-stack presence and socket events no longer fan out between them.
 database locally; selecting the adapter does not turn it into an API/worker split.
 
 ## Environment variables
+
+### Server configuration registry (0.3 development)
+
+The [server configuration registry](../apps/server/sources/config/serverConfigRegistry.ts)
+declares setting names and aliases, types, defaults, whether a Home owner can
+edit a setting, and when edits apply. It generates the
+[published configuration reference](../apps/docs/content/docs/self-hosting/env.mdx#configuration-reference).
+
+A nonblank environment value supplied by the deployment takes precedence over
+a saved Home setting. If no value is supplied, the reader uses the registry
+default where one is declared. Bootstrap settings are read-only in
+**Home settings**. Settings marked live apply through the runtime overlay.
+Settings marked for restart use the values applied at server startup until the
+next restart. Invalid or unreadable saved values are skipped during startup.
+Secret rows expose whether a value is set.
+
 **Required for the full Postgres/S3 recipe**
 - `DATABASE_URL`: Postgres connection string.
 - `HANDY_MASTER_SECRET`: legacy auth-token signer and server-side ciphertext key; retain it while old tokens and rows remain.

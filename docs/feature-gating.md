@@ -70,6 +70,13 @@ These defaults do not create server-enabled feature bits or override their canon
 - `capabilities` may contain configuration, details, diagnostics, or explanations, but clients must not use it as a gate.
 - Treat missing or malformed server enabled bits as disabled. Call-site checks must be `readServerEnabledBit(payload, featureId) === true`, never `!== false`.
 
+In 0.3 development, the server resolves Home feature switches through the
+environment overlay before applying dependency closure. An explicit deployment
+value takes precedence over a saved Home value. Only `applyFeatureDependencies`
+sets the optional `blockingDependencyId` on a `FeatureDecision`. It identifies
+the dependency responsible for the disabled or unknown decision, so a client can
+explain it. Feature admission still uses the canonical server enabled bit.
+
 ### UI discovery across reloads
 
 In current 0.3 UI source, `apps/ui/sources/sync/api/capabilities/serverFeaturesClient.ts` owns
