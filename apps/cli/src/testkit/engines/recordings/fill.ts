@@ -9,8 +9,25 @@ export type VendorRecording = Readonly<{
   cases: Readonly<Record<string, Readonly<{ personReads: string; frames: readonly unknown[] }>>>;
 }>;
 
+/** Consecutive stretches of captured vendor output, separated by the person's actions. */
+export type ConversationRecording = Readonly<{
+  agent: string;
+  cli: string;
+  madeWith: string;
+  name: string;
+  input: string;
+  steps: readonly Readonly<{
+    frames: readonly unknown[];
+    approve?: true;
+    send?: string;
+    onStop?: true;
+    shown?: string;
+    status?: 'completed' | 'cancelled';
+  }>[];
+}>;
+
 /** The recorded frames with the ids of the running conversation in place of `$names`. */
-export const fillRecording = <Frame>(frames: readonly unknown[], ids: Readonly<Record<string, string>>): readonly Frame[] =>
+export const fillRecording = <Frame>(frames: readonly unknown[], ids: Readonly<Record<string, string | number>>): readonly Frame[] =>
   JSON.parse(JSON.stringify(frames), (_key, value: unknown) => value === '$id' ? randomUUID()
     : value === '$inTwoHours' ? Math.floor(Date.now() / 1000) + 7_200
     : typeof value === 'string' && value.startsWith('$') ? ids[value.slice(1)] ?? value : value) as readonly Frame[];

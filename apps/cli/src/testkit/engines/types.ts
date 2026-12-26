@@ -45,8 +45,10 @@ export interface SimulatedVendor {
   finishTurn(): Promise<void>;
   /** Ask the person for a tool; resolves with what the vendor was told. A vendor told 'allowed from now on' does not ask again by itself. */
   askForTool(tool: VendorTool): Promise<VendorAnswer>;
-  /** End the running turn with what the real CLI once wrote; only for an engine that has recordings. */
-  replay?(frames: readonly unknown[]): Promise<void>;
+  /** Play what the real CLI wrote, optionally in reply to the person's Stop. */
+  replay?(frames: readonly unknown[], onStop?: true): Promise<void>;
+  reportUnreadEvents?(): void;
+  requestAcpExtension?(method: string, params: object): Promise<unknown>;
   /** End the running turn because the account has reached its usage limit. */
   hitUsageLimit(): Promise<void>;
   /** End the running turn because the plan lacks the model; only for an engine whose vendor reports that as a sign-in error. */

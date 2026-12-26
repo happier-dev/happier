@@ -9,7 +9,7 @@ import { removeTempDir } from '@/testkit/fs/tempDir';
 import { logger } from '@/ui/logger';
 import { canSteer, openSession, startRun, withFailingClose, type BusyChoice, type EngineConversation } from './host';
 import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
-import type { VendorRecording } from './recordings/fill';
+import type { ConversationRecording, VendorRecording } from './recordings/fill';
 import type { SimulatedEngine, WithSimulatedEngine } from './types';
 
 let home: string;
@@ -43,6 +43,7 @@ afterEach(async ({ task }) => {
 const COMPLETED = { status: 'completed', reason: '' };
 const TOOL = { name: 'Bash', input: { command: 'ls' } };
 const OTHER_TOOL = { name: 'Write', input: { filePath: 'other.txt', command: 'rm other.txt' } };
+const conversations = Object.values(import.meta.glob<ConversationRecording>('./recordings/*.conversation.json', { eager: true, import: 'default' }));
 
 /**
  * Faults these scenarios found and their fix has not landed yet, by their row in the engine plan; * is every Agent. Such a
@@ -84,10 +85,11 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     };
     /** Starts the conversation with one message and waits until the vendor runs it. */
     const scenario = (name: string, act: (engine: SimulatedEngine, conversation: EngineConversation) => Promise<void>,
-      whyNot: (engine: SimulatedEngine) => string | false | Promise<string | false> = () => false) => check(name, async (engine, notApplicable) => {
+      whyNot: (engine: SimulatedEngine) => string | false | Promise<string | false> = () => false,
+      input = 'First message') => check(name, async (engine, notApplicable) => {
       const reason = await whyNot(engine);
       if (reason) return notApplicable(reason);
-      const conversation = await start(engine, 'First message');
+      const conversation = await start(engine, input);
       try {
         await waitFor(async () => {
           if (!engine.vendor.prompts.length) throw new Error('The vendor got no message');
@@ -301,6 +303,31 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
         await vendor.finishTurn();
         expect(await conversation.outcome()).toEqual(COMPLETED);
       });
+    }
+
+    for (const { name, cli, input, steps } of conversations.filter(record => record.agent === agent)) {
+      scenario(`${name} (conversation recorded with ${agent} ${cli})`, async ({ vendor }, conversation) => {
+        try {
+          for (const step of steps) {
+            await vendor.replay!(step.frames, step.onStop);
+            if (step.onStop) await conversation.stop();
+            if (step.status) expect(await conversation.outcome()).toEqual({ ...COMPLETED, status: step.status });
+            if (step.shown) await waitFor(() => expect(conversation.shown()).toContain(step.shown));
+            if (step.approve) {
+              await waitFor(() => expect(conversation.openAsks).toBe(1));
+              await conversation.answer('approved');
+              expect(conversation.asked).toBe(1);
+            }
+            if (step.send) {
+              const prior = vendor.prompts.length;
+              await conversation.send(step.send);
+              await waitFor(() => expect(vendor.prompts).toHaveLength(prior + 1));
+            }
+          }
+        } finally {
+          vendor.reportUnreadEvents?.();
+        }
+      }, undefined, input);
     }
 
     scenario('tells the sender of a waiting message why the turn before it failed', async (engine, conversation) => {

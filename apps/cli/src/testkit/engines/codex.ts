@@ -1,6 +1,7 @@
 import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { WebSocket } from 'ws';
+import { vi } from 'vitest';
 
 import { withCodexNativeAttachFixture } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import { createCodexAgentRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/engine';
@@ -19,6 +20,8 @@ export const withCodexEngine = (async (run, observeThreadStart?: (params: Record
   let refusal: string | null = null;
   let answerLost = false;
   let running = 0;
+  let recordedApproval: { reply?: unknown } | undefined;
+  let unreadEvents: Map<string, number> | undefined;
   const recordedThreads = new Set<string>();
   await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
     const runtime = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
@@ -41,7 +44,13 @@ export const withCodexEngine = (async (run, observeThreadStart?: (params: Record
     await run({ agentId: 'codex', cwd: directory, runtime, env: launchEnvironment.values, model: MODEL, effort: 'high', effortOption: 'reasoning_effort',
       // Codex commands offer no lasting answer; a file change does.
       grantableTool: { name: 'Patch', input: { path: '/work/a.txt' } },
-      services: { exec: processes, logger: { debug() {}, info() {}, warn() {}, error() {} } }, vendor: {
+      services: { exec: processes, logger: {
+        debug(message, fields) {
+          if (message !== 'Unread Codex app-server event' || typeof fields?.type !== 'string' || !unreadEvents) return;
+          unreadEvents.set(fields.type, (unreadEvents.get(fields.type) ?? 0) + 1);
+        },
+        info() {}, warn() {}, error() {},
+      } }, vendor: {
         get prompts() {
           let resumed: string | null = null;
           return requests.flatMap(({ method, params }): VendorPrompt[] => {
@@ -108,8 +117,35 @@ export const withCodexEngine = (async (run, observeThreadStart?: (params: Record
         refuseStart(reason) { refusal = reason; },
         loseNextAnswer() { answerLost = true; },
         async replay(frames) {
-          const { threadId, turnId } = readNative();
-          for (const { method, params } of fillRecording<{ method: string; params: Record<string, unknown> }>(frames, { conversation: threadId, turn: turnId })) emitNotification(method, params);
+          unreadEvents ??= new Map();
+          if (recordedApproval) {
+            const approval = recordedApproval;
+            await vi.waitFor(() => { if (approval.reply !== 'accept') throw new Error('The recorded command was not approved'); });
+            recordedApproval = undefined;
+          }
+          const { socket, threadId, turnId } = readNative();
+          for (const frame of fillRecording<{ id?: number | string; method: string; params: Record<string, unknown> }>(
+            frames, { conversation: threadId, turn: turnId, workspace: directory },
+          )) {
+            if (frame.id === undefined) {
+              emitNotification(frame.method, frame.params);
+              continue;
+            }
+            const approval: { reply?: unknown } = {};
+            recordedApproval = approval;
+            const listen = (payload: unknown) => {
+              const reply = JSON.parse(String(payload)) as { id?: unknown; result?: { decision?: unknown } };
+              if (reply.id !== frame.id) return;
+              socket.off('message', listen);
+              approval.reply = reply.result?.decision;
+            };
+            socket.on('message', listen);
+            socket.send(JSON.stringify(frame));
+          }
+        },
+        reportUnreadEvents() {
+          for (const [type, count] of unreadEvents ?? []) console.info(`nobody reads this: type ${type}, ${count} times`);
+          unreadEvents = undefined;
         },
         async hitUsageLimit() {
           endTurn({ status: 'failed', error: { message: 'You have hit your usage limit.', codexErrorInfo: 'usageLimitExceeded' } });

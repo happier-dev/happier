@@ -328,7 +328,10 @@ function wrapNativeCodexAppServerClient(
             }
         }
         const handlers = notificationHandlers.get(message.method);
-        if (!handlers) return;
+        if (!handlers?.size) {
+            logger?.debug('Unread Codex app-server event', { type: message.method });
+            return;
+        }
         for (const handler of [...handlers]) {
             const completion = handler(message.params);
             // Synchronous observers must finish before the next notification can overtake them.

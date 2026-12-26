@@ -1,0 +1,40 @@
+{
+  "agent": "Codex",
+  "cli": "0.177.3",
+  "madeWith": "Local model-service stand-in.",
+  "name": "shows the approved command and its answer",
+  "input": "Run the sample command.",
+  "steps": [
+    {
+      "frames": [
+        {"method":"thread/status/changed","params":{"threadId":"$conversation","status":{"type":"active","activeFlags":[]}}},
+        {"method":"turn/started","params":{"threadId":"$conversation","turn":{"id":"$turn","clientTurnId":null,"rootTurnId":"$turn","items":[],"itemsView":"notLoaded","status":"inProgress","error":null}}},
+        {"method":"item/started","params":{"item":{"type":"userMessage","id":"recorded-3","clientId":null,"content":[{"type":"text","text":"Handle the sample.","text_elements":[]}]},"threadId":"$conversation","turnId":"$turn"}},
+        {"method":"item/completed","params":{"item":{"type":"userMessage","id":"recorded-3","clientId":null,"content":[{"type":"text","text":"Handle the sample.","text_elements":[]}]},"threadId":"$conversation","turnId":"$turn","contentTokenCount":null}},
+        {"method":"item/started","params":{"item":{"type":"commandExecution","id":"recorded-4","pluginId":null,"scriptPath":null,"command":"bash -lc 'printf approved'","cwd":"$workspace","processId":null,"source":"agent","status":"inProgress","commandActions":[{"type":"unknown","command":"printf approved"}],"aggregatedOutput":null,"exitCode":null},"threadId":"$conversation","turnId":"$turn"}},
+        {"method":"thread/status/changed","params":{"threadId":"$conversation","status":{"type":"active","activeFlags":["waitingOnApproval"]}}},
+        {"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","threadId":"$conversation","turnId":"$turn","itemId":"recorded-4","environmentId":"local","reason":"May I print the sample?","command":"bash -lc 'printf approved'","cwd":"$workspace","commandActions":[{"type":"unknown","command":"printf approved"}],"proposedExecpolicyAmendment":["printf","approved"],"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["printf","approved"]}},"cancel"]}}
+      ],
+      "approve": true
+    },
+    {
+      "frames": [
+        {"method":"serverRequest/resolved","params":{"threadId":"$conversation","requestId":0}},
+        {"method":"thread/status/changed","params":{"threadId":"$conversation","status":{"type":"active","activeFlags":[]}}},
+        {"method":"item/completed","params":{"item":{"type":"commandExecution","id":"recorded-4","pluginId":null,"scriptPath":null,"command":"bash -lc 'printf approved'","cwd":"$workspace","processId":"recorded-5","source":"unifiedExecStartup","status":"completed","commandActions":[{"type":"unknown","command":"printf approved"}],"aggregatedOutput":"approved","exitCode":0},"threadId":"$conversation","turnId":"$turn","contentTokenCount":null}},
+        {"method":"thread/tokenUsage/updated","params":{"threadId":"$conversation","turnId":"$turn","tokenUsage":{"total":{"totalTokens":15,"inputTokens":10,"cachedInputTokens":0,"cacheWriteInputTokens":0,"outputTokens":5,"reasoningOutputTokens":0},"last":{"totalTokens":15,"inputTokens":10,"cachedInputTokens":0,"cacheWriteInputTokens":0,"outputTokens":5,"reasoningOutputTokens":0},"modelContextWindow":475000}}},
+        {"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"the agent","limitName":null,"normalModelSlug":null,"primary":null,"secondary":null,"credits":null,"individualLimit":null,"spendControlReached":null,"planType":null,"rateLimitReachedType":null}}},
+        {"method":"item/started","params":{"item":{"type":"agentMessage","moderation":null,"id":"recorded-6","text":"","phase":null,"delivery":null,"questions":null},"threadId":"$conversation","turnId":"$turn"}},
+        {"method":"item/agentMessage/delta","params":{"threadId":"$conversation","turnId":"$turn","itemId":"recorded-6","delta":"The sample command finished."}},
+        {"method":"item/completed","params":{"item":{"type":"agentMessage","moderation":null,"id":"recorded-6","text":"The sample command finished.","phase":null,"delivery":null,"questions":null},"threadId":"$conversation","turnId":"$turn","contentTokenCount":null}},
+        {"method":"thread/tokenUsage/updated","params":{"threadId":"$conversation","turnId":"$turn","tokenUsage":{"total":{"totalTokens":30,"inputTokens":20,"cachedInputTokens":0,"cacheWriteInputTokens":0,"outputTokens":10,"reasoningOutputTokens":0},"last":{"totalTokens":15,"inputTokens":10,"cachedInputTokens":0,"cacheWriteInputTokens":0,"outputTokens":5,"reasoningOutputTokens":0},"modelContextWindow":475000}}},
+        {"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"the agent","limitName":null,"normalModelSlug":null,"primary":null,"secondary":null,"credits":null,"individualLimit":null,"spendControlReached":null,"planType":null,"rateLimitReachedType":null}}},
+        {"method":"thread/readState/changed","params":{"threadId":"$conversation","readState":{"firstUnread":{"type":"turn","turnId":"$turn"},"revision":"recorded-7"}}},
+        {"method":"thread/status/changed","params":{"threadId":"$conversation","status":{"type":"idle"}}},
+        {"method":"turn/completed","params":{"threadId":"$conversation","turn":{"id":"$turn","clientTurnId":null,"rootTurnId":"$turn","items":[{"type":"agentMessage","moderation":null,"id":"recorded-6","text":"The sample command finished.","phase":null,"delivery":null,"questions":null}],"itemsView":"summary","status":"completed","error":null}}}
+      ],
+      "status": "completed",
+      "shown": "The sample command finished."
+    }
+  ]
+}

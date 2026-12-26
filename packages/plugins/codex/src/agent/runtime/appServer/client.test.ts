@@ -1434,6 +1434,25 @@ describe('createCodexAppServerClient', () => {
         }
     });
 
+    it('reports the type of an unhandled notification without its payload', async () => {
+        const transport: { receive?: Parameters<PluginJsonRpcClient['onNotification']>[0] } = {};
+        const capture = createCapturingExec({
+            onNotification(handler) {
+                transport.receive = handler;
+                return { dispose: () => { delete transport.receive; } };
+            },
+        });
+        const debug = vi.fn();
+        const client = await createCodexNativeAppServerClient({ exec: capture.exec, processEnv: {}, logger: { debug } });
+        try {
+            if (!transport.receive) throw new Error('Missing JSON-RPC notification subscription');
+            await transport.receive({ method: 'item/plan/delta', params: { delta: 'Private plan text' } });
+            expect(debug).toHaveBeenLastCalledWith('Unread Codex app-server event', { type: 'item/plan/delta' });
+        } finally {
+            await client.dispose();
+        }
+    });
+
     it('awaits asynchronous notification handlers and propagates their failure', async () => {
         const transport: { receive?: Parameters<PluginJsonRpcClient['onNotification']>[0] } = {};
         const capture = createCapturingExec({
