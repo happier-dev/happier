@@ -37,7 +37,7 @@ import {
     homeCertificateSectionValue,
     homeCertificateStateLine,
 } from './homeCertificatePresentation';
-import { HOME_CERTIFICATE_SECTIONS, type HomeCertificateSectionId, type HomeCertificateState } from './homeCertificateSettings';
+import { HOME_CERTIFICATE_SECTIONS, homeCertificateSetupKey, type HomeCertificateSectionId, type HomeCertificateState } from './homeCertificateSettings';
 import { HomeCertificateLink, HomeCertificateSectionBody } from './HomeCertificateSections';
 import { HomeCertificateTest } from './HomeCertificateTest';
 import { HOME_CERTIFICATE_SETUP_CHROME, HomeCertificateSetupSheet, homeCertificateSetupDismissGuard } from './HomeCertificateSetupSheet';
@@ -128,8 +128,10 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
     const editor = useHomeCertificateEditor(context, home);
     const open = useHomeCertificateDraft(editor.store, (state) => state.open);
     const [expanded, setExpanded] = React.useState(false);
-    // HC1: a failed Test this session stays on the state line as its own fact, closed or open; a pass never shows there.
-    const [lastTestFailure, setLastTestFailure] = React.useState<string | null>(null);
+    const [lastTestFailure, setLastTestFailure] = React.useState<Readonly<{ title: string; setup: string }> | null>(null);
+    const recordTestFailure = React.useCallback((title: string | null, setup: string) => {
+        setLastTestFailure(title === null ? null : { title, setup });
+    }, []);
     useHomeSettingsDraft(editor.editable && editor.dirty, editor.cancel);
     // First setup opens as a flow sheet over this page; it binds the same draft and Save as the card.
     const [setupOpen, setSetupOpen] = React.useState(false);
@@ -153,6 +155,9 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
         else if (open !== section) homeCertificateDraftActions.toggleOpen(editor.store, section);
     }, [context.scope.serverId, editor.store, open, phone, router]);
     const { entries, state } = editor;
+    const testSetup = React.useMemo(() => (entries ? homeCertificateSetupKey(entries) : null), [entries]);
+    const currentTestFailure = lastTestFailure?.setup === testSetup ? lastTestFailure : null;
+    if (lastTestFailure && !currentTestFailure) setLastTestFailure(null);
     if (!entries || !state) return null;
     const notSetUp = state.kind === 'not_set_up';
     const serverId = context.scope.serverId;
@@ -181,8 +186,8 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
                     {...headerState.headerProps}
                     icon={homeSignInPlatformMark('certificate')}
                     title={t('homeGovernance.certificate.title')}
-                    subtitle={lastTestFailure
-                        ? `${homeCertificateStateLine(state)}\n${t('homeGovernance.certificate.stateLastTestFailed', { reason: lastTestFailure })}`
+                    subtitle={currentTestFailure
+                        ? `${homeCertificateStateLine(state)}\n${t('homeGovernance.certificate.stateLastTestFailed', { reason: currentTestFailure.title })}`
                         : homeCertificateStateLine(state)}
                     subtitleLeading={state.kind === 'not_set_up' || state.kind === 'off' ? undefined : <StateLeading state={state} />}
                     subtitleLines={0}
@@ -292,7 +297,7 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
                                     entries={entries}
                                     restartPending={state.kind === 'restart_needed'}
                                     onOpenSection={openSection}
-                                    onLastFailure={setLastTestFailure}
+                                    onLastFailure={recordTestFailure}
                                     testID={TESTID}
                                 />
                             ) : null}

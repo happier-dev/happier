@@ -1137,6 +1137,21 @@ describe('Certificate on Sign-in platforms', () => {
         await screen.pressByTestIdAsync(`${ROW}.header`);
         expect(screen.findByTestId(`${ROW}.test`)).toBeNull();
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.stateLastTestFailed');
+
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.body.source:fingerprint`);
+        await screen.pressByTestIdAsync(`${ROW}.cancel`);
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.stateLastTestFailed');
+
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.body.source:fingerprint`);
+        harness.answer(serverId, '/v1/home/settings/set', { body: homeSettingsProjectionFixture({ revision: 4, entries: certificateEntries({
+            [`${MTLS}IDENTITY_SOURCE`]: { value: 'fingerprint', source: 'home' },
+            [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
+            HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4', source: 'home', applied: { value: '10.20.0.4', pending: false } },
+        }) }) });
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.stateLastTestFailed'));
     });
 
     it('settles a certificate Test when the scoped transport cannot find the Home', async () => {

@@ -38,8 +38,8 @@ export function HomeCertificateTest(props: Readonly<{
     entries: HomeCertificateEntries;
     restartPending: boolean;
     onOpenSection: (section: HomeCertificateSectionId) => void;
-    /** What the last answer this session says failed, or null once one passes or the setup it checked changes. */
-    onLastFailure?: (title: string | null) => void;
+    /** The last certificate answer and the saved setup it checked. */
+    onLastFailure?: (title: string | null, setup: string) => void;
     testID: string;
 }>) {
     const { theme } = useUnistyles();
@@ -70,12 +70,11 @@ export function HomeCertificateTest(props: Readonly<{
     const testing = state.kind === 'testing';
     // Only an answer about the certificate counts; a read that never reached the Home says nothing about it, and a
     // Test not yet run this time (the row was closed and opened again) keeps what the row already says.
-    const stale = (state.kind === 'answered' || state.kind === 'failed') && state.setup !== setup;
-    const lastFailure = stale ? null : answer ? (answer.tone === 'success' ? null : answer.title) : undefined;
+    const lastFailure = answer ? (answer.tone === 'success' ? null : answer.title) : undefined;
     const { onLastFailure } = props;
     React.useEffect(() => {
-        if (lastFailure !== undefined) onLastFailure?.(lastFailure);
-    }, [lastFailure, onLastFailure]);
+        if (lastFailure !== undefined) onLastFailure?.(lastFailure, setup);
+    }, [lastFailure, onLastFailure, setup]);
     const footnote = props.restartPending
         ? t('homeGovernance.certificate.testRestartFirst')
         : testing ? t('homeGovernance.certificate.testing')
