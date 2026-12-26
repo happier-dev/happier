@@ -30,6 +30,7 @@ import {
   createGrokSessionNotificationObserver,
   GROK_SESSION_NOTIFICATION_METHODS,
   projectGrokChildLifecycle,
+  readGrokBackgroundReplyId,
 } from './sessionNotifications.js';
 
 export function buildGrokAcpRuntimeDefinition(
@@ -75,6 +76,7 @@ export function buildGrokAcpRuntimeDefinition(
     },
     sessionUpdates: {
       project: () => null,
+      readBackgroundReplyId: readGrokBackgroundReplyId,
       projectTerminalEvidence: projectGrokPromptError,
       childLifecycle: { methods: GROK_SESSION_NOTIFICATION_METHODS, project: projectGrokChildLifecycle },
     },

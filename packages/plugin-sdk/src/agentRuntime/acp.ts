@@ -454,6 +454,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     projectStopReason?(stopReason: string): 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled' | null;
     /** Extract an ACP message chunk's vendor-native launch ID, if any. */
     readMessageLaunchToolCallId?(update: unknown): string | null;
+    /** Identify a native background reply in the notification envelope for session-scoped publication. */
+    readBackgroundReplyId?(notification: unknown): string | null;
     /** Decode native notifications that open or settle a distinct ACP child conversation. */
     childLifecycle?: Readonly<{
       methods: readonly string[];

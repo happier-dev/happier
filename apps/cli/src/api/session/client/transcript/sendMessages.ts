@@ -132,10 +132,11 @@ function observeAcpAssistantText(params: Readonly<{
     store?: TurnAssistantTextSnapshotStore;
     provider: ACPProvider;
     body: ACPMessageData;
+    meta?: Record<string, unknown>;
     localId?: string | null;
     source: 'ephemeral';
 }>): void {
-    const extracted = extractAssistantTextSnapshotFromAcpMessage(params.provider, params.body);
+    const extracted = extractAssistantTextSnapshotFromAcpMessage(params.provider, params.body, params.meta);
     if (!extracted) return;
     params.store?.observe({
         text: extracted.text,
@@ -204,6 +205,7 @@ export function sendAgentMessageEphemeralViaPort(
             store: port.turnAssistantTextSnapshotStore,
             provider,
             body: normalizedBody,
+            meta: opts.meta,
             localId,
             source: 'ephemeral',
         });
@@ -291,6 +293,7 @@ export function sendAgentMessageEphemeralDeltaViaPort(
                 store: port.turnAssistantTextSnapshotStore,
                 provider,
                 body: opts.snapshotBody,
+                meta: opts.meta,
                 localId,
                 source: 'ephemeral',
             });

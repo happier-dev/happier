@@ -149,6 +149,7 @@ import type {
   AcpExtensionRegistration,
 } from './connection/types';
 import { handleAcpSessionNotification, isPromptTurnSessionUpdate } from './updates/handleSessionNotification';
+import { extractTextFromContentBlock } from './updates/content';
 import type { AcpFailedTurnContinuationDecider, AcpTurnOutcome } from './turn/outcome';
 import { mapStopReasonToAcpTurnOutcome, readPromptStopReason, type AcpPromptStopReasonProjector } from './turn/completion';
 import { abortPendingAcpPermissionRequests } from './permissions/permissionFinalization';
@@ -467,6 +468,7 @@ export interface AcpBackendOptions {
   ) => Promise<SessionModel | null>;
 
   readMessageLaunchToolCallId?: (update: unknown) => string | null;
+  readBackgroundReplyId?: (notification: unknown) => string | null;
   observeAssistantHistory?: boolean;
   readNativeChildLaunchToolCallId?: (update: unknown) => string | null;
 
@@ -2311,7 +2313,9 @@ export class AcpBackend implements CatalogAcpBackend {
       const dropClosedTurnUpdates = !this.waitingForResponse && currentTurnClosed;
       const needsTurnUpdateFiltering = dropClosedTurnUpdates || this.prePromptResponseUpdateGuard !== 'none'
         || this.dropPromptTurnUpdatesUntilPromptResponse;
-      if (!foreign && !needsTurnUpdateFiltering && !this.options.nativeChildCapabilities) return params;
+      const backgroundReplyId = source === 'live' && !foreign && this.acpSessionId !== null
+        ? this.options.readBackgroundReplyId?.(params) : null;
+      if (!foreign && !needsTurnUpdateFiltering && !this.options.nativeChildCapabilities && !backgroundReplyId) return params;
       const distinctChild = foreign && this.options.hasDistinctChildSessions
         ? this.toolCalls.readRunningNativeChild(params.sessionId) : null;
       const sourceUpdates = raw.update !== undefined
@@ -2339,11 +2343,23 @@ export class AcpBackend implements CatalogAcpBackend {
         const nativeChild = this.options.nativeChildCapabilities
           ? this.readNativeChildUpdateContext(record, sessionUpdateType, currentTurnClosed) : null;
         if (nativeChild) (nativeChildUpdates ??= new Map()).set(update, nativeChild);
+        if (backgroundReplyId && !nativeChild && sessionUpdateType === 'agent_message_chunk') {
+          const text = extractTextFromContentBlock(record?.content);
+          if (text) {
+            this.emit(carryHolderReplayRange(params, {
+              type: 'model-output', textDelta: text, messageId: backgroundReplyId, sessionScoped: true,
+            }));
+            continue;
+          }
+        }
         if (nativeChild?.retained && needsTurnUpdateFiltering) {
           processable.push(update);
           continue;
         }
-        if (!needsTurnUpdateFiltering) continue;
+        if (!needsTurnUpdateFiltering) {
+          if (backgroundReplyId) processable.push(update);
+          continue;
+        }
         const isRetainedClosedTurnToolUpdate =
           dropClosedTurnUpdates
           && sessionUpdateType === 'tool_call_update'
@@ -2399,7 +2415,7 @@ export class AcpBackend implements CatalogAcpBackend {
         }
       }
 
-      if (!foreign && !needsTurnUpdateFiltering) return params;
+      if (!foreign && !needsTurnUpdateFiltering && !backgroundReplyId) return params;
       if (processable.length === 0) {
         logger.debug('[AcpBackend] Dropping prompt-turn session/update before current prompt response');
         return null;

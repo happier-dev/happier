@@ -21,26 +21,24 @@ function readNonEmptyString(value: unknown): string | null {
 export function extractAssistantTextSnapshotFromAcpMessage(
   provider: ACPProvider,
   body: ACPMessageData,
+  meta?: Record<string, unknown>,
 ): ExtractedAssistantTextSnapshot | null {
-  const decoded = decodeTranscriptBody({
+  const extracted = extractAssistantTextSnapshotFromSessionContent({
     role: 'agent',
+    meta,
     content: {
       type: 'acp',
       agentId: provider,
       data: body,
     },
   });
-  if (decoded?.semanticRole !== 'assistant' || !decoded.text) return null;
-  return {
-    text: decoded.text,
-    provider: decoded.provider ?? provider,
-    sidechainId: decoded.sidechainId ?? null,
-  };
+  return extracted && { ...extracted, provider: extracted.provider ?? provider };
 }
 
 export function extractAssistantTextSnapshotFromSessionContent(content: unknown): ExtractedAssistantTextSnapshot | null {
   const record = asRecord(content);
   if (record?.role !== 'agent') return null;
+  if (asRecord(record.meta)?.runtimeTurnId === null) return null;
   if (!asRecord(record.content)) return null;
   const decoded = decodeTranscriptBody(content);
   if (decoded?.semanticRole !== 'assistant' || !decoded.text) return null;

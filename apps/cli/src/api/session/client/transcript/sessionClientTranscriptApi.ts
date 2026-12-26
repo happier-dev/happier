@@ -680,7 +680,7 @@ export function createSessionClientTranscriptApi(
             ...(append ? { append } : {}),
         });
         if (result.delivered) {
-            const extracted = extractAssistantTextSnapshotFromAcpMessage(provider, normalizedBody);
+            const extracted = extractAssistantTextSnapshotFromAcpMessage(provider, normalizedBody, opts.meta);
             if (extracted) {
                 deps.turnAssistantTextSnapshotStore?.observe({
                     text: extracted.text,

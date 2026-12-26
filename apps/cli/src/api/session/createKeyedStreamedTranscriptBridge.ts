@@ -46,7 +46,7 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
       provider: params.provider,
       session: params.createSessionForStream(args),
       ...(committedHolderReplayMetadata ? { committedHolderReplayMetadata } : {}),
-      ...(args.foregroundTurnId ? { runtimeTurnId: args.foregroundTurnId } : {}),
+      runtimeTurnId: args.foregroundTurnId ?? null,
       ...(messageId ? { makeLocalId: () => messageId } : {}),
       initialCheckpointDelayMs: params.initialCheckpointDelayMs,
       checkpointIntervalMs: params.checkpointIntervalMs,

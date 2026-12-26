@@ -37,6 +37,8 @@ export interface ModelOutputMessage {
   fullText?: string;
   /** Stable identity shared by a message's streamed deltas and final snapshot. */
   messageId?: string;
+  /** This output belongs to the conversation outside its foreground prompt. */
+  sessionScoped?: true;
   /** Provider classification of an assistant delta. The turn lifecycle carries settlement. */
   phase?: Extract<AgentExecutionRunEventV1, { kind: 'output-delta' }>['phase'];
 }

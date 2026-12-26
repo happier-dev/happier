@@ -1921,6 +1921,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       || (message.type === 'event' && message.name === 'thinking');
     if (durable && replay) pendingHolderMessageProjections.set(message, replay.beginEffect());
     if (disposed || runtimeEnded) return;
+    if (message.type === 'model-output' && message.sessionScoped) {
+      backendMessageProjectionTail = backendMessageProjectionTail.then(() => {
+        if (message.textDelta) publish({
+          kind: 'message-delta', channel: 'assistant', text: message.textDelta, messageId: message.messageId,
+        }, message);
+        pendingHolderMessageProjections.get(message)?.onCommitted();
+      });
+      return;
+    }
     const turn = activeTurn;
     if (turn && liveRetrySource && message.sessionUpdateProjection?.retry) backend.submitPromptRetryEvidence();
     const launchId = message.type === 'native-subagent-chunk' ? message.launchToolCallId
@@ -2282,6 +2291,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           ),
         }
       : {}),
+    ...(sessionUpdates?.readBackgroundReplyId ? { readBackgroundReplyId: sessionUpdates.readBackgroundReplyId } : {}),
     ...(nativeChildActivity
       ? { readNativeChildLaunchToolCallId: nativeChildActivity.readContext }
       : options.definition?.sessionUpdates?.readMessageLaunchToolCallId

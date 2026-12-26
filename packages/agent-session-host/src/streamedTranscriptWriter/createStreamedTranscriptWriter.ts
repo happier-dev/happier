@@ -100,7 +100,8 @@ function buildFlushSummary(params: {
 export type CreateStreamedTranscriptWriterInput = {
   provider: ACPProvider;
   session: StreamedTranscriptWriterSession;
-  runtimeTurnId?: string;
+  /** null identifies a Session stream outside any foreground turn. */
+  runtimeTurnId?: string | null;
   makeLocalId?: () => string;
   initialCheckpointDelayMs?: number | null;
   checkpointIntervalMs?: number | null;
@@ -119,6 +120,8 @@ export function createStreamedTranscriptWriter(
   const { logger, createEphemeralSendFailure, normalizeEphemeralSendOutcome, readEnvironment } = runtime;
   const provider = params.provider;
   const session = params.session;
+  const sessionScoped = params.runtimeTurnId === null;
+  const turnAssistantTextSnapshotStore = sessionScoped ? undefined : session.turnAssistantTextSnapshotStore;
   const makeLocalId = typeof params.makeLocalId === 'function' ? params.makeLocalId : () => randomUUID();
   let durableCommitsEnabled = params.durableCommitsRequireExplicitEnable !== true;
   const findCommittedHolderRange = params.committedHolderReplayMetadata
@@ -158,7 +161,7 @@ export function createStreamedTranscriptWriter(
       failureRetryDelayMs: DURABLE_COMMIT_FAILURE_RETRY_DELAY_MS,
       onStreamingCommitFailure: () => scheduleDurableCheckpoint(segment),
       admission: opts.admission,
-      runtimeTurnId: params.runtimeTurnId,
+      runtimeTurnId: params.runtimeTurnId ?? undefined,
     });
   };
 
@@ -173,7 +176,7 @@ export function createStreamedTranscriptWriter(
       kind,
       sidechainId,
       segmentLocalId: makeLocalId(),
-      ...(meta ? { meta: { ...meta } } : {}),
+      meta: sessionScoped ? { ...meta, runtimeTurnId: null } : meta && { ...meta },
       startedAtMs: nowMs,
       accumulatedText: '',
       textVersion: 0,
@@ -536,7 +539,7 @@ export function createStreamedTranscriptWriter(
     segment.accumulatedText += deltaText;
     segment.textVersion += 1;
     if (kind === 'assistant' && sidechainId === null) {
-      session.turnAssistantTextSnapshotStore?.observe({
+      turnAssistantTextSnapshotStore?.observe({
         text: segment.accumulatedText,
         provider,
         localId: segment.segmentLocalId,
@@ -558,7 +561,7 @@ export function createStreamedTranscriptWriter(
     segment.appendOnlySinceLastDurableSnapshot = false;
     markLiveDeliveryRewrite(segment.liveDelivery);
     if (kind === 'assistant' && sidechainId === null) {
-      session.turnAssistantTextSnapshotStore?.observe({
+      turnAssistantTextSnapshotStore?.observe({
         text: segment.accumulatedText,
         provider,
         localId: segment.segmentLocalId,
@@ -650,9 +653,9 @@ export function createStreamedTranscriptWriter(
       disposeLiveDeliveryState(segment.liveDelivery);
       segment.pendingDurableCommit = null;
       segment.pendingHolderReplayCommits = undefined;
-      const currentSnapshot = session.turnAssistantTextSnapshotStore?.getCurrentTurnSnapshot();
+      const currentSnapshot = turnAssistantTextSnapshotStore?.getCurrentTurnSnapshot();
       if (currentSnapshot?.localId === segment.segmentLocalId) {
-        session.turnAssistantTextSnapshotStore?.clearSnapshot({ reason: 'clear' });
+        turnAssistantTextSnapshotStore?.clearSnapshot({ reason: 'clear' });
       }
       segment.idleWaiters.splice(0, segment.idleWaiters.length).forEach((resolve) => resolve());
     }

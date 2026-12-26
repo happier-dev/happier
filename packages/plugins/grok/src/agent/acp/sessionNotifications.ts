@@ -59,6 +59,11 @@ function asRecord(value: unknown): JsonObject | null {
     : null;
 }
 
+export function readGrokBackgroundReplyId(notification: unknown): string | null {
+  const promptId = asRecord(asRecord(notification)?._meta)?.promptId;
+  return typeof promptId === 'string' && /^task-completed-\d+$/u.test(promptId) ? promptId : null;
+}
+
 function string(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value : null;
 }

@@ -1,8 +1,35 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createKeyedStreamedTranscriptBridge } from './createKeyedStreamedTranscriptBridge';
+import { createTurnAssistantTextSnapshotStore } from './turns/assistantTextSnapshotStore';
+import { extractAssistantTextSnapshotFromSessionContent } from './turns/extractAssistantTextSnapshot';
 
 describe('keyed transcript recovery', () => {
+  it('keeps the active turn snapshot when a session-level reply arrives', async () => {
+    const snapshot = createTurnAssistantTextSnapshotStore();
+    snapshot.beginTurn({ turnToken: 'active-turn', startSeqExclusive: null, startedAtMs: 1 });
+    const savedAnswers = new Set<string>();
+    const bridge = createKeyedStreamedTranscriptBridge({ provider: 'grok',
+      createSessionForStream: () => ({
+        turnAssistantTextSnapshotStore: snapshot,
+        enqueueAgentMessageCommitted: async (provider, data, options) => {
+          const answer = extractAssistantTextSnapshotFromSessionContent({
+            role: 'agent', content: { type: 'acp', agentId: provider, data }, meta: options.meta,
+          });
+          if (answer) savedAnswers.add(answer.text);
+          return { persisted: true, delivered: true };
+        },
+      }),
+    });
+    try {
+      bridge.appendAssistantDelta({ streamKey: 'answer', sidechainId: null, foregroundTurnId: 'active-turn', deltaText: 'The current answer' });
+      bridge.appendAssistantDelta({ streamKey: 'report', sidechainId: null, deltaText: 'A prior background task finished' });
+      expect(snapshot.getCurrentTurnSnapshot()).toMatchObject({ text: 'The current answer' });
+      await bridge.flushAll({ reason: 'turn-end' });
+      expect([...savedAnswers]).toEqual(['The current answer']);
+    } finally { bridge.clear(); }
+  });
+
   it('retains the exact foreground turn on a named final and an unnamed final checkpoint', async () => {
     const committed: { localId: string; turnId: unknown }[] = [];
     const bridge = createKeyedStreamedTranscriptBridge({ provider: 'codex',
