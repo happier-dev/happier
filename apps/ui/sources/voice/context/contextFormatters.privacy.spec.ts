@@ -6,6 +6,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Message } from "@happier-dev/session-core/messages";
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { toRoleAndText } from '@/voice/tools/actionImpl/shared';
 import {
   formatMessage,
   formatPermissionRequest,
@@ -371,6 +372,25 @@ describe('voice context privacy (opt-out defaults)', () => {
     );
 
     expect(out).not.toContain('Coding assistant is using execute');
+  });
+
+  it.each([
+    { shareToolArgs: false, shareFilePaths: false, shown: [], hidden: ['Compare the payroll', '/home/person/pay'] },
+    { shareToolArgs: true, shareFilePaths: false, shown: ['Compare the payroll'], hidden: ['/home/person/pay'] },
+    { shareToolArgs: true, shareFilePaths: true, shown: ['Compare the payroll', '/home/person/pay'], hidden: [] },
+  ])('treats a tool description as a tool detail (details $shareToolArgs, paths $shareFilePaths)', ({ shareToolArgs, shareFilePaths, shown, hidden }) => {
+    const description = 'Compare the payroll in /home/person/pay';
+    const message = createToolCallMessageFixture({
+      tool: { name: 'Bash', state: 'running', input: { command: 'ls' }, createdAt: 3, startedAt: 3, completedAt: null, description },
+    });
+    const automatic = formatMessage(message, prefs({ voiceShareToolArgs: shareToolArgs, voiceShareFilePaths: shareFilePaths }));
+    const lookedUp = toRoleAndText(message, { shareToolNames: true, shareToolArgs, shareFilePaths }).text;
+
+    for (const text of [automatic, lookedUp]) {
+      expect(text).toContain('Bash');
+      for (const part of shown) expect(text).toContain(part);
+      for (const part of hidden) expect(text).not.toContain(part);
+    }
   });
 
   it('includes a concise sub-agent failure summary for completed tool-call messages', () => {

@@ -10,7 +10,7 @@ import { resolveAccountActorPresentation } from '@/sync/domains/account/accountA
 import { resolveSessionListPreferredSessionMetadataFromState } from '@/sync/domains/session/listing/sessionListLookupState';
 import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { trimIdent } from "@/utils/strings/trimIdent";
-import { redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
+import { formatVoiceToolDescription, redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { resolveVoiceSessionLabel } from "@/voice/context/resolveVoiceSessionLabel";
 import { resolveVoiceToolResultHumanSummary } from "@/voice/context/resolveVoiceToolResultHumanSummary";
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
@@ -406,7 +406,9 @@ function formatMessageWithResolvedPrefs(message: Message, resolved: ResolvedVoic
         const label = author && !author.isSelf ? `Message from ${JSON.stringify(author.name)}:` : 'User sent message:';
         lines.push(`${label} \n${JSON.stringify(text)}`);
     } else if (message.kind === 'tool-call' && resolved.voiceShareToolNames) {
-        const toolDescription = message.tool.description ? ` - ${message.tool.description}` : '';
+        const toolDescription = formatVoiceToolDescription(message.tool.description, {
+            shareToolArgs: resolved.voiceShareToolArgs, shareFilePaths: resolved.voiceShareFilePaths,
+        });
         lines.push(`Coding assistant is using ${message.tool.name}${toolDescription}`);
         if (resolved.voiceShareToolArgs) {
             const input = resolved.voiceShareFilePaths ? (message.tool.input ?? null) : redactVoicePathLikeData(message.tool.input ?? null);

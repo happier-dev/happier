@@ -130,7 +130,7 @@ describe('getSessionRecentMessagesForVoiceTool', () => {
                         children: [],
                         tool: {
                             name: 'read',
-                            description: 'Read a file',
+                            description: 'Read the salary list',
                             state: 'completed',
                             input: { path: '/Users/alice/SecretRepo/README.md' },
                             createdAt: 3,
@@ -155,7 +155,7 @@ describe('getSessionRecentMessagesForVoiceTool', () => {
                 {
                     id: 'm_tool',
                     role: 'tool',
-                    text: 'Tool: read - Read a file',
+                    text: 'Tool: read',
                     createdAt: 3,
                 },
             ],

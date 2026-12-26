@@ -2,7 +2,7 @@ import type { Message } from "@happier-dev/session-core/messages";
 import { prepareTranscriptMessageBody } from '@/components/sessions/transcript/messageDisplayText';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import type { Settings } from '@/sync/domains/settings/settings';
-import { redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
+import { formatVoiceToolDescription, redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 
 export type VoiceUpdatesPrefs = Readonly<{
   snippetsMaxMessages: number;
@@ -100,7 +100,9 @@ export function toRoleAndText(
   }
   if (message.kind === 'tool-call') {
     if (!prefs.shareToolNames) return { role: null, text: null };
-    const desc = message.tool.description ? ` - ${message.tool.description}` : '';
+    const desc = formatVoiceToolDescription(message.tool.description, {
+      shareToolArgs: prefs.shareToolArgs === true, shareFilePaths: prefs.shareFilePaths !== false,
+    });
     const base = `Tool: ${message.tool.name}${desc}`;
     if (!prefs.shareToolArgs) return { role: 'tool', text: base };
     const args = prefs.shareFilePaths === false ? redactVoicePathLikeData(message.tool.input ?? null) : (message.tool.input ?? null);

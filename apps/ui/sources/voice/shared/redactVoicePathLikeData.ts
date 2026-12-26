@@ -152,3 +152,12 @@ export function redactVoicePathLikeData(input: unknown, options?: Readonly<{
 
     return walk(input, 0, null);
 }
+
+/** An Agent writes a tool's description about its arguments, so Voice gets it only where it gets those. */
+export function formatVoiceToolDescription(
+    description: string | null | undefined,
+    prefs: Readonly<{ shareToolArgs: boolean; shareFilePaths: boolean }>,
+): string {
+    if (!description || !prefs.shareToolArgs) return '';
+    return ` - ${prefs.shareFilePaths ? description : redactVoicePathLikeString(description)}`;
+}
