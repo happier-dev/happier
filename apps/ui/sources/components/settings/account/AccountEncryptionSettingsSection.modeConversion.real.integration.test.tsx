@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { readAccountEncryptionOffAtMsV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { afterAll, beforeAll, expect, it, vi, type MockInstance } from 'vitest';
+import { afterAll, beforeAll, expect, it, onTestFinished, vi, type MockInstance } from 'vitest';
 import nacl from 'tweetnacl';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema, CONNECTED_PURPOSE_ACCOUNT_CIPHER_KIND_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -587,6 +587,8 @@ it.each(['Account', 'sign-in', 'encryption material'] as const)(
     'reports it when the published Auth holds a different %s after the conversion commits, and the stored keys follow their own Account',
     async change => {
         let otherAccountToken: string | undefined;
+        const info = vi.spyOn(console, 'info');
+        onTestFinished(() => { info.mockRestore(); });
         const observed = await convertWithRenewedStoreAndLaggingAuth(({ previous, renewed }) => {
             const credentials: AuthCredentials = change === 'Account'
                 ? { ...renewed, token: otherAccountToken! }
@@ -602,8 +604,11 @@ it.each(['Account', 'sign-in', 'encryption material'] as const)(
             otherAccountToken = other.token;
         }, true);
         // The other sign-in saves nothing here. The Account's own signed statement does.
-        expect({ reported: observed.alerts.length > 0, renewed: observed.renewed, custody: observed.custody })
-            .toEqual({ reported: true, renewed: true, custody: 'historical' });
+        expect(observed).toEqual({ alerts: [], renewed: true, custody: 'historical', committedWithRenewedBearer: true });
+        expect(info).toHaveBeenCalledWith(
+            '[accountEncryption] local step after a committed change',
+            new Error('Account credential owner changed'),
+        );
     },
 );
 
