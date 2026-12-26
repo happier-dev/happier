@@ -34,7 +34,7 @@ describe('reviewCommentPrompt', () => {
         expect(prompt).toContain('Please rename x to count');
         expect(prompt).toContain('const x = 1;');
         expect(prompt).toContain('reviews.comments.transition');
-        expect(prompt).toContain('reviews.comments.setDisposition');
+        expect(prompt).toContain('reviews.comments.bulkTransition');
     });
 
     it('builds a compact display text summary', () => {
