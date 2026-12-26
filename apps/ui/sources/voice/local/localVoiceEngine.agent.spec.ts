@@ -38,7 +38,7 @@ import {
 } from './localVoiceEngine.testHarness';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonVoiceInferenceModelsWarmResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
-import { VOICE_TOOL_RESULTS_JSON_PREFIX} from '@happier-dev/protocol/voice/toolResultsChannel';
+import { parseVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureOrStartResponseSchema, ExecutionRunActionResponseSchema } from '@happier-dev/protocol/execution/runs/index';
 import { ExecutionRunTurnStreamReadRequestSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartRequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
@@ -141,7 +141,7 @@ const [
     { AppPaneProvider },
     { CurrentUiContextProvider, usePublishCurrentUiContext },
     { PluginSurfaceFocusEligibilityProvider },
-    { useCurrentUiContextVoiceToolPort },
+    { CurrentUiContextActionHost, useCurrentUiContextVoiceToolPort },
     { TokenStorage },
     { getActiveServerSnapshot },
     { voiceAgentSessions },
@@ -158,9 +158,10 @@ const [
 ]);
 const mountedUiScreens = new Set<Awaited<ReturnType<typeof renderScreen>>>();
 
-async function mountCurrentUi(enrichment: CurrentUiContextMountedEnrichment) {
-    localVoiceRouteState.pathname = '/settings/voice';
-    localVoiceRouteState.segments = ['(app)', 'settings', 'voice'];
+async function mountCurrentUi(enrichment: CurrentUiContextMountedEnrichment, sessionId?: string) {
+    localVoiceRouteState.pathname = sessionId ? `/session/${sessionId}` : '/settings/voice';
+    localVoiceRouteState.segments = sessionId ? ['(app)', 'session', '[id]'] : ['(app)', 'settings', 'voice'];
+    if (sessionId) localVoiceRouteState.params = { id: sessionId };
     const credentials = await TokenStorage.getCredentialsForServerUrl(getActiveServerSnapshot().serverUrl);
     if (!credentials) throw new Error('Mounted AppShell requires restored Account credentials');
     const mountedPort: { current: CurrentUiContextVoiceToolPort | null } = { current: null };
@@ -174,7 +175,10 @@ async function mountCurrentUi(enrichment: CurrentUiContextMountedEnrichment) {
         const focused = React.createElement(PluginSurfaceFocusEligibilityProvider, {
             active: true, currentUiContextActive: true, children: publication,
         });
-        const context = React.createElement(CurrentUiContextProvider, { children: focused });
+        const children = sessionId
+            ? React.createElement(React.Fragment, null, React.createElement(CurrentUiContextActionHost), focused)
+            : focused;
+        const context = React.createElement(CurrentUiContextProvider, { children });
         const panes = React.createElement(AppPaneProvider, { children: context });
         const tabs = React.createElement(MainAppTabStateProvider, { children: panes });
         return React.createElement(InjectedAuthProvider, { credentials: auth, children: tabs });
@@ -1576,6 +1580,115 @@ describe('local voice engine agent behavior', () => {
         await Promise.all([reply, report, unwanted]);
         expect(startTurnRpc.mock.calls.length).toBe(started + 2);
         expect(JSON.stringify(startTurnRpc.mock.calls.at(-1))).toContain('The request has ended.');
+    });
+
+    it('reads the spoken Session title and plays typed and spoken answers when the optional visual package is missing', async () => {
+        const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+        const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
+        const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+        const { getRegisteredVoiceVisualFeature, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+        const { setFocusedSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const { voiceConversationBindingResolver } = await import('@/voice/binding/VoiceConversationBindingResolver');
+        const { sendVoiceSessionComposerText } = await import('@/voice/binding/sendVoiceSessionComposerText');
+        const storage = await getStorage();
+        const { profileScope: scope, settings } = storage.getState();
+        if (!scope) throw new Error('Expected the signed-in Voice Account');
+        const voice = settings.voice;
+        const local = readLocalConversationVoiceSettings(voice);
+        const title = 'Copper Finch Observatory';
+        const sessionId = 'copper-finch';
+        storage.getState().applySessions([createSessionFixture({
+            id: sessionId, serverId: localVoiceHomeId, active: true,
+            metadata: { name: title, flavor: 'claude', host: 'test', machineId: 'machine-1', path: '/project' },
+        })]);
+        storage.__setState({ settings: { ...settings, voice: {
+            ...voice, providerId: 'local_conversation', spokenReplies: 'always',
+            welcome: { ...voice.welcome, enabled: false },
+            privacy: { ...voice.privacy, currentUiContextMode: 'on_demand', shareSessionSummary: true },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...local, conversationMode: 'agent', stt: { ...local.stt, provider: 'device' },
+                handsFree: { ...local.handsFree, enabled: true },
+                tts: { ...local.tts, provider: 'device', autoSpeakReplies: true },
+                streaming: { ...local.streaming, enabled: true, ttsEnabled: true },
+            } } },
+        } } });
+        const missingVisualPackage = vi.fn(() => { throw new Error('Optional visual module not installed'); });
+        setFocusedSessionId(sessionId, localVoiceHomeId);
+        const ui = await mountCurrentUi({ commands: [] }, sessionId);
+        const control = VOICE_AGENT_GLOBAL_SESSION_ID;
+        const adapter = createLocalConversationVoiceAdapter({ currentUiContext: ui.port });
+        registerVoiceAdapters([adapter]);
+        const lifecycle = createVoiceSessionLifecycleController();
+        lifecycle.setConfiguredProviderId(adapter.id);
+        lifecycle.setCurrentUiContextToolSetEnabled(true);
+        const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(
+            lifecycle.getSnapshot(), null, { accountScope: scope, conversationScope: null }));
+        speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        expoSpeechSpeak.mockImplementation((_, options) => { options.onStart?.(); options.onDone?.(); });
+
+        try {
+            vi.doMock('../../../../../packages/voice-visual/src/index.ts', missingVisualPackage);
+            expect(ui.port.readCurrentUiContext()?.navigation).toMatchObject({ area: 'session', title });
+            await lifecycle.toggle(null);
+            await lifecycle.setMuted(control, true);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', sessionId: control, micMuted: true });
+            expect(await getRegisteredVoiceVisualFeature()).toMatchObject({ available: false });
+            expect(missingVisualPackage).toHaveBeenCalled();
+            await lifecycle.setMuted(control, false);
+            await vi.waitFor(() => {
+                expect(lifecycle.getSnapshot().micMuted).not.toBe(true);
+                expect(lifecycle.getSnapshot().canCommitInput).toBe(true);
+            });
+
+            const binding = voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId: control });
+            if (!binding) throw new Error('Expected the App to bind a Local Voice conversation');
+            const typed = 'Tell me when you are ready.';
+            const typedReply = 'I am ready to help.';
+            startTurnRpc.mockResolvedValueOnce({ streamId: 'stream-1' });
+            readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ assistantText: typedReply }));
+            await expect(sendVoiceSessionComposerText({ conversationSessionId: binding.conversationSessionId,
+                text: typed, getAdapter: () => adapter })).resolves.toMatchObject({ ok: true });
+            await vi.waitFor(() => expect(expoSpeechSpeak.mock.calls.map(([text]) => text)).toEqual([typedReply]));
+            expect(startTurnRpc.mock.lastCall?.[0].payload).toMatchObject({ message: expect.stringContaining(typed) });
+
+            const question = 'Which Session is this?';
+            startTurnRpc.mockResolvedValueOnce({ streamId: 'stream-1' });
+            readTurnRpc.mockResolvedValueOnce(createTurnReadReply({
+                assistantText: '', actions: [{ t: 'readCurrentUiContext', args: {} }],
+            }));
+            const toolResult = createDeferred<unknown>();
+            startTurnRpc.mockImplementationOnce(async ({ payload }) => {
+                const { message } = ExecutionRunTurnStreamStartRequestSchema.parse(payload);
+                const result = parseVoiceToolResultsFollowUp(message);
+                toolResult.resolve(result);
+                const entries = result as { toolResults?: Array<{ result?: { navigation?: { title?: string } } }> } | null;
+                const receivedTitle = entries?.toolResults?.[0]?.result?.navigation?.title;
+                readTurnRpc.mockResolvedValueOnce(createTurnReadReply({
+                    assistantText: receivedTitle ? `This Session is ${receivedTitle}.` : 'I could not find the Session title.',
+                }));
+                return { streamId: 'stream-1' };
+            });
+            await vi.waitFor(() => expect(lifecycle.getSnapshot().canCommitInput).toBe(true));
+            emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: question, confidence: 0.9 }] });
+            await lifecycle.commitInput(control);
+            await expect(toolResult.promise).resolves.toMatchObject({ toolResults: [{
+                t: 'readCurrentUiContext', result: { navigation: { area: 'session', title } },
+            }] });
+            expect(startTurnRpc.mock.calls[1]?.[0].payload).toMatchObject({ message: expect.stringContaining(question) });
+            await vi.waitFor(() => expect(expoSpeechSpeak.mock.calls.map(([text]) => text)).toEqual([typedReply, `This Session is ${title}.`]));
+            await lifecycle.stop(control);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', adapterId: null });
+            expect(lifecycle.getSnapshot().canCommitInput).not.toBe(true);
+            expect(voiceAgentSessions.isActive(control)).toBe(false);
+        } finally {
+            await lifecycle.dispose();
+            unsubscribe();
+            resetVoiceAdapterRegistryForTests();
+            await ui.unmount();
+            setFocusedSessionId(null);
+            vi.doUnmock('../../../../../packages/voice-visual/src/index.ts');
+        }
     });
 
     it('tells the local Voice agent what is shared on each turn until Stop sharing', async () => {
