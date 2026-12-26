@@ -444,16 +444,19 @@ function createApprovalRoutingContext(
   });
   const resolveInvocationRoutingContext = async (context: ActionExecutorContext | undefined, credentials: StoredCredentials,
     actionId?: string) => {
-    // Resolve dependency Home identity without caller fields, then reuse that
+    // Resolve dependency Home identity without caller identity, then reuse that
     // exact observation for context enrichment and factory binding. Nothing is
     // retained across invocations; caller-provided identity remains descriptive.
     // Ordinary original-host Account reads do not consume cryptographic Home
     // identity. Approval-origin construction owns that demand if policy asks.
     const deferHomeIdentity = actionId === 'account.security.get' && isOriginalCliActionContext(context ?? {});
+    const routingScope = context?.surface === 'cli' && context.defaultSessionId
+      ? { surface: context.surface, defaultSessionId: context.defaultSessionId }
+      : undefined;
     const runtimeContext = deferHomeIdentity
-      ? await enrichCliActionApprovalContext({ serverIdentityId: params.serverIdentityId,
+      ? await enrichCliActionApprovalContext({ context: routingScope, serverIdentityId: params.serverIdentityId,
           machineId: params.machineId, fixedServerId, resolveServerFeaturesSnapshot: async () => undefined })
-      : await enrichApprovalRoutingContext(undefined, credentials);
+      : await enrichApprovalRoutingContext(routingScope, credentials);
     return {
       serverIdentityId: runtimeContext.serverIdentityId,
       ...(deferHomeIdentity || !runtimeContext.serverIdentityId ? { prepareApprovalExecutionOriginContext: async () => ({

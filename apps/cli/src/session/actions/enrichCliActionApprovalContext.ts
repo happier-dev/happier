@@ -19,9 +19,11 @@ export async function enrichCliActionApprovalContext(input: Readonly<{
     ?? readNonEmptyString(input.serverIdentityId);
   const knownMachineId = readNonEmptyString(input.context?.defaultSessionMachineId)
     ?? readNonEmptyString(input.machineId);
+  // An attached CLI invocation leaves placement to the Session when no Machine was named.
+  const attachedCli = input.context?.surface === 'cli' && readNonEmptyString(input.context.defaultSessionId);
   const [snapshot, machineId] = await Promise.all([
     serverIdentityId ? undefined : input.resolveServerFeaturesSnapshot().catch(() => undefined),
-    knownMachineId || input.fixedServerId !== null ? knownMachineId : readActiveMachineId().catch(() => null),
+    knownMachineId || attachedCli || input.fixedServerId !== null ? knownMachineId : readActiveMachineId().catch(() => null),
   ]);
   if (snapshot?.status === 'ready' && snapshot.provenance === 'authenticated') {
     serverIdentityId = normalizeServerIdentityIdCapability(

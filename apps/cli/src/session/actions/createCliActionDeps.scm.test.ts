@@ -17,6 +17,7 @@ import { encodeBase64 } from '@/api/encryption';
 import { encryptStoredSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 
 import { createCliActionDeps } from './createCliActionDeps';
+import { enrichCliActionApprovalContext } from './enrichCliActionApprovalContext';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { scmRpcOperationContextStorage } from '@/scm/rpc/operationContext';
@@ -196,9 +197,10 @@ describe('exact-machine SCM Action targeting', () => {
             await updateMachineRegistration(registration => ({ ...registration, machineId: 'terminal' }), configuration.activeServerId);
           }
         });
-        const capture = () => executor.execute('scm.diffSummary.capture',
+        const capture = async () => executor.execute('scm.diffSummary.capture',
           { cwd: fixture.rootPath, sessionId, source: comparison.source, comparisonId: comparison.id },
-          { surface: 'cli', defaultSessionId: sessionId });
+          await enrichCliActionApprovalContext({ context: { surface: 'cli', defaultSessionId: sessionId },
+            fixedServerId: null, resolveServerFeaturesSnapshot: async () => undefined }));
 
         const result = await capture();
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { success: true, comparison } });
