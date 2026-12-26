@@ -49,7 +49,7 @@ import {
 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import * as actionResultProjection from '../../../../packages/protocol/src/actions/executor/resultProjection';
 import { redactBugReportSensitiveText } from '../../../../packages/protocol/src/bugs/reports/redaction';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowOperationErrorCodeV1Schema, WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { ProjectSourcesCreateInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -3800,19 +3800,28 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(run.prompts).toEqual([]);
     });
 
-    it.each(['stricter', 'reader_removed'] as const)('holds instead of executing when %s at the receiver', async control => {
-        const run = await fixture(control);
-        const pending = run.coordinate();
-        const artifactId = await Promise.race([run.held, pending.then(outcome => {
-            throw new Error(`receiver_settled_without_approval_hold_${outcome.state}_${run.receiverRefusals.join(',')}`);
-        })]);
-        expect(await run.approvalsGet({ artifactId })).toMatchObject({ status: 'open', actionId: 'machines.setup.apply' });
-        expect(run.approvalCoordinator.getLiveWaiterCount(artifactId)).toBe(1);
+    it('executes an admitted exact child once after the receiver adds an Ask rule', async () => {
+        const run = await fixture('stricter');
+        expect(await run.coordinate()).toMatchObject({ state: 'succeeded' });
+        expect(run.effects).toEqual([{ machineId: run.first.id, presetRevision: 1 }, { machineId: run.second.id, presetRevision: 1 }]);
+        expect(run.parentPrompts).toHaveLength(1);
+        expect(run.prompts).toEqual([]);
+    });
+
+    it('parks with the approval request when the receiver loses its approval reader', async () => {
+        const run = await fixture('reader_removed');
+        expect(await run.coordinate()).toMatchObject({ state: 'paused', reason: 'approval_unavailable' });
+        const [invocation] = await run.reconcileInvocations();
+        expect(invocation?.index.lifecycle).toBe('waiting_for_approval');
+        const execution = invocation?.progress.execution;
+        if (execution?.kind !== 'action') throw new Error('Expected retained Action correspondence');
+        const receipt = ActionApprovalRequestCreatedResultSchema.parse(execution.output);
+        expect(await run.approvalsGet({ artifactId: receipt.artifactId })).toMatchObject({
+            status: 'open', actionId: 'machines.setup.apply',
+        });
         expect(run.effects).toEqual([]);
         expect(run.prompts).toHaveLength(1);
-        run.receiverLifetime.abort();
-        const outcome = await pending;
-        expect(outcome.state).not.toBe('succeeded');
+        expect(run.delivered).toHaveLength(1);
     });
 
     it('cannot reconstruct or dispatch the approved operation after its Account credential is revoked', async () => {
