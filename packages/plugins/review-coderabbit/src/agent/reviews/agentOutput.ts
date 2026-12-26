@@ -78,7 +78,7 @@ function line(value: unknown): number | undefined {
 /** CodeRabbit CLI 0.9.5: https://docs.coderabbit.ai/cli/agent-mode.
  * Only this external boundary interprets vendor events. Heartbeats never publish review content.
  */
-export function createCodeRabbitAgentOutput() {
+export function createCodeRabbitAgentOutput(publish: (text: string) => void) {
   const decoder = new TextDecoder();
   const findings: ReviewFinding[] = [];
   const errors: AgentError[] = [];
@@ -106,11 +106,13 @@ export function createCodeRabbitAgentOutput() {
           || (event.endLine !== undefined && (endLine === undefined || (startLine !== undefined && endLine < startLine)))) {
           invalid = true; return;
         }
-        findings.push({ id: `coderabbit-${findings.length + 1}`, title, severity, category: 'correctness',
+        const finding: ReviewFinding = { id: `coderabbit-${findings.length + 1}`, title, severity, category: 'correctness',
           summary: comment ?? suggestion ?? title, filePath,
           ...(startLine === undefined ? {} : { startLine }), ...(endLine === undefined ? {} : { endLine }),
           ...(suggestion ? { suggestion } : {}),
-        });
+        };
+        findings.push(finding);
+        publish((findings.length === 1 ? '{"findings":[' : ',') + JSON.stringify(finding));
         return;
       }
       case 'complete': {
@@ -196,21 +198,23 @@ export function createCodeRabbitAgentOutput() {
         invalidOutput ? 'CodeRabbit did not provide valid terminal review evidence.' : undefined,
         !completed && errors.length === 0 && !invalidOutput ? `CodeRabbit exited with code ${exitCode ?? 'unavailable'}.` : undefined,
       ].filter(Boolean).join('\n\n');
+      const fields = JSON.stringify({ reviewOutcome, summary, overviewMarkdown: details, questions: [], assumptions: [],
+        ...(reviewOutcome === 'failed' ? { error: { code: processFailure?.code ?? code } } : {}),
+        ...(processFailure ? { diagnostics: [processFailure] } : {}),
+        proposedComments: findings.map(finding => ({ findingId: finding.id, body: finding.summary,
+          anchor: finding.startLine === undefined ? { kind: 'file', filePath: finding.filePath }
+            : finding.endLine !== undefined && finding.endLine > finding.startLine
+              ? { kind: 'range', filePath: finding.filePath, startLine: finding.startLine, endLine: finding.endLine }
+              : { kind: 'line', filePath: finding.filePath, line: finding.startLine },
+          severity: finding.severity === 'blocker' ? 'critical' : finding.severity === 'high' ? 'error' : finding.severity === 'medium' ? 'warning' : 'info',
+          taxonomyIds: ['coderabbit.correctness'], tags: ['coderabbit'],
+        })),
+      });
+      // Close the document started by the findings, or write it whole when there were none.
+      publish((findings.length === 0 ? '{"findings":[],' : '],') + fields.slice(1));
       // Findings reported before the CLI stopped are a partial review; what stopped it stays in the document.
       return { hasReviewResult: findings.length > 0 || (!invalidOutput && errors.length === 0 && terminal !== null), code, message: details,
         diagnostic: failureDiagnostic(code, details, invalidOutput ? undefined : errors[0]),
-        output: JSON.stringify({ reviewOutcome, summary, overviewMarkdown: details, findings, questions: [], assumptions: [],
-          ...(reviewOutcome === 'failed' ? { error: { code: processFailure?.code ?? code } } : {}),
-          ...(processFailure ? { diagnostics: [processFailure] } : {}),
-          proposedComments: findings.map(finding => ({ findingId: finding.id, body: finding.summary,
-            anchor: finding.startLine === undefined ? { kind: 'file', filePath: finding.filePath }
-              : finding.endLine !== undefined && finding.endLine > finding.startLine
-                ? { kind: 'range', filePath: finding.filePath, startLine: finding.startLine, endLine: finding.endLine }
-                : { kind: 'line', filePath: finding.filePath, line: finding.startLine },
-            severity: finding.severity === 'blocker' ? 'critical' : finding.severity === 'high' ? 'error' : finding.severity === 'medium' ? 'warning' : 'info',
-            taxonomyIds: ['coderabbit.correctness'], tags: ['coderabbit'],
-          })),
-        }),
       };
     },
   };

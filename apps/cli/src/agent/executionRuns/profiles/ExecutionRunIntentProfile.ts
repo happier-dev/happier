@@ -199,7 +199,7 @@ export type ExecutionRunIntentProfile = Readonly<{
   onBeforeRetainedInput?: (params: Readonly<{ start: ExecutionRunProfileStartParams; localId: string }>) => Promise<void>;
   buildInitialInputContext?: (params: Readonly<{ start: ExecutionRunProfileStartParams; structuredMeta?: ExecutionRunStructuredMeta }>) => string;
   onTerminal?: (params: Readonly<{ start: ExecutionRunProfileStartParams; status: 'failed' | 'cancelled';
-    finishedAtMs: number; structuredMeta?: ExecutionRunStructuredMeta;
+    finishedAtMs: number; rawText?: string; structuredMeta?: ExecutionRunStructuredMeta;
     diagnostic?: Readonly<{ code: string; message?: string }> }>) =>
     Pick<ExecutionRunProfileBoundedCompleteResult, 'toolResultOutput' | 'structuredMeta'> | null |
     Promise<Pick<ExecutionRunProfileBoundedCompleteResult, 'toolResultOutput' | 'structuredMeta'> | null>;

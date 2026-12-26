@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ScmDiffSummaryReviewRun } from '@happier-dev/protocol/scm/diffSummary';
 
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
-import { resolveReviewRunOutput } from './resolveReviewRunStatus';
+import { resolveReviewRunOutput, resolveReviewRunStatus } from './resolveReviewRunStatus';
 
 const recorded: ScmDiffSummaryReviewRun = {
     runId: 'review-run', callId: 'review-call', backendId: 'claude', comparisonId: 'comparison',
@@ -54,5 +55,23 @@ describe('saved Review publication when its Run is unreadable', () => {
             comments: { status: 'failed', comments: [] } })).toMatchObject({
             hasOutput: true, reviewOutcome: 'complete', readState: 'ready', findings: [],
         });
+    });
+});
+
+describe('Review status with saved findings', () => {
+    it.each(['bounded', 'long_lived'] as const)('resolves Stop for a %s Run with saved findings', (runClass) => {
+        const run = ExecutionRunPublicStateSchema.parse({
+            runId: recorded.runId, callId: recorded.callId, sidechainId: 'side', intent: 'review',
+            backendTarget: { kind: 'builtInAgent', agentId: recorded.backendId }, permissionMode: 'default',
+            retentionPolicy: runClass === 'bounded' ? 'ephemeral' : 'resumable',
+            runClass, ioMode: 'streaming', status: 'cancelled', startedAtMs: 1, finishedAtMs: 2,
+        });
+        expect(resolveReviewRunStatus({ run, recorded: { ...recorded, reviewOutcome: 'partial' } }))
+            .toBe(runClass === 'bounded' ? 'cancelled' : 'succeeded');
+    });
+
+    it('uses the recorded Stop when the Run is no longer readable', () => {
+        expect(resolveReviewRunStatus({ recorded: { ...recorded, reviewOutcome: 'partial', status: 'cancelled' } }))
+            .toBe('cancelled');
     });
 });

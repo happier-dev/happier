@@ -68,11 +68,13 @@ export function resolveReviewRunStatus(params: Readonly<{
     payload?: ReviewFindingsV1 | ReviewFindingsV2 | null;
     recorded?: ScmDiffSummaryReviewRun | null;
 }>): ExecutionRunPublicState['status'] | undefined {
+    const { run } = params;
+    // A bounded Run is the review itself. A retained Run can stop on a later turn.
+    if ((run?.runClass === 'bounded' && run.status === 'cancelled') || params.recorded?.status === 'cancelled') return 'cancelled';
     const outcome = readReviewOutcome(params.payload) ?? params.recorded?.reviewOutcome;
     if (outcome === 'complete' || outcome === 'partial') return 'succeeded';
     if (outcome === 'failed' || outcome === 'unavailable') return 'failed';
     if (params.recorded && params.recorded.status !== 'running') return params.recorded.status;
-    const { run } = params;
     if (run && run.status !== 'running') return run.status;
     if (run && !isExecutionRunActive(run)) {
         const turn = run.inputTurns?.current ?? run.inputTurns?.last;

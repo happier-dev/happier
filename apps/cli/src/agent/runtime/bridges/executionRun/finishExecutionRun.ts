@@ -139,6 +139,7 @@ export async function finishExecutionRun(args: Readonly<{
     if (next.status === 'failed' || next.status === 'cancelled') {
       const settled = await profile.onTerminal?.({ start: existing, status: next.status, finishedAtMs: next.finishedAtMs,
         structuredMeta: structuredMeta ?? existing.structuredMeta,
+        ...(currentController?.kind === 'backend' ? { rawText: currentController.buffer } : {}),
         ...(next.error ? { diagnostic: next.error } : {}) });
       if (settled) {
         structuredMeta = settled.structuredMeta;
@@ -163,9 +164,10 @@ export async function finishExecutionRun(args: Readonly<{
     ? { toolResult, structuredMeta }
     : await materializeReviewFindings({ run: existing, toolResult, structuredMeta,
     expectFindings: next.status === 'succeeded' || (next.status === 'failed'
-      && (inputStructuredMeta?.kind === 'review_findings.v2' || inputStructuredMeta?.kind === 'review_findings.v1')),
+      && (inputStructuredMeta?.kind === 'review_findings.v2' || inputStructuredMeta?.kind === 'review_findings.v1'))
+      || (next.status === 'cancelled' && structuredMeta !== inputStructuredMeta && structuredMeta?.kind === 'review_findings.v2'),
     reviewComments: args.reviewComments, ...reviewContext });
-  const materializationError = readReviewFindingsMaterializationError(projected.materialization);
+  const materializationError = next.status === 'cancelled' ? undefined : readReviewFindingsMaterializationError(projected.materialization);
   toolResult = projected.toolResult;
   structuredMeta = projected.structuredMeta;
 

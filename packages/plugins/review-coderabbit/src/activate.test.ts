@@ -37,6 +37,7 @@ async function runFixture(params: { assertSingleShot?: boolean; processFailure?:
   let processSignal: AbortSignal | undefined;
   let finishReview = () => {};
   const activeReview = new Promise<void>(resolve => { finishReview = resolve; });
+  const stdoutDelivered = Promise.withResolvers<void>();
   const spawn: PluginServices['exec']['spawn'] = vi.fn(async (_request, options) => {
     processSignal = options?.signal;
     return { write: async () => {}, closeStdin: async () => {}, dispose: async () => { if (params.cleanupFailure) throw new Error('OS cleanup failed'); },
@@ -44,14 +45,15 @@ async function runFixture(params: { assertSingleShot?: boolean; processFailure?:
       onOutput(callback) { listener = callback; return { dispose() { listener = undefined; } }; },
       async wait() {
         if (params.assertSingleShot) await activeReview;
+        // Exercise UTF-8, JSON and CRLF boundaries, including an unterminated final line.
+        for (let offset = 0; offset < bytes.length; offset++) listener?.({ sequence: offset, stream: 'stdout', data: bytes.slice(offset, offset + 1) });
+        stdoutDelivered.resolve();
         if (params.cancel) {
           await new Promise<void>(resolve => {
             if (processSignal?.aborted) resolve();
             else processSignal?.addEventListener('abort', () => resolve(), { once: true });
           });
         }
-        // Exercise UTF-8, JSON and CRLF boundaries, including an unterminated final line.
-        for (let offset = 0; offset < bytes.length; offset++) listener?.({ sequence: offset, stream: 'stdout', data: bytes.slice(offset, offset + 1) });
         return { termination: params.cancel
           ? { observed: { kind: 'signal' as const, signal: 'SIGTERM' }, requestedBy: { kind: 'abort' as const } }
           : { observed: params.processFailure ? { kind: 'failed' as const, diagnostic: params.processFailure }
@@ -82,12 +84,15 @@ async function runFixture(params: { assertSingleShot?: boolean; processFailure?:
       });
     } finally { finishReview(); }
   }
-  if (params.cancel) await opened.stop();
+  if (params.cancel) {
+    await stdoutDelivered.promise;
+    await opened.stop();
+  }
   await vi.waitFor(() => expect(['run-complete', 'run-failed', 'run-cancelled']).toContain(events.at(-1)?.kind));
   const output = events.filter(event => event.kind === 'output-delta' && event.channel === 'assistant').map(event => event.text).join('');
   await opened.dispose();
   await activation.dispose();
-  return { events, output: output ? JSON.parse(output) : null, spawn, processSignal };
+  return { events, assistantText: output, output: output && !params.cancel ? JSON.parse(output) : null, spawn, processSignal };
 }
 
 describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)', () => {
@@ -308,6 +313,45 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
     const result = await runFixture({ records: [{ ...complete, reused: true, outcome: 'completed_with_warnings', unreviewedFileCount: 0 }] });
     expect(result.output.reviewOutcome).toBe('complete');
     expect(result.output.overviewMarkdown).toContain('reused');
+  });
+
+  it.each([
+    { name: 'normal', records: [finding, { ...complete, findings: 1 }], outcome: 'complete', overview: 'CodeRabbit reported 1 finding.' },
+    { name: 'gate-blocked', records: [finding, { ...complete, findings: 1, gate: { status: 'blocked' } }], exitCode: 2,
+      outcome: 'complete', overview: 'CodeRabbit reported 1 finding.\n\nSeverity gate: blocked.' },
+    { name: 'interrupted', records: [finding], outcome: 'partial',
+      overview: 'CodeRabbit reported 1 finding before it stopped.\n\nCodeRabbit did not provide valid terminal review evidence.' },
+    { name: 'empty', records: [complete], outcome: 'complete', overview: 'CodeRabbit reported no findings.' },
+  ] as const)('keeps the existing $name review document', async (fixture) => {
+    const result = await runFixture(fixture);
+    const hasFinding = fixture.name !== 'empty';
+    expect(result.events.at(-1)?.kind).toBe('run-complete');
+    expect(result.output).toEqual({
+      reviewOutcome: fixture.outcome,
+      summary: fixture.overview.split('\n\n')[0],
+      overviewMarkdown: fixture.overview,
+      findings: hasFinding ? [{
+        id: 'coderabbit-1', title: finding.title, severity: 'high', category: 'correctness',
+        summary: finding.comment, filePath: finding.fileName, startLine: finding.startLine, endLine: finding.endLine,
+        suggestion: finding.codegenInstructions,
+      }] : [],
+      questions: [], assumptions: [],
+      proposedComments: hasFinding ? [{
+        findingId: 'coderabbit-1', body: finding.comment,
+        anchor: { kind: 'range', filePath: finding.fileName, startLine: finding.startLine, endLine: finding.endLine },
+        severity: 'error', taxonomyIds: ['coderabbit.correctness'], tags: ['coderabbit'],
+      }] : [],
+    });
+  });
+
+  it('hands over each accepted finding before Stop', async () => {
+    const second = { ...finding, title: 'Use the parsed URL' };
+    const result = await runFixture({ records: [], cancel: true, raw: [finding, { type: 'heartbeat' }, second]
+      .map(event => JSON.stringify(event) + '\n').join('') });
+    expect(result.events.at(-1)?.kind).toBe('run-cancelled');
+    expect(JSON.parse(result.assistantText + ']}')).toMatchObject({ findings: [
+      { title: finding.title }, { title: second.title },
+    ] });
   });
 
   it('passes cancellation through and emits one canceled terminal event', async () => {

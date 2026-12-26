@@ -51,7 +51,7 @@ function createRuntime(
       if (engineConfig?.gate) args.push('--gate', engineConfig.gate);
       if (engineConfig?.configFiles?.length) args.push('--config', ...engineConfig.configFiles);
 
-      const output = createCodeRabbitAgentOutput();
+      const output = createCodeRabbitAgentOutput(text => emit({ kind: 'output-delta', channel: 'assistant', text }));
       const child = await context.services.exec.spawn({
         executable: { kind: 'systemTool', id: CODERABBIT_SYSTEM_TOOL_ID }, args,
         cwd: { root: 'workspace', relativePath: '' },
@@ -72,7 +72,6 @@ function createRuntime(
         const observed = result.termination.observed;
         const folded = output.finish(observed.kind === 'exit' ? observed.exitCode : null,
           observed.kind === 'failed' ? observed.diagnostic : undefined);
-        emit({ kind: 'output-delta', channel: 'assistant', text: folded.output });
         // A valid review document carries its own complete/partial/failed outcome.
         // Let the host normalize and materialize it even when the vendor exited unsuccessfully.
         if (folded.hasReviewResult) return { status: 'complete' };

@@ -1,3 +1,4 @@
+import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { REVIEW_SCM_SCOPE_INPUT_KEY } from '@happier-dev/protocol/reviews/reviewStart';
 import { readSavedReviewDocument } from './savedReviewDocument';
 import { SCM_PULL_REQUEST_REVIEW_SCOPE_INPUT_KEY } from '@happier-dev/protocol/reviews/scmPullRequestScope';
@@ -174,7 +175,33 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     }
   },
   onTurnFailed: (params) => requestsWalkthrough(params.start.intentInput) ? ScmDiffSummaryProfile.onTurnFailed!(params) : null,
-  onTerminal: (params) => requestsWalkthrough(params.start.intentInput) ? ScmDiffSummaryProfile.onTerminal!(params) : null,
+  onTerminal: (params) => {
+    if (requestsWalkthrough(params.start.intentInput)) return ScmDiffSummaryProfile.onTerminal!(params);
+    if (params.status !== 'cancelled' || params.start.runClass !== 'bounded' || params.structuredMeta) return null;
+    const rawText = params.rawText?.trim();
+    if (!rawText) return null;
+
+    let candidate = rawText;
+    if (rawText.startsWith('{"findings":[')) {
+      // The reviewer can leave its findings array open, with each entry already complete.
+      const closed = rawText + '],"reviewOutcome":"partial","summary":"Cancelled"}';
+      try {
+        JSON.parse(closed);
+        candidate = closed;
+      } catch {
+        // A whole document can still be read by the normalizer.
+      }
+    }
+    const normalized = normalizeStrictJsonReviewOutput({ ...params.start, rawText: candidate, finishedAtMs: params.finishedAtMs });
+    const meta = normalized.structuredMeta;
+    if (meta?.kind !== 'review_findings.v2' || !isRecord(meta.payload) || !Array.isArray(meta.payload.findings)
+      || meta.payload.findings.length === 0 || !isRecord(normalized.toolResultOutput)) return null;
+    const { error: _documentError, ...output } = normalized.toolResultOutput;
+    return {
+      structuredMeta: meta,
+      toolResultOutput: { ...output, status: 'cancelled', summary: 'Cancelled', backendTarget: params.start.backendTarget },
+    };
+  },
   createSidechainStreamText: () => createStructuredSidechainTextProjection(REVIEW_OUTPUT_KEYS),
   computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText, REVIEW_OUTPUT_KEYS),
   buildInvalidOutputRepairPrompt: ({ rawText }) => buildMissingResultPrompt(buildReviewGuidanceBlock(), rawText),
