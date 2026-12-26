@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { getAgentCliBinaryNames, resolveVendorResumeIdFromSessionMetadata, type AgentId } from '@happier-dev/agents';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
-import { MachinesAgentsListOutputSchema, resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import { MachinesAgentsListOutputSchema, resolveMachineAgentExecutionStateV1, type MachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1 } from '@happier-dev/protocol/generated/agents/bundledAgentIdentitiesV1';
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1';
 import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -35,9 +35,9 @@ export async function startRealCliCheck(testDir: string) {
     type Execute = Parameters<Parameters<typeof account.withPersonActionClient>[0]>[0];
 
     /** One Run: an answer, Stop in a running answer, the next answer, close, reopen, the last answer. Each is stored in that Run once. */
-    const checkRun = async (params: Readonly<{ agentId: AgentId; modelId: string | null; sessionId: string;
+    const checkRun = async (params: Readonly<{ agentId: AgentId; state: MachineAgentExecutionStateV1; modelId: string | null; sessionId: string;
       act: (...args: Parameters<Execute>) => Promise<unknown> }>) => {
-      const { agentId, modelId, sessionId, act } = params;
+      const { agentId, state, modelId, sessionId, act } = params;
       const word = `word${randomBytes(4).toString('hex')}`;
       const firstInputId = randomUUID();
       const { runId, sidechainId } = ExecutionRunStartResponseSchema.parse(await act('execution.run.start', {
@@ -83,7 +83,14 @@ export async function startRealCliCheck(testDir: string) {
         answer: [...count(from), word].join('\n'),
       });
 
-      await expectAnswer('Run, first answer', firstInputId, word);
+      try {
+        await expectAnswer('Run, first answer', firstInputId, word);
+      } catch (failure) {
+        const run = await readRun();
+        const error = run.inputTurns?.last?.error ?? run.error;
+        if (isMissingAccount(state, error?.runtimeIssueV1)) return error?.code;
+        throw failure;
+      }
       const answersBefore = (await readAnswers()).length;
       const live = createUserScopedSocketCollector(fixture.server.baseUrl, account.auth.token, { declareCurrentAccountStoredContentCompatibility: true });
       let longInputId: string;
@@ -159,7 +166,7 @@ export async function startRealCliCheck(testDir: string) {
         { cwd: machine.workspaceDir, stdio: 'ignore', timeout: 60_000 });
       let about = `${agent.version ?? 'unknown version'}, asked for ${modelId ?? 'the default model'}`;
       const updatedAtMs = Date.now();
-      const created = SessionSpawnNewActionResultV1Schema.parse(await act('session.spawn_new', {
+      const started = await execute('session.spawn_new', {
         executionTarget: machine.target,
         directory: { kind: 'path', path: machine.workspaceDir },
         agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1[agentId] },
@@ -169,7 +176,14 @@ export async function startRealCliCheck(testDir: string) {
           permissionIntent: { value: 'read-only', updatedAtMs }, options: {} },
         connectedServices: { v: 2, bindingsByServiceId: {} },
         terminal: { mode: 'plain' },
-      }));
+      });
+      // Some Agents ask for the sign-in when the conversation opens, before any turn.
+      const refusal = started.ok ? undefined : SessionSpawnNewActionResultV1Schema.safeParse(started.details).data;
+      if (refusal?.type === 'error' && isMissingAccount(state, refusal.launchError)) {
+        return { agentId, status: 'no account', detail: `${refusal.launchError?.code} (${about})` };
+      }
+      if (!started.ok) throw new Error(`session.spawn_new refused: ${JSON.stringify(started)}`);
+      const created = SessionSpawnNewActionResultV1Schema.parse(started.result);
       if (created.type !== 'success') throw new Error(`Session start: ${JSON.stringify(created)}`);
       const { sessionId } = created;
       const readSession = () => fetchSessionV2(fixture.server.baseUrl, account.auth.token, sessionId);
@@ -183,7 +197,8 @@ export async function startRealCliCheck(testDir: string) {
 
       try {
         if (journey === 'run') {
-          await checkRun({ agentId, modelId, sessionId, act });
+          const missing = await checkRun({ agentId, state, modelId, sessionId, act });
+          if (missing) return { agentId, status: 'no account', detail: `${missing} (${about}, as a Run)` };
           return { agentId, status: 'passed', detail: `${about}, as a Run` };
         }
         const word = `word${randomBytes(4).toString('hex')}`;

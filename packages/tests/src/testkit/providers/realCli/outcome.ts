@@ -15,9 +15,9 @@ export function readUnavailableStatus(state: MachineAgentExecutionStateV1): 'no 
 
 /**
  * Some Agents cannot report a missing sign-in up front. Only for those does a typed
- * sign-in refusal of the first turn mean "no account"; after a reported sign-in it is a failure.
+ * sign-in refusal of the start or the first turn mean "no account"; after a reported sign-in it is a failure.
  */
-export function isMissingAccount(state: MachineAgentExecutionStateV1, issue: SessionRuntimeIssueV1 | null | undefined): boolean {
+export function isMissingAccount(state: MachineAgentExecutionStateV1, issue: Partial<Pick<SessionRuntimeIssueV1, 'source' | 'failureCause'>> | null | undefined): boolean {
   return state === 'unknown' && (issue?.source === 'auth_error'
     || issue?.failureCause?.phase === 'authentication'
     || issue?.failureCause?.failureReason === 'authentication_required');
