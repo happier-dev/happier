@@ -5,7 +5,6 @@ import type { McpServerToolPolicyV1, McpServerToolsSnapshotV1 } from '@happier-d
 import { resolveMcpToolDecisionV1 } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
 
 import type { McpServerConfig } from '@/agent';
-import { createCustomMcpClientTransport } from './createCustomMcpClientTransport';
 
 export type ResolvedCustomHappierTool = Readonly<{
   source: string;
@@ -46,7 +45,10 @@ export function projectDiscoveredCustomMcpTools(
 
 async function listServerTools(serverName: string, config: McpServerConfig, baseEnv: NodeJS.ProcessEnv, signal?: AbortSignal,
   prepareTransport?: PrepareMcpStdioTransport): Promise<ResolvedCustomHappierTool[]> {
-  const { Client } = await import('@/mcp/sdk/client');
+  const [{ Client }, { createCustomMcpClientTransport }] = await Promise.all([
+    import('@/mcp/sdk/client'),
+    import('./createCustomMcpClientTransport'),
+  ]);
   const clientInfo = { name: 'happier-tools-list', version: '1.0.0' };
   const capabilities = {};
   const transport = await createCustomMcpClientTransport(config, baseEnv, { clientInfo, capabilities, signal, prepareTransport });
