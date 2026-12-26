@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 const launcherUrl = new URL('../../packages/tests/src/testkit/liveQa/usageLiveBrowser.mjs', import.meta.url);
+const sourceRuntimeUrl = new URL('../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url);
 
 for (const [reason, code] of [['control-eof', 1], ['SIGTERM', 0]]) {
     test(`Usage browser preserves ${reason} and child status before CDP`, async t => {
@@ -17,7 +18,7 @@ for (const [reason, code] of [['control-eof', 1], ['SIGTERM', 0]]) {
             process.stderr.write('browser child initialization detail');
             process.exitCode = ${code};
         `);
-        const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        const result = spawnSync(process.execPath, ['--import', sourceRuntimeUrl.href, '--input-type=module', '-e', `
             import * as usageBrowser from ${JSON.stringify(launcherUrl.href)};
             import assert from 'node:assert/strict';
             await assert.rejects(
