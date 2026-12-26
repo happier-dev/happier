@@ -22,6 +22,7 @@ export const withCodexEngine = (async (run, observeThreadStart?: (params: Record
   let running = 0;
   let recordedApproval: { reply?: unknown } | undefined;
   let unreadEvents: Map<string, number> | undefined;
+  let recordedStop: (() => void) | undefined;
   const recordedThreads = new Set<string>();
   await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
     const runtime = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
@@ -116,7 +117,7 @@ export const withCodexEngine = (async (run, observeThreadStart?: (params: Record
         },
         refuseStart(reason) { refusal = reason; },
         loseNextAnswer() { answerLost = true; },
-        async replay(frames) {
+        async replay(frames, onStop) {
           unreadEvents ??= new Map();
           if (recordedApproval) {
             const approval = recordedApproval;
@@ -124,9 +125,16 @@ export const withCodexEngine = (async (run, observeThreadStart?: (params: Record
             recordedApproval = undefined;
           }
           const { socket, threadId, turnId } = readNative();
-          for (const frame of fillRecording<{ id?: number | string; method: string; params: Record<string, unknown> }>(
+          const recorded = fillRecording<{ id?: number | string; method: string; params: Record<string, unknown> }>(
             frames, { conversation: threadId, turn: turnId, workspace: directory },
-          )) {
+          );
+          if (onStop) {
+            recordedStop = () => {
+              for (const { method, params } of recorded) emitNotification(method, params);
+            };
+            return;
+          }
+          for (const frame of recorded) {
             if (frame.id === undefined) {
               emitNotification(frame.method, frame.params);
               continue;
@@ -162,5 +170,11 @@ export const withCodexEngine = (async (run, observeThreadStart?: (params: Record
       threadId: params.threadId, turnId: params.expectedTurnId, item: { id: `steer-${++calls}`, type: 'userMessage',
         clientId: params.clientUserMessageId, content: params.input } } })); },
     onTurnStart: ({ socket, params, turnId }) => { native = { socket, threadId: String(params.threadId), turnId }; },
+    onTurnInterrupt: () => {
+      const replay = recordedStop;
+      recordedStop = undefined;
+      replay?.();
+      return replay !== undefined;
+    },
   });
 }) satisfies (run: Parameters<WithSimulatedEngine>[0], observeThreadStart?: (params: Record<string, unknown>) => void) => Promise<void>;

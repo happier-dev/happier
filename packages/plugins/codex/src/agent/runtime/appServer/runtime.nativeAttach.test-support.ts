@@ -105,6 +105,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   goalRead?: () => Record<string, unknown> | null | undefined;
   goalThreadsVisibleOnlyWhenLoaded?: boolean;
   onTurnStart?: (input: Readonly<{ socket: WebSocket; params: Record<string, unknown>; turnId: string }>) => void | Promise<void>;
+  onTurnInterrupt?: () => boolean;
   beforeTurnStartResponse?: () => Promise<void>;
   turnStartFailure?: Readonly<{ code: number; message: string; data?: unknown }>;
   /** Codex rust-v0.163.0 counts Unicode scalars in UserInput::Text, not skill/image items. */
@@ -350,7 +351,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         socket.send(JSON.stringify({ id: message.id, ...(error ? { error } : { result }) }));
       }
       if (message.method === 'turn/start' && !error) await options.onTurnStart?.({ socket, params, turnId });
-      if (message.method === 'turn/interrupt') {
+      if (message.method === 'turn/interrupt' && !options.onTurnInterrupt?.()) {
         emitNotification('turn/completed', { threadId: params.threadId, turn: { id: params.turnId, status: 'interrupted' } });
       }
       if (message.method === 'thread/realtime/start') {
