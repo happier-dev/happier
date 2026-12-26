@@ -5,7 +5,7 @@ import { parseIntEnv } from "@/config/env";
 import type { Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { storageSql } from "@/storage/storageSql";
-import { readVoiceMonthlyConversationTotalsInTx, readVoiceUnsettledRowsInTx, unsettledVoiceDurationSql } from './voiceMonthlyUsageSql';
+import { holdsVoiceReservationSql, readVoiceMonthlyConversationTotalsInTx, readVoiceUnsettledRowsInTx, unsettledVoiceDurationSql } from './voiceMonthlyUsageSql';
 import { readVoicePackBalanceInTx } from "./voicePackLedger";
 import { isVoicePackCheckoutReady, readVoicePacksConfig } from "./voicePacksConfig";
 import { resolveVoiceQuotaWindow } from "./voiceQuotaWindow";
@@ -20,20 +20,32 @@ export function readHostedVoiceProviderDollarCapSeconds(env: NodeJS.ProcessEnv):
     return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
 }
 
+function dailyUnsettledVoiceLeasesSql(since: Date | number, now: Date, accountId?: string) {
+    const { sql, identifier: id } = storageSql();
+    const account = accountId === undefined ? sql.empty : sql.sql`AND lease.${id('accountId')} = ${accountId}`;
+    // Leases expire at or after creation. Bound the indexed expiry range to this
+    // day so a previously claimed lease cannot carry its reservation indefinitely.
+    return sql.sql`
+        FROM ${id('VoiceSessionLease')} lease
+        WHERE lease.${id('expiresAt')} >= ${since}
+          AND (lease.${id('createdAt')} >= ${since} OR ${holdsVoiceReservationSql(now)})
+          ${account}
+          AND NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
+              WHERE completed.${id('leaseId')} = lease.${id('id')})`;
+}
+
 export async function readDailyHostedVoiceUsage(tx: Tx, now: Date, accountId?: string): Promise<number> {
     const { dayStart } = resolveVoiceQuotaWindow(now);
     const { sql, identifier: id } = storageSql();
     const sqlite = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite';
     const account = accountId === undefined ? sql.empty : sql.sql`AND ${id('accountId')} = ${accountId}`;
-    const today = sql.sql`${id('createdAt')} >= ${sqlite ? dayStart.getTime() : dayStart} ${account}`;
+    const since = sqlite ? dayStart.getTime() : dayStart;
     // The operator's spend cap measures raw provider time, independent of the customer bucket.
     const [row] = await tx.$queryRaw<Array<{ used: number | bigint }>>(sql.sql`
         SELECT (SELECT COALESCE(SUM(${id('durationSeconds')}), 0)
-            FROM ${id('VoiceConversation')} WHERE ${today})
+            FROM ${id('VoiceConversation')} WHERE ${id('createdAt')} >= ${since} ${account})
           + (SELECT COALESCE(SUM(${unsettledVoiceDurationSql(now)}), 0)
-            FROM ${id('VoiceSessionLease')} lease
-            WHERE ${today} AND NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
-                WHERE completed.${id('leaseId')} = lease.${id('id')})) AS ${id('used')}`);
+            ${dailyUnsettledVoiceLeasesSql(since, now, accountId)}) AS ${id('used')}`);
     return Number(row?.used ?? 0);
 }
 
@@ -60,10 +72,7 @@ export async function readDailyHostedVoiceUsagePair(
             SELECT
                 COALESCE(SUM(CASE WHEN lease.${id('accountId')} = ${accountId} THEN ${unsettled} ELSE 0 END), 0) AS ${id('accountUsed')},
                 COALESCE(SUM(${unsettled}), 0) AS ${id('globalUsed')}
-            FROM ${id('VoiceSessionLease')} lease
-            WHERE lease.${id('createdAt')} >= ${since}
-              AND NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
-                  WHERE completed.${id('leaseId')} = lease.${id('id')})
+            ${dailyUnsettledVoiceLeasesSql(since, now)}
         ) lease`);
     return {
         accountUsed: Number(row?.accountUsed ?? 0),

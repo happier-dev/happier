@@ -24,7 +24,7 @@ function billedSecondsSql(seconds: Prisma.Sql, purpose: Prisma.Sql): Prisma.Sql 
 
 // Expiry ends an unclaimed lease. A claimed bridge lease can report usage up to its
 // reservation until settlement, so only its settlement releases the unused part.
-function holdsVoiceReservationSql(now: Date): Prisma.Sql {
+export function holdsVoiceReservationSql(now: Date): Prisma.Sql {
     const { sql, identifier: id } = storageSql();
     return sql.sql`(lease.${id('expiresAt')} > ${storedNow(now)} OR (
         lease.${id('providerId')} = ${hostedRealtimeBridgeProviderId}
