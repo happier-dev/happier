@@ -68,6 +68,17 @@ test('the launch record every daemon of a Stack reads holds no single daemon\'s 
   assert.deepEqual(Object.keys(sourceRuntimeLaunch.env).filter(name => /^path(ext)?$/i.test(name)), []);
 });
 
+test('a daemon and its successors start without the start file of the tooling that launched them', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-daemon-tooling-preload-' });
+  const removed = fixture.path('removed tree', 'apps/stack/bin/localSourceRuntimeBootstrap.mjs');
+  const env = await getDaemonEnv({ cliHomeDir: fixture.path('cli'), internalServerUrl: 'http://127.0.0.1:1',
+    publicServerUrl: 'http://127.0.0.1:1',
+    baseEnv: { ...process.env, NODE_OPTIONS: `--import=${JSON.stringify(removed)} --max-old-space-size=512` } });
+  const child = spawnSync(process.execPath, ['-p', 'process.env.NODE_OPTIONS'], { env, encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout.trim(), '--max-old-space-size=512');
+});
+
 test('getDaemonEnv leaves installed launch PATH and command publication unchanged', async t => {
   const fixture = await createTempFixture(t);
   const env = await getDaemonEnv({ baseEnv: { PATH: '/installed/bin' }, cliHomeDir: fixture.path('cli'),

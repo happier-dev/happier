@@ -1796,6 +1796,12 @@ export async function getDaemonEnv({
   if (hasStackOwnershipContext) {
     scopedEnv.HAPPIER_STACK_PROCESS_KIND = 'daemon';
   }
+  // localSourceRuntimeBootstrap.mjs adds itself for the tooling's own children. A daemon hands its
+  // environment to every successor and would still name that folder after it is cleaned up.
+  if (scopedEnv.NODE_OPTIONS) {
+    scopedEnv.NODE_OPTIONS = scopedEnv.NODE_OPTIONS
+      .replace(/--import="[^"]*localSourceRuntimeBootstrap\.mjs"\s*/gu, '').trim();
+  }
   if (!String(scopedEnv.HAPPIER_DAEMON_RESTART_VERIFY_TIMEOUT_MS ?? '').trim()) {
     scopedEnv.HAPPIER_DAEMON_RESTART_VERIFY_TIMEOUT_MS = String(
       resolveStackDaemonStartVerifyTimeoutMs(scopedEnv),
