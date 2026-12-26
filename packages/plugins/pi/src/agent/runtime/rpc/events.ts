@@ -372,6 +372,7 @@ export function createPiRuntimeEventProjector(onUnreadEvent?: (type: string) => 
   const assistantTextByContentIndex = new Map<number, string>();
   let activeAssistantContentIndex = 0;
   let assistantMessageOrdinal = 0;
+  let customMessageOrdinal = 0;
   let activeAssistantMessageId: string | null = null;
 
   const clearAssistantSnapshotState = () => {
@@ -411,8 +412,17 @@ export function createPiRuntimeEventProjector(onUnreadEvent?: (type: string) => 
       const raw = isRecord(record) ? record : null;
       const type = readString(raw?.type);
       if ((type === 'message_start' || type === 'message_end') && isRecord(raw?.message) && raw.message.role === 'custom') {
-        onUnreadEvent?.(`${type}/custom`);
-        return [];
+        if (type !== 'message_end' || raw.message.display !== true) return [];
+        const text = readRawString(raw.message.content);
+        if (!text) return [];
+        return [{
+          ...baseEvent(context),
+          ...(context.turnId ? { turnId: context.turnId } : {}),
+          kind: 'transcript-message-committed',
+          role: 'assistant',
+          messageId: `pi:${context.agentSessionId ?? 'session'}:${context.turnId ?? 'idle'}:note:${++customMessageOrdinal}`,
+          text,
+        }];
       }
       if (raw && type === 'message_start' && isRecord(raw.message) && raw.message.role === 'assistant') {
         clearAssistantSnapshotState();

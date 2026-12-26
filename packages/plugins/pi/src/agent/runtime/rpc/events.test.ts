@@ -11,6 +11,17 @@ const context = {
 
 type ProjectedEvents = ReturnType<ReturnType<typeof createPiRuntimeEventProjector>['project']>;
 
+it('commits a displayed Pi extension note once and leaves extension context hidden', () => {
+  const projector = createPiRuntimeEventProjector();
+  const visible = { role: 'custom', customType: 'fixture-note', content: 'Sample extension note', display: true };
+  const hidden = { ...visible, content: 'Extension context', display: false };
+  const events = [visible, hidden].flatMap(message => [
+    ...projector.project({ type: 'message_start', message }, context),
+    ...projector.project({ type: 'message_end', message }, context),
+  ]);
+  expect(events).toMatchObject([{ kind: 'transcript-message-committed', text: visible.content }]);
+});
+
 describe('host idle compaction correlation', () => {
   it('retains the idle origin while matching the native manual lifecycle exactly once', () => {
     const projector = createPiRuntimeEventProjector();

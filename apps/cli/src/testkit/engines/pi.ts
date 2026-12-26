@@ -4,6 +4,7 @@ import { createPiAgentRuntime } from '../../../../../packages/plugins/pi/src/age
 import { hostBoundaries } from '../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { fillRecording } from './recordings/fill';
+import extensionRecording from './recordings/pi-extension.conversation.json';
 import { createUnreadEventReport } from './recordings/unreadEvents';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { PI_ASSISTANT_USAGE_RECORD_TYPE } from '../../../../../packages/plugins/pi/src/agent/tools/extensionSource';
@@ -43,6 +44,7 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
   let messageRefusal: string | null = null;
   let answerLost = false;
   let recordedStop: (() => Promise<void>) | undefined;
+  let replyToExtensionPrompt: (() => Promise<void>) | undefined;
   const readLive = () => { if (!live) throw new Error('Pi has no running turn'); return live; };
   const say = async (text: string, use?: VendorUse) => {
     answer += text;
@@ -111,6 +113,12 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
         live = native;
         liveSessionId = sessionId;
         answer = '';
+        if (prompt.text === extensionRecording.input) {
+          // A handled extension command emits its note without starting a model turn.
+          replyToExtensionPrompt = () => reply({ disposition: 'handled' });
+          prompts.push(prompt);
+          return;
+        }
         await reply();
         await native.emit({ type: 'agent_start' });
         prompts.push(prompt);
@@ -157,6 +165,12 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
           for (const frame of recorded) {
             if (frame.type === 'agent_end') live = null;
             await native.emit(frame);
+          }
+          if (replyToExtensionPrompt) {
+            const reply = replyToExtensionPrompt;
+            replyToExtensionPrompt = undefined;
+            live = null;
+            await reply();
           }
         };
         if (onStop) recordedStop = emit;
