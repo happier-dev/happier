@@ -740,8 +740,16 @@ function createRuntimeOperations(params: Readonly<{
 
   function hasTerminatingToolBatch(messages: unknown): boolean {
     if (terminatingToolCallIds.size === 0 || !Array.isArray(messages)) return false;
-    const assistantIndex = messages.findLastIndex(message => isRecord(message) && message.role === 'assistant');
-    if (assistantIndex < 0 || messages[assistantIndex].stopReason !== 'toolUse') return false;
+    let assistantIndex = messages.length - 1;
+    while (assistantIndex >= 0) {
+      const message: unknown = messages[assistantIndex];
+      if (isRecord(message) && message.role === 'assistant') {
+        if (message.stopReason !== 'toolUse') return false;
+        break;
+      }
+      assistantIndex -= 1;
+    }
+    if (assistantIndex < 0) return false;
     const results = messages.slice(assistantIndex + 1);
     return results.length > 0 && results.every(result => isRecord(result) && result.role === 'toolResult'
       && result.isError === false && typeof result.toolCallId === 'string' && terminatingToolCallIds.has(result.toolCallId));
