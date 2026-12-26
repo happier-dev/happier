@@ -841,3 +841,166 @@ describe('createAcpRuntime (session models)', () => {
     expect(lastSetConfig).toBeNull();
   });
 });
+
+describe('createAcpRuntime (startup model recovery)', () => {
+  const liveCatalog = {
+    currentModelId: 'offered',
+    availableModels: [{ id: 'offered', name: 'Offered' }],
+  };
+
+  const setup = (opts: {
+    modelId?: string;
+    emitCatalog?: boolean;
+    storedCatalog?: boolean;
+    rejectOnly?: string[];
+    failEverything?: boolean;
+    resolveSessionModelConfigUpdate?: (params: { modelId: string; configOptions: unknown }) => { modelId: string; configUpdates?: { configId: string; value: string }[] } | null;
+    onSubstituteApplied?: (session: ReturnType<typeof createSessionClientWithMetadata>['session']) => void;
+    companionFails?: boolean;
+  }) => {
+    const selected: string[] = [];
+    const notices: string[] = [];
+    const rejectOnly = opts.rejectOnly ?? [opts.modelId ?? 'retired'];
+    const { session, getMetadata } = createSessionClientWithMetadata({
+      initialMetadata: {
+        ...createTestMetadata(),
+        modelOverrideV1: { v: 1, modelId: opts.modelId ?? 'retired', updatedAt: 1 },
+        ...(opts.storedCatalog ? {
+          acpSessionModelsV1: { v: 1, provider: 'qwen', updatedAt: 1, currentModelId: 'other', availableModels: [{ id: 'other', name: 'Other' }] },
+        } : {}),
+      } as never,
+    });
+    const reject = (modelId: string) => {
+      if (opts.failEverything) throw new Error('transport offline');
+      if (rejectOnly.includes(modelId)) throw new Error(`model not found: ${modelId}`);
+    };
+    const backend = createFakeAcpRuntimeBackend({
+      async startSession() {
+        if (opts.emitCatalog) backend.emit({ type: 'event', name: 'session_models_state', payload: liveCatalog });
+        return { sessionId: 'sess_main' };
+      },
+      async setSessionModel(_sessionId: string, modelId: string) {
+        selected.push(modelId);
+        reject(modelId);
+        if (modelId === 'offered') opts.onSubstituteApplied?.(session);
+      },
+      async setSessionConfigOption(_sessionId: string, configId: string, value: unknown) {
+        if (configId === 'model') reject(String(value));
+        else if (opts.companionFails) throw new Error('companion rejected');
+      },
+    });
+    const runtime = createAcpRuntime({
+      provider: 'qwen',
+      directory: '/tmp',
+      session: {
+        ...session,
+        getMetadataSnapshot: getMetadata,
+        updateMetadata: session.updateMetadata,
+        sendSessionEvent: (event: { type: string; message?: string }) => {
+          if (event.type === 'message' && event.message) notices.push(event.message);
+        },
+      } as never,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+      ...(opts.resolveSessionModelConfigUpdate ? { resolveSessionModelConfigUpdate: opts.resolveSessionModelConfigUpdate } : {}),
+    } as never);
+    return { runtime, selected, notices, getMetadata };
+  };
+
+  it('sends the requested model first and falls back to an offered model only after a definitive rejection', async () => {
+    const { runtime, selected, notices } = setup({ emitCatalog: true });
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(selected[0]).toBe('retired');
+    expect(selected).toContain('offered');
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatch(/retired[\s\S]*offered/i);
+  });
+
+  it('applies the requested model unchanged when the provider accepts it, even if a stored catalog omits it', async () => {
+    const { runtime, selected, notices } = setup({ storedCatalog: true, rejectOnly: [] });
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(selected).toEqual(['retired']);
+    expect(notices).toHaveLength(0);
+  });
+
+  it('applies a provider-owned alias unchanged without consulting the catalog', async () => {
+    const { runtime, selected, notices } = setup({
+      modelId: 'family-xhigh',
+      emitCatalog: true,
+      rejectOnly: [],
+      resolveSessionModelConfigUpdate: ({ modelId }) => (modelId === 'family-xhigh' ? { modelId: 'family' } : { modelId }),
+    });
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(selected).toEqual(['family']);
+    expect(notices).toHaveLength(0);
+  });
+
+  it('records the applied substitute in the metadata override so the host flush does not resend the retired model', async () => {
+    const { runtime, getMetadata } = setup({ emitCatalog: true });
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(getMetadata().modelOverrideV1).toMatchObject({ modelId: 'offered', updatedAt: 2 });
+  });
+
+  it('preserves a newer user selection instead of settling over it', async () => {
+    const { runtime, getMetadata } = setup({
+      emitCatalog: true,
+      onSubstituteApplied: (session) => {
+        session.updateMetadata((current) => ({
+          ...current,
+          modelOverrideV1: { v: 1, modelId: 'user-picked', updatedAt: 5 },
+        }) as never);
+      },
+    });
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(getMetadata().modelOverrideV1).toMatchObject({ modelId: 'user-picked', updatedAt: 5 });
+  });
+
+  it('counts the substitute as applied when only a companion update fails', async () => {
+    const { runtime, notices, getMetadata } = setup({
+      emitCatalog: true,
+      companionFails: true,
+      resolveSessionModelConfigUpdate: ({ modelId }) => (
+        modelId === 'offered' ? { modelId, configUpdates: [{ configId: 'thought_level', value: 'high' }] } : { modelId }
+      ),
+    });
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(notices).toHaveLength(1);
+    expect(getMetadata().modelOverrideV1).toMatchObject({ modelId: 'offered' });
+  });
+
+  it('does not announce or persist a substitute that never reached the provider', async () => {
+    const { runtime, notices, getMetadata } = setup({
+      emitCatalog: true,
+      resolveSessionModelConfigUpdate: ({ modelId }) => (modelId === 'offered' ? null : { modelId }),
+    });
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(notices).toHaveLength(0);
+    expect(getMetadata().modelOverrideV1).toMatchObject({ modelId: 'retired', updatedAt: 1 });
+  });
+
+  it('leaves a rejected request with no live catalog to the override synchronizer', async () => {
+    const { runtime, notices, getMetadata } = setup({});
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(notices).toHaveLength(0);
+    expect(getMetadata().modelOverrideV1).toMatchObject({ modelId: 'retired', updatedAt: 1 });
+  });
+
+  it('keeps startup non-fatal and leaves the override when the substitute cannot be applied', async () => {
+    const { runtime, notices, getMetadata } = setup({ emitCatalog: true, rejectOnly: ['retired', 'offered'] });
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(notices).toHaveLength(0);
+    expect(getMetadata().modelOverrideV1).toMatchObject({ modelId: 'retired', updatedAt: 1 });
+  });
+});
