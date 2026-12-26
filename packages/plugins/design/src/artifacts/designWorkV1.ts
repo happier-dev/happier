@@ -543,9 +543,44 @@ export function isDesignLayerEditLocked(lock: DesignLayerLock | undefined, chang
     return lock === 'full' || (lock === 'content' && !changesContent);
 }
 
-function assertDesignLayerUnlocked(tree: DesignLayerTreeV1, id: string, changesContent: boolean) {
-    if (isDesignLayerEditLocked(designLayerLockFor(tree, id), changesContent)) {
+function assertDesignLockAllows(lock: DesignLayerLock | undefined, id: string, changesContent: boolean) {
+    if (isDesignLayerEditLocked(lock, changesContent)) {
         throw new PluginError({ code: 'design_layer_locked', message: `Design layer "${id}" is locked.`, details: { nodeId: id } });
+    }
+}
+
+function assertDesignLayerUnlocked(tree: DesignLayerTreeV1, id: string, changesContent: boolean) {
+    assertDesignLockAllows(designLayerLockFor(tree, id), id, changesContent);
+}
+
+/** A whole-frame write cannot remove or change layers that direct editing protects. */
+export function assertDesignFrameReplacementPreservesLocks(before: DesignLayerTreeV1, after: DesignLayerTreeV1) {
+    for (const [id, lock] of designLayerLocks(before)) {
+        const previous = before.nodes[id]!;
+        const replacement = after.nodes[id];
+        let ancestor: string | null = id;
+        while (ancestor !== null) {
+            const previousLocation = designLayerLocation(before, ancestor);
+            if (!previousLocation || designLayerLocation(after, ancestor)?.parentId !== previousLocation.parentId) {
+                assertDesignLockAllows(lock, id, false);
+                break;
+            }
+            ancestor = previousLocation.parentId;
+        }
+        if (pluginJsonValuesEqual(previous, replacement)) continue;
+        if (previous.kind === 'text' && replacement?.kind === 'text') {
+            assertDesignLockAllows(lock, id, true);
+        } else if (previous.kind === 'element' && replacement?.kind === 'element') {
+            const { assetId: _previousAsset, attributes: previousAttributes, ...previousShape } = previous;
+            const { assetId: _nextAsset, attributes: nextAttributes, ...nextShape } = replacement;
+            const shapeAttributes = (attributes: Record<string, string>) =>
+                Object.fromEntries(Object.entries(attributes).filter(([name]) => !contentAttributes.has(name)));
+            const contentOnly = pluginJsonValuesEqual(previousShape, nextShape)
+                && pluginJsonValuesEqual(shapeAttributes(previousAttributes), shapeAttributes(nextAttributes));
+            assertDesignLockAllows(lock, id, contentOnly);
+        } else {
+            assertDesignLockAllows(lock, id, false);
+        }
     }
 }
 

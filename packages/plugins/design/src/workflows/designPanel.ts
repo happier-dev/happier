@@ -289,6 +289,8 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
                             'Start from the supplied best scene. Use the last Judge notes as guidance.',
                             'Change layout, type, color, or structure when it improves the outcome. Preserve the purpose, brand, and relevant content.',
                             `Reuse existing images with <img ${designRepoMarkup.assetBindingAttribute}="EXISTING_ASSET_ID">. Preserve any font references you reuse.`,
+                            'Preserve every locked layer and its placement, including the lock attribute, layer identity and children. A full lock preserves all content. A style lock allows text and image edits only.',
+                            `To preserve identities, wrap the fragment in <div ${designRepoMarkup.repoFrameAttribute}="">, add ${designRepoMarkup.layerIdAttribute}="LAYER_ID" to existing elements, and prefix existing text with <!--${designRepoMarkup.repoTextPrefix}"TEXT_LAYER_ID"-->.`,
                             'Return only JSON with a short title, a one-sentence hypothesis, and one self-contained HTML fragment with inline styles.',
                         ].join('\n')),
                         input: [input('brief'), result('improveBest', ['source']), result('improveBest', ['best', 'scene']),

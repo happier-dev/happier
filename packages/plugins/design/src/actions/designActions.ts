@@ -35,7 +35,7 @@ import { copyDesignFrames } from '../artifacts/designFrameCopy.js';
 import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import { deepestIssue,
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignPageNodeV1Schema, DesignViewportV1Schema,
-    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, designLayerEditUsesMode, editDesignWorkLayers, readDesignFrame, restoreDesignWork,
+    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, assertDesignFrameReplacementPreservesLocks, designLayerEditUsesMode, editDesignWorkLayers, readDesignFrame, restoreDesignWork,
     setDesignWorkModeTokens, setDesignWorkViewports, type DesignLayerEditV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import {
@@ -575,6 +575,8 @@ export async function writeDesignFrame(input: z.output<typeof putDesignFrameInpu
     }
     const id = input.frame.frameId;
     const previous = work.nodes[id];
+    const previousFrame = work.frames[id];
+    if (previousFrame) assertDesignFrameReplacementPreservesLocks(previousFrame.layerTree, input.frame.layerTree);
     if (previous && previous.kind !== 'frame') fail('design_invalid_edit', 'The Design node is already used by another page.');
     if (!previous) {
         const parent = input.parentId == null ? null : work.nodes[input.parentId];
