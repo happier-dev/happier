@@ -45,7 +45,8 @@ export function projectSessionCrewTree(input: Readonly<{
         return (childrenByParent.get(parentRowId) ?? []).map(row => {
             const starts = (startsByRow.get(row.rowId) ?? []).filter(({ item }) => {
                 if (!parentKeys.has(item.parentKey)) return false;
-                return row.as === 'session' ? item.kind === 'session' : item.kind === 'background_run';
+                // On a computer shared with this person, a Session row runs inside its lead.
+                return row.as === 'session' || item.kind === 'background_run';
             });
             for (const { item } of starts) claimed.add(item.key);
             return {

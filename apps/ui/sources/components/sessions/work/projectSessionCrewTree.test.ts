@@ -57,4 +57,15 @@ describe('projectSessionCrewTree', () => {
         expect(tree.groups.working).toEqual([]);
         expect(tree.groups.recent).toEqual([]);
     });
+
+    it('shows a member as started when it runs inside the lead, as on a shared computer', () => {
+        const run = item('reader-run', 'background_run');
+        const tree = projectSessionCrewTree({
+            rows: [row('reader', 'session')],
+            rowIdByItemKey: new Map([[run.key, 'reader']]),
+            groups: { needsYou: [], working: [run], recent: [], archived: [] },
+        });
+        expect(tree.roots[0]?.starts).toEqual([{ item: run, statusOnly: false }]);
+        expect(tree.groups.working).toEqual([]);
+    });
 });
