@@ -17,7 +17,7 @@ it('explains document creation in German on an approval card', async () => {
     const actionArgs = { title: 'Reiseplanung', body: 'Fahrkarten buchen' };
     const summary = readApprovalPreviewSummary({ summary: 'Save a new document to your account.' },
         { actionId, actionArgs, status: 'open' });
-    expect(summary).toBe('Speichere ein neues Dokument in deinem Konto.');
+    expect(summary).toBe('Neues Dokument in deinem Konto speichern.');
 });
 
 it('translates a saved approval consequence whose source omits the final period', async () => {
@@ -25,7 +25,7 @@ it('translates a saved approval consequence whose source omits the final period'
     setPreferredLanguageFromSettings('de');
     const request = { actionId: 'session.bot.set', actionArgs: { sessionId: 'session', bot: null }, status: 'open' as const };
     const summary = readApprovalPreviewSummary({ summary: 'Make this Bot a regular Session and clear its pause' }, request);
-    expect(summary).toBe('Wandle diesen Bot in eine normale Session um und hebe die Pause auf.');
+    expect(summary).toBe('Diesen Bot in eine normale Session umwandeln und die Pause aufheben.');
 });
 
 it('translates a generated consequence sentence in the existing ordinary row', async () => {
