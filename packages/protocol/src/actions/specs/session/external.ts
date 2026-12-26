@@ -205,6 +205,7 @@ function createExternalSessionOperationActionSpecsV1() {
   },
   {
     id: 'sessions.external.operation.cancel', executionPlacement: 'machine', agentMachineReach: 'outside', approval: {result: 'optional',flow: 'deferred'},
+    approvalPresentation: { technicalInputPaths: ['revision'] },
     title: 'Cancel external Session operation',
     description: 'Record an explicit cancellation intent for the current operation revision.',
     safety: 'danger',
@@ -241,6 +242,7 @@ function createExternalSessionOperationActionSpecsV1() {
   },
   {
     id: 'sessions.external.operation.resume', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    approvalPresentation: { technicalInputPaths: ['revision'] },
     title: 'Resume external Session operation',
     description: 'Explicitly resume a passively hydrated operation from its durable checkpoint.',
     safety: 'danger',
@@ -277,6 +279,7 @@ function createExternalSessionOperationActionSpecsV1() {
   },
   {
     id: 'sessions.external.operation.retry', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    approvalPresentation: { technicalInputPaths: ['revision'] },
     title: 'Retry external Session operation',
     description: 'Explicitly retry the canonical recovery phase at the current revision.',
     safety: 'danger',
@@ -313,7 +316,7 @@ function createExternalSessionOperationActionSpecsV1() {
   },
   {
     id: 'sessions.external.operation.discard', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
-    approvalPresentation: { summary: () => discardSummary },
+    approvalPresentation: { summary: () => discardSummary, technicalInputPaths: ['revision'] },
     title: 'Discard external Session operation',
     description: 'Destructively discard an eligible initial partial operation and its private staging.',
     safety: 'danger',

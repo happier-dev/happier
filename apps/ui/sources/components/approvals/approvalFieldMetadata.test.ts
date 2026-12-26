@@ -98,3 +98,29 @@ it('keeps the task concurrency token in technical details while naming the task'
     ]));
     expect(rows.find(row => row.path === 'taskId')).not.toHaveProperty('technical', true);
 });
+
+
+it.each([
+    'sessions.external.operation.cancel',
+    'sessions.external.operation.discard',
+    'sessions.external.operation.resume',
+    'sessions.external.operation.retry',
+])('keeps the operation revision in technical details for %s', actionId => {
+    const { rows } = describeApprovalRequestFields({
+        actionId,
+        actionArgs: { sessionId: 'release-session', operationId: 'release-import', revision: 3 },
+    });
+    expect(rows.find(row => row.path === 'revision')).toMatchObject({ technical: true });
+    expect(rows.find(row => row.path === 'operationId')).toMatchObject({ value: 'release-import' });
+    expect(rows.find(row => row.path === 'operationId')).not.toHaveProperty('technical', true);
+});
+
+it('keeps the workflow revision in technical details while naming the observed failure', () => {
+    const { rows } = describeApprovalRequestFields({
+        actionId: 'workflow.run.read_state.set',
+        actionArgs: { runId: 'release-run', revision: 3, failedAt: '2026-12-26T14:00:00Z' },
+    });
+    expect(rows.find(row => row.path === 'revision')).toMatchObject({ technical: true });
+    expect(rows.find(row => row.path === 'failedAt')).toMatchObject({ value: '2026-12-26T14:00:00Z' });
+    expect(rows.find(row => row.path === 'failedAt')).not.toHaveProperty('technical', true);
+});
