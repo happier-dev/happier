@@ -1,52 +1,27 @@
 import type { ResolvedActionOption } from '@happier-dev/protocol/actions/actionCatalog';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { getAgentSessionModesKind, readSessionModeActionCatalog } from '@happier-dev/agents/sessionModes';
 
 import {
   computeSessionModePickerControl,
   getSessionModePickerOptions,
-  resolveRequestedSessionModeIdForMetadata,
   type SessionModePickerControl,
 } from '@/sync/domains/sessionControl/sessionModeControl';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
-export function normalizeRequestedSessionModeId(
-  control: SessionModePickerControl | null,
-  modeId: unknown,
-): string {
-  const normalized = String(modeId ?? '').trim();
-  return resolveRequestedSessionModeIdForMetadata(control, normalized);
-}
-
 type SessionModeActionSource = Parameters<typeof readSessionOwnerMetadataView>[0];
 
-export function resolveSessionModeActionControl(session: SessionModeActionSource | null | undefined): SessionModePickerControl | null {
-  // A Session whose Agent identity cannot be read has no mode picker; it must
-  // not fall back to the default Agent's modes.
+export function readSessionModeActionInventory(session: SessionModeActionSource | null | undefined) {
   const metadata = session ? readSessionOwnerMetadataView(session) : null;
   const agentId = resolveAgentIdFromSessionMetadata(metadata);
-  if (agentId === null) return null;
-  return computeSessionModePickerControl({
-    agentId,
-    metadata,
-  });
-}
+  const control = agentId ? computeSessionModePickerControl({ agentId, metadata }) : null;
+  const catalog = readSessionModeActionCatalog(metadata)
+    ?? (control && getAgentSessionModesKind(control.agentId) === 'staticAgentModes' ? control.options : null);
 
-export function isSessionModeActionAvailable(session: SessionModeActionSource | null | undefined): boolean {
-  return resolveSessionModeActionControl(session) !== null;
-}
-
-export function isRequestedSessionModeSupported(
-  control: SessionModePickerControl | null,
-  modeId: unknown,
-): boolean {
-  if (!control) return false;
-  const requestedModeId = String(modeId ?? '').trim();
-  const normalizedModeId = normalizeRequestedSessionModeId(control, requestedModeId);
-  if (requestedModeId === 'default') {
-    return normalizedModeId === '' || normalizedModeId === 'default';
-  }
-  if (!normalizedModeId) return true;
-  return control.options.some((option) => option.id === normalizedModeId);
+  return {
+    items: serializeSessionModeActionOptions(control).map(({ value, ...option }) => ({ id: value, ...option })),
+    availableModeIds: catalog?.map((option) => option.id) ?? null,
+  };
 }
 
 export function serializeSessionModeActionOptions(

@@ -143,31 +143,32 @@ function executor() {
   return createActionExecutor({ ...actionDeps(), clientActionExecute: async ({ actionId }) => clientActionUnavailable(actionId) });
 }
 
-async function executeFaceThroughMcp(owner: ReturnType<typeof executor>, face: unknown) {
+async function executeThroughMcp(
+  owner: ReturnType<typeof executor>, actionId: ActionId, toolName: string, input: Record<string, unknown>,
+) {
   const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
-    'session.bot.face.set': { toolExposureModes: { mcp: 'direct' } },
+    [actionId]: { toolExposureModes: { mcp: 'direct' } },
   } });
   const catalog = createHappierToolInventory({ surface: 'mcp', actionsSettings: settings });
   const inventory = prepareHappierMcpToolInventory({ sessionId, inventory: {
-    ...catalog, tools: catalog.tools.filter(tool => tool.name === 'session_bot_face_set'),
+    ...catalog, tools: catalog.tools.filter(tool => tool.name === toolName),
   } });
   const bridge = createActionToolExecutorBridge({ surface: 'mcp', actionsSettings: settings,
     executor: { execute: (actionId, input, context) => owner.execute(actionId, input, { ...context, serverId: 'home' }) } });
-  const server = new McpServer({ name: 'custom-bot-face', version: '1' });
+  const server = new McpServer({ name: 'session-action-test', version: '1' });
   registerHappierMcpBuiltInTools(server, { sessionId, surface: 'mcp', actionsSettings: settings, toolInventory: inventory,
     deps: { ...bridge, changeTitle: async () => ({ success: true }),
       resolveActionOptions: args => bridge.resolveActionOptions(args, sessionId) } });
-  const client = new Client({ name: 'custom-bot-face-caller', version: '1' });
+  const client = new Client({ name: 'session-action-caller', version: '1' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   try {
     await server.connect(serverTransport);
     await client.connect(clientTransport);
-    expect((await client.listTools()).tools.map(tool => tool.name)).toContain('session_bot_face_set');
-    const result = await client.callTool({ name: 'session_bot_face_set', arguments: { sessionId, face } });
-    expect(result.isError, JSON.stringify(result.content)).toBe(false);
-    const content = result.content;
-    if (!Array.isArray(content) || content[0]?.type !== 'text') throw new Error('Expected the face Action result');
-    return { ok: true, result: JSON.parse(content[0].text) as unknown };
+    expect((await client.listTools()).tools.map(tool => tool.name)).toContain(toolName);
+    const { content, isError } = await client.callTool({ name: toolName, arguments: { sessionId, ...input } });
+    if (!Array.isArray(content) || content[0]?.type !== 'text') throw new Error('Expected the Session Action result');
+    const result: unknown = JSON.parse(content[0].text);
+    return { isError, result };
   } finally {
     await client.close();
     await server.close();
@@ -377,7 +378,9 @@ describe('headless registered Session field Actions', () => {
       mouth: [45, 55, 0.8], origin: 'custom',
     } } as const;
     boundary.race = 'unrelated';
-    const rerolled = surface === 'mcp' ? await executeFaceThroughMcp(owner, face)
+    const rerolled = surface === 'mcp'
+      ? await executeThroughMcp(owner, 'session.bot.face.set', 'session_bot_face_set', { face })
+        .then(({ isError, result }) => ({ ok: !isError, result }))
       : await owner.execute('session.bot.face.set', { sessionId, face }, context);
     expect(rerolled, JSON.stringify(rerolled))
       .toMatchObject({ ok: true, result: { version: 6, face } });
@@ -396,6 +399,44 @@ describe('headless registered Session field Actions', () => {
     expect(reset.bot).toEqual({ kind: 'bot' });
     expect(readBotOwner()).toMatchObject({ work: { bot: { kind: 'bot' }, memoryEnabled, sessionRolesV1: { notes: 'Concurrent notes' } } });
     expect(boundary.rpcCalls).toBe(0);
+  });
+
+  it.each([
+    { flavor: 'pi', offered: null, request: 'plan', accepted: false },
+    { flavor: 'claude', offered: null, request: 'plan', accepted: true },
+    { flavor: 'codex', offered: ['default', 'plan'], request: 'plan', accepted: true },
+    { flavor: 'opencode', offered: ['build', 'plan'], request: 'plan', accepted: true },
+    { flavor: 'opencode', offered: ['build'], request: 'plan', accepted: false },
+    { flavor: 'opencode', offered: [], request: 'plan', accepted: false },
+    { flavor: 'opencode', offered: null, request: 'plan', accepted: true },
+  ])('sets $flavor mode $request according to its offered modes ($offered)', async ({ flavor, offered, request, accepted }) => {
+    if (!boundary.session) throw new Error('Missing Home fixture');
+    boundary.session = { ...boundary.session, metadata: JSON.stringify({
+      path: '/repo', host: 'host', flavor,
+      ...(offered === null ? {} : { sessionModesV2: {
+        v: 2, agentId: flavor, updatedAt: 1, currentModeId: offered[0] ?? null,
+        availableModes: offered.map(id => ({ id, name: id })),
+      } }),
+    }) };
+    const result = await executor().execute('session.mode.set', { sessionId, modeId: request },
+      { surface: 'cli', authority: 'present_user', defaultSessionId: sessionId });
+    if (accepted) {
+      expect(result).toMatchObject({ ok: true, result: { modeId: request } });
+      expect(boundary.patches.length).toBeGreaterThan(0);
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters', error: expect.stringContaining('does not offer') });
+      expect(boundary.patches).toEqual([]);
+    }
+  });
+
+  it('reports the unavailable Pi mode to an MCP caller without writing metadata', async () => {
+    if (!boundary.session) throw new Error('Missing Home fixture');
+    boundary.session = { ...boundary.session, metadata: JSON.stringify({ path: '/repo', host: 'host', flavor: 'pi' }) };
+    const refusal = await executeThroughMcp(executor(), 'session.mode.set', 'session_mode_set', { modeId: 'plan' });
+    expect(refusal).toMatchObject({
+      isError: true, result: { errorCode: 'invalid_parameters', error: expect.stringContaining('does not offer') },
+    });
+    expect(boundary.patches).toEqual([]);
   });
 
   it('requires a client for staged next-prompt mode without changing immediate metadata ownership', async () => {

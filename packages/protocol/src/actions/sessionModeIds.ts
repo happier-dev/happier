@@ -1,4 +1,5 @@
 type SessionModeOptionLike =
+  | string
   | Readonly<{ id: string }>
   | Readonly<{ value: string }>;
 
@@ -7,6 +8,7 @@ function normalizeModeId(raw: unknown): string {
 }
 
 function readOptionModeId(option: SessionModeOptionLike): string {
+  if (typeof option === 'string') return normalizeModeId(option);
   if ('id' in option) return normalizeModeId(option.id);
   return normalizeModeId(option.value);
 }

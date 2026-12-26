@@ -4383,10 +4383,10 @@ describe('default Action executor mode and catalog contracts', () => {
       .toMatchObject({ ok: true });
   });
 
-  it('rejects an unavailable mode without writing metadata', async () => {
-    const read = installSession('s1', { path: '/tmp/project', host: 'localhost', flavor: 'claude' });
-    expect(await createDefaultActionExecutor().execute('session.mode.set', { sessionId: 's1', modeId: 'not-a-real-mode' }, context()))
-      .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+  it.each([['pi', 'plan'], ['claude', 'not-a-real-mode']])('rejects an unavailable %s mode without writing metadata', async (flavor, modeId) => {
+    const read = installSession('s1', { path: '/tmp/project', host: 'localhost', flavor });
+    expect(await createDefaultActionExecutor().execute('session.mode.set', { sessionId: 's1', modeId }, { ...context(), defaultSessionId: 's1' }))
+      .toMatchObject({ ok: false, errorCode: 'invalid_parameters', error: expect.stringContaining('does not offer') });
     expect(read().metadataLayoutVersion).toBe(0);
     expect(homes.requestsFor('/v2/sessions/s1').filter((request) => request.input != null)).toEqual([]);
   });

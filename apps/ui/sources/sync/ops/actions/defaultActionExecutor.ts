@@ -623,13 +623,7 @@ import {
   resolveSessionActionDefaultTarget,
 } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 
-import {
-  isRequestedSessionModeSupported,
-  isSessionModeActionAvailable,
-  normalizeRequestedSessionModeId,
-  resolveSessionModeActionControl,
-  serializeSessionModeActionOptions,
-} from './sessionModeActionSupport';
+import { readSessionModeActionInventory } from './sessionModeActionSupport';
 import {
   createDefaultRuntimeActionExecutor,
   type CreateDefaultRuntimeActionExecutorInput,
@@ -3367,21 +3361,7 @@ function deferActionPort<T>(create: () => T): () => T {
     listContributedActionDefinitions: opts?.listContributedActionDefinitions ?? listCurrentUiContextContributedActionDefinitions,
     readContributedActionSchemas: opts?.readContributedActionSchemas ?? readCurrentUiContextContributedActionSchemas,
     readSessionMemoryEnabled: opts?.readSessionMemoryEnabled,
-    isActionEnabled: (actionId: ActionId, ctx) =>
-      {
-        if (opts?.isActionEnabled && !opts.isActionEnabled(actionId, ctx)) {
-          return false;
-        }
-        if (actionId !== 'session.mode.set') {
-          return true;
-        }
-        const sessionId = typeof ctx.defaultSessionId === 'string' ? ctx.defaultSessionId.trim() : '';
-        if (!sessionId) {
-          return true;
-        }
-        const session = (storage.getState() as any)?.sessions?.[sessionId] ?? null;
-        return isSessionModeActionAvailable(session);
-      },
+    isActionEnabled: opts?.isActionEnabled,
     readCrewRecipientChoices: accountContext ? async (crewId, context) => {
       assertExpectedActionAccount(accountContext, context);
       accountContext.assertCurrent();
@@ -5891,19 +5871,13 @@ function deferActionPort<T>(create: () => T): () => T {
       }
     },
     sessionModeSet: async ({ sessionId, modeId }) => {
-      const session = (storage.getState() as any)?.sessions?.[sessionId] ?? null;
-      const control = resolveSessionModeActionControl(session);
-      const normalizedModeId = normalizeRequestedSessionModeId(control, modeId);
-      if (!isRequestedSessionModeSupported(control, normalizedModeId)) {
-        return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-      }
       await publishAcpSessionModeOverrideToMetadata({
         sessionId,
-        modeId: normalizedModeId,
+        modeId,
         updatedAt: Date.now(),
         updateSessionMetadataWithRetry: sync.patchSessionMetadataWithRetry,
       });
-      return { ok: true, sessionId, modeId: normalizedModeId };
+      return { ok: true, sessionId, modeId };
     },
     sessionConfigOptionSet: async ({ machineId, serverId, ...request }, context) => {
       // Another person's computer can't write this Session's settings: the app keeps the choice, and the next message carries it.
@@ -6272,18 +6246,7 @@ function deferActionPort<T>(create: () => T): () => T {
         },
       });
     },
-    sessionModesList: async ({ sessionId }) => {
-      const session = (storage.getState() as any)?.sessions?.[sessionId] ?? null;
-      return {
-        items: serializeSessionModeActionOptions(resolveSessionModeActionControl(session)).map((option) => ({
-          id: option.value,
-          label: option.label,
-          ...(typeof option.description === 'string' && option.description.trim().length > 0
-            ? { description: option.description }
-            : {}),
-        })),
-      };
-    },
+    sessionModesList: async ({ sessionId }) => readSessionModeActionInventory(storage.getState().sessions[sessionId]),
 
     sessionTargetPrimarySet: async ({ sessionId, serverId }) => await setPrimaryActionSessionId({ sessionId, serverId }),
     sessionTargetTrackedSet: async (targets) => await setTrackedSessionIds({

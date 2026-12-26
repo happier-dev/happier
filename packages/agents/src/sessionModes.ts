@@ -91,6 +91,21 @@ export function resolveSessionAgentModeId(
   return !descriptor?.agentModeIds || descriptor.agentModeIds.includes(id) ? id : null;
 }
 
+/** The current Agent's advertised modes. Null means its catalog is still unknown. */
+export function readSessionModeActionCatalog(
+  metadata: Readonly<Record<string, unknown>> | null | undefined,
+) {
+  const agentId = resolveAgentIdFromSessionMetadata(metadata);
+  if (!agentId) return null;
+  const descriptor = getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(agentId));
+  if (descriptor && descriptorToSessionModesKind(descriptor) === 'none') return [];
+
+  const observed = readSessionModesMetadataLocal(metadata);
+  if (!observed || !areSameAgentRoutingIdentity(observed.agentId, agentId)) return null;
+  const permissionMode = typeof metadata?.permissionMode === 'string' ? metadata.permissionMode : null;
+  return observed.availableModes.filter(option => resolveSessionAgentModeId(descriptor, option.id, permissionMode) !== null);
+}
+
 export function resolveSessionModeKind(
   metadata: SessionMetadata | null | undefined,
   readDescriptor?: (agentId: string) => AgentSessionModeDescriptor | null | undefined,

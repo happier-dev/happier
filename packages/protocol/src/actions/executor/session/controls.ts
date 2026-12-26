@@ -379,12 +379,17 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
           const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
           if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
           const modeIdRaw = normalizeId(data.modeId);
-          const availableModes = normalizeResolvedOptions(await deps.sessionModesList({ sessionId }));
-          const modeId = resolveRequestedSessionModeId(modeIdRaw, availableModes);
-          if (modeId && availableModes.length > 0) {
-            if (!availableModes.some((option) => normalizeId(option.value) === modeId)) {
-              return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-            }
+          const inventory = await deps.sessionModesList({ sessionId });
+          const refusal = readActionFailureEnvelope(inventory);
+          if (refusal) return refusal;
+          const offered = readRecord(inventory).availableModeIds;
+          const listedModeIds = offered === undefined ? normalizeResolvedOptions(inventory).map(option => option.value) : [];
+          const knownModeIds = Array.isArray(offered)
+            ? offered.filter((id): id is string => typeof id === 'string')
+            : listedModeIds.length > 0 ? listedModeIds : null;
+          const modeId = resolveRequestedSessionModeId(modeIdRaw, knownModeIds);
+          if (modeId && knownModeIds && !knownModeIds.includes(modeId)) {
+            return { ok: false, errorCode: 'invalid_parameters', error: 'This Session does not offer the requested mode.' };
           }
           const res = await deps.sessionModeSet({ sessionId, modeId, context: ctx });
           return completeActionResult(res);

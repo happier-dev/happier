@@ -1184,28 +1184,8 @@ export function createCliActionInventoryDeps(params: Readonly<{
         context, effectActionId: 'sessions.spawn.mcp_servers.preview', timeoutMs: null, signal: context?.signal }), args.limit);
     },
     sessionModesList: async ({ sessionId }) => {
-      const { readSessionModesState } = await import('./sessionControlStateReaders');
-      const sessionModes = readSessionModesState(await readSessionMetadataForId(sessionId));
-      const items = Array.isArray(sessionModes?.availableModes)
-        ? sessionModes.availableModes
-          .map((entry) => {
-            const modeId = typeof entry?.id === 'string' ? entry.id.trim() : '';
-            if (!modeId) return null;
-            const label = typeof entry?.name === 'string' && entry.name.trim().length > 0
-              ? entry.name.trim()
-              : modeId;
-            const description = typeof entry?.description === 'string' && entry.description.trim().length > 0
-              ? entry.description.trim()
-              : undefined;
-            return {
-              id: modeId,
-              label,
-              ...(description ? { description } : {}),
-            };
-          })
-          .filter(Boolean)
-        : [];
-      return { sessionId, items };
+      const { readSessionModeActionInventory } = await import('./sessionControlStateReaders');
+      return readSessionModeActionInventory(sessionId, await readSessionMetadataForId(sessionId));
     },
   } satisfies Pick<
   ActionExecutorDeps,

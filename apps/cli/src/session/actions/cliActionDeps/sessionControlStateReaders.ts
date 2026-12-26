@@ -1,20 +1,11 @@
-import {
-  LEGACY_ACP_SESSION_MODES_STATE_KEY,
-  SESSION_MODES_STATE_KEY,
-  readMetadataAliasValue,
-} from '@happier-dev/agents/session/controls/metadataKeys';
+import { readSessionModeActionCatalog } from '@happier-dev/agents/sessionModes';
 
-export function readSessionModesState(metadata: Record<string, unknown> | null): Readonly<{
-  provider?: string;
-  availableModes?: readonly Readonly<{ id?: string; name?: string; description?: string }>[];
-}> | null {
-  if (!metadata) return null;
-  return readMetadataAliasValue(
-    metadata,
-    SESSION_MODES_STATE_KEY,
-    LEGACY_ACP_SESSION_MODES_STATE_KEY,
-  ) as Readonly<{
-    provider?: string;
-    availableModes?: readonly Readonly<{ id?: string; name?: string; description?: string }>[];
-  }> | null;
+export function readSessionModeActionInventory(sessionId: string, metadata: Record<string, unknown> | null) {
+  const catalog = readSessionModeActionCatalog(metadata);
+  if (catalog === null) return { sessionId, items: [] };
+  return {
+    sessionId,
+    items: catalog.map(({ id, name, description }) => ({ id, label: name, description })),
+    availableModeIds: catalog.map(({ id }) => id),
+  };
 }
