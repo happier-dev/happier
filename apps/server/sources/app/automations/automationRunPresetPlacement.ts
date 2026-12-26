@@ -1,3 +1,4 @@
+import { PrivateProvisionBrokerPressV1Schema, type PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { z } from 'zod';
 import type { AutomationRun, Prisma } from '@prisma/client';
@@ -27,6 +28,11 @@ export function withAdmittedTriggerDefinition(
     const { triggerDefinitionEnvelope: _previous, ...placement } = document;
     return triggerDefinitionEnvelope === null || triggerDefinitionEnvelope === undefined
         ? placement : { ...placement, triggerDefinitionEnvelope };
+}
+
+export function readAdmittedPrivateProvisionPress(document: unknown): PrivateProvisionBrokerPressV1 | undefined {
+    if (typeof document !== 'object' || document === null || !('privateProvisionPress' in document)) return undefined;
+    return PrivateProvisionBrokerPressV1Schema.safeParse(document.privateProvisionPress).data;
 }
 
 export function readAdmittedTriggerDefinition(document: unknown): string | undefined {

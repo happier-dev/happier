@@ -427,7 +427,10 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 const result = results[index];
                 if (!result || result.kind === "ineligible") continue;
                 const item = eligible[index]!;
-                if (
+                // A manual Run can rejoin this schedule only through the same Broker occurrence id.
+                if (result.kind === 'rejoined' && result.run.causeKind === 'manual') {
+                    queueTriggerCursorAdvance(item.trigger, result.run);
+                } else if (
                     item.trigger.scheduleKind === "once"
                     || !item.oneOpen
                     || item.overlapPolicy !== undefined

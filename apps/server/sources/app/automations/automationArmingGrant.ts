@@ -1,4 +1,4 @@
-import { derivePrivateProvisionBrokerIdsV1, type PrivateProvisionBrokerOccurrenceV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { derivePrivateProvisionBrokerIdsV1, type PrivateProvisionBrokerOccurrenceV1, type PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { approvedWorkflowTriggerAdmissionSelect, approvedWorkflowTriggerAdmissionWhere } from '@/app/workflows/workflowTriggerAdmission';
 import { readPrivateProvisionBrokerReceiptInTx } from '@/app/machines/managed/readPrivateProvisionBrokerReceipt';
 import { randomBytes } from 'node:crypto';
@@ -70,7 +70,7 @@ import type { Prisma } from '@prisma/client';
 import { AutomationTriggerInstallationOccurrenceV1Schema } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 
 import { fetchAutomationAccountCurrentnessWitnessTx } from './automationAccountCurrentness';
-import { hasExplicitAutomationRunTarget, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
+import { hasExplicitAutomationRunTarget, readAdmittedPrivateProvisionPress, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { failAutomationRunWithoutContentInTx } from './automationRunSucceeded';
 import { automationTriggerHasPrivateDefinition, readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefinitionEnvelopeOuterForMode } from './automationStoredContentRead';
 import { AutomationValidationError } from './automationValidation';
@@ -913,7 +913,8 @@ function matchesFirstArmedWorkflowClaim(run: Readonly<{
 }
 /** No start here now, but the Run keeps waiting: it is another computer's to start, or an account it needs isn't settled. */
 const privateStartRequired = { ...rearmRequired, privateStartRequired: true } as const;
-type PrivateArmedWorkflowStart = typeof privateStartRequired & Readonly<{ privateProvision?: PrivateProvisionBrokerOccurrenceV1 }>;
+export type PrivateProvisionStart = PrivateProvisionBrokerOccurrenceV1 & Readonly<{ press?: PrivateProvisionBrokerPressV1 }>;
+type PrivateArmedWorkflowStart = typeof privateStartRequired & Readonly<{ privateProvision?: PrivateProvisionStart }>;
 type AvailableArmedWorkflowStart = Readonly<{
     status: 'available';
     grant: AccountArmedWorkflowGrantV1;
@@ -974,15 +975,16 @@ export async function readArmedWorkflowStartForRunInTx(
     const grant = parsed.data;
     if (grant.issuerMode === 'private_provision_broker') {
         const arm = grant.brokerArm;
-        const scheduledFor = run.causeScheduledFor?.getTime();
+        const press = run.causeKind === 'manual' ? readAdmittedPrivateProvisionPress(run.admittedPresetPlacement) : undefined;
+        const scheduledFor = press?.pressedAt ?? (run.causeKind === 'trigger' && run.causeTriggerKind === 'schedule'
+            && arm.triggerId === run.triggerId ? run.causeScheduledFor?.getTime() : undefined);
         // Keep the admitted occurrence queued for the private worker.
         return firstStart && !placedTarget && scheduledFor !== undefined
             && derivePrivateProvisionBrokerIdsV1(arm, scheduledFor).runId === runId && arm.accountId === accountId && arm.automationId === run.automationId
-            && arm.templateVersion === row.templateVersion && arm.triggerId === run.triggerId
-            && run.causeKind === 'trigger' && run.causeTriggerKind === 'schedule'
+            && arm.templateVersion === row.templateVersion
             // Signed with a key the person has replaced since, the computer could not become theirs.
             && (await readCurrentAccountPqBindingInTx(tx, accountId))?.binding.mlDsa65Pk === arm.accountSigningPublicKey
-            ? { ...privateStartRequired, privateProvision: { arm, scheduledFor } } : rearmRequired;
+            ? { ...privateStartRequired, privateProvision: { arm, scheduledFor, ...(press ? { press } : {}) } } : rearmRequired;
     }
     const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(row.templateCiphertext);
     if (grant.accountId !== accountId || grant.automationId !== run.automationId || grant.templateVersion !== row.templateVersion

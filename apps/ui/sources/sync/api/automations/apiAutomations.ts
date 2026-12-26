@@ -2,7 +2,7 @@ import type { z } from 'zod/v4';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema,
     AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema,
-    type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
+    isUnsupportedAutomationRunNowBodyV1, type AutomationRunNowBodyV1, type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationSchedulePreviewResultSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import { serverFetch } from '@/sync/http/client';
 import { automationOccurrenceRequest, type AutomationOccurrenceActionId, type AutomationOccurrenceInput } from '@happier-dev/protocol/automations/occurrenceActions';
@@ -402,17 +402,25 @@ export async function runAutomationDefinitionNow(
     credentials: AuthCredentials,
     automationId: string,
     context?: AutomationRequestContext,
-    options?: Readonly<{ idempotencyKey?: string; scheduledSocialPostId?: string; authorityCeiling?: 'account_automation' }>,
+    options?: Readonly<AutomationRunNowBodyV1 & { idempotencyKey?: string; authorityCeiling?: 'account_automation' }>,
 ): Promise<AutomationV3RunMutationResponse> {
+    const { privateProvisionPress } = options ?? {};
+    const scheduledSocialPostId = options?.scheduledSocialPostId || undefined;
+    const body = scheduledSocialPostId === undefined && privateProvisionPress === undefined ? undefined
+        : JSON.stringify({ scheduledSocialPostId, privateProvisionPress });
     return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}/run-now`, {
         method: 'POST',
         headers: { ...getAutomationAuthHeaders(credentials), ...(options?.idempotencyKey === undefined
             ? {} : { 'Idempotency-Key': options.idempotencyKey }),
             // Not the person themselves: the Home must not take this for their press.
             ...(options?.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: options.authorityCeiling } : {}),
-            ...(options?.scheduledSocialPostId ? { 'Content-Type': 'application/json' } : {}) },
-        ...(options?.scheduledSocialPostId ? { body: JSON.stringify({ scheduledSocialPostId: options.scheduledSocialPostId }) } : {}),
+            ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        ...(body === undefined ? {} : { body }),
     }), raw => AutomationV3RunMutationResponseSchema.parse(raw)).catch((cause: unknown) => {
+        if (privateProvisionPress && cause instanceof AutomationApiError && cause.status !== undefined
+            && isUnsupportedAutomationRunNowBodyV1(cause.status, cause.code)) {
+            throw new AutomationApiError({ code: 'automation_rearm_required', status: 409 });
+        }
         if (cause instanceof AutomationApiError && (cause.status === 401 || cause.status === 403)) {
             throw Object.assign(cause, { code: 'not_authenticated' });
         }

@@ -46,7 +46,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { admitManagedAcquire } from './managedAcquire';
 import { issueHostedRestrictedEnrollmentInTx, readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
-import { issueHostedRestrictedInstallationBindingInTx, openHostedArmedWorkflowPresetCopyInTx, readArmedWorkflowStartForRunInTx, readCurrentHostedArmedWorkflowGrantInTx } from '@/app/automations/automationArmingGrant';
+import { issueHostedRestrictedInstallationBindingInTx, openHostedArmedWorkflowPresetCopyInTx, readArmedWorkflowStartForRunInTx, readCurrentHostedArmedWorkflowGrantInTx, type PrivateProvisionStart } from '@/app/automations/automationArmingGrant';
 import { resolveMachinePresetForAcquireInTx } from './machinePresetService';
 import { isNeverReportedMachine, NEVER_REPORTED_MACHINE, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
 export { isNeverReportedMachine, NEVER_REPORTED_MACHINE };
@@ -121,7 +121,7 @@ export type HostedPresetControllerJobCapability = Readonly<{
     /** The Machine Pool the Run's computer belongs to. */
     poolId?: string;
     hostedEscrowArmingGrantId?: string;
-    privateProvision?: PrivateProvisionBrokerOccurrenceV1;
+    privateProvision?: PrivateProvisionStart;
 }>;
 
 export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input: Readonly<{
@@ -149,7 +149,7 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
         throw new ManagedMachineError('permission_denied');
     }
     let hostedEscrowArmingGrantId: string | undefined;
-    let privateProvision: PrivateProvisionBrokerOccurrenceV1 | undefined;
+    let privateProvision: PrivateProvisionStart | undefined;
     if (hostedPreset && readAdmittedOpaquePresetLaunch(hostedPreset.launch).contentEncryptionMode === 'e2ee') {
         const start = await readArmedWorkflowStartForRunInTx(tx, {
             accountId: input.requesterAccountId, runId: input.requestId,

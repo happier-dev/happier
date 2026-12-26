@@ -2,6 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { HomeConnectionDescriptorV1Schema } from '../../auth/homeConnectionDescriptorV1.js';
 import { AutomationScheduleTriggerInputSchema } from '../../automations/automationTriggerDefinition.js';
+import { AutomationOccurredAtV1Schema } from '../../automations/automationOccurredAtV1.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
 import { ArmedWorkflowRunMaterialV1Schema } from '../../automations/automationArmedWorkflowMaterialV1.js';
 import { HostedRestrictedRunDeliveryV2Schema } from '../../automations/automationApiV3.js';
@@ -127,7 +128,7 @@ export async function verifyPrivateProvisionBrokerArmV1(arm: PrivateProvisionBro
   );
 }
 
-const withdrawalScope = () => ({
+const armAuthorizationScope = () => ({
   v: z.literal(1),
   ...audience(),
   armId: DeploymentIdentifierV1Schema,
@@ -138,7 +139,7 @@ const withdrawalScope = () => ({
 
 /** Encrypted Workflow definition metadata retained by the installed Account for withdrawal. */
 export const PrivateProvisionBrokerArmReferenceV1Schema = lazyZodSchema(() => z.strictObject({
-  ...withdrawalScope(),
+  ...armAuthorizationScope(),
   delegatePublicKey: canonicalKey(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES),
   withdrawalSigningSeed: canonicalKey(32),
   /** The person turned it off and no receipt has come yet: it may still start until one does. */
@@ -147,52 +148,85 @@ export const PrivateProvisionBrokerArmReferenceV1Schema = lazyZodSchema(() => z.
 export type PrivateProvisionBrokerArmReferenceV1 = z.infer<typeof PrivateProvisionBrokerArmReferenceV1Schema>;
 
 export const PrivateProvisionBrokerArmWithdrawalV1Schema = lazyZodSchema(() => z.strictObject({
-  ...withdrawalScope(),
+  ...armAuthorizationScope(),
   operation: z.literal('withdraw'),
   issuedAt: DeploymentTimestampV1Schema,
   withdrawalSignature: RestrictedArmingDelegationV1Schema.shape.accountSignature,
 }));
 export type PrivateProvisionBrokerArmWithdrawalV1 = z.infer<typeof PrivateProvisionBrokerArmWithdrawalV1Schema>;
 
-function createWithdrawalSigningInput(withdrawal: Omit<PrivateProvisionBrokerArmWithdrawalV1, 'withdrawalSignature'>): Uint8Array {
-  return textEncoder.encode(`happier:private-provision-broker:withdraw:v1\0${createCanonicalJsonSigningInput(withdrawal)}`);
+export const PrivateProvisionBrokerPressV1Schema = lazyZodSchema(() => z.strictObject({
+  ...armAuthorizationScope(),
+  pressedAt: AutomationOccurredAtV1Schema,
+  pressSignature: RestrictedArmingDelegationV1Schema.shape.accountSignature,
+}));
+export type PrivateProvisionBrokerPressV1 = z.infer<typeof PrivateProvisionBrokerPressV1Schema>;
+
+function armAuthorizationInput(purpose: 'withdraw' | 'press', payload: ArmAuthorizationScope): Uint8Array {
+  return textEncoder.encode(`happier:private-provision-broker:${purpose}:v1\0${createCanonicalJsonSigningInput(payload)}`);
 }
 
-/** Needs no Account key, so a paired computer or an Account with a new recovery key can turn a Workflow off too. */
-export async function signPrivateProvisionBrokerArmWithdrawalV1(
-  arm: PrivateProvisionBrokerArmReferenceV1, issuedAt: number, randomBytes: (length: number) => Uint8Array,
-): Promise<PrivateProvisionBrokerArmWithdrawalV1> {
-  const { delegatePublicKey: _delegate, withdrawalSigningSeed, withdrawalPending: _pending, ...scope } = arm;
-  const withdrawal = { ...scope, operation: 'withdraw' as const, issuedAt };
+async function signArmAuthorization<T extends object>(
+  { delegatePublicKey: _delegate, withdrawalSigningSeed, withdrawalPending: _pending, ...scope }: PrivateProvisionBrokerArmReferenceV1,
+  purpose: 'withdraw' | 'press', fields: T, randomBytes: (length: number) => Uint8Array,
+) {
+  const payload = { ...scope, ...fields };
   const seed = decodeBase64(withdrawalSigningSeed, 'base64url');
   try {
-    return { ...withdrawal, withdrawalSignature: encodeBase64(
-      await signAccountMlDsa65(createWithdrawalSigningInput(withdrawal), seed, randomBytes), 'base64url') };
+    const signature = await signAccountMlDsa65(armAuthorizationInput(purpose, payload), seed, randomBytes);
+    return { payload, signature: encodeBase64(signature, 'base64url') };
   } finally {
     seed.fill(0);
   }
 }
 
-export async function verifyPrivateProvisionBrokerArmWithdrawalV1(
-  input: PrivateProvisionBrokerArmWithdrawalV1, arm: PrivateProvisionBrokerArmV1,
+async function verifyArmAuthorization(
+  purpose: 'withdraw' | 'press', payload: ArmAuthorizationScope, signatureBase64: string, arm: PrivateProvisionBrokerArmV1,
 ): Promise<boolean> {
-  const { withdrawalSignature, ...withdrawal } = input;
-  const signature = decodeCanonicalBase64UrlFixedLength(withdrawalSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+  if (!namesPrivateProvisionBrokerArmV1(payload, arm)) return false;
+  const signature = decodeCanonicalBase64UrlFixedLength(signatureBase64, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
   const key = decodeCanonicalBase64UrlFixedLength(arm.withdrawalPublicKey, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
-  return namesArm(withdrawal, arm) && signature !== null && key !== null
-    && await verifyAccountMlDsa65(createWithdrawalSigningInput(withdrawal), signature, key);
+  return signature !== null && key !== null && await verifyAccountMlDsa65(armAuthorizationInput(purpose, payload), signature, key);
 }
 
-type WithdrawalScope = Pick<PrivateProvisionBrokerArmV1,
+/** A paired computer can turn off the Workflow using its encrypted arm reference. */
+export async function signPrivateProvisionBrokerArmWithdrawalV1(
+  arm: PrivateProvisionBrokerArmReferenceV1, issuedAt: number, randomBytes: (length: number) => Uint8Array,
+): Promise<PrivateProvisionBrokerArmWithdrawalV1> {
+  const { payload, signature } = await signArmAuthorization(arm, 'withdraw', { operation: 'withdraw' as const, issuedAt }, randomBytes);
+  return { ...payload, withdrawalSignature: signature };
+}
+
+export async function verifyPrivateProvisionBrokerArmWithdrawalV1(
+  { withdrawalSignature, ...withdrawal }: PrivateProvisionBrokerArmWithdrawalV1, arm: PrivateProvisionBrokerArmV1,
+): Promise<boolean> {
+  return verifyArmAuthorization('withdraw', withdrawal, withdrawalSignature, arm);
+}
+
+/** The encrypted arm reference authorizes one press independently of its schedule. */
+export async function signPrivateProvisionBrokerPressV1(
+  arm: PrivateProvisionBrokerArmReferenceV1, pressedAt: number, randomBytes: (length: number) => Uint8Array,
+): Promise<PrivateProvisionBrokerPressV1> {
+  const { payload, signature } = await signArmAuthorization(arm, 'press', { pressedAt }, randomBytes);
+  return { ...payload, pressSignature: signature };
+}
+
+export async function verifyPrivateProvisionBrokerPressV1(
+  { pressSignature, ...press }: PrivateProvisionBrokerPressV1, arm: PrivateProvisionBrokerArmV1, scheduledFor: number,
+): Promise<boolean> {
+  return press.pressedAt === scheduledFor && await verifyArmAuthorization('press', press, pressSignature, arm);
+}
+
+type ArmAuthorizationScope = Pick<PrivateProvisionBrokerArmV1,
   'brokerId' | 'homeId' | 'accountId' | 'armId' | 'automationId' | 'templateVersion' | 'triggerId'>;
-function namesArm(left: WithdrawalScope, right: WithdrawalScope): boolean {
+export function namesPrivateProvisionBrokerArmV1(left: ArmAuthorizationScope, right: ArmAuthorizationScope): boolean {
   return left.brokerId === right.brokerId && left.homeId === right.homeId && left.accountId === right.accountId
     && left.armId === right.armId && left.automationId === right.automationId
     && left.templateVersion === right.templateVersion && left.triggerId === right.triggerId;
 }
 
 export const PrivateProvisionBrokerArmWithdrawalReceiptV1Schema = lazyZodSchema(() => z.strictObject({
-  ...withdrawalScope(),
+  ...armAuthorizationScope(),
   state: z.literal('withdrawn'),
   receiptSignature: RestrictedArmingDelegationV1Schema.shape.accountSignature,
 }));
@@ -205,9 +239,9 @@ export function createPrivateProvisionBrokerArmWithdrawalReceiptSigningInputV1(
 }
 
 export async function verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(
-  receipt: PrivateProvisionBrokerArmWithdrawalReceiptV1, arm: WithdrawalScope & Readonly<{ delegatePublicKey: string }>,
+  receipt: PrivateProvisionBrokerArmWithdrawalReceiptV1, arm: ArmAuthorizationScope & Readonly<{ delegatePublicKey: string }>,
 ): Promise<boolean> {
-  if (!namesArm(receipt, arm)) return false;
+  if (!namesPrivateProvisionBrokerArmV1(receipt, arm)) return false;
   const { receiptSignature, ...received } = receipt;
   const signature = decodeCanonicalBase64UrlFixedLength(receiptSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
   const key = decodeCanonicalBase64UrlFixedLength(arm.delegatePublicKey, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
@@ -260,7 +294,7 @@ export async function openPrivateProvisionBrokerArmV1(
   }
 }
 
-/** One due time of one arm. The Run, its computer and the Broker's work for them are named after it, so none can exist twice. */
+/** One time of one arm names the Run, its computer, and the Broker operation. */
 export type PrivateProvisionBrokerOccurrenceV1 = Readonly<{ arm: PrivateProvisionBrokerArmV1; scheduledFor: number }>;
 
 /** The one place that names them, for the Home, the Broker and the App. */
@@ -285,6 +319,7 @@ const occurrenceSelector = () => ({
 
 export const PrivateProvisionBrokerOperationRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...occurrenceSelector(), operation: z.literal('managed.provision'),
+  press: z.optional(PrivateProvisionBrokerPressV1Schema),
   /** An entry of the Home's provider list, by name only: the Broker takes everything else from its own list. */
   provider: DeploymentIdentifierV1Schema,
   leaseExpiresAt: z.number().check(z.int(), z.positive()),

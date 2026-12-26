@@ -1475,15 +1475,19 @@ async function provisionPrivateHostedPreset(
     signal: AbortSignal,
 ): Promise<void> {
     if (!job.privateProvision) throw new ManagedMachineError('automation_rearm_required');
-    const { arm, scheduledFor } = job.privateProvision;
+    const { arm, scheduledFor, press } = job.privateProvision;
     const { brokerId, armId } = arm;
     const { runId, managedId } = derivePrivateProvisionBrokerIdsV1(arm, scheduledFor);
     const request = {
         v: 1, operation: 'managed.provision', brokerId, armId, scheduledFor, provider: lease.provider, leaseExpiresAt: lease.expiresAt.getTime(),
+        ...(press ? { press } : {}),
     } satisfies PrivateProvisionBrokerOperationRequestV1;
     const receipt = await submitPrivateBrokerRequest(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
         request, PrivateProvisionBrokerOperationResultV1Schema, signal);
-    if ('ok' in receipt) throwPrivateProvisionRefusal(receipt);
+    if ('ok' in receipt) {
+        if (press && receipt.errorCode === 'broker_operation_unavailable') throw new ManagedMachineError('automation_rearm_required');
+        throwPrivateProvisionRefusal(receipt);
+    }
     if ('state' in receipt) {
         // The Broker knows that this provider made nothing, so the next one in the operator's order gets the same operation.
         const home = await loadHomeCompute();
@@ -2139,12 +2143,13 @@ export function startHostedPresetWorker(options: Readonly<{
             await setWait(null);
             if (signal.aborted) return;
             if (job.privateProvision) {
+                const { arm, scheduledFor } = job.privateProvision;
                 const binding = { homeId, managedId, runId: candidate.runId,
                     requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId, job, signal };
                 let lease = await db.hostedSandboxLease.findUnique({ where: { managedMachineId: managedId } });
                 if (!lease) {
                     if (admitted.machine.allocation !== 'unsubmitted') throw new SandboxCreditError('lease_unavailable');
-                    const { funding: { size, teamId }, maxLeaseSeconds: maxSeconds } = job.privateProvision.arm;
+                    const { funding: { size, teamId }, maxLeaseSeconds: maxSeconds } = arm;
                     const { managedId: managedMachineId } = binding;
                     const home = await loadHomeCompute();
                     lease = await inTx(async tx => {
@@ -2164,7 +2169,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     }
                     if (lease.status === 'reserved') {
                         if (admitted.machine.allocation === 'unsubmitted' && !(await submitManagedAcquire({ homeId, managedId,
-                            requestId: candidate.runId, expectedIntentRevision: admitted.machine.intentRevision }, job.privateProvision)).submitted) {
+                            requestId: candidate.runId, expectedIntentRevision: admitted.machine.intentRevision }, { arm, scheduledFor })).submitted) {
                             throw new ManagedMachineError('intent_changed');
                         }
                         await provisionPrivateHostedPreset(job, lease, clockNow, signal);

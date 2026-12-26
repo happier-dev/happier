@@ -2,7 +2,7 @@
 import axios from '@/api/client/credentialAxios';
 import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema, AutomationV3RunListResponseSchema,
   type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
-import type { AutomationRunNowSocialTarget } from '@happier-dev/protocol/automations/automationApiV3';
+import { isUnsupportedAutomationRunNowBodyV1, type AutomationRunNowBodyV1, type AutomationRunNowSocialTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -150,6 +150,7 @@ export async function runAutomationNowReceipt(params: Readonly<{
   automationId: string;
   idempotencyKey?: string | null;
   scheduledSocialPostId?: AutomationRunNowSocialTarget['scheduledSocialPostId'];
+  privateProvisionPress?: AutomationRunNowBodyV1['privateProvisionPress'];
   authorization?: ExternalActionExecutionAuthorizationV1;
   requiresRequesterCustody?: boolean;
   /** Not the person themselves: the Home must not take this for their press. A signed request says so on its own. */
@@ -157,7 +158,11 @@ export async function runAutomationNowReceipt(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<AutomationV3RunMutationResponse> {
   const path = `/v3/automations/${encodeURIComponent(params.automationId)}/run-now`;
-  const body = params.scheduledSocialPostId === undefined ? undefined : { scheduledSocialPostId: params.scheduledSocialPostId };
+  const { scheduledSocialPostId, privateProvisionPress } = params;
+  const body = scheduledSocialPostId === undefined && privateProvisionPress === undefined ? undefined : {
+    ...(scheduledSocialPostId === undefined ? {} : { scheduledSocialPostId }),
+    ...(privateProvisionPress === undefined ? {} : { privateProvisionPress }),
+  };
   const root = params.authorization?.binding;
   const requester = params.authorization?.requesterHttpProjection;
   if ((params.requiresRequesterCustody && !root) || root && (root.actionId !== 'workflow.trigger.run_now'
@@ -188,6 +193,9 @@ export async function runAutomationNowReceipt(params: Readonly<{
   });
 
   if (response.status < 200 || response.status >= 300) {
+    if (privateProvisionPress && isUnsupportedAutomationRunNowBodyV1(response.status, response.data?.error)) {
+      throw createHttpStatusError(409, 'automation_rearm_required', 'automation_rearm_required');
+    }
     return throwAutomationMutationHttpError(response.status, response.data);
   }
   try {

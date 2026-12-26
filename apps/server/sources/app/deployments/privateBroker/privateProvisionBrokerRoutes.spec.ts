@@ -16,7 +16,8 @@ import { openMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/m
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import {
-    createPrivateProvisionBrokerArmSigningInputV1, signPrivateProvisionBrokerArmWithdrawalV1, PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1,
+    createPrivateProvisionBrokerArmSigningInputV1, signPrivateProvisionBrokerArmWithdrawalV1, signPrivateProvisionBrokerPressV1,
+    PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
     PrivateProvisionBrokerOperationReceiptV1Schema, verifyPrivateProvisionBrokerArmWithdrawalReceiptV1,
@@ -201,7 +202,7 @@ describe('private provision broker arm route', () => {
             const { arm: rejectedArm } = await createSignedArm({
                 brokerId, homeId, accountId, keyId: 'private-provision-key', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey, recoverySecret,
             });
-            const { arm, scheduledFor } = await createSignedArm({
+            const { arm, reference, scheduledFor } = await createSignedArm({
                 brokerId, homeId, accountId, keyId: 'private-provision-key', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey, recoverySecret,
                 scheduledAt: Date.now() - 1_000,
             });
@@ -236,6 +237,31 @@ describe('private provision broker arm route', () => {
             const unknownEntry = await provision(submissionToken);
             expect(unknownEntry.statusCode, unknownEntry.body).toBe(409);
             expect(unknownEntry.json()).toMatchObject({ errorCode: 'provider_unavailable' });
+            // The clock of the person's device may run a little ahead.
+            const pressedAt = Date.now() + 60_000;
+            const press = await signPrivateProvisionBrokerPressV1(reference, pressedAt, random);
+            const wrongSignature = await signPrivateProvisionBrokerPressV1({
+                ...reference, withdrawalSigningSeed: encodeBase64(random(32), 'base64url'),
+            }, pressedAt, random);
+            const wrongTime = await provision(submissionToken, { scheduledFor: pressedAt - 1, press });
+            const wrongSigner = await provision(submissionToken, { scheduledFor: pressedAt, press: wrongSignature });
+            for (const refused of [wrongTime, wrongSigner]) {
+                expect(refused.statusCode, refused.body).toBe(409);
+                expect(refused.json()).toMatchObject({ errorCode: 'broker_operation_unavailable' });
+            }
+            // A valid off-schedule press advances to provider selection.
+            const valid = await provision(submissionToken, { scheduledFor: pressedAt, press });
+            expect(valid.json()).toMatchObject({ errorCode: 'provider_unavailable' });
+            const withdrawal = await signPrivateProvisionBrokerArmWithdrawalV1(reference, Date.now(), random);
+            const retired = await broker.app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
+                headers: { authorization: `Bearer ${submissionToken}` }, payload: { withdrawal } });
+            expect(retired.statusCode, retired.body).toBe(200);
+            const retiredPress = await signPrivateProvisionBrokerPressV1(reference, Date.now(), random);
+            const afterWithdrawal = await provision(submissionToken, {
+                scheduledFor: retiredPress.pressedAt, press: retiredPress, provider: 'first',
+            });
+            expect(afterWithdrawal.statusCode, afterWithdrawal.body).toBe(403);
+            expect(afterWithdrawal.json()).toMatchObject({ errorCode: 'broker_operation_unavailable' });
             expect(providerFetch).not.toHaveBeenCalled();
             await closeBroker();
             closeBroker = undefined;
@@ -244,7 +270,7 @@ describe('private provision broker arm route', () => {
             try {
                 await expect(inspectStore.readForm(brokerId, rejectedArm.armId)).resolves.toBeUndefined();
                 await expect(inspectStore.readForm(brokerId, otherHomeArm.armId)).resolves.toBeUndefined();
-                await expect(inspectStore.readForm(brokerId, arm.armId)).resolves.toMatchObject({ withdrawn: false });
+                await expect(inspectStore.readForm(brokerId, arm.armId)).resolves.toMatchObject({ withdrawn: true });
             } finally {
                 await inspectPool.end();
             }

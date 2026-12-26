@@ -4713,7 +4713,7 @@ describe('workflow trigger Automation composition', () => {
     const receipt = manualReceipt('retained-manual');
     const unexpected = (): never => { throw new Error('manual_admission_must_not_convert_or_save'); };
     const actions = createWorkflowTriggerActions({ ...f.deps,
-      automations: { ...f.deps.automations, get: unexpected, create: unexpected, reconcile: unexpected,
+      automations: { ...f.deps.automations, create: unexpected, reconcile: unexpected,
         runNow: async (id, options) => { expect(id).toBe('retained-manual'); expect(options).toEqual({ idempotencyKey: 'manual-retry' }); return receipt; } } });
     await expect(f.executor(actions).execute('workflow.trigger.run_now', { automationId: 'retained-manual', idempotencyKey: 'manual-retry' },
       { surface: 'ui', authority: 'present_user', actionsSettings: manualPolicy })).resolves.toEqual({ ok: true, result: receipt });

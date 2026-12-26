@@ -78,6 +78,11 @@ the earlier arm, which named a fixed provider and launch: its Run ends with
 `automation_rearm_required`, and the person saves the Workflow again. An earlier
 Broker refuses the new arm and request. No database migration is required.
 
+For an armed Broker-backed Workflow, **Run now** sends an optional press signed
+on the device with the arm's existing withdrawal key. Home keeps the proof with
+the admitted Run so a restarted Worker can submit it. An older Home or Broker
+returns the existing `automation_rearm_required` refusal to the person.
+
 The Home's opaque Machine projection can carry `homeStop` for a Broker-backed
 Machine. Updated clients send Stop to Home without opening the provider or
 preset credentials. Earlier strict development clients require an update to

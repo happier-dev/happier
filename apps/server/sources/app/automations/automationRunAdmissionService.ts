@@ -1,4 +1,4 @@
-import { derivePrivateProvisionBrokerIdsV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { derivePrivateProvisionBrokerIdsV1, namesPrivateProvisionBrokerArmV1, type PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import type { Prisma } from "@prisma/client";
 import { hasKeptScheduleSignIn } from "@/app/auth/accountSignIns";
 import { prismaRuntime } from "@/storage/prisma";
@@ -162,6 +162,7 @@ export type AutomationRunAdmissionRequest = Readonly<{
     predecessorOccurrenceEvidenceEqualityTag?: string;
     /** Current V3 manual retry identity, projected to the canonical occurrence key. */
     manualIdempotencyKey?: string;
+    privateProvisionPress?: PrivateProvisionBrokerPressV1;
     /** Run now only: the route verified that this Account's person pressed it. */
     invokedByOwner?: true;
     scheduledSocialPostId?: string;
@@ -889,19 +890,31 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             now: request.now,
         });
     }
-    const dueAt = cause.kind === "trigger" && cause.triggerKind === "schedule"
-        ? new Date(cause.evidence.scheduledFor)
-        : request.now;
-    const causeFields = encodeAutomationRunCause(cause);
+    const scheduledFor = cause.kind === 'trigger' && cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : undefined;
+    const requestedPress = cause.kind === 'manual' ? request.privateProvisionPress : undefined;
     const storedArm = !terminal && presetTarget && 'hostedAccountId' in presetTarget
-        && cause.kind === 'trigger' && cause.triggerKind === 'schedule' && automation.armedWorkflowGrant !== null
+        && (scheduledFor !== undefined || requestedPress) && automation.armedWorkflowGrant !== null
         ? AccountArmedWorkflowGrantV1Schema.safeParse(automation.armedWorkflowGrant).data : undefined;
     const arm = storedArm?.issuerMode === 'private_provision_broker' ? storedArm.brokerArm : undefined;
-    // The Broker names the Run of a due time, so its row here has that name. Which times are due is the Broker's to check.
-    const pinnedRunId = arm && cause.kind === 'trigger' && cause.triggerKind === 'schedule'
-        && presetTarget?.homeId === arm.homeId && presetTarget.presetId === arm.presetId
-        && arm.accountId === params.accountId && arm.automationId === automation.id && arm.templateVersion === automation.templateVersion
-        && arm.triggerId === cause.triggerId ? derivePrivateProvisionBrokerIdsV1(arm, cause.evidence.scheduledFor).runId : null;
+    const matchingArm = arm && presetTarget?.homeId === arm.homeId && presetTarget.presetId === arm.presetId
+        && arm.accountId === params.accountId && arm.automationId === automation.id
+        && arm.templateVersion === automation.templateVersion ? arm : undefined;
+    const privateProvisionPress = matchingArm && requestedPress && namesPrivateProvisionBrokerArmV1(requestedPress, matchingArm)
+        ? requestedPress : undefined;
+    const brokerTime = privateProvisionPress?.pressedAt ?? (matchingArm?.triggerId === triggerId ? scheduledFor : undefined);
+    const pinnedRunId = matchingArm && brokerTime !== undefined
+        ? derivePrivateProvisionBrokerIdsV1(matchingArm, brokerTime).runId : null;
+    if (pinnedRunId) {
+        // A replay, or a press and a schedule at the very same time, shares the Broker's Run.
+        const existing = await params.tx.automationRun.findUnique({ where: { id: pinnedRunId }, select: automationRunItemSelect });
+        if (existing) {
+            const run = projectAutomationOriginRun(existing);
+            if (!run) throw new Error('Stored Broker Run has invalid origin correspondence');
+            return { kind: 'rejoined', run };
+        }
+    }
+    const dueAt = scheduledFor === undefined ? request.now : new Date(scheduledFor);
+    const causeFields = encodeAutomationRunCause(cause);
     const cloudLearning = !terminal ? params.admission.cloudLearning : undefined;
     const runId = pinnedRunId ?? (cloudLearning || (!botPaused && request.replyHandoff) ? randomUUID() : null);
     const workflowSource = parseWorkflowDefinitionRefV1(automation.workflowDefinitionId);
@@ -999,7 +1012,8 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             executionInputEnvelope,
             admittedPresetPlacement: withAdmittedTriggerDefinition(
                 presetTarget
-                    ? projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion, params.admission.presetPoolId)
+                    ? { ...projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion, params.admission.presetPoolId),
+                        ...(privateProvisionPress ? { privateProvisionPress } : {}) }
                     : { kind: 'none' },
                 terminal === null ? params.admission.triggerDefinitionEnvelope : null,
             ),

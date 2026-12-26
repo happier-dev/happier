@@ -1,3 +1,4 @@
+import type { PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { z } from 'zod';
 import { AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
@@ -7900,6 +7901,7 @@ export async function runAutomationNow(params: {
     authentication?: DeploymentAuthentication;
     automationId: string;
     idempotencyKey?: string;
+    privateProvisionPress?: PrivateProvisionBrokerPressV1;
     /** This Account's person pressed Run now, as the route verified. */
     invokedByOwner?: true;
     scheduledSocialPostId?: string;
@@ -7939,6 +7941,7 @@ export async function runAutomationNow(params: {
             now,
             cause: { kind: "manual", invokedAt: now.getTime() },
             ...(params.invokedByOwner ? { invokedByOwner: true } : {}),
+            privateProvisionPress: params.privateProvisionPress,
             accountFence,
             expectedCloudSeoTarget: params.expectedCloudSeoTarget,
             scheduledSocialPostId: params.scheduledSocialPostId,

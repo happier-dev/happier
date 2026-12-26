@@ -77,6 +77,7 @@ import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/auto
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
+import { createCliWorkflowTriggerActions } from '@/session/actions/workflowTriggers';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -88,6 +89,7 @@ import { registerAutomationActionIndexRoutes } from '../../../../server/sources/
 import { registerAutomationV3Routes } from '../../../../server/sources/app/api/routes/automations/registerAutomationV3Routes';
 import { registerTeamRoutes } from '../../../../server/sources/app/teams/registerTeamRoutes';
 import { registerWorkflowRunStorageRoutes } from '../../../../server/sources/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { readAdmittedPrivateProvisionPress } from '../../../../server/sources/app/automations/automationRunPresetPlacement';
 import { emitHostedPresetWake } from '../../../../server/sources/app/automations/automationScheduleWake';
 import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { homeGovernanceRoutes } from '../../../../server/sources/app/api/routes/home/homeGovernanceRoutes';
@@ -123,7 +125,7 @@ import { db } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { createSavedSecretResourceInTx, readOwnedHostedCredentialPinInTx } from '../../../../server/sources/app/account/savedSecrets/savedSecretResourceService';
 import { mutateQualifiedConnectedServiceCredential } from '../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
@@ -218,7 +220,9 @@ it('stops the step and names the key when the person doesn\'t allow it any more'
 
 it('refuses a hosted Action that the person set to Ask', () => runOnBrokerComputer('status first', 'action asks'), 300_000);
 
-async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'from the library' | 'from a shared library' | 'shared after saving' | 'for a chosen Team' | 'Team without the share' | 'connection lost' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
+it('runs now on a Broker computer before the schedule is due and deletes it', () => runOnBrokerComputer('status first', 'pressed'), 300_000);
+
+async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'pressed' | 'answers' | 'from the library' | 'from a shared library' | 'shared after saving' | 'for a chosen Team' | 'Team without the share' | 'connection lost' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
   | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'paused while a step starts' | 'stopped while paused' | 'paused while queued' | 'paused while made' | 'paused while installing'
   | 'own Provider' | 'own Provider without Allow' | 'own Provider with a Home key' | 'action asks'): Promise<void> {
   /** The Teams that share the Workflow. The App saves with the trigger which of them sees the Run. */
@@ -227,6 +231,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const libraryId = course === 'from the library' || sharingTeams.length ? randomUUID() : null;
   const ownProvider = course === 'own Provider' || course === 'own Provider without Allow' || course === 'own Provider with a Home key';
   const pausesAtStart = course === 'paused while a step starts';
+  const pressed = course === 'pressed';
   const pauses = course === 'paused' || course === 'stopped while paused';
   const waitsForPerson = course === 'accepted' || course === 'restarted, then accepted';
   const actionAsks = course === 'action asks';
@@ -297,9 +302,15 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
       refusedStarts = sendAlteredStarts(JSON.parse(String(config.data)));
       await refusedStarts.catch(() => {});
     }
-    const response = await Promise.race([ended, app.inject({ method: config.method === 'get' ? 'GET' : config.method === 'put' ? 'PUT' : 'POST', url: `${pathname}${search}`,
-      headers: Object.fromEntries(Object.entries(config.headers).map(([name, value]) => [name, String(value)])),
-      ...(config.data === undefined ? {} : { payload: String(config.data) }) })]);
+    const send = () => app.inject({ method: config.method === 'get' ? 'GET' : config.method === 'put' ? 'PUT' : 'POST', url: `${pathname}${search}`,
+      headers: Object.fromEntries(Object.entries(config.headers.toJSON()).map(([name, value]) => [name, String(value)])),
+      ...(config.data === undefined ? {} : { payload: String(config.data) }) });
+    const response = await Promise.race([ended, send()]);
+    if (pressed && pathname.endsWith('/run-now') && response.statusCode === 200) {
+      const retried = await send();
+      expect(retried.statusCode, retried.body).toBe(200);
+      expect(retried.json().run.id).toBe(response.json().run.id);
+    }
     if (pathname === '/v1/home/governance/get') homeDefaultsAnswers.push(response.statusCode);
     const result = { data: response.body ? response.json() : undefined, status: response.statusCode, statusText: '', headers: {}, config };
     if (!config.validateStatus?.(response.statusCode)) throw new rawAxios.AxiosError(response.body, 'ERR_BAD_REQUEST', config, undefined, result);
@@ -374,7 +385,14 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
       return new Response(response.body, { status: response.statusCode });
     }
     if (origin !== brokerOrigin) throw new Error(`The Home must ask only the Broker, not ${String(url)}`);
-    const response = await askBroker(pathname, String(init?.body));
+    const body = String(init?.body);
+    const response = await askBroker(pathname, body);
+    if (pressed && response.statusCode === 200 && JSON.parse(body).operation === 'managed.provision') {
+      const replay = await askBroker(pathname, body);
+      expect(replay.statusCode, replay.body).toBe(200);
+      expect(replay.json()).toEqual(response.json());
+      expect(web.sandboxes.size).toBe(1);
+    }
     return new Response(response.body, { status: response.statusCode });
   });
   onTestFinished(() => upstream.mockRestore());
@@ -470,8 +488,9 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const { pqRecoveryRotationProofV1 } = await db.account.findUniqueOrThrow({ where: { id: accountId } });
   const requesterBinding = AccountPqCurrentBindingProofSchema.parse(pqRecoveryRotationProofV1);
   // When the start will fail, the preset has one place only and the Workflow is due twice.
-  const scheduledFor = agentInstalls ? Date.now() - 1_000 : Math.floor(Date.now() / 60_000) * 60_000 - 60_000;
-  const signedAt = scheduledFor - 60_000;
+  const scheduledFor = pressed ? Date.now() + 86_400_000 : agentInstalls ? Date.now() - 1_000 : Math.floor(Date.now() / 60_000) * 60_000 - 60_000;
+  const signedAt = (pressed ? Date.now() : scheduledFor) - 60_000;
+  const withdrawalSeed = random(32);
   const grant = await prepareAutomationArmingGrantV1({ kind: 'hosted-workflow', material, resources: [ownProvider ? { kind: 'savedSecret', ownerAccountId: accountId, resourceId: providerKeyId }
     : { kind: 'connectedService', ownerAccountId: accountId, ref: account }], requesterBinding,
     requesterXWingPublicKey: currentRecipient.publicKey, randomBytes: random, now: () => signedAt,
@@ -480,18 +499,26 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     privateBroker: { broker: { brokerId, keyId: 'wrap-key', publicKey: encodeBase64(wrapping.publicKey, 'base64url') }, triggerId,
       trigger: { kind: 'schedule', enabled: true, schedule: agentInstalls ? { kind: 'once', scheduledAt: scheduledFor } : { kind: 'cron', scheduleExpr: '* * * * *', everyMs: null, timezone: 'UTC' } },
       home: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
-      withdrawalPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(random(32)), 'base64url') } });
+      withdrawalPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(withdrawalSeed), 'base64url') } });
   if (grant?.issuerMode !== 'private_provision_broker') throw new Error('Expected the signed form');
   const arm = grant.brokerArm;
   expect((await askBroker(PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, JSON.stringify({ arm }))).json()).toEqual({ state: 'armed' });
 
   // What the Home keeps: a recipe it can't read, the signed form and the due Run.
-  const workflow = { t: 'encrypted' as const, c: 'admitted-definition' };
+  const workflow = { t: 'encrypted' as const, c: pressed ? sealAccountScopedBlobCiphertext({
+    kind: 'automation_template_payload', material: { type: 'contentRoot', contentRoot },
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: Date.now() }), randomBytes: random,
+    payload: { display: { name: 'At night', description: null }, executionTarget: { kind: 'session' }, inlineDefinition: definition,
+      workspace: { directory, sessionPlacement: { kind: 'preset', homeId, presetId } },
+      privateProvisionArm: { v: 1, brokerId, homeId, accountId, armId: arm.armId, automationId, templateVersion, triggerId,
+        delegatePublicKey: arm.armingDelegation.delegate.mlDsa65Pk, withdrawalSigningSeed: encodeBase64(withdrawalSeed, 'base64url') } },
+  }) : 'admitted-definition' };
   const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion, workflow, triggerEvidence: null, presetTarget: { homeId, presetId } });
   if (recipe.kind !== 'available') throw new Error('Expected the stored recipe');
   await db.automation.create({ data: { id: automationId, accountId, name: 'At night', enabled: true, templateVersion, templateCiphertext: recipe.serialized, workflowDefinitionId: libraryId,
+    ...(pressed ? { triggers: { create: { id: triggerId, kind: 'schedule', enabled: true, scheduleKind: 'once',
+      scheduledAt: new Date(scheduledFor), nextRunAt: new Date(scheduledFor) } } } : {}),
     armedWorkflowGrant: { ...grant, accountId, tokenEpoch: 0, recipientBindingDigest: computeAccountPqBindingDigestV1(requesterBinding) } } });
-  const { runId, managedId } = derivePrivateProvisionBrokerIdsV1(arm, scheduledFor);
   const addDueRun = async (id: string, scheduledFor: number) => {
     const at = new Date(scheduledFor);
     await db.automationRun.create({ data: { id, accountId, automationId, scheduledAt: at, dueAt: at, triggerId, causeTriggerKind: 'schedule',
@@ -499,8 +526,21 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
     executionInputEnvelope: createCanonicalJsonSigningInput(workflow), sourceArtifactId: libraryId, admittedPresetPlacement: { kind: 'hosted', homeId, presetId, templateVersion } } });
   };
-  await addDueRun(runId, scheduledFor);
   await inTx(tx => recordSandboxCreditEntryInTx(tx, { accountId, kind: 'purchased', credits: 10_000, key: 'hours' }));
+  const person = { encryption: { type: 'rotatedContent' as const, contentRoot, recoveryLocator: random(32) } };
+  const manual = pressed ? await createCliWorkflowTriggerActions({
+    credentials: { token: personToken, ...person }, resolveWorkflow: async () => { throw new Error('Already saved'); },
+  }).runNow({ automationId }, { surface: 'cli', authority: 'present_user' }) : undefined;
+  const runId = manual?.run.id ?? derivePrivateProvisionBrokerIdsV1(arm, scheduledFor).runId;
+  if (!manual) await addDueRun(runId, scheduledFor);
+  const admitted = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
+  const { managedId, runId: pinnedRunId } = derivePrivateProvisionBrokerIdsV1(arm,
+    readAdmittedPrivateProvisionPress(admitted.admittedPresetPlacement)?.pressedAt ?? scheduledFor);
+  if (pressed) {
+    expect(admitted.dueAt.getTime()).toBeLessThan(scheduledFor);
+    expect(runId).toBe(pinnedRunId);
+    expect(await db.automationRun.count({ where: { automationId } })).toBe(1);
+  }
 
   // The Home's worker asks the Broker, which makes the computer. The computer enrolls with what the Broker signed.
   const readRun = () => db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } });
@@ -524,7 +564,10 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   onTestFinished(() => worker.stop());
   const why = () => errors.map(error => error instanceof Error ? error.stack : String(error)).join('\n');
   if (course === 'paused while queued' || course === 'paused while made') await continueLater();
-  await vi.waitFor(() => expect(online, why()).toBeDefined(), { timeout: 60_000, interval: 50 });
+  await vi.waitFor(async () => {
+    if (pressed) expect((await readRun()).errorCode).toBeNull();
+    expect(online, why()).toBeDefined();
+  }, { timeout: 60_000, interval: 50 });
   await online;
   const machineId = await vi.waitFor(async () => {
     const row = await db.managedMachine.findUnique({ where: { id: managedId }, include: { enrolledMachine: true } });
@@ -713,7 +756,6 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     return;
   }
 
-  const person = { encryption: { type: 'rotatedContent' as const, contentRoot: deriveAccountContentRootV2(recoverySecret), recoveryLocator: random(32) } };
   const personActions = createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: personStorage, definitions: { get: async () => null },
     resolveEncryption: async signal => await resolveAutomationWorkerAccountEncryption({ token: personToken,
       credentials: { token: personToken, encryption: person.encryption }, signal }) });

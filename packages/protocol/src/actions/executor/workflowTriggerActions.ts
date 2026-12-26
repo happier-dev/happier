@@ -86,6 +86,7 @@ import type { readActionWorkflowInvocationContextV1 } from './workflowSessionSco
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../../discussions/executableParticipants.js';
 import type { ActionSessionAddressV1 } from '../sessionAddressV1.js';
 import { randomBytes } from '@noble/hashes/utils.js';
+import { signPrivateProvisionBrokerPressV1, type PrivateProvisionBrokerArmReferenceV1, type PrivateProvisionBrokerPressV1 } from '../../machines/managed/privateProvisionBrokerV1.js';
 import { deriveAccountMlDsa65PublicKey } from '../../crypto/accountMlDsa65.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import type { AutomationRunLifecycleSource } from '../../automations/automationRunLifecycle.js';
@@ -172,7 +173,7 @@ export type WorkflowTriggerAutomationOperations = Readonly<{
   reconcile: (automationId: string, input: AutomationDefinitionReconcileRequest,
     current?: AutomationDefinitionDetail, beforeWrite?: () => Promise<void>, signal?: AbortSignal) => Promise<WorkflowTriggerWrittenRow>;
   delete: (automationId: string, current?: AutomationDefinitionListResponse['automations'][number], signal?: AbortSignal) => Promise<AutomationDeleteResponse>;
-  runNow?: (automationId: string, options?: Readonly<Pick<WorkflowTriggerRunNowRequestV1, 'idempotencyKey' | 'scheduledSocialPostId'>>, caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
+  runNow?: (automationId: string, options?: Readonly<Pick<WorkflowTriggerRunNowRequestV1, 'idempotencyKey' | 'scheduledSocialPostId'> & { privateProvisionPress?: PrivateProvisionBrokerPressV1 }>, caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
 }>;
 /** Associated trigger content borrows the admitted Workflow Artifact's existing mode and key. */
 type WorkflowArtifactAssociatedContentV1 = Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>;
@@ -1849,8 +1850,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const input = WorkflowTriggerRunNowRequestV1Schema.parse(raw);
       const runNow = deps.automations.runNow;
       if (!runNow) refuse('target_unavailable');
+      const row = await deps.automations.get(input.automationId);
+      let privateProvisionArm: PrivateProvisionBrokerArmReferenceV1 | undefined;
       if (isWorkflowTriggerAgentCallerV1(caller)) {
-        const row = await deps.automations.get(input.automationId);
         if (!row) refuse('content_unavailable');
         const sessionId = row.scopeSessionId ?? undefined;
         const admittedSession = sessionId ? { ...await session(sessionId, caller), sessionId } : undefined;
@@ -1867,10 +1869,21 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }
         const cloudOnly = row.assignments.length === 0 ? savedProject(row, value.context) : undefined;
         if (cloudOnly) await assertWrite(value.target, value.context, cloudOnly, caller, sessionId, false, true, admittedSession);
+        privateProvisionArm = value.context.privateProvisionArm;
+      } else if (row?.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === 'encrypted') {
+        const value = await openedForBroker(row, caller).catch((error: unknown) => {
+          const code = readActionErrorCodeV1(error);
+          if (code === 'content_unavailable' || code === 'source_unavailable') return null;
+          throw error;
+        });
+        privateProvisionArm = value?.context.privateProvisionArm;
       }
+      const privateProvisionPress = privateProvisionArm && !privateProvisionArm.withdrawalPending
+        ? await signPrivateProvisionBrokerPressV1(privateProvisionArm, Date.now(), randomBytes) : undefined;
       caller?.signal?.throwIfAborted();
       const { automationId: _automationId, ...operands } = input;
-      const options = Object.keys(operands).length ? operands : undefined;
+      const options = privateProvisionPress ? { ...operands, privateProvisionPress }
+        : Object.keys(operands).length ? operands : undefined;
       const admitted = await runNow(input.automationId, options, caller);
       try {
         const receipt = AutomationV3RunMutationResponseSchema.parse(admitted);

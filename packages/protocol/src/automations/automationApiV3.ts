@@ -20,7 +20,7 @@ import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { GROWTH_INDEXNOW_KEY_PATTERN } from '../growth/growthPlacementV1.js';
-import { PrivateProvisionBrokerArmV1Schema } from '../machines/managed/privateProvisionBrokerV1.js';
+import { PrivateProvisionBrokerArmV1Schema, PrivateProvisionBrokerPressV1Schema } from '../machines/managed/privateProvisionBrokerV1.js';
 import { PrivateBrokerDataViewSeriesV1Schema } from '../dataViews/privateBrokerDataViewV1.js';
 
 import {
@@ -274,6 +274,17 @@ export const AutomationRunNowSocialTargetSchema = lazyZodSchema(() => z.strictOb
   scheduledSocialPostId: AutomationScheduledSocialPostIdSchema,
 }));
 export type AutomationRunNowSocialTarget = z.infer<typeof AutomationRunNowSocialTargetSchema>;
+export const AutomationRunNowBodyV1Schema = lazyZodSchema(() => z.strictObject({
+  scheduledSocialPostId: z.optional(AutomationScheduledSocialPostIdSchema),
+  privateProvisionPress: z.optional(PrivateProvisionBrokerPressV1Schema),
+}).check(z.refine(body => body.scheduledSocialPostId !== undefined || body.privateProvisionPress !== undefined)));
+export type AutomationRunNowBodyV1 = z.infer<typeof AutomationRunNowBodyV1Schema>;
+
+/** Older Homes rejected the extended body before admitting a Run. */
+export function isUnsupportedAutomationRunNowBodyV1(status: number, code: unknown): boolean {
+  return status === 400 && code === 'invalid-params';
+}
+
 export const AutomationCloudSocialAdditionalPostsSchema = lazyZodSchema(() => z.strictObject({
   additionalScheduledPostIds: z.array(AutomationScheduledSocialPostIdSchema).check(z.minLength(1)),
 }));

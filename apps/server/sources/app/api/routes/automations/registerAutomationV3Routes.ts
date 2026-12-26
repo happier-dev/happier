@@ -1,7 +1,7 @@
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { removeUnusedManagedRepositoryWebhook, type DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
 import { admitManagedRepositoryWebhookSaves, settleManagedWebhookSaves } from "@/app/plugins/webhooks/settleManagedRepositoryWebhookSaves";
-import { AutomationRunNowSocialTargetSchema, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationRunNowBodyV1Schema, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { hasActiveDeploymentControllerAssignment } from '@/app/deployments/deploymentControllerService';
 import { readAutomationTriggerEventDeclarations } from '@/app/automations/automationEventPayloadSchemaProjection';
 import { z } from "zod/mini";
@@ -975,7 +975,7 @@ export function registerAutomationV3Routes(
         schema: {
             params: z.object({ id: z.string() }),
             headers: AutomationRunNowHeadersSchema,
-            body: z.nullish(AutomationRunNowSocialTargetSchema),
+            body: z.nullish(AutomationRunNowBodyV1Schema),
         },
     }, async (request, reply) => {
         try {
@@ -992,6 +992,7 @@ export function registerAutomationV3Routes(
                 automationId: request.params.id,
                 ...(isVerifiedPresentPersonRequest(request) ? { invokedByOwner: true } : {}),
                 scheduledSocialPostId: request.body?.scheduledSocialPostId,
+                privateProvisionPress: request.body?.privateProvisionPress,
                 ...(app.machineDaemonPresence ? { io: app.machineDaemonPresence } : {}),
                 ...(key
                     ? { idempotencyKey: key }

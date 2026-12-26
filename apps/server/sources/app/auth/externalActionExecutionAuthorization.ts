@@ -1,4 +1,4 @@
-import { AutomationRunNowSocialTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationRunNowBodyV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import {
     SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1, isSharedArtifactFolderActionIdV1,
 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
@@ -6945,9 +6945,9 @@ export async function verifyExternalActionDomainExecutionRequest(
         // The person's own computer reads their Account mode before it starts the saved Workflow.
     } else if (verified.binding.actionId === 'workflow.trigger.run_now') {
         const match = /^\/v3\/automations\/([^/]+)\/run-now$/u.exec(proof.path);
-        const selected = AutomationRunNowSocialTargetSchema.safeParse(proof.body);
+        const selected = AutomationRunNowBodyV1Schema.safeParse(proof.body);
         const approved = verified.binding.scheduledSocialPostId;
-        const matchesSelection = approved === undefined ? proof.body === undefined
+        const matchesSelection = proof.body === undefined ? approved === undefined
             : selected.success && selected.data.scheduledSocialPostId === approved;
         if (proof.method.toUpperCase() !== 'POST' || !matchesSelection || !match
             || verified.effectActionId !== verified.binding.actionId

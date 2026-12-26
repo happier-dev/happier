@@ -30,6 +30,7 @@ import {
     verifyPrivateProvisionBrokerOperationReceiptV1,
     PrivateProvisionBrokerOperationRequestV1Schema,
     verifyPrivateProvisionBrokerArmV1,
+    verifyPrivateProvisionBrokerPressV1,
     verifyPrivateProvisionBrokerArmWithdrawalV1,
     type PrivateProvisionBrokerArmV1,
     type PrivateProvisionBrokerArmWithdrawalReceiptV1,
@@ -242,7 +243,10 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
 
         const arm = readPinnedArm(current.form.serializedArm);
         if (!arm || current.withdrawn) return reply.code(403).send(brokerUnavailable());
-        if (!isPrivateBrokerDueOccurrence({ schedule: arm.trigger.schedule, startsAt: arm.startsAt }, scheduledFor, Date.now())) {
+        // A press is the person's own signed start. Its time only names it: the device's clock may differ from this one.
+        const authorized = isPrivateBrokerDueOccurrence({ schedule: arm.trigger.schedule, startsAt: arm.startsAt }, scheduledFor, Date.now())
+            || (operation.press && await verifyPrivateProvisionBrokerPressV1(operation.press, arm, scheduledFor));
+        if (!authorized) {
             return reply.code(409).send(brokerUnavailable());
         }
         const key = keyOf(arm);
