@@ -7,6 +7,7 @@ import path from 'node:path';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
+import { listSessionHolderArtifactNames } from '../../packages/iroh-native/scripts/build-node-addon.mjs';
 import { createRequire } from 'node:module';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -48,6 +49,8 @@ function createNpmPackedCliTarball(tmpDir, {
       name: '@happier-dev/cli',
       version: '1.2.3',
       files: files ?? ['tools/archives'],
+      dependencies: { '@happier-dev/iroh-native': '1.2.3' },
+      bundledDependencies: ['@happier-dev/iroh-native'],
       happier: {
         managedRuntimePublication: {
           v: 1,
@@ -59,6 +62,15 @@ function createNpmPackedCliTarball(tmpDir, {
     'utf8',
   );
   fs.writeFileSync(path.join(packageDir, 'index.js'), 'export {};\n', 'utf8');
+
+  const holderPackage = path.join(packageDir, 'node_modules', '@happier-dev', 'iroh-native');
+  fs.mkdirSync(holderPackage, { recursive: true });
+  fs.writeFileSync(path.join(holderPackage, 'package.json'), JSON.stringify({ name: '@happier-dev/iroh-native', version: '1.2.3' }), 'utf8');
+  for (const name of listSessionHolderArtifactNames()) {
+    const holderPath = path.join(holderPackage, 'native', name);
+    fs.mkdirSync(path.dirname(holderPath), { recursive: true });
+    fs.writeFileSync(holderPath, name, 'utf8');
+  }
 
   const checksumLines = [];
   for (const entry of getNpmCliRuntimeAssetArchiveManifest()) {
