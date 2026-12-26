@@ -62,7 +62,7 @@ export type VoiceBrowserWork = Readonly<{
     handBack(): Promise<void>;
     /** Settle one review with an admitted decision. `by` says who is told the outcome or asked again. */
     decide(reviewId: string, decision: 'approve' | 'reject', by: 'voice' | 'tap'): Promise<VoiceBrowserActionResult>;
-    /** Keep a tap-only call open. A spoken question releases the turn and reports a later tap through Voice. */
+    /** Keep a tap-only call open until the person answers. */
     followReview(reviewId: string, guidance: VoiceApprovalGuidance | undefined, signal: AbortSignal | undefined): Promise<ActionExecuteResult> | null;
     /** The question of the form under review, for an answer that came before it was asked. */
     askAgain(): VoiceBrowserActionResult | null;
@@ -223,7 +223,7 @@ export function createVoiceBrowserWork(host: Readonly<{
             const acknowledge = () => {
                 if (!isWanted() || question.voiceApprovalGuidance === 'tap_required') return;
                 heard();
-                patch({ review: { ...review, spoken: true } });
+                markReviewSpoken(review, question.voiceApprovalGuidance);
             };
             host.announceReview(question, current.selection.signal, isWanted, acknowledge, () => {
                 if (isWanted() && question.voiceApprovalGuidance !== 'tap_required') handReviewToVoice(review);
@@ -234,9 +234,20 @@ export function createVoiceBrowserWork(host: Readonly<{
 
     /** Voice reads this review out; the ledger admits a yes only in a later turn, once that read-out begins. */
     function handReviewToVoice(open: Pick<NonNullable<VoiceBrowserWorkState['review']>, 'id' | 'form' | 'changed'>): VoiceBrowserActionResult {
+        const question = reviewQuestion(open);
         recordActiveVoiceSpokenRequestObserved(`approval:${open.id}`, { created: true });
+        markReviewSpoken(open, question.voiceApprovalGuidance);
+        return question;
+    }
+
+    function markReviewSpoken(
+        open: Pick<NonNullable<VoiceBrowserWorkState['review']>, 'id' | 'form' | 'changed'>,
+        guidance: VoiceApprovalGuidance | undefined,
+    ): void {
+        if (guidance === 'spoken_decision') {
+            answerReview ??= (result, by) => { if (by === 'tap') host.reportReview(result); };
+        }
         patch({ review: { ...open, spoken: true } });
-        return reviewQuestion(open);
     }
 
     function reviewQuestion({ id, form, changed }: Pick<NonNullable<VoiceBrowserWorkState['review']>, 'id' | 'form' | 'changed'>): VoiceBrowserActionResult {
@@ -276,7 +287,7 @@ export function createVoiceBrowserWork(host: Readonly<{
             return;
         }
         if (controller?.controller === 'human') {
-            takeAnswer()?.(takenOver, 'tap');
+            takeAnswer()?.(takenOver);
             if (state.hold !== 'taken') patch({ hold: 'taken' });
             return;
         }
@@ -407,7 +418,7 @@ export function createVoiceBrowserWork(host: Readonly<{
             if (by === 'tap') host.interruptReply?.();
             const result = await host.control('takeControl', held.selection);
             if (current !== held || (!sending && !gate && state?.hold !== 'taken')) return;
-            if (!sending) takeAnswer()?.(result.ok ? takenOver : result, 'tap');
+            if (!sending) takeAnswer()?.(result.ok ? takenOver : result);
             if (!result.ok) {
                 patch(sending ? { hold: null, messages: [...(state?.messages ?? []), ...describeFailure(result)] } : { messages: describeFailure(result) });
                 return;
@@ -460,11 +471,7 @@ export function createVoiceBrowserWork(host: Readonly<{
         },
         followReview(reviewId, guidance, signal) {
             if (state?.phase !== 'review' || state.review?.id !== reviewId || signal?.aborted) return Promise.resolve(cancelled);
-            if (answerReview) return null;
-            if (guidance === 'spoken_decision') {
-                answerReview = (result, by) => { if (by === 'tap') host.reportReview(result); };
-                return null;
-            }
+            if (answerReview || guidance === 'spoken_decision') return null;
             return new Promise(resolve => {
                 const abort = () => { if (answerReview === answer) work.cancel(); };
                 const answer = (result: ActionExecuteResult) => {

@@ -31,10 +31,13 @@ import type { BrowserRuntimeControlAdapter } from '@/sync/domains/browser/action
 import { createReviewedFormPage } from '../../../../cli/src/daemon/browser/automation/adapters/reviewedForm.testkit';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openAiVoiceRuntime';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { VoiceBrowserWorkCard } from '@/components/voice/presence/VoiceBrowserWorkCard';
 import '@/sync/syncEngine';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
-import { openHostedVoiceCall } from './hostedVoiceCall.testkit';
+import { createElement } from 'react';
+import { openHostedVoiceCall, settleHostedVoiceEvents } from './hostedVoiceCall.testkit';
 
 const voiceRequest = vi.fn<(path: string, init?: RequestInit) => Response | undefined | Promise<Response | undefined>>();
 const sessionRpc = vi.fn<(method: string, params: unknown) => unknown>();
@@ -68,6 +71,7 @@ async function withCall(run: (call: Awaited<ReturnType<typeof openHostedVoiceCal
 
 describe('a Browser review in a Hosted call', () => {
     it.each([
+        { source: 'Send tap during the question', alreadyHeld: false, answerWhileHeld: false, tapOnly: false, edited: false },
         { source: 'Browser toolbar', alreadyHeld: false, answerWhileHeld: true, tapOnly: false, edited: true },
         { source: 'Voice Continue button', alreadyHeld: false, answerWhileHeld: true, tapOnly: false, edited: true },
         { source: 'spoken Continue', alreadyHeld: true, answerWhileHeld: false, tapOnly: false, edited: true },
@@ -75,7 +79,7 @@ describe('a Browser review in a Hosted call', () => {
         { source: 'Browser toolbar with tap-only approval', alreadyHeld: false, answerWhileHeld: false, tapOnly: true, edited: true },
         { source: 'Browser toolbar without edits', alreadyHeld: false, answerWhileHeld: false, tapOnly: false, edited: false },
         { source: 'Browser toolbar without exact speech', alreadyHeld: true, answerWhileHeld: false, tapOnly: false, edited: true },
-    ] as const)('announces the review after $source hands back control', async ({ source, alreadyHeld, answerWhileHeld, tapOnly, edited }) => {
+    ] as const)('settles the Browser review after $source', async ({ source, alreadyHeld, answerWhileHeld, tapOnly, edited }) => {
         const exactSpeech = source !== 'Browser toolbar without exact speech';
         const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -181,6 +185,35 @@ describe('a Browser review in a Hosted call', () => {
                         artifactId = asked.result.artifactId;
                         await vi.waitFor(() => expect(call.forcedWords()).toEqual(heardBefore));
                         await call.playForcedWords();
+                        if (source === 'Send tap during the question') {
+                            const card = await renderScreen(createElement(VoiceBrowserWorkCard, { onStop: () => feature.browserWork.cancel() }));
+                            try {
+                                const question = 'asking-about-the-form';
+                                const speakerStart = call.speaker.sources.length;
+                                call.beginReply(question);
+                                call.playReply(question);
+                                call.endReply(question);
+                                await vi.waitFor(() => expect(call.speaker.sources.length).toBeGreaterThan(speakerStart));
+                                const beforeReport = call.replyRequests();
+                                const reports = () => call.spokenTexts().filter(text => text?.includes('"status":"sent"'));
+                                await card.pressByTestIdAsync('voice-browser-work-send');
+                                await vi.waitFor(() => expect(feature.browserWork.read()?.phase).toBe('accepted'));
+                                expect(submissions).toEqual(['before@example.test']);
+                                expect(reports()).toEqual([]);
+                                expect(call.replyRequests()).toBe(beforeReport);
+                                for (const playback of call.speaker.sources.slice(speakerStart)) playback.onended?.();
+                                await vi.waitFor(() => expect(reports()).toEqual([expect.stringContaining('Message sent')]));
+                                expect(call.replyRequests()).toBe(beforeReport + 1);
+                                call.beginReply('acknowledge-send');
+                                call.endReply('acknowledge-send');
+                                await settleHostedVoiceEvents();
+                                expect(reports()).toHaveLength(1);
+                                expect(call.replyRequests()).toBe(beforeReport + 1);
+                            } finally {
+                                await card.unmount();
+                            }
+                            return;
+                        }
                         await machine.service.recordHumanInput(person);
                     }
                     const currentRecipient = edited ? 'after@example.test' : 'before@example.test';
