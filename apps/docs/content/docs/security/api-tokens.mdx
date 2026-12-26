@@ -454,7 +454,9 @@ succeed, inspect the failure shown for each remaining row before retrying.
 
 Use the token's overflow menu to revoke one token, or **Revoke all API tokens**
 when you need to remove every automation credential. Revocation takes effect on
-the server's next verification.
+the server's next verification. If a Workflow is waiting to run work requested
+by a token that is no longer valid, Happier shows why. Start the work again
+from your signed-in account.
 
 Revoking a token cannot take back content it already opened or erase a content
 key the holder saved. If the key was exposed, replace the Account recovery key

@@ -695,7 +695,7 @@ export default {
           icon: 'team',
           title:
             'Share with people, teams or groups, and see exactly what they get',
-          text: 'Giving someone a saved secret tells you up front that they can see and copy it. Team accounts and pools are shared for use instead, so teammates work with them without ever holding the key.',
+          text: 'Giving someone a saved secret tells you up front that they can see and copy it. Share a Team account or pool through Happier to keep the credential on the machine making the provider request.',
           pic: {
             ...SHARE_SECRET,
             alt: 'Share sheet for a registry token: Let them use it, or Give them the value.',

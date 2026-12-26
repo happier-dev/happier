@@ -1360,10 +1360,13 @@ happier session set-permission-mode <session-id-or-prefix-or-tag> <mode>
 
 ### Approvals from CLI commands
 
-Some actions can be configured as **approval-gated** on the CLI surface.
+In 0.3 development, a command you run from your own signed-in terminal usually
+answers the default approval question. Your saved CLI approval settings still
+apply. Some commands, such as sharing access or making an irreversible change,
+still ask by default.
 
-In that case, the CLI creates an approval request before the Action can execute.
-Use the app’s **Inbox** to review the request and see the final execution result.
+Review requests left to the app in the **Inbox**, where you can also see the
+final execution result.
 In 0.3 development, when a one-shot command leaves a deferred approval to the
 app, it exits after returning the approval receipt. Scripts using `--json` get
 `approval_request_created` on stdout.

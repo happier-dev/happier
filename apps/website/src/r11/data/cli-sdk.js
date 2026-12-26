@@ -630,7 +630,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'Run Happier from your terminal, your editor, and your code',
-    lede: 'A CLI for shells and CI, an MCP server for Cursor and Claude Desktop, and a typed SDK and HTTP API, all calling the same Actions as the desktop and mobile apps, under the same approvals. Scoped API keys let automation in without handing over your account.',
+    lede: 'A CLI for shells and CI, an MCP server for Cursor and Claude Desktop, and a typed SDK and HTTP API, all calling the same Actions as the desktop and mobile apps, with approval settings for each surface. Scoped API keys let automation in without handing over your account.',
     stage: heroStageHTML(),
     cap: 'A session started from a script is an ordinary session: it shows up in the app, asks you for approvals, and takes replies from any device.',
     disc: '0.5,0.12,1.15',
@@ -734,7 +734,7 @@ export default {
           title: 'Keys that can only do what you wrote down',
           text: 'Scope an API key to the Action and session or machine it needs. A guest uses their own key within their existing access. Approval access is a separate choice.',
           points: [
-            '<span><strong>Ask first still asks.</strong> A key never skips an Action you set to Ask first or Off.</span>',
+            '<span><strong>Choose when a key asks.</strong> An Action named on a limited key can run without asking again. Choose Ask first on the key to review it.</span>',
             '<span><strong>Quick revocation.</strong> The next request is refused; a machine’s local cache holds at most 60 seconds.</span>',
             '<span><strong>Encryption stays opt-in.</strong> Reading encrypted content is a separate choice per key.</span>',
           ],
@@ -796,7 +796,7 @@ export default {
         ],
         [
           'What can’t an API key do?',
-          'It can’t change your security settings, your account-level keys or plugin trust, and it can’t skip an Action you set to Ask first or Off. Approvals stay off for a key unless you turn them on, and a key never carries your recovery or signing key.',
+          'It can’t change your security settings, your account-level keys or plugin trust. A full key follows your Action approval settings. For a limited key, choose Ask first on the Actions you want to review. Team approval requirements still apply. Answering approvals requires separate access, and keys never carry your recovery or signing key.',
         ],
         [
           'Does an API key weaken end-to-end encryption?',

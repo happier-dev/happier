@@ -879,7 +879,7 @@ export default {
       id: 'pools',
       eyebrow: 'AUTOMATIC ACCOUNT HAND-OFF',
       title: 'Switch to a fresh account before the limit, without stopping the turn.',
-      lede: 'New Claude Code and Codex pools switch accounts automatically by default, at 15% left, to the next account with quota. The request in flight finishes, then the turn continues on that account without a restart. If a limit is hit anyway, or no account has quota left, the pool falls back to another eligible account or waits for the reset.',
+      lede: 'New Claude Code and Codex pools switch accounts automatically by default, at 15% left, to the next account with quota. The request in flight finishes, then the turn continues on that account without a restart. If an account hits a limit, the pool can switch to another eligible account. When every account is out, a session set to wait can continue after a known reset.',
       html: poolsHTML(),
       mount: mountPools,
     },

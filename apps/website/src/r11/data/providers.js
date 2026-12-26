@@ -294,7 +294,7 @@ export default {
           icon: 'gauge',
           href: '#account-pools',
           title: 'Work keeps going before a limit hits',
-          text: 'Pool accounts from one vendor. Codex and Claude sessions move to a fresh account mid-turn, and stalled runs pick up again when a limit resets.',
+          text: 'Pool accounts from one vendor. Codex and Claude sessions can move to a fresh account mid-turn. Sessions set to wait can continue when a known limit resets.',
         },
         {
           icon: 'team',
@@ -359,7 +359,7 @@ export default {
           flip: false,
           eyebrow: 'Account pools',
           title: 'Switch accounts before the limit, pick up again when it resets',
-          text: 'Put accounts from one vendor in a pool and choose which goes next: the one whose window resets soonest, the one with most left, a fixed order, or your pick. A new pool switches automatically when the active account has 15% left; change how early, and if every account is out, stalled runs continue on their own once a limit resets. <a class="ed-inline-link" href="/features/usage-limits">How usage limits work →</a> <a class="ed-inline-link" href="https://docs.happier.dev/accounts/connected-services#multi-provider-pools-in-03-development">Multi-provider pools</a> can move a session to a mapped model when a provider runs out of quota.',
+          text: 'Put accounts from one vendor in a pool and choose which goes next: the one whose window resets soonest, the one with most left, a fixed order, or your pick. A new pool starts with automatic switching at 15% quota left. You can change that threshold. If every account is out, sessions set to wait can continue when a known limit resets. <a class="ed-inline-link" href="/features/usage-limits">How usage limits work →</a> <a class="ed-inline-link" href="https://docs.happier.dev/accounts/connected-services#multi-provider-pools-in-03-development">Multi-provider pools</a> can move a session to a mapped model when a provider runs out of quota.',
           points: [
             'Codex and Claude switch mid-turn without restarting; Antigravity switches between turns',
             'Busy provider servers are retried for you, at the pace the provider asks',
@@ -413,7 +413,7 @@ export default {
           label: 'Team sharing',
           icon: 'team',
           title: 'Share team keys with spend limits, or use them from your own tools',
-          text: 'Share an account, pool, provider or saved secret with a team or group without anyone seeing the key. Choose the models and effort levels allowed and set daily, weekly or monthly limits, or issue a scoped key so OpenAI- or Anthropic-compatible tools outside Happier can use it. <a class="ed-inline-link" href="/features/teams">Explore Teams &amp; Sharing →</a>',
+          text: 'Share an account, pool, provider or saved secret with a team or group. With Through Happier, a provider credential stays on the machine making the request. Choose the models and effort levels allowed and set daily, weekly or monthly limits, or issue a scoped key so OpenAI- or Anthropic-compatible tools outside Happier can use it. <a class="ed-inline-link" href="/features/teams">Explore Teams &amp; Sharing →</a>',
           pic: {
             ...TEAMS_PROV,
             alt: 'Team shared provider credentials and broker spend limits in Happier 0.3.',
@@ -513,12 +513,12 @@ export default {
         },
         {
           title: 'Where your keys are opened',
-          claim: 'Personal accounts and saved keys are decrypted on your own machine, never on the server.',
+          claim: 'On an end-to-end encrypted account, saved keys are opened on authorized devices.',
           body: 'If a team turns on access for tools outside Happier, that one path is encrypted in transit rather than end to end, and the app says so.',
           specs: [
             ['Network', 'Cloud metadata addresses always blocked'],
             ['Local servers', 'Confirmed once per machine'],
-            ['Gateway', 'Accepts requests only from your own machines'],
+            ['Gateway', 'Uses the machine and access you choose'],
             ['Billing', 'No markup, no resale'],
           ],
           pic: {
@@ -596,7 +596,7 @@ export default {
         ],
         [
           'Are my API keys and prompts end-to-end encrypted?',
-          'On end-to-end encrypted accounts, your connected accounts, saved keys and sessions are decrypted only on your own machines. If a team turns on access for tools outside Happier, that path is encrypted in transit rather than end to end.',
+          'End-to-end encryption protects your saved keys and session content. When you share a provider credential through Happier, it stays on the machine making the provider request. Access for external team tools uses encryption in transit.',
         ],
         [
           'Does Happier support per-request cost tracking across all providers?',

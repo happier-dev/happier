@@ -505,8 +505,8 @@ stopped Session still starts for the message in its queue. **Cancel** on a stopp
 Session starts nothing: the message stays queued, as on any stopped Session, and
 **Send now** sends it.
 
-Happier sends the configured continuation prompt, not a replay of your original
-request. Once the continuation is accepted into Pending, its normal queue and
+When a session resumes after waiting for a reset, Happier sends the configured
+continuation prompt. Once it is accepted into Pending, its normal queue and
 delivery status take over from the usage-limit wait. A queued prompt does not
 confirm that the provider will accept another turn. Cancelling the wait, stopping
 the session or sending newer work takes precedence over automatic continuation.
@@ -567,6 +567,9 @@ In 0.3 development, automatic switching is on by default for new pools, with
 early switching at 15% quota remaining. Existing pools keep their saved settings.
 Open the pool's **Behavior** controls to turn automatic switching off. A switch
 still needs an eligible account and a reason allowed by the pool's policy.
+If Happier can’t read the current account’s quota, a session can still start on
+that account. If it knows the account is out of quota, the pool tries another
+eligible account, including one whose quota is unknown.
 
 In 0.3 development, a ChatGPT pool in Codex or a subscription pool in Claude
 Code can switch accounts during a turn. In Pi, Claude subscription and ChatGPT
@@ -1273,12 +1276,11 @@ When a session starts, the daemon decrypts the selected records locally and mate
 
 ## Sharing one with a Team
 
-A connected account, a connected-service pool or a provider connection can be shared with a
-Team, so everybody in it uses the credential without ever holding it. Use **Through Happier** keeps
-the credential on the Machine that makes the provider request; recipients do not
-receive it. **Direct access** deliberately delivers the credential to the recipient. Removing
-direct access stops later retrieval but cannot recall what was already delivered or control
-requests made outside Happier.
+You can share a connected account, a connected-service pool or a Provider connection
+with the Team members you choose. With **Through Happier**, the credential stays on
+the machine that makes the provider request. **Direct access** delivers the
+credential to the recipient. Removing direct access stops later retrieval. The
+recipient can keep using material already delivered outside Happier.
 
 A shared Saved Secret remains one shared resource rather than becoming a copied personal secret for
 each recipient. Happier rechecks the current Account, Team or Group grant at use time. A missing
