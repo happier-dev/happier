@@ -1318,7 +1318,7 @@ export async function readExactSessionMarkerOwnership(
 
 async function removeSessionMarkerUnlocked(
   trackingKey: SessionTrackingKey,
-  ownership?: SessionMarkerOwnership & Readonly<{ isStillOwned?: () => boolean; startedBy?: 'terminal' }>,
+  ownership?: SessionMarkerOwnership & Readonly<{ isStillOwned?: () => boolean; startedBy?: 'terminal'; replacementHostPid?: number }>,
 ): Promise<boolean> {
   let removed = false;
   for (const dir of daemonSessionMarkerDirs()) {
@@ -1358,9 +1358,10 @@ async function removeSessionMarkerUnlocked(
       });
       await unlink(filePath);
       removed = true;
-      // The runner is gone: retire its same-machine Session RPC endpoint (only if still its own)
-      // and end this process's in-flight local calls to it.
-      if (marker?.happySessionId) await retireGoneLocalSessionRpcHost({ sessionId: marker.happySessionId, pid: marker.pid });
+      // A replacement command can already own the endpoint in the same warm host.
+      if (marker?.happySessionId && marker.pid !== ownership?.replacementHostPid) {
+        await retireGoneLocalSessionRpcHost({ sessionId: marker.happySessionId, pid: marker.pid });
+      }
     } catch (e) {
       const err = e as NodeJS.ErrnoException;
       if (err?.code !== 'ENOENT') {
@@ -1382,6 +1383,7 @@ export async function removeSessionMarkerIfOwned(params: Readonly<{
   processStartTimeMs?: number;
   isStillOwned?: () => boolean;
   startedBy?: 'terminal';
+  replacementHostPid?: number;
 }>): Promise<boolean> {
   return await runWithSessionMarkerMutationLock(params.trackingKey, () => removeSessionMarkerUnlocked(params.trackingKey, {
     happySessionId: params.happySessionId,
@@ -1389,6 +1391,7 @@ export async function removeSessionMarkerIfOwned(params: Readonly<{
     processStartTimeMs: params.processStartTimeMs,
     isStillOwned: params.isStillOwned,
     startedBy: params.startedBy,
+    replacementHostPid: params.replacementHostPid,
   }));
 }
 

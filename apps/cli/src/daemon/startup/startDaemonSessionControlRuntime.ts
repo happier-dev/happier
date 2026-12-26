@@ -5983,10 +5983,12 @@ export async function startDaemonSessionControlRuntime(
   const removeExitedRunnerMarker = async (
     sessionId: string,
     tracked: TrackedSession,
+    replacementHostPid?: number,
   ): Promise<void> => {
     const removed = await removeSessionMarkerIfOwned({
       trackingKey: tracked.trackingKey,
       happySessionId: sessionId,
+      replacementHostPid,
       ...(tracked.processCommandHash
         ? { processCommandHash: tracked.processCommandHash }
         : {}),
@@ -6019,10 +6021,11 @@ export async function startDaemonSessionControlRuntime(
         },
       ]
     >,
+    replacementHostPid?: number,
   ): Promise<void> => {
     await Promise.all(
       entries.map(async ([, entry]) => {
-        await removeExitedRunnerMarker(sessionId, entry.tracked);
+        await removeExitedRunnerMarker(sessionId, entry.tracked, replacementHostPid);
       }),
     );
   };
@@ -6037,7 +6040,8 @@ export async function startDaemonSessionControlRuntime(
     const entries = cycle ? Array.from(cycle.entriesByKey.entries()) : [];
     const captured = cycle?.entriesByKey.get(input.previousTrackingKey)?.admission;
     if (input.reason === 'already_running') {
-      await removeRunnerTerminalEntries(input.sessionId, entries);
+      const replacement = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId);
+      await removeRunnerTerminalEntries(input.sessionId, entries, replacement?.pid);
       if (runnerTerminalCycleBySessionId.get(input.sessionId) === cycle) runnerTerminalCycleBySessionId.delete(input.sessionId);
       return;
     }
@@ -6276,7 +6280,7 @@ export async function startDaemonSessionControlRuntime(
       const entries = cycle ? Array.from(cycle.entriesByKey.entries()) : [];
       void (
         entries.length > 0
-          ? removeRunnerTerminalEntries(sessionId, entries)
+          ? removeRunnerTerminalEntries(sessionId, entries, next?.pid)
           : Promise.resolve()
       ).catch((error) => {
         logger.debug(

@@ -1,3 +1,4 @@
+import '@/testkit/http/vendorNetworkGuard';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -82,6 +83,16 @@ import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision
 import { captureProcessBirthWitness, type ProcessBirthWitness } from '@/daemon/processIdentity';
 import type { RpcLocalActionContext } from '@/api/rpc/types';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
+import { createBuiltInQualifiedRefreshHarness } from '@/daemon/connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
+import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { listSessionMarkers, removeSessionMarkerIfOwned, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import { createDaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import { logger } from '@/ui/logger';
 import { join, resolve as resolvePath } from 'node:path';
 
@@ -643,6 +654,136 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       })).resolves.toEqual({ status: 403 });
       expect(receive).toHaveBeenCalledOnce();
     } finally { await live.retire(); }
+  });
+
+  it('renews again after a replacement on the same host has answered', async () => {
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const serviceId = 'happier.agent.claude/claude-subscription';
+    const profileId = 'work';
+    const bindings = { v: 2, bindingsByServiceId: {
+      [serviceId]: { source: 'connected', selection: 'profile', profileId },
+    } } as const;
+    const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+      agentId: 'claude', bindings, contributions: getResolvedContributionRegistry(),
+    })!;
+    const harness = await createBuiltInQualifiedRefreshHarness({
+      serviceId: 'claude-subscription', runtimeRegistry: registry, processEnv: {}, controller: pluginReloadController,
+      createPurposeRuntime({ controller, establishedRuntimeOwner, readCredential }) {
+          const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+          const listAccounts = async () => {
+              const credential = await readCredential();
+              return { service, accounts: [QualifiedConnectedAccountProfileV4Schema.parse({
+                  ref: { service, accountId: profileId }, status: 'connected',
+                  authenticationModeId: credential.authenticationModeId, revisionSemantics: 'revisioned',
+                  credentialRevision: credential.credentialRevision, configurationReady: true,
+                  configurationRevision: null, kind: 'oauth', expiresAt: null, scopes: [],
+                  providerIdentity: { accountId: 'work' },
+              })] };
+          };
+          return createDaemonConnectedAccountPurposeBindingRuntime({
+              establishedRuntimeOwner, reloadController: controller,
+              resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+              qualifiedApi: {
+                  listAccounts,
+                  listAccountsForServices: async services => ({ services, accounts: (await listAccounts()).accounts }),
+                  listGroups: async () => ({ groups: [] }),
+                  readGroup: async () => null,
+              },
+              store: {
+                  read: async () => ({ v: 1, bindings: [...snapshot.bindings] }),
+                  update: async () => { throw new Error('Unexpected purpose binding write'); },
+                  subscribe: () => ({ dispose() {} }),
+              },
+          });
+      },
+    });
+    const selection = { kind: 'profile', serviceId, profileId } as const;
+    const activate = (sessionId: string) => harness.purposeRuntime!.activateSessionPurposeBindings({
+      sessionId, purposes: snapshot.purposes, bindings: snapshot.bindings,
+    });
+    const otherSessionId = 'sess-local-claude-peer';
+    const purposeLease = activate(SESSION);
+    const otherLease = activate(otherSessionId);
+    const setLaunch = (credentialRevision: string, sessionId = SESSION, subjectId = purposeLease.subjectId) => registry.registerTarget({
+      pid: process.pid, sessionId, agentId: 'claude', materializationKey: sessionId,
+      connectedServicesBindingsRaw: bindings, exactPurposeBindingSubjectId: subjectId,
+      connectedServiceSelectionsEnv: {
+        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelectionValues([
+          { ...selection, credentialRevision },
+        ])!,
+      },
+    });
+    const marker = {
+      trackingKey: mintSessionTrackingKey(), happySessionId: SESSION, pid: process.pid, startedBy: 'daemon' as const,
+    };
+    const installed: Array<() => Promise<void>> = [];
+    const startSession = async (sessionId = SESSION) => {
+      const current = createHost();
+      return await runAddedHostedSession({ environment: {}, workingDirectory: process.cwd(), end: () => {} }, async () => {
+        const answer = bindToHostedSessionScope((text: string) => redactTranscriptSecrets({ text }));
+        const retire = await registerLocalSessionRpcTarget({
+          sessionId, credentialToken: OWNER,
+          handleRequest: request => current.manager.handleRequest(request),
+          cancelRequest: requestId => current.manager.cancelTransportRequest(requestId),
+          readTrustedCaller: async () => trusted.birth,
+          registerTranscriptSecrets: bindToHostedSessionScope((values: readonly string[]) => {
+            for (const value of values) registerSessionTranscriptSecret(value);
+          }),
+        });
+        installed.push(retire);
+        return { retire, answer };
+      });
+    };
+    const reject = (credentialRevision: string, sessionId = SESSION) => harness.coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({
+      serviceId: 'claude-subscription', profileId, sessionId, refusedCredential: { credentialRevision },
+    });
+    let oauth = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      oauth += 1;
+      return Response.json({
+        access_token: `stand-in-claude-access-${oauth}`, refresh_token: `stand-in-claude-refresh-${oauth}`, expires_in: 3600,
+        scope: 'user:inference user:profile user:sessions:claude_code',
+        account: { uuid: 'work' }, organization: { uuid: 'stand-in-organization' },
+      });
+    }));
+    try {
+      await writeSessionMarker(marker);
+      const first = await startSession();
+      setLaunch(harness.firstRevision);
+      await expect(reject(harness.firstRevision)).resolves.toMatchObject({ status: 'refreshed' });
+      const { credentialRevision } = await harness.readCredential();
+      expect(credentialRevision).not.toBe(harness.firstRevision);
+      expect(first.answer('renewed stand-in-claude-access-1')).toEqual({ text: 'renewed [redacted]' });
+
+      const other = await startSession(otherSessionId);
+      setLaunch(harness.firstRevision, otherSessionId, otherLease.subjectId);
+      await expect(reject(harness.firstRevision, otherSessionId)).resolves.toMatchObject({
+        status: 'refreshed', credentialRevision, adoptedCurrent: true,
+      });
+      expect(oauth).toBe(1);
+      expect(other.answer('renewed stand-in-claude-access-1')).toEqual({ text: 'renewed [redacted]' });
+      await first.retire();
+
+      const replacement = await startSession();
+      const replacementMarker = { ...marker, trackingKey: mintSessionTrackingKey() };
+      await writeSessionMarker(replacementMarker);
+      setLaunch(credentialRevision);
+      const exit = { ...marker, replacementHostPid: replacementMarker.pid };
+      expect(await removeSessionMarkerIfOwned(exit)).toBe(true);
+      expect((await listSessionMarkers()).map(row => row.trackingKey)).toContain(replacementMarker.trackingKey);
+      expect(replacement.answer('Answer from the replacement')).toEqual({ text: 'Answer from the replacement' });
+
+      await expect(reject(credentialRevision)).resolves.toMatchObject({ status: 'refreshed' });
+      expect(oauth).toBe(2);
+      expect(harness.mutateCredential).toHaveBeenCalledTimes(2);
+      expect(replacement.answer('renewed stand-in-claude-access-2')).toEqual({ text: 'renewed [redacted]' });
+    } finally {
+      vi.unstubAllGlobals();
+      await Promise.all(installed.map(retire => retire()));
+      otherLease.dispose();
+      purposeLease.dispose();
+      await harness.dispose();
+    }
   });
 
   it('registers a credential the daemon is about to serve in that hosted Session first, so the same turn masks it', async () => {
