@@ -338,10 +338,8 @@ test('CLI projects preserve every original root and compiler strictness', async 
 function assertNativeProjectBoundary(packageDir) {
   const sourceConfig = ts.readConfigFile(join(packageDir, 'tsconfig.source.json'), ts.sys.readFile).config;
   const testConfig = ts.readConfigFile(join(packageDir, 'tsconfig.test.json'), ts.sys.readFile).config;
-  const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
-  const publicArgs = pkg.scripts['typecheck:source:finite'].trim().split(/\s+/u);
-  const sourceNames = publicArgs.filter((arg, index) => publicArgs[index - 1] === '--project' && arg !== 'tsconfig.test.json');
-  const precedingNames = sourceNames.filter((name) => name !== 'tsconfig.source.json');
+  const precedingNames = sourceConfig.references.map(({ path }) => path.replace(/^\.\//u, ''));
+  const uiTestConfig = ts.readConfigFile(join(packageDir, 'tsconfig.test-ui.json'), ts.sys.readFile).config;
   const fixtureDir = mkdtempSync(join(tmpdir(), 'happier-ui-typecheck-'));
   const write = (file, value) => {
     mkdirSync(dirname(join(fixtureDir, file)), { recursive: true });
@@ -377,7 +375,7 @@ function assertNativeProjectBoundary(packageDir) {
         rootDir: '.', outDir: './cache/source', tsBuildInfoFile: './cache/source.tsbuildinfo' },
       files: ['node_modules/fixture-native-package/src/index.ts'],
       references: precedingNames.map((path) => ({ path: `./${path}` })),
-      include: ['sources/**/*.ts', 'external/**/*.ts', 'external/**/*.json'], exclude: ['**/*.test.ts'],
+      include: ['sources/**/*.ts', 'external/**/*.ts', 'external/**/*.json'], exclude: ['**/*.test.ts', '**/*.ui-fixture.ts'],
     }));
     write('tsconfig.test.json', JSON.stringify({
       extends: join(packageDir, 'tsconfig.json'),
@@ -386,6 +384,13 @@ function assertNativeProjectBoundary(packageDir) {
       references: [{ path: './tsconfig.source.json' }],
       include: ['sources/**/*.test.ts', 'sources/**/*.d.ts'],
     }));
+    write('tsconfig.test-ui.json', JSON.stringify({
+      extends: './tsconfig.test.json',
+      compilerOptions: { ...uiTestConfig.compilerOptions, tsBuildInfoFile: './cache/test-ui.tsbuildinfo' },
+      references: [{ path: './tsconfig.source.json' }],
+      files: ['sources/model.ui-fixture.ts'], include: [],
+    }));
+    write('sources/model.ui-fixture.ts', "import { model } from '@/model'; export const label: string = model.label;\n");
     write('external/value.ts', "export const label = 'ok';\n");
     write('external/value.json', '{"enabled":true}');
     // Several installed UI packages expose authored TypeScript as their types.
@@ -418,26 +423,30 @@ function assertNativeProjectBoundary(packageDir) {
     assert.ok(!files.includes(join(fixtureDir, 'node_modules/fixture-native-package/src/index.ts')),
       'authored dependency TypeScript must not be checked in both projects');
     const publicCompiler = publicFiniteCompiler(packageDir, fixtureDir, write, invocation);
-    assert.deepEqual(publicCompiler.projects, [...sourceNames, 'tsconfig.test.json']);
+    assert.deepEqual(publicCompiler.projects, [...precedingNames, 'tsconfig.source.json', 'tsconfig.test.json', 'tsconfig.test-ui.json']);
     write('sources/model.ts', 'export interface Model { label: string }; export const model: Model = { label: 42 };\n');
     write('sources/model.test.ts', "import { model, type Model } from '@/model'; const valid: Model = { label: 'ok', enabled: true }; const label: number = model.label;\n");
+    write('sources/model.ui-fixture.ts', "import { model } from '@/model'; export const label: number = model.label;\n");
     const publicRed = publicCompiler.run();
     assert.notEqual(publicRed.status, 0);
     assert.match(publicRed.stdout + publicRed.stderr, /model\.ts.*TS2322/u);
     assert.match(publicRed.stdout + publicRed.stderr, /model\.test\.ts.*TS2322/u);
+    assert.match(publicRed.stdout + publicRed.stderr, /model\.ui-fixture\.ts.*TS2322/u);
     write('sources/model.ts', "import { label } from '../external/value'; import flags from '../external/value.json'; import { dependencyLabel } from 'fixture-native-package'; export interface Model { label: string }; export const model: Model = { label }; export const enabled = flags.enabled; export const dependency = dependencyLabel;\n");
     write('sources/model.test.ts', "import { model, type Model } from '@/model'; import { dependencyLabel } from 'fixture-native-package'; const valid: Model = { label: 'ok', enabled: true }; const label: string = model.label; const dependency: string = dependencyLabel;\n");
+    write('sources/model.ui-fixture.ts', "import { model } from '@/model'; export const label: string = model.label;\n");
     write('compiler-spawns.jsonl', '');
     const measured = publicCompiler.run();
     assert.equal(measured.status, 0, measured.stdout + measured.stderr);
-    const derivedProjects = publicCompiler.projects.map(project => join(fixtureDir, 'node_modules/.cache/tsc', project));
-    assertOneCheckerInvocations(publicCompiler.nativeCalls(),
-      derivedProjects);
+    const fixtureProjects = publicCompiler.projects.map(project => join(fixtureDir, project));
+    const nativeCalls = publicCompiler.nativeCalls();
+    assertOneCheckerInvocations(nativeCalls, fixtureProjects);
     if (process.platform === 'linux') {
       const reports = measured.stderr.split('\n').filter((line) => line.startsWith('[typescript] {'))
         .map((line) => JSON.parse(line.slice('[typescript] '.length)));
+      const checkedProjects = nativeCalls.map(args => args[args.indexOf('--project') + 1]);
       assert.deepEqual(reports.map(({ project, status, signal }) => ({ project, status, signal })),
-        derivedProjects.map(project => ({ project, status: 0, signal: null })));
+        checkedProjects.map(project => ({ project, status: 0, signal: null })));
       assert.ok(reports.every(({ maxRssKiB }) => maxRssKiB > 0));
     }
   } finally {
