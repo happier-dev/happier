@@ -155,6 +155,36 @@ describe('Link a workflow to a resource', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('uses the generic title and configured source for an unnamed plugin subject', async () => {
+    const subject = { kind: 'plugin', serverId: 'home', pluginId: 'acme.deploy',
+      subjectKindId: 'release', identity: { releaseId: 'production' } } as const;
+    const eventRef = { pluginId: subject.pluginId, localId: 'released' };
+    const eventOption = {
+      id: 'event:acme.deploy/released', label: 'Released', relation: 'event', subject,
+      setupRequired: true, when: { kind: 'pluginEvent', value: null, eventRef }, trigger: null,
+      eventSeed: { eventRef, monitoringMachineId: 'runner', setupInput: {} },
+    } satisfies ResourceWorkflowTriggerStartOption;
+    const screen = await renderScreen(<ResourceLinkWorkflowSheet anchorRef={React.createRef<never>()}
+      resourceName="" link={{ ...linkFor([]), whenOptions: [eventOption] }} serverId={null} machineId={null}
+      accountLifetime={null} onRequestClose={() => undefined} onLinked={() => undefined} />);
+    try {
+      expect(screen.findAllByType(SelectionList)[0]!.props.listAccessibilityLabel).toBe('workflows.triggers.section.link');
+      await pickWorkflow(screen, 'builtin:review-and-converge');
+      const [, whenSelect] = screen.findAllByType(ValueFieldSelect);
+      await act(async () => whenSelect!.props.onSelect(eventOption.id));
+      const eventRows = screen.findAllByType(TriggerPluginEventRows)[0]!;
+      expect(eventRows.props.initialEventSeed.sourceLabel).toBeUndefined();
+      await act(async () => eventRows.props.onChange({ kind: 'pluginEvent', value: {
+        kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'production', sourceContractVersion: 1,
+        sourceConfig: { releaseId: 'production' }, filter: null, maximumObservationAgeMs: null,
+        observationTransport: { kind: 'checkpointedPull',
+          watcherMaterializationRef: { machineId: 'runner', pluginId: subject.pluginId, materializationId: 'deploy' } },
+      } } satisfies TriggerWhenValue));
+      expect(screen.findByTestId('resource-link-event-configure-event')?.props.accessibilityLabel)
+        .toContain('automations.form.trigger.sourceConfigured');
+    } finally { await screen.unmount(); }
+  });
+
   it('sets up an Event as the sheet\'s own step, so only one footer shows at a time', async () => {
     const eventRef = { pluginId: 'acme.deploy', localId: 'released' };
     const eventOption = {

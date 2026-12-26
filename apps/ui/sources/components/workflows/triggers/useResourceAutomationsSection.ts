@@ -492,6 +492,8 @@ function useWorkflowLinkController(input: Readonly<{
                 { ...linkDraft, ...(executionProject ? { project: executionProject } : {}) },
                 binding,
                 targetMachineId ? { externalActionTarget: { kind: 'machine', machineId: targetMachineId } } : undefined,
+                // Keep the draft identity independent of the resolved execution placement.
+                linkDraft,
             );
             return { ok: true, shared: sharing.shared, write };
         } catch (error) {

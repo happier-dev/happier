@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readAutomationRunSummaryAutomationIdV1 } from '@happier-dev/protocol/changes';
 import { useShallow } from 'zustand/react/shallow';
 import type { SessionTriggerPullRequestLinksV1, WorkflowAttachedTriggerPageV1, WorkflowTriggerHealthSourceV1, WorkflowTriggerListRequestV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
@@ -9,7 +10,7 @@ import { applyWorkflowTriggerSnapshotReceipt, createWorkflowTriggerChangeSelecto
 import { listWorkflowTriggerPage } from '@/sync/domains/workflows/workflowTriggerActions';
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { workflowTriggerQueryKey, workflowTriggerRequestForQueryKey, matchesWorkflowTriggerQuery } from '@/sync/domains/workflows/workflowTriggerQuery';
-import { readHomeAccountReadRevision, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { readHomeAccountReadRevision, subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveHomeSettling } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { sync } from '@/sync/sync';
@@ -28,6 +29,15 @@ const noRetry = () => {};
 export type AttachedTriggerPage = Readonly<Omit<WorkflowAttachedTriggerPageV1, 'attached'> & {
     attached: Readonly<WorkflowAttachedTriggerPageV1['attached']>;
 }>;
+
+function affectsAttachedRunOutcome(event: HomeAccountChangeEvent, page: AttachedTriggerPage | undefined, accountId: string): boolean {
+    if (!page?.attached.length || !event.changeKinds?.includes('automation')) return false;
+    return event.entityIds?.some(entityId => {
+        const automationId = readAutomationRunSummaryAutomationIdV1(entityId);
+        return automationId !== null && page.attached.some(row =>
+            row.automationId === automationId && row.setUpBy.accountId === accountId && row.relation !== 'context');
+    }) ?? false;
+}
 
 type SharedAttachedEntry = {
     page: AttachedTriggerPage | undefined;
@@ -53,10 +63,10 @@ function getSharedAttachedEntry(lifetime: ServerAccountScopeLifetime, queryKey: 
         sharedAttachedPagesByLifetime.set(lifetime, byQuery);
         const unsubscribe = subscribeHomeAccountChange(event => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, lifetime.scope.serverId)) return;
-            if (event.workflowTriggersAffect === false) return;
             const entries = sharedAttachedPagesByLifetime.get(lifetime);
             if (!entries) return;
             for (const entry of entries.values()) {
+                if (event.workflowTriggersAffect === false && !affectsAttachedRunOutcome(event, entry.page, lifetime.scope.accountId)) continue;
                 entry.stale = true;
                 entry.settled = undefined;
             }
@@ -206,6 +216,8 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         const cached = sharedAttachedPagesByLifetime.get(sharedLifetime)?.get(queryKey)?.page;
         return cached ? { identity, page: cached } : null;
     });
+    const currentAttachedPage = React.useRef<AttachedTriggerPage | undefined>(undefined);
+    currentAttachedPage.current = attachments?.identity === identity ? attachments.page : undefined;
     React.useEffect(() => {
         if (!shareAttachedPage || !sharedLifetime?.isCurrent()) return;
         const entry = getSharedAttachedEntry(sharedLifetime, queryKey);
@@ -275,8 +287,9 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         if (!readDemanded || !accountLifetime?.isCurrent() || retainFocusedSettlement) return;
         const unsubscribe = subscribeHomeAccountChange(event => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, accountLifetime.scope.serverId)) return;
-            // Consume the producer's admitted source/definition decision, including mixed pages.
-            if (event.workflowTriggersAffect === false) return;
+            // Run summaries can refresh a displayed outcome without invalidating trigger definitions.
+            if (event.workflowTriggersAffect === false
+                && !affectsAttachedRunOutcome(event, currentAttachedPage.current, accountLifetime.scope.accountId)) return;
             retry();
         }, { reconnect: { readNotCurrent: () => readNotCurrent.current } });
         const retirement = accountLifetime.onRetire(unsubscribe);

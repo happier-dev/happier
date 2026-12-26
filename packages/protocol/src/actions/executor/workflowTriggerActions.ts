@@ -12,7 +12,7 @@ import type {
 } from '../../automations/automationApiV3.js';
 import { deriveAutomationDefinitionDisplayV1 } from '../../automations/automationDefinitionDisplayV1.js';
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationV3RunMutationResponseSchema, readHomeMonitorHealthCheckV1, readHomeMonitorResultV1, readHomeMonitorStoredAutomationDefinitionV1, type AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
-import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
+import { AutomationTriggerIdSchema, type AutomationTriggerId } from '../../automations/automationTriggerIdentity.js';
 import { validateAutomationActionOccurrenceFilterV1 } from '../../automations/automationActionOccurrenceV1.js';
 import { isDeploymentReceiptChangedEventV1, isDeploymentReceiptEventSourceV1, isEnvironmentDeploymentSucceededTriggerV1, isSuccessfulDeploymentReceiptEventV1, readDeploymentPreviewReceiptTemplateV1,
   readDeploymentReceiptEventSubjectV1 } from '../../deployments/deploymentReceiptEventsV1.js';
@@ -256,6 +256,8 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
     caller?: Caller; deploymentEnvironment?: AutomationStoredWorkflowDefinitionRecipeV2['deploymentEnvironment'];
   }>) => Promise<AutomationStoredWorkflowDefinitionRecipeV2>;
   newId: (kind: 'automation' | 'trigger') => string;
+  /** Identity already chosen for this addition by its editor. */
+  newTriggerId?: AutomationTriggerId;
   /** One authorized current-definition read supplies both execution content and display provenance. */
   resolveWorkflow: (ref: string, selection?: Readonly<{ project?: WorkflowProjectTargetV1; caller?: Caller }>) => Promise<Readonly<{
     definition: WorkflowDefinitionV1; revision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
@@ -2230,7 +2232,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           )
           : null;
         const automationId = identity?.automationId ?? deps.newId('automation');
-        const triggerId = AutomationTriggerIdSchema.parse(identity?.triggerId ?? deps.newId('trigger'));
+        const triggerId = AutomationTriggerIdSchema.parse(identity?.triggerId ?? deps.newTriggerId ?? deps.newId('trigger'));
         const observationOnly = { ...input.observationOnly, templateVersion: 1 };
         const { hostedDeliverySelection } = input;
         const arming = await prepareArming(input, { automationId, templateVersion: 1 },
@@ -2259,10 +2261,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ...(deploymentEnvironment?.previewRole === 'preview_admission' ? { deploymentPreview: {
           serverId: deploymentEnvironment.serverId, environmentId: deploymentEnvironment.environmentId } } : {}) }, target, targetProject, caller);
       assertHostedWorkflowSiteInput(cloudGrowth?.jobKind === 'workflow_template' ? cloudGrowth.siteId : undefined, context.inputs);
-      const triggerId = AutomationTriggerIdSchema.parse(deps.newId('trigger'));
+      const triggerId = deps.newTriggerId ?? AutomationTriggerIdSchema.parse(deps.newId('trigger'));
       const canAddToExistingSet = target.kind === 'workflow' && !privateGsc && input.cloudGrowth?.jobKind !== 'workflow_template'
         && !('armingIssuer' in input && input.armingIssuer);
       const scopeSessionId = scope?.sessionId ?? null;
+      // Inline Session additions have no saved Workflow set to rejoin by definition.
+      if (target.kind === 'inline' && scopeSessionId && deps.newTriggerId) {
+        const saved = (await scopedRows(deps.automations, scopeSessionId))
+          .find(row => !row.workflowDefinitionId && row.triggers.some(trigger => trigger.id === triggerId));
+        if (saved) return writeResult(await read(saved.id, scopeSessionId, caller), triggerId);
+      }
       const existing = canAddToExistingSet ? (await automationRows(deps.automations.listDetails, {
         workflowDefinitionId: target.ref, ...(scopeSessionId ? { scopeSessionId } : { scope: 'account_saved' }),
       })).filter(row => (row.scopeSessionId ?? null) === scopeSessionId

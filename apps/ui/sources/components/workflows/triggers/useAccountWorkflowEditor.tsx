@@ -1,8 +1,11 @@
 import * as React from 'react';
 import type { View } from 'react-native';
+import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { Modal } from '@/modal';
+import { randomUUID } from '@/platform/randomUUID';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -88,15 +91,29 @@ export function useAccountWorkflowEditor(props: Readonly<{
         attachedPage: props.read.attachedPage,
     });
     const openTriggerAsWorkflow = useOpenTriggerAsWorkflow(props.accountLifetime);
+    const pendingAddition = React.useRef<Readonly<{
+        draft: Parameters<typeof addWorkflowTrigger>[0];
+        scope: ServerAccountScopeLifetime['scope'] | undefined;
+        triggerId: AutomationTriggerId;
+    }> | null>(null);
     const add = React.useCallback(async (
         request: Parameters<typeof addWorkflowTrigger>[0],
         accountLifetime: ServerAccountScopeLifetime | null | undefined,
         context?: NonNullable<Parameters<typeof addWorkflowTrigger>[1]>['context'],
+        draft = request,
     ) => {
+        const scope = (accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : accountLifetime)?.scope;
+        const previous = pendingAddition.current;
+        const addition = previous && areServerAccountScopesEqual(previous.scope, scope)
+            && sameStrictJsonValue(previous.draft, draft, { omitUndefinedObjectMembers: true })
+            ? previous : { draft, scope, triggerId: AutomationTriggerIdSchema.parse(randomUUID()) };
+        pendingAddition.current = addition;
         const write = await addWorkflowTrigger(request, {
             accountLifetime,
+            newTriggerId: addition.triggerId,
             ...(context === undefined ? {} : { context }),
         });
+        if (pendingAddition.current === addition) pendingAddition.current = null;
         reconcileWrite(write.set);
         return write;
     }, [reconcileWrite]);

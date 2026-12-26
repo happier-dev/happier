@@ -11,7 +11,7 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkflowTriggerSetV1Schema} from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema,
-    AutomationDefinitionListResponseSchema, AutomationDefinitionReconcileRequestSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+    AutomationDefinitionDetailsRequestSchema, AutomationDefinitionListResponseSchema, AutomationDefinitionReconcileRequestSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema,
     AutomationStoredWorkflowDefinitionV2Schema} from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import {
@@ -143,6 +143,7 @@ let syncLoader: Awaited<ReturnType<typeof loadSyncSingletonForTests>>;
 let sourceIntakeConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let rows: AutomationDefinitionDetail[] = [];
 let listReply: (() => Promise<ReturnType<typeof AutomationDefinitionListResponseSchema.parse>>) | undefined;
+let loseNextWriteReply = false;
 let holdLegacyRead = false;
 let legacyRead = createDeferred<void>();
 const mutations: Array<Readonly<{ automationId: string; input: ReturnType<typeof AutomationDefinitionReconcileRequestSchema.parse> }>> = [];
@@ -173,7 +174,7 @@ function installRow(id: string, mutationReceipt: Pick<AutomationDefinitionDetail
             ...(current.observationOnly ? { observationOnly: { ...current.observationOnly, templateVersion: current.templateVersion + 1 } } : {}),
             assignments: input.assignments.map(value => ({ ...value, enabled: value.enabled ?? true, priority: value.priority ?? 0, updatedAt: 1 })),
             triggers: input.triggers.map(value => {
-                if (value.kind === 'new') throw new Error('Account edit fixture retains existing schedules');
+                if (value.kind === 'new') return storedTrigger(id, value.triggerId, 0, value.trigger);
                 const trigger = current.triggers.find(candidate => candidate.id === value.triggerId);
                 if (!trigger || trigger.revision !== value.expectedRevision) throw new Error('Trigger CAS fixture mismatch');
                 if (value.trigger?.kind === 'pluginEvent') return storedTrigger(id, trigger.id, trigger.revision + 1,
@@ -182,6 +183,10 @@ function installRow(id: string, mutationReceipt: Pick<AutomationDefinitionDetail
                     revision: trigger.revision + (value.trigger || value.enabled !== undefined ? 1 : 0) };
             }) });
         rows = rows.map(value => value.id === id ? row : value);
+        if (loseNextWriteReply) {
+            loseNextWriteReply = false;
+            return { dispatchThenFail: true };
+        }
         return { body: { ...row, ...mutationReceipt } };
     } });
     home.answer(serverId, `DELETE ${path}`, { select: () => {
@@ -246,6 +251,7 @@ beforeEach(async () => {
     rows = [];
     listReply = undefined;
     holdLegacyRead = false;
+    loseNextWriteReply = false;
     legacyRead = createDeferred<void>();
     mutations.length = 0;
     home.answer(serverId, 'GET /v3/automations', { select: async () => {
@@ -254,6 +260,9 @@ beforeEach(async () => {
     } });
     home.answer(serverId, 'POST /v3/automations', { select: raw => {
         const input = AutomationDefinitionCreateRequestSchema.parse(raw);
+        if (input.triggers.some(({ triggerId }) => rows.some(row => row.triggers.some(trigger => trigger.id === triggerId)))) {
+            return { status: 500, body: { error: 'internal_error' } };
+        }
         const row = AutomationDefinitionDetailSchema.parse({ id: input.automationId, name: input.name,
             description: input.description ?? null, enabled: input.enabled, templateVersion: 1,
             workflowDefinitionId: input.workflowDefinitionId ?? null, scopeSessionId: input.scopeSessionId ?? null,
@@ -263,6 +272,10 @@ beforeEach(async () => {
             triggers: input.triggers.map(value => storedTrigger(input.automationId, value.triggerId, 0, value.trigger)) });
         rows = [...rows, row];
         installRow(row.id);
+        if (loseNextWriteReply) {
+            loseNextWriteReply = false;
+            return { dispatchThenFail: true };
+        }
         return { body: row };
     } });
     routerPush.mockReset();
@@ -1503,6 +1516,162 @@ describe('Account Workflow Library and settings', () => {
             });
         } finally { await hook.unmount(); }
     });
+    it('closes the ticket Link sheet and keeps one trigger after the Home loses the first reply', async () => {
+        const { useResourceAutomationsSection } = await import('./useResourceAutomationsSection');
+        const { ResourceLinkWorkflowSheet } = await import('./ResourceLinkWorkflowSheet');
+        const { TriggerPluginEventRows } = await import('./TriggerPluginEventRows');
+        const { SelectionList } = await import('@/components/ui/selectionList');
+        const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const definitionId = '00000000-0000-4000-8000-000000000209';
+        const eventRef = { pluginId: 'fixture.qa-c-r15-tickets', localId: 'ticket-changed' };
+        const subject = { kind: 'plugin', serverId, pluginId: eventRef.pluginId, subjectKindId: 'ticket',
+            identity: { ticketId: 'ticket-1' } } as const;
+        const eventOption = {
+            id: 'event:ticket-changed', label: 'Ticket changed', relation: 'event', subject,
+            setupRequired: true, when: { kind: 'pluginEvent', value: null, eventRef }, trigger: null,
+            eventSeed: { eventRef, monitoringMachineId: project.machineId, setupInput: {} },
+        } as const;
+        storage.getState().applyMachines([createMachineFixture({ id: project.machineId, active: true, activeAt: Date.now(),
+            metadata: createMachineMetadataFixture({ homeDir: '/home/test' }) })], true,
+        { sourceServerId: serverId, sourceAccountId: 'account-a' });
+        await createWorkflowDefinition({ definitionId, definition: { version: 1, inputs: [], defaults: {},
+            blocks: [{ id: 'read', name: 'Read own Machines', kind: 'action', actionId: 'machines.list', input: {} }] },
+            metadata: { title: 'Private ticket check' } });
+        serve({ ...fixture(), target: { kind: 'workflow', ref: definitionId } });
+        home.answer(serverId, 'POST /v3/automations/query', { select: raw => ({
+            body: AutomationDefinitionDetailsRequestSchema.safeParse(raw).success
+                ? selectWorkflowAutomationDetailsFixture(rows, raw)
+                : AutomationDefinitionListResponseSchema.parse({ automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 }),
+        }) });
+        function TicketLink() {
+            const anchor = React.useRef<View>(null);
+            const { link, accountLifetime } = useResourceAutomationsSection({ subject, machineId: project.machineId });
+            const [open, setOpen] = React.useState(true);
+            return <View ref={anchor}>{open && <ResourceLinkWorkflowSheet anchorRef={anchor} resourceName="Ticket 1"
+                link={{ ...link, whenOptions: [eventOption], whenStatus: 'ready' }} serverId={serverId}
+                machineId={project.machineId} accountLifetime={accountLifetime}
+                onRequestClose={() => setOpen(false)} onLinked={() => setOpen(false)} />}</View>;
+        }
+        const screen = await renderAccountScreen(<PluginSurfaceFocusEligibilityProvider active>
+            <TicketLink />
+        </PluginSurfaceFocusEligibilityProvider>);
+        try {
+            await waitForHomeGovernance(() => {
+                const step = screen.findAllByType(SelectionList)[0]!.props.rootStep;
+                expect(step.sections.flatMap(section => section.options)).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ id: definitionId }),
+                ]));
+            });
+            await act(async () => screen.findAllByType(SelectionList)[0]!.props.onSelect(definitionId));
+            await act(async () => screen.findAllByType(ValueFieldSelect)[1]!.props.onSelect(eventOption.id));
+            await act(async () => screen.findAllByType(TriggerPluginEventRows)[0]!.props.onChange({
+                kind: 'pluginEvent', value: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'ticket-1',
+                    sourceContractVersion: 1, sourceConfig: { ticketId: 'ticket-1' }, displayLabel: 'Ticket changed',
+                    filter: null, maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull',
+                        watcherMaterializationRef: { machineId: project.machineId, pluginId: eventRef.pluginId, materializationId: 'ticket-watcher' },
+                    } },
+            }));
+            loseNextWriteReply = true;
+            await screen.pressByTestIdAsync('resource-link-submit');
+            expect(screen.findByTestId('resource-link-failure')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('workflows.problem.unanswered'));
+            expect(rows).toHaveLength(1);
+            const savedIds = rows[0]!.triggers.map(trigger => trigger.id);
+            expect(savedIds).toHaveLength(2);
+            await screen.pressByTestIdAsync('resource-link-submit');
+            expect(rows).toHaveLength(1);
+            expect(rows[0]!.triggers.map(trigger => trigger.id)).toEqual(savedIds);
+            expect(screen.findByTestId('resource-link-sheet')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([false, true])('retries an inline Session addition through the shared editor (changed draft: %s)', async changed => {
+        const sessionId = 'session-link';
+        answerMachine(project.machineId);
+        storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId,
+            active: false, encryptionMode: 'plain', metadataLayoutVersion: 1,
+            metadata: { name: 'Session link' } as ReturnType<typeof createSessionFixture>['metadata'],
+            ownerMetadataView: { path: '/repo', host: 'test', homeDir: '/home/test', machineId: project.machineId, flavor: 'claude' } })]);
+        home.answer(serverId, 'POST /v3/automations/query', { select: raw => ({
+            body: AutomationDefinitionDetailsRequestSchema.safeParse(raw).success
+                ? selectWorkflowAutomationDetailsFixture(rows, raw)
+                : selectWorkflowAutomationListFixture(rows, raw),
+        }) });
+        const hook = await renderHook(() => useAccountWorkflowEditor({
+            read: { sets: [], retry: () => undefined, attachedPage: undefined }, lifetimeSessionId: sessionId,
+        }));
+        try {
+            const editor = hook.getCurrent();
+            const target = fixture().target!;
+            const add = (hour: number) => editor.add({ target, lifetimeSession: { sessionId }, trigger: {
+                kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: `0 ${hour} * * *`,
+                    everyMs: null, timezone: null },
+            } }, undefined);
+            loseNextWriteReply = true;
+            await act(async () => { await expect(add(9)).rejects.toMatchObject({ code: 'workflow_outcome_unresolved' }); });
+            expect(rows).toHaveLength(1);
+            const first = rows[0]!.triggers[0]!.id;
+            const write = await act(async () => add(changed ? 10 : 9));
+            expect(rows.flatMap(row => row.triggers)).toHaveLength(changed ? 2 : 1);
+            if (changed) {
+                expect(write.triggerId).not.toBe(first);
+            } else {
+                expect(write.triggerId).toBe(first);
+            }
+        } finally { await hook.unmount(); }
+    });
+
+    it('refreshes the owned ticket row when its Run starts and settles', async () => {
+        const { SubjectTriggersSection } = await import('./SubjectTriggersSection');
+        const { TriggerRow } = await import('./TriggerRow');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { buildAutomationRunSummaryChangeEntityIdV1 } = await import('@happier-dev/protocol/changes');
+        const { WorkflowRunLastStartedSummaryV1Schema } = await import('@happier-dev/protocol/workflows/workflowProgressV1');
+        const subject = { kind: 'plugin', serverId, pluginId: 'acme.tickets',
+            subjectKindId: 'ticket', identity: { id: 'ticket-1' } } as const;
+        const automationId = 'ticket-link';
+        const clock = '2026-12-26T14:00:00.000Z';
+        const runId = '00000000-0000-4000-8000-000000000209';
+        let runState: 'running' | 'succeeded' | null = null;
+        let reads = 0;
+        home.answer(serverId, 'POST /v3/automations/query', { select: () => {
+            reads += 1;
+            const lastRun = runState && WorkflowRunLastStartedSummaryV1Schema.parse({ id: runId, state: runState,
+                workflowCustodyState: null, attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false,
+                createdAt: clock, startedAt: clock });
+            return { body: AutomationDefinitionListResponseSchema.parse({ automations: [], attached: [{
+                automationId, triggerId: 't1', workflowDefinitionId: 'builtin:review-and-converge',
+                relation: 'direct', enabled: true, revision: 1, summary: { kind: 'schedule', schedule: trigger('t1').schedule },
+                setUpBy: { accountId: 'account-a', displayName: 'Owner' }, lastRun,
+            }], nextCursor: null, skippedNotSharedCount: 0 }) };
+        } });
+        const screen = await renderAccountScreen(<PluginSurfaceFocusEligibilityProvider active>
+            <SubjectTriggersSection subject={subject} subjectName="Ticket 1" />
+        </PluginSurfaceFocusEligibilityProvider>);
+        const row = () => screen.findAllByType(TriggerRow).find(node => node.props.testID === `subject-triggers:${automationId}:t1`);
+        const wake = (id: string) => act(async () => {
+            const change = publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['automation'],
+                entityIds: [buildAutomationRunSummaryChangeEntityIdV1(id, runId)] }, 'socket');
+            expect(change.workflowTriggersAffect).toBe(false);
+        });
+        try {
+            await waitForHomeGovernance(() => expect(row()?.props.outcome).toBeNull());
+            const initialReads = reads;
+            await wake('other-automation');
+            expect(reads).toBe(initialReads);
+            runState = 'running';
+            await wake(automationId);
+            await waitForHomeGovernance(() => expect(row()?.props.outcome?.text).toBe('workflows.runState.running'));
+            runState = 'succeeded';
+            await wake(automationId);
+            await waitForHomeGovernance(() => expect(row()?.props.outcome?.text).toBe('workflows.runState.succeeded'));
+            expect(reads).toBe(initialReads + 2);
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['schedule', 'action', 'pluginEvent', 'backup', 'lifetimeSession'] as const)('links a built-in Workflow through the trigger owner without an Artifact grant review (%s)', async kind => {
         const { useResourceAutomationsSection } = await import('./useResourceAutomationsSection');
         const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');

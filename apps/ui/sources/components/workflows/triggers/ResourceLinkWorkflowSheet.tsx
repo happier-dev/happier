@@ -205,8 +205,11 @@ export function ResourceLinkWorkflowSheet(
   // The When field's own placeholder already asks for a start; a note under it says only what the field can't.
   const whenNote = !(link.whenStatus === 'ready' && !choice && whenItems.length > 0);
   const eventChoice = choice?.relation === 'event' && when?.kind === 'pluginEvent' ? { choice, when } : null;
+  const resourceName = props.resourceName || undefined;
+  const linkTitle = resourceName ? t('workflows.triggers.link.title', { name: resourceName })
+    : t('workflows.triggers.section.link');
   const eventSetupSeed = React.useMemo(() => choice?.relation === 'event'
-    ? { ...choice.eventSeed, sourceLabel: props.resourceName } : undefined, [choice, props.resourceName]);
+    ? { ...choice.eventSeed, sourceLabel: resourceName } : undefined, [choice, resourceName]);
   const eventRows = eventChoice ? (editing: boolean, maxHeight?: number, stackedFields = false) => (
     <TriggerPluginEventRows
       testID="resource-link-event"
@@ -231,7 +234,7 @@ export function ResourceLinkWorkflowSheet(
               testID="resource-link-event-configure-event"
               fill={stackedFields}
               label={t('workflows.triggers.card.source')}
-              value={entry.configured ? props.resourceName : t('workflows.triggers.card.setUp')}
+              value={entry.configured ? resourceName ?? t('automations.form.trigger.sourceConfigured') : t('workflows.triggers.card.setUp')}
               onPress={entry.onPress}
             />
           </View>
@@ -288,9 +291,7 @@ export function ResourceLinkWorkflowSheet(
       phonePresentation="sheet"
       autoFocusOnOpen
       // A phone sheet's band names the step it shows: the link, or the Event's setup.
-      accessibilityLabel={eventEditing && eventRows ? t('workflows.triggers.popover.configureEvent') : t('workflows.triggers.link.title', {
-        name: props.resourceName,
-      })}
+      accessibilityLabel={eventEditing && eventRows ? t('workflows.triggers.popover.configureEvent') : linkTitle}
       maxWidthCap={TRIGGER_POPOVER_WIDTH}
       // The shared picker ceiling: as Yours arrives the list grows to it and then scrolls, never up over the window's tabs.
       maxHeightCap={Math.min(height, SELECTION_LIST_MODAL_MAX_HEIGHT)}
@@ -307,7 +308,7 @@ export function ResourceLinkWorkflowSheet(
             testID="resource-link-pick"
             rootStep={pickStep}
             selectedOptionId={null}
-            listAccessibilityLabel={t('workflows.triggers.link.title', { name: props.resourceName })}
+            listAccessibilityLabel={linkTitle}
             onSelect={(id) => {
               setWorkflow(id);
               draftFor(id, when, choice?.relation === 'event' ? choice : undefined);
@@ -354,7 +355,7 @@ export function ResourceLinkWorkflowSheet(
           <WorkflowKindCardLabelTrack.Provider value={presentation === 'sheet' ? WORKFLOW_STACKED_LABEL_TRACK : null}>
           {/* Titled as the setup step is (its section title); a phone sheet's band already names it. */}
           <ListPresentationProvider value="page"><ItemGroup surface="none"
-            title={presentation === 'sheet' ? undefined : t('workflows.triggers.link.title', { name: props.resourceName })}>
+            title={presentation === 'sheet' ? undefined : linkTitle}>
           <ListPresentationProvider value="grouped" floating={presentation === 'sheet'}>
           <View style={styles.body} testID="resource-link-sheet">
             <TrackRow
@@ -444,10 +445,7 @@ export function ResourceLinkWorkflowSheet(
                   workflow: workflowTitle,
                   audience,
                 })}
-                description={t('workflows.triggers.link.shareBody', {
-                  name: props.resourceName,
-                  audience,
-                })}
+                description={resourceName ? t('workflows.triggers.link.shareBody', { name: resourceName, audience }) : undefined}
               />
             ) : null}
             {link.issue ? (
