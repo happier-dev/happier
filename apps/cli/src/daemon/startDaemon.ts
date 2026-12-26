@@ -200,7 +200,7 @@ import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/c
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { ConnectedServiceId } from '@happier-dev/protocol';
-import { trimProcessAllocator } from '@happier-dev/iroh-native/node';
+import { trimCliProcessAllocator } from '@/packagedRuntime/installables/resolveCliIrohNative';
 import { releaseDaemonAllocatorEnvironment } from './runtime/daemonAllocatorEnvironment';
 import { resolveDaemonServiceIrohRelayConfig } from './service/resolveDaemonServiceIrohRelayConfig';
 import { readHomeApplicationCarrierEligibilityFromEnv } from '@happier-dev/cli-common/homeEnrollment';
@@ -5569,7 +5569,7 @@ export async function startDaemon(
     const restartOnStaleVersionAndHeartbeat = startDaemonHeartbeatLoop({
       trackedSessionsByKey,
       ...(process.platform === 'linux' ? {
-        allocatorMaintenance: { activity: managedActivity, trim: trimProcessAllocator },
+        allocatorMaintenance: { activity: managedActivity, trim: trimCliProcessAllocator },
       } : {}),
       spawnResourceCleanupByKey,
       sessionAttachCleanupByKey,

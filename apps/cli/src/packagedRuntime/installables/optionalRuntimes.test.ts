@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { accessSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import * as tar from 'tar';
@@ -97,6 +97,7 @@ import { loadIrohNodeNativeAtPath, resolveIrohNodeAddonPath, SUPPORTED_IROH_NODE
 import { resolveEmbeddingsProvider } from '@/daemon/memory/deepIndex/embeddings/resolveEmbeddingsProvider';
 import { resolveOperationalMemoryEmbeddingsSettings } from '@/daemon/memory/resolveOperationalMemoryEmbeddingsSettings';
 import { prepareDaemonMachineIrohRuntime } from '@/daemon/startup/prepareDaemonMachineIrohRuntime';
+import { trimCliProcessAllocator } from './resolveCliIrohNative';
 import { createDaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { runWithRunnerHomeTransport } from '@/api/connection/runWithRunnerHomeTransport';
@@ -306,6 +307,16 @@ describe.skipIf(!irohFixture)('Iroh native addon at daemon startup', () => {
       release.resolve();
       stderr.mockRestore();
     }
+  });
+
+  it.skipIf(process.platform !== 'linux')('gives unused memory back through the downloaded addon', async () => {
+    boundary.withoutBundledIroh = true;
+    expect(await trimCliProcessAllocator()).toBe(false);
+    await prepareSignedOptionalRelease('iroh-native');
+    const installed = await ensureOptionalRuntime(INSTALLABLE_KEYS.IROH_NATIVE);
+    await trimCliProcessAllocator();
+    const report = process.report.getReport() as unknown as { sharedObjects: string[] };
+    expect(report.sharedObjects).toContain(await realpath(installed));
   });
 
   it('keeps the standard carrier available offline and retries acquisition on next use', async () => {

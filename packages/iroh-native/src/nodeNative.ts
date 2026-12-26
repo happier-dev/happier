@@ -254,9 +254,9 @@ export function loadIrohNodeNativeAddon(
 }
 
 /** Best-effort host maintenance; old addons and non-Linux hosts need no trim. */
-export async function trimProcessAllocator(): Promise<boolean> {
+export async function trimProcessAllocator(addonPath?: string): Promise<boolean> {
   if (process.platform !== 'linux') return false;
-  const addon = loadIrohNodeNativeAddon(resolveIrohNodeAddonPath());
+  const addon = loadIrohNodeNativeAddon(addonPath ?? resolveIrohNodeAddonPath());
   return await addon.trimProcessAllocator?.() ?? false;
 }
 

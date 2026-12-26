@@ -26,6 +26,14 @@ export async function resolveCliIrohNative(mode: 'wait' | 'dont-wait'): Promise<
   return unavailable;
 }
 
+/** An npm install carries no addon: use the one downloaded for it, and release nothing until it is there. */
+export async function trimCliProcessAllocator(): Promise<boolean> {
+  const addonPath = await resolveInstalledOptionalRuntime(INSTALLABLE_KEYS.IROH_NATIVE);
+  if (!addonPath) return false;
+  const { trimProcessAllocator } = await import('@happier-dev/iroh-native/node');
+  return await trimProcessAllocator(addonPath);
+}
+
 export async function requireCliIrohNative(): Promise<Extract<IrohNativeResult, { available: true }>['native']> {
   const loaded = await resolveCliIrohNative('wait');
   if (!loaded.available) {
