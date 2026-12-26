@@ -18,7 +18,7 @@ import {
   type PluginUiTestkit,
 } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiActionFailureV1, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
-import { PluginUiHostPresentationScope, PluginUiSurfaceNoticeContext } from '@happier-dev/plugin-ui/advanced';
+import { PluginUiHostPresentationScope, PluginUiSurfaceNoticeContext, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -999,6 +999,30 @@ describe('Design Home (native)', () => {
     await view.press('Create design');
     expect(view.calls.filter(call => call.id === 'artifact.folder.set')).toEqual([]);
     expect(view.opened).toEqual([studio('work/untitled')]);
+  });
+
+  it('goes back from the folder steps on a phone, where the footer drops its cancel', async () => {
+    const presentationHost = {
+      renderMarkdown: () => null,
+      renderCodeBlock: () => null,
+      renderPopover: ({ content, onRequestClose }: Parameters<PluginUiPresentationHost['renderPopover']>[0]) =>
+        content({ requestClose: onRequestClose, maxHeight: 600 }),
+      renderIcon: ({ name }: { name: string }) => <span data-glyph={name} />,
+      useModalCardPhoneSheet: () => true,
+    };
+    const view = await mount((context) => (
+      <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={presentationHost}>
+        {renderHome(context)}
+      </PluginUiHostPresentationScope>
+    ), (id, input) => id === 'artifact.folders.list' ? folderList([['launches', 'Launches', null]], [], 5) : catalog(id, input));
+    await view.press('New design');
+    await view.pressStarting('Blank', 'menuitem');
+    await view.pressStarting('Folder');
+    await view.press('New folder');
+    await view.press('Back');
+    expect(view.text()).toContain('Choose a folder');
+    await view.press('Back');
+    expect(view.text()).toContain('Create a design');
   });
 
   it('makes a new folder in the same sheet and files the new design there', async () => {

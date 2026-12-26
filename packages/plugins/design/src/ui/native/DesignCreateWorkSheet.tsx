@@ -95,7 +95,9 @@ export function DesignCreateWorkSheet({ hostApi, folder: openFolder, initialPres
     }
   };
   const close = (open: boolean) => { if (!open && !newFolder.saving) onClose(); };
-  const back = say('plugins.design.ui.back', 'Back');
+  // An action of its own: a phone's sheet leaves the footer's cancel to its close, which would end the whole flow.
+  const back = (onPress: () => void, disabled = false) =>
+    <Button title={say('plugins.design.ui.back', 'Back')} variant="plain" disabled={disabled} onPress={onPress} />;
   if (step === 'new-folder') return (
     <FlowSheet
       open
@@ -103,7 +105,8 @@ export function DesignCreateWorkSheet({ hostApi, folder: openFolder, initialPres
       title={newFolder.title}
       screenKey={step}
       footer={(
-        <ModalCardFooterActions cancel={{ onPress: () => setStep('folder'), disabled: newFolder.saving }} cancelLabel={back} note={newFolder.issue}>
+        <ModalCardFooterActions note={newFolder.issue}>
+          {back(() => setStep('folder'), newFolder.saving)}
           {newFolder.primary}
         </ModalCardFooterActions>
       )}
@@ -120,7 +123,8 @@ export function DesignCreateWorkSheet({ hostApi, folder: openFolder, initialPres
         title={say('plugins.design.ui.chooseAFolder', 'Choose a folder')}
         screenKey={step}
         footer={(
-          <ModalCardFooterActions cancel={{ onPress: showDesign }} cancelLabel={back}>
+          <ModalCardFooterActions>
+            {back(showDesign)}
             <Button title={say('plugins.design.ui.done', 'Done')} variant="primary" disabled={!tree} onPress={() => {
               setFolder(tree?.byId.get(draftFolderId) ?? null);
               showDesign();
@@ -139,7 +143,7 @@ export function DesignCreateWorkSheet({ hostApi, folder: openFolder, initialPres
               value={draftFolderId}
               onChange={(value) => setDraftFolderId(String(value))}
             />
-            <Item title={newFolder.title} icon={<Icon name="plus" size="small" tone="secondary" />} showChevron={false} onPress={() => setStep('new-folder')} />
+            <Item title={newFolder.title} icon={<Icon name="add" size="small" tone="secondary" />} showChevron={false} onPress={() => setStep('new-folder')} />
           </>
         ) : <LoadingState layout="line" rows={3} rowShape="compact" />}
       </FlowSheet>
