@@ -1,8 +1,9 @@
-import { access, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, glob, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { startVitest } from 'vitest/node';
+import { loadConfigFromFile } from 'vite';
 import type { Plugin, TestProjectConfiguration } from 'vitest/config';
 
 import { runPnpmCommand } from './lib/runPnpmCommand.ts';
@@ -16,8 +17,11 @@ async function createProject(rootDir: string, workspace: WorkspaceManifest): Pro
   // Current package-owned configs are vitest.config.ts. Packages without one
   // use the same root baseline as their standalone Vitest command.
   let configPath = resolve(root, 'vitest.config.ts');
+  let projectRoot = root;
   try {
     await access(configPath);
+    // A root given here replaces the config's own, and its includes would then find nothing.
+    projectRoot = resolve(root, (await loadConfigFromFile({ command: 'serve', mode: 'test' }, configPath))?.config.root ?? '.');
   } catch (error) {
     if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error;
     configPath = resolve(rootDir, 'vitest.config.ts');
@@ -37,13 +41,18 @@ async function createProject(rootDir: string, workspace: WorkspaceManifest): Pro
   };
   return {
     extends: configPath,
-    root,
+    root: projectRoot,
     plugins: [cwdPlugin],
     test: {
       name: workspace.packageName ?? workspace.workspaceDirectory,
       env: { HAPPIER_VITEST_PROJECT_ROOT: root },
     },
   };
+}
+
+async function hasTestFiles(root: string): Promise<boolean> {
+  for await (const _file of glob('**/*.{test,spec}.?(c|m)[jt]s?(x)', { cwd: root, exclude: ['**/node_modules/**', '**/dist/**'] })) return true;
+  return false;
 }
 
 /** Combine the per-project Vitest JSON reports into the single report CI consumes. */
@@ -127,7 +136,7 @@ export async function runWorkspaceUnitProjects(options: {
           if (selectedModules.some((module) => module.state() === 'failed')) {
             failures.push(`${workspace.workspaceDirectory}: Vitest failed`);
           } else if (selectedModules.length === 0) {
-            if (!options.filters?.length) failures.push(`${workspace.workspaceDirectory}: no test files matched`);
+            if (!options.filters?.length && await hasTestFiles(resolve(options.rootDir, workspace.workspaceDirectory))) failures.push(`${workspace.workspaceDirectory}: no test files matched`);
           } else {
             passed.push(workspace);
           }

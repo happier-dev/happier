@@ -71,8 +71,24 @@ expect(process.env.FAIL_PROJECT).not.toBe(value);});`);
   return { root, eventsPath };
 }
 
-async function runFixture(env: NodeJS.ProcessEnv = {}, options: { gate?: boolean; observeEnv?: boolean } = {}) {
+/** One package whose own config starts at another folder, one without any test. */
+async function addOwnRootAndEmptyPackage(root: string): Promise<void> {
+  for (const name of ['gamma', 'empty']) {
+    await mkdir(join(root, 'packages/plugins', name), { recursive: true });
+    await writeFile(join(root, 'packages/plugins', name, 'package.json'), JSON.stringify({
+      name: `@fixture/${name}`, version: '0.0.0', type: 'module', scripts: { test: 'vitest run', typecheck: 'node -e ""' } }));
+  }
+  await writeFile(join(root, 'packages/plugins/gamma/vitest.config.ts'), `import { fileURLToPath } from 'node:url';
+export default { root: fileURLToPath(new URL('../../..', import.meta.url)), test: { include: ['packages/plugins/gamma/*.test.ts'] } };`);
+  await writeFile(join(root, 'packages/plugins/gamma/own.test.ts'), `import {test,expect} from 'vitest';import {appendFileSync} from 'node:fs';
+test('own root',()=>{expect(process.cwd().endsWith('gamma')).toBe(true);
+appendFileSync(process.env.FIXTURE_EVENTS,JSON.stringify({kind:'test',project:'gamma'})+'\\n');});`);
+}
+
+async function runFixture(env: NodeJS.ProcessEnv = {}, options: { gate?: boolean; observeEnv?: boolean; ownRoot?: boolean; lostTests?: boolean } = {}) {
   const fixture = await createProjectFixture();
+  if (options.ownRoot || options.lostTests) await addOwnRootAndEmptyPackage(fixture.root);
+  if (options.lostTests) await writeFile(join(fixture.root, 'packages/plugins/gamma/vitest.config.ts'), "export default { test: { include: ['nowhere/*.test.ts'] } };");
   let runner = join(repositoryRoot, 'scripts/testing', options.gate ? 'runRootTests.ts' : 'runPluginWorkspaceTests.ts');
   if (options.observeEnv) {
     const owner = runner;
@@ -114,6 +130,19 @@ test('selected plugin projects preserve package setup, configuration and adjunct
     const kinds = result.events.filter((event) => event.project === project).map((event) => event.kind);
     assert.deepEqual(kinds, ['prepare', 'global', 'test', 'checks']);
   }
+});
+
+test('runs a package whose config has its own root, and accepts one without tests', async () => {
+  const result = await runFixture({}, { ownRoot: true });
+  assert.equal(result.code, 0, result.output);
+  assert.deepEqual(result.events.filter((event) => event.kind === 'test').map((event) => event.project).sort(), ['alpha', 'beta', 'gamma']);
+});
+
+test('a package whose tests are not found is red', async () => {
+  const result = await runFixture({}, { lostTests: true });
+  assert.notEqual(result.code, 0, result.output);
+  assert.match(result.output, /packages\/plugins\/gamma: no test files matched/);
+  assert.doesNotMatch(result.output, /packages\/plugins\/empty: no test files matched/);
 });
 
 test('project failure remains red while successful selected projects and their adjuncts complete', async () => {
