@@ -26,7 +26,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { AcpCatalogRecordV1Schema, ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema,
     ProfileReferenceGuardReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
-import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema, sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema, sealProfileTransferContentV1, type ProfileTransferControlV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { storage } from '@/sync/domains/state/storage';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
@@ -1590,11 +1590,11 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 createdAt: 1, updatedAt: 1,
             } },
         });
-        const transferRecord = { v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1,
-            inventory: input.profile ? [{ kind: 'account_row', id: profileId, revision: 1 }] : [] } as const;
+        const transferRecord: ProfileTransferControlV1 = { v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1,
+            inventory: input.profile ? [{ kind: 'account_row', id: profileId, revision: 1 }] : [] };
         const transfer = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
             content: input.accountEncryption ? sealProfileTransferContentV1({ ...input.accountEncryption,
-                record: { ...transferRecord, inventory: [...transferRecord.inventory] } }) : { t: 'plain', v: transferRecord },
+                record: transferRecord }) : { t: 'plain', v: transferRecord },
         });
         const profileRows = ProfileRowsListResponseV1Schema.parse({ status: 'listed',
             rows: input.profile ? [{ id: profileId, revision: 1, content: { t: 'plain', v: profileRecord } }] : [],
@@ -1602,7 +1602,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         });
         const features = buildServerFeaturesResponse();
         if (input.providersEnabled) features.features.providers.enabled = true;
-        if (input.providerParsersEnabled) features.features.plugins = { enabled: true,
+        if (input.providerParsersEnabled) features.features.plugins = { ...features.features.plugins, enabled: true,
             ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } };
         const serverUrl = `https://${accountId}.test`;
         const settingsSnapshot = { version: 1, content: { t: 'plain' as const, v: {

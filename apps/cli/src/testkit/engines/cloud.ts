@@ -164,7 +164,7 @@ function cursor(): CloudVendor {
         if (signal?.aborted) onAbort();
         else signal?.addEventListener('abort', onAbort, { once: true });
         return { status: 200, finalUrl: request.url, headers: { 'content-type': 'text/event-stream' },
-          body: (async function* () {
+          chunks: (async function* () {
             yield encoder.encode(': heartbeat\n\n');
             await Promise.race([untilDisconnect, disconnect.promise]);
           })(),
@@ -291,7 +291,7 @@ function codex(): CloudVendor {
         return { executable: { kind: 'systemTool', id: { pluginId: 'happier.agent.codex', localId: toolId } }, executablePath: '/fixture/codex' };
       } },
       async spawn(request, options) {
-        const command = request.args.join(' ');
+        const command = (request.args ?? []).join(' ');
         if (command !== 'exec --cloud --json --skip-git-repo-check --env fixture -'
           && command !== `exec --cloud --json --skip-git-repo-check resume ${codexId} -`) {
           throw new Error(`Unexpected Codex command: ${command}`);
@@ -331,27 +331,27 @@ function kilo(): CloudVendor {
         return { executable: { kind: 'systemTool', id: { pluginId: 'happier.agent.kilo', localId: toolId } }, executablePath: '/fixture/kilo' };
       } },
       async spawn(request, options) {
-        if (request.args[2] !== 'start') throw new Error('Expected Kilo Cloud start');
+        if (request.args?.[2] !== 'start') throw new Error('Expected Kilo Cloud start');
         submissions.push(decoder.decode(request.stdin));
         results.set(messageId(), undefined);
         running = child(options?.signal, [{ cloudAgentSessionId: kiloId, messageId: messageId(), kiloSessionId: 'local-view-id', delivery: 'queued' }]);
         return running.handle;
       },
-      async run(request) {
-        const command = request.args[2];
-        if (command === 'send' && request.args.includes(kiloId)) {
-          submissions.push(decoder.decode(request.stdin));
+      async run({ args = [], stdin }) {
+        const command = args[2];
+        if (command === 'send' && args.includes(kiloId)) {
+          submissions.push(decoder.decode(stdin));
           results.set(messageId(), undefined);
           return processResult({ kind: 'exit', exitCode: 0 }, bytes({ cloudAgentSessionId: kiloId, messageId: messageId(), status: 'started' }));
         }
-        const id = request.args.at(-1)!;
-        if (command === 'result' && request.args.join(' ') === `--pure cloud result --session-id ${kiloId} --message-id ${id}` && results.has(id)) {
+        const id = args.at(-1);
+        if (command === 'result' && id && args.join(' ') === `--pure cloud result --session-id ${kiloId} --message-id ${id}` && results.has(id)) {
           reads.push(id);
           const end = results.get(id);
           return processResult({ kind: 'exit', exitCode: 0 }, bytes({ cloudAgentSessionId: kiloId, messageId: id,
             status: end ? 'completed' : 'running', ...(typeof end === 'object' ? { assistant: { messageId: 'assistant-' + id, text: end.text } } : {}) }));
         }
-        throw new Error(`Unexpected Kilo Cloud command ${request.args.join(' ')}`);
+        throw new Error(`Unexpected Kilo Cloud command ${args.join(' ')}`);
       },
     } },
     end(outcome) {

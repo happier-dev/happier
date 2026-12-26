@@ -1642,12 +1642,15 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
                         try {
                             const list = screen.root.findByType(NewSessionMachineSelectionContent);
                             const machine = materializeStorageMachines(machineListByServerIdState.value[otherServerId]!)[0]!;
-                            await act(async () => list.props.onSelectScopedMachine({ ...machine, serverId: otherServerId }));
+                            await act(async () => list.props.onSelectScopedMachine({ ...machine, serverId: otherServerId, serverName: otherHome.name }));
                         } finally {
                             await screen.unmount();
                         }
                     } else if (folderChoice) {
-                        const content = composer().pathPopover?.renderContent?.({ maxHeight: 420, requestClose: () => {} });
+                        const renderContent = composer().pathPopover?.renderContent;
+                        const content = typeof renderContent === 'function'
+                            ? renderContent({ maxHeight: 420, requestClose: () => {} })
+                            : renderContent;
                         if (!React.isValidElement<{ onSubmitSelectedPath: (path: string) => void }>(content)) throw new Error('Expected the real folder picker');
                         await act(async () => content.props.onSubmitSelectedPath(chosenPath));
                     } else {

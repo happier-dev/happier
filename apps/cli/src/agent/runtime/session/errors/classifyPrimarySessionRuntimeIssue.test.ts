@@ -44,7 +44,8 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     const admission = createOpenCodeServerRuntimeAssembly({ ctx, directory: '/repo',
       happierSessionId: 'native-open', endpoint: { mode: 'external-attach', baseUrl, credential: null },
       request: { kind: 'create', sessionId: 'native-open', cwd: '/repo', configuration: {
-        model: { value: selectedModel, updatedAtMs: 1 }, options: {},
+        mode: { value: null, updatedAtMs: 0 }, model: { value: selectedModel, updatedAtMs: 1 },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
       } },
     });
     if (offered) {
