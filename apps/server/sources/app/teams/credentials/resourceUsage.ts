@@ -121,7 +121,7 @@ export function projectTeamCredentialUsageCoverage(
 ) {
     const admissions: ScopedUsageEventRow[] = [];
     const externalCoverage = new Map<string, { tokenCovered: boolean; priced: boolean }>();
-    const agentCoverage = new Map<string, boolean>();
+    const agentCoverage = new Map<string, { tokenCovered: boolean; priced: boolean }>();
     let directRecordedUseOnly = input.directUsePossible;
     let agentObservationCount = 0;
     let externalTerminalObservationCount = 0;
@@ -147,10 +147,14 @@ export function projectTeamCredentialUsageCoverage(
             else externalCoverage.set(key, { tokenCovered, priced });
         } else {
             agentObservationCount += 1;
-            tokenObservationCount += 1;
+            // An Agent may report only a cost or its context; that measures no tokens.
+            const tokenCovered = resolveUsageMeasuredTokens(row.tokens).total !== null;
+            if (tokenCovered) tokenObservationCount += 1;
             if (row.sessionId !== null && row.turnId !== null) {
                 const key = agentCoverageKey(row);
-                agentCoverage.set(key, priced || agentCoverage.get(key) === true);
+                const existing = agentCoverage.get(key);
+                agentCoverage.set(key, { tokenCovered: tokenCovered || existing?.tokenCovered === true,
+                    priced: priced || existing?.priced === true });
             }
         }
     }
@@ -171,8 +175,8 @@ export function projectTeamCredentialUsageCoverage(
             const observation = admission.sessionId !== null && admission.turnId !== null
                 ? agentCoverage.get(agentCoverageKey(admission))
                 : undefined;
-            if (!admission.sessionId || !admission.turnId || observation === undefined) uncoveredAdmissionCount += count;
-            if (!observation) uncoveredCostAdmissionCount += count;
+            if (!observation?.tokenCovered) uncoveredAdmissionCount += count;
+            if (!observation?.priced) uncoveredCostAdmissionCount += count;
         }
     }
     const tokenCoverage = tokenObservationCount === 0

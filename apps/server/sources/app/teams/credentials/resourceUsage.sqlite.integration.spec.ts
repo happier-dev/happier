@@ -17,6 +17,7 @@ import { buildTeamCredentialUsageExportFromRecipientProjectionV1, TeamCredential
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { UsageFileResultSchema } from '@happier-dev/protocol/usage/usageExport';
 import { resolveEffectiveUsageCostUsd } from '@happier-dev/protocol/usage/usageCostFacts';
+import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 
 const TEST_AUTHENTICATION = {
   env: process.env,
@@ -469,6 +470,42 @@ describe('Team credential resource usage query', () => {
       costCoverage: 'partial',
       unobservedExternalRequestCount: 0,
     });
+  });
+
+  it.each([
+    ['a measured zero', [{ totalTokens: 0 }], 'complete', 0],
+    ['measured parts without a total', [{ inputTokens: 3 }], 'complete', 3],
+    ['only a cost', [{ reportedCostUsd: 0.02, costSource: 'provider_reported' }], 'unavailable', null],
+    ['a cost and a later measurement of the same turn', [{ reportedCostUsd: 0.02, costSource: 'provider_reported' }, { totalTokens: 7 }], 'complete', 7],
+    ['only a cost beside a measured turn', [{ reportedCostUsd: 0.02, costSource: 'provider_reported' }, { turnId: 'second-turn', totalTokens: 7 }], 'partial', 7],
+  ] as const)('covers Agent tokens only where the Agent measured them: %s', async (_name, observations, tokenCoverage, measured) => {
+    const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const team = await db.team.create({ data: { name: randomUUID() } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'admin' } });
+    const resource = await db.teamCredentialResource.create({ data: {
+      teamId: team.id, custodianAccountId: manager.id, displayName: 'Measured provider',
+      disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', sourceBindingJson: '{}',
+      allMembersDeliveryMode: 'brokered',
+    } });
+    const session = await db.session.create({ data: {
+      accountId: manager.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+    } });
+    const observedAt = new Date();
+    const base = { accountId: manager.id, sessionId: session.id, turnId: 'first-turn', observedAt, scope: 'turn_delta',
+      teamCredentialResourceId: resource.id, teamCredentialActorAccountId: manager.id, credentialDeliveryMode: 'brokered' };
+    const rows = observations.map(observation => ({ ...base, agentId: 'codex', source: 'codex_app_server', ...observation }));
+    await db.usageEvent.createMany({ data: [
+      ...[...new Set(rows.map(row => row.turnId))].map(turnId => ({ ...base, turnId, requestCount: 1,
+        agentId: 'team_credential_broker', source: 'team_credential_admission' })),
+      ...rows,
+    ] });
+    const result = await queryTeamCredentialUsage(manager.id, {
+      resourceId: resource.id, startMs: observedAt.getTime() - 1, endMs: observedAt.getTime() + 1,
+      granularity: 'day', costMode: 'auto',
+    }, TEST_AUTHENTICATION);
+    if ('ok' in result) throw new Error('expected usage result');
+    expect(result.coverage.tokenCoverage).toBe(tokenCoverage);
+    expect(resolveUsageMeasuredTokens(result.totals.tokens).total).toBe(measured);
   });
 
   it('does not let an unrelated Agent observation cover another admitted request', async () => {
