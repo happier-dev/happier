@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { resolvePendingActivationBanner } from './resolvePendingActivationBanner';
 import { deriveManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
-import { PendingActivationAuthorizationV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { PendingActivationAuthorizationV1Schema, type PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { getPendingMessageVisualState, resolveSessionDeliveryFailure } from './pendingMessageVisualState';
 import { t } from '@/text';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -46,7 +46,7 @@ describe('resolvePendingActivationBanner', () => {
     });
     it('explains why a guest’s queued message waits after the computer sign-in ends', () => {
         const input = { authorization: waiting, activeAt: 100, active: false, machineReachable: true, canWrite: true,
-            pendingMessages: [{ ...rows[1], pendingActivationHoldReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 }] };
+            pendingMessages: [{ ...rows[1]!, pendingActivationHoldReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 }] };
         expect(resolvePendingActivationBanner(input)).toMatchObject({
             titleKey: 'errors.stoppedSessionOnOthersMachine', row: { localId: 'p2' }, primaryAction: 'resume',
         });
