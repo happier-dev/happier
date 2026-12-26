@@ -13,6 +13,7 @@ import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/ui/text/Text';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useSelectionBarPlacement } from './useSelectionBarPlacement';
 import type { SelectionBarListType } from './selectionBarListTypes';
 import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
@@ -44,6 +45,7 @@ function CoreSelectionBarText(props: React.ComponentProps<HappierSelectionAction
 const CORE_SELECTION_BAR_HOST: HappierSelectionActionBarHost = {
     VerbStrip: SelectionBarVerbStrip,
     Text: CoreSelectionBarText,
+    formatCount: formatWithCachedNumberFormatter,
     OverflowMenu: CoreSelectionBarOverflowMenu,
     ActionHint: CoreSelectionBarActionHint,
     renderGlyph: (glyph, color, size) => <Icon name={glyph === 'dismiss' ? 'x' : glyph === 'more' ? 'dots-three' : glyph === 'restore' ? 'caret-up' : 'caret-down'} size={size} color={color} />,

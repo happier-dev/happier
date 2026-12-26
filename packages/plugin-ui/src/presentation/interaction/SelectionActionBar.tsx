@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { Animated, I18nManager, View, type ScrollView, type LayoutChangeEvent } from 'react-native';
 
-import { useOptionalHappierUiAccessibility, useOptionalHappierUiPlatform } from '../../environment/context.js';
+import { useOptionalHappierUiAccessibility, useOptionalHappierUiLocalization, useOptionalHappierUiPlatform } from '../../environment/context.js';
 import { useHappierTouchPrimaryPointer } from '../../environment/interactiveTarget.js';
 import type { HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
 import { resolveHappierBarFit } from '../navigation/barFit.js';
 import { resolveHappierTabKeySelection } from '../navigation/Tabs.js';
 import { resolveHappierCollectionSpaceStripRevealX } from '../collection/CollectionSpacesStrip.js';
 import { HappierScrollArea } from '../layout/Layout.js';
+import { createNumberFormatter } from '../data/numberFormatter.js';
 import { HAPPIER_MOTION_V1 } from './motion.js';
 import { HappierPressable } from './Pressable.js';
 import { HAPPIER_PRESS_FEEDBACK_V1 } from './pressFeedback.js';
@@ -78,6 +79,7 @@ export type HappierSelectionActionBarOverflowItem = Readonly<{
 export type HappierSelectionActionBarGlyph = 'dismiss' | 'more' | 'expand' | 'collapse' | 'restore';
 
 export type HappierSelectionActionBarHost = Readonly<{
+  formatCount?: (count: number) => string;
   VerbStrip?: ComponentType<import('../layout/Layout.js').HappierScrollAreaProps & Readonly<{ scrolling: boolean }>>;
   Text: ComponentType<Readonly<{
     children: string;
@@ -280,13 +282,12 @@ function actionBoxStyle(geometry: Geometry, labels: 'shown' | 'hidden'): Happier
     : { height: geometry.action, width: geometry.action, alignItems: 'center', justifyContent: 'center', borderRadius: geometry.actionRadius };
 }
 
-function formatCount(count: number): string {
-  return count.toLocaleString();
-}
+const formatCount = createNumberFormatter({ maximumFractionDigits: 3 });
 
 export function HappierSelectionActionBar(props: HappierSelectionActionBarProps) {
   const accessibility = useOptionalHappierUiAccessibility();
   const platform = useOptionalHappierUiPlatform();
+  const locale = useOptionalHappierUiLocalization()?.locale;
   const touchPrimaryPointer = useHappierTouchPrimaryPointer(platform?.platform);
   const reducedMotion = props.reducedMotion ?? accessibility?.reducedMotion ?? false;
   // One material for every bar: the host's selection-bar material (its floating edge and lift), the same one core's own
@@ -421,7 +422,10 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   const hinted = (label: string, shortcutCommandId: string | undefined, key: string, node: ReactNode, hidden?: boolean) => (Hint
     ? <Hint key={key} label={label} shortcutCommandId={shortcutCommandId} hidden={hidden}>{node}</Hint>
     : node);
-  const countText = (labels: 'shown' | 'hidden') => (labels === 'hidden' && presented.count !== undefined ? formatCount(presented.count) : presented.label ?? '');
+  const shortCount = presented.count === undefined
+    ? undefined
+    : props.host.formatCount?.(presented.count) ?? formatCount(presented.count, locale);
+  const countText = (labels: 'shown' | 'hidden') => (labels === 'hidden' ? shortCount : undefined) ?? presented.label ?? '';
   const countTextStyle = capsule ? capsuleLabelTextStyle : labelTextStyle;
   const chip = presented.selectAll !== undefined && presented.count !== undefined;
 

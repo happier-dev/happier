@@ -495,6 +495,22 @@ describe('HappierSelectionActionBar count chip', () => {
     }
   });
 
+  it('uses the surface locale for the compact count', () => {
+    const context = createSurfaceContext({ locale: 'de-DE' });
+    const mounted = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <HappierSelectionActionBar visible label="1.234 ausgewählt" count={1234} actions={actions(() => {})}
+          dismiss={{ label: 'Clear selection', onPress: () => {} }} colors={COLORS} host={host} reducedMotion />
+      </PluginUiProvider>,
+    );
+    try {
+      const measuredLabels = Array.from(mounted.container.querySelectorAll('span'), (node) => node.textContent);
+      expect(measuredLabels).toContain('1.234');
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('prints the count as plain text when the consumer offers no Select all', () => {
     const mounted = mountThroughReactNativeWeb(
       <HappierSelectionActionBar visible label="2 selected" count={2} actions={actions(() => {})}
