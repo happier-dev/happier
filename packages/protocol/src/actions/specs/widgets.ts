@@ -1,4 +1,5 @@
 import { lazyActionSpecArray, lazyActionSpecRecord } from '../lazyActionSpecValue.js';
+import { phrase } from './approvalPhrase.js';
 
 import type { ApprovalPresentationContext, PreNormalizedActionSpec } from '../actionSpecs.js';
 import type { InputFieldHint } from '../../inputs/inputFields.js';
@@ -107,25 +108,26 @@ function sentenceCaseIdentifier(value: unknown, fallback: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-function quote(value: string): string {
-  return `“${value}”`;
-}
-
-function widgetSurfaceApprovalLabel(surface: ReturnType<typeof readWidgetActionSurfaceV1>, presentation?: ApprovalPresentationContext['widgetPresentation']): string {
-  if (!surface) return 'the selected surface';
+function widgetSurfaceApprovalLabel(surface: ReturnType<typeof readWidgetActionSurfaceV1>, context?: ApprovalPresentationContext,
+  presentation?: ApprovalPresentationContext['widgetPresentation']): string {
+  if (!surface) return phrase(context, 'the selected surface');
   const owner = surface.owner;
   if (owner.kind === 'corePage') {
-    return `${sentenceCaseIdentifier(owner.pageId, 'Page')} · ${sentenceCaseIdentifier(owner.area, 'Main')} area`;
+    return phrase(context, '{page} · {area} area', {
+      page: sentenceCaseIdentifier(owner.pageId, 'Page'), area: sentenceCaseIdentifier(owner.area, 'Main'),
+    });
   }
   if (owner.kind === 'pluginArea') {
-    if (presentation?.pageName?.trim()) return `${presentation.pageName.trim()} · ${presentation.areaName?.trim() || sentenceCaseIdentifier(owner.area, 'Main')}`;
-    return `Plugin page · ${sentenceCaseIdentifier(owner.area, 'Main')} area`;
+    const area = sentenceCaseIdentifier(owner.area, 'Main');
+    if (presentation?.pageName?.trim()) return `${presentation.pageName.trim()} · ${presentation.areaName?.trim() || area}`;
+    return phrase(context, 'Plugin page · {area} area', { area });
   }
-  if (owner.kind === 'project') return owner.layoutId ? 'Project dashboard' : 'Project · Overview';
-  if (owner.kind === 'sessionBoard') return 'Session board';
-  if (owner.kind === 'workBoard') return 'Work board';
-  if (owner.kind === 'companion') return 'Session companion';
-  return 'Home';
+  if (owner.kind === 'project') return owner.layoutId
+    ? phrase(context, 'Project dashboard') : phrase(context, 'Project · Overview');
+  if (owner.kind === 'sessionBoard') return phrase(context, 'Session board');
+  if (owner.kind === 'workBoard') return phrase(context, 'Work board');
+  if (owner.kind === 'companion') return phrase(context, 'Session companion');
+  return phrase(context, 'Home');
 }
 
 function readRecord(value: unknown): Readonly<Record<string, unknown>> {
@@ -141,58 +143,78 @@ function widgetApprovalName(raw: unknown): string | null {
   return definition.success ? readBuiltinWidgetDescriptorV1(definition.data)?.title ?? null : null;
 }
 
-/** A widget the input names reads by that name; one it cannot name is described, never quoted as "widget". */
-function widgetApprovalPhrase(raw: unknown): string {
-  const name = widgetApprovalName(raw);
-  if (name) return quote(name);
-  return WidgetDefinitionRefV1Schema.safeParse(readRecord(raw).definition).data?.kind === 'artifact' ? 'a saved widget' : 'the widget';
-}
-
-function widgetGroupApprovalContents(raw: unknown): string {
+function widgetGroupApprovalContents(raw: unknown, context?: ApprovalPresentationContext): string {
   const group = readRecord(raw);
   const children = Array.isArray(group.children) ? group.children : [];
-  const names = children.map(child => widgetApprovalName(readRecord(child).instance) ?? 'Widget');
-  return names.length ? ` with ${names.join(' · ')}` : '';
+  return children.map(child => widgetApprovalName(readRecord(child).instance) ?? phrase(context, 'Widget')).join(' · ');
 }
 
 /** Domain-owned approval sentence for widget mutations; raw structured operands stay in Details. */
 function describeWidgetActionApprovalSummary(actionId: WidgetInstanceActionIdV1, input: unknown, context?: ApprovalPresentationContext): string | null {
   const value = readRecord(input);
   const surface = readWidgetActionSurfaceV1(input);
-  const target = widgetSurfaceApprovalLabel(surface, context?.widgetPresentation);
+  const target = widgetSurfaceApprovalLabel(surface, context, context?.widgetPresentation);
   const instance = readRecord(value.instance);
   const group = readRecord(value.group);
-  const capture = readRecord(value.capture);
-  const captureSurface = readWidgetActionSurfaceV1({ surface: capture.surface });
-  const item = context?.widgetPresentation?.widgetName?.trim() ? quote(context.widgetPresentation.widgetName.trim()) : widgetApprovalPhrase(instance);
-  const groupName = sentenceCaseIdentifier(value.title ?? group.title, 'group');
+  const widgetName = context?.widgetPresentation?.widgetName?.trim() || widgetApprovalName(instance);
+  const item = widgetName ? phrase(context, '“{widgetName}”', { widgetName })
+    : WidgetDefinitionRefV1Schema.safeParse(instance.definition).data?.kind === 'artifact'
+      ? phrase(context, 'a saved widget') : phrase(context, 'the widget');
+  const groupName = sentenceCaseIdentifier(value.title ?? group.title, '') || phrase(context, 'group');
   const size = typeof value.size === 'string' ? value.size : null;
-  const width = typeof value.width === 'string' ? `${value.width} width` : null;
+  const width = typeof value.width === 'string' ? value.width : null;
 
   switch (actionId) {
-    case 'widgets.item.add': return `Add ${item}${size ? ` (${size})` : ''} to ${target}.`;
-    case 'widgets.item.remove': return `Remove ${item} from ${target}.`;
-    case 'widgets.item.move': return `Move ${item} to ${widgetSurfaceApprovalLabel(readWidgetActionDestinationV1(input) ?? surface)}.`;
-    case 'widgets.item.rename': return `Rename ${item} to ${value.displayName === null ? 'its default name' : quote(sentenceCaseIdentifier(value.displayName, 'widget'))} on ${target}.`;
-    case 'widgets.item.size.set': return `Resize ${item} to ${size ?? width ?? 'the selected size'} on ${target}.`;
-    case 'widgets.item.frame.set': return `Show ${item} with ${value.frameStyle === null ? 'the surface default frame' : `${String(value.frameStyle)} framing`} on ${target}.`;
-    case 'widgets.item.network.set': return `Change network access for ${item} on ${target}.`;
-    case 'widgets.item.inputs.set': return `Change settings for ${item} on ${target}.`;
-    case 'widgets.item.inputs.reset': return `Reset settings for ${item} on ${target}.`;
-    case 'widgets.item.refresh': return `Refresh ${item} on ${target}.`;
-    case 'widgets.group.create': return `Create ${quote(groupName)} on ${target}.`;
-    case 'widgets.group.add': {
-      return `Add ${quote(groupName)} to ${target}${widgetGroupApprovalContents(group)}.`;
+    case 'widgets.item.add': return size
+      ? phrase(context, 'Add {widget} ({size}) to {surface}.', { widget: item, size, surface: target })
+      : phrase(context, 'Add {widget} to {surface}.', { widget: item, surface: target });
+    case 'widgets.item.remove': return phrase(context, 'Remove {widget} from {surface}.', { widget: item, surface: target });
+    case 'widgets.item.move': return phrase(context, 'Move {widget} to {destination}.', {
+      widget: item, destination: widgetSurfaceApprovalLabel(readWidgetActionDestinationV1(input) ?? surface, context),
+    });
+    case 'widgets.item.rename': return value.displayName === null
+      ? phrase(context, 'Rename {widget} to its default name on {surface}.', { widget: item, surface: target })
+      : phrase(context, 'Rename {widget} to “{newName}” on {surface}.', {
+        widget: item, newName: sentenceCaseIdentifier(value.displayName, '') || phrase(context, 'widget'), surface: target,
+      });
+    case 'widgets.item.size.set': {
+      if (size !== null) return phrase(context, 'Resize {widget} to {size} on {surface}.', { widget: item, size, surface: target });
+      if (width !== null) return phrase(context, 'Resize {widget} to {width} width on {surface}.', { widget: item, width, surface: target });
+      return phrase(context, 'Resize {widget} to the selected size on {surface}.', { widget: item, surface: target });
     }
-    case 'widgets.group.ungroup': return `Ungroup ${quote(groupName)} on ${target}.`;
-    case 'widgets.group.set': return `Change ${quote(groupName)}${width ? ` to ${width}` : ''} on ${target}.`;
-    case 'widgets.group.inputs.set': return `Change shared settings for ${quote(groupName)} on ${target}.`;
-    case 'widgets.area.layout.create': return `Create ${quote(sentenceCaseIdentifier(value.name, 'dashboard'))} on ${target}.`;
-    case 'widgets.area.layout.rename': return `Rename the dashboard to ${quote(sentenceCaseIdentifier(value.name, 'dashboard'))} on ${target}.`;
-    case 'widgets.area.layout.delete': return `Delete the selected view from ${target}.`;
-    case 'widgets.area.layout.reorder': return `Reorder the selected dashboard on ${target}.`;
-    case 'widgets.area.layout.reset': return `Reset ${target} to its preset.`;
-    case 'widgets.area.layout.undo': return `Undo the dashboard reset on ${widgetSurfaceApprovalLabel(captureSurface)}.`;
+    case 'widgets.item.frame.set': return value.frameStyle === null
+      ? phrase(context, 'Show {widget} with the surface default frame on {surface}.', { widget: item, surface: target })
+      : phrase(context, 'Show {widget} with {frameStyle} framing on {surface}.', {
+        widget: item, frameStyle: String(value.frameStyle), surface: target,
+      });
+    case 'widgets.item.network.set': return phrase(context, 'Change network access for {widget} on {surface}.', { widget: item, surface: target });
+    case 'widgets.item.inputs.set': return phrase(context, 'Change settings for {widget} on {surface}.', { widget: item, surface: target });
+    case 'widgets.item.inputs.reset': return phrase(context, 'Reset settings for {widget} on {surface}.', { widget: item, surface: target });
+    case 'widgets.item.refresh': return phrase(context, 'Refresh {widget} on {surface}.', { widget: item, surface: target });
+    case 'widgets.group.create': return phrase(context, 'Create “{group}” on {surface}.', { group: groupName, surface: target });
+    case 'widgets.group.add': {
+      const widgets = widgetGroupApprovalContents(group, context);
+      return widgets
+        ? phrase(context, 'Add “{group}” to {surface} with {widgets}.', { group: groupName, surface: target, widgets })
+        : phrase(context, 'Add “{group}” to {surface}.', { group: groupName, surface: target });
+    }
+    case 'widgets.group.ungroup': return phrase(context, 'Ungroup “{group}” on {surface}.', { group: groupName, surface: target });
+    case 'widgets.group.set': return width !== null
+      ? phrase(context, 'Change “{group}” to {width} width on {surface}.', { group: groupName, width, surface: target })
+      : phrase(context, 'Change “{group}” on {surface}.', { group: groupName, surface: target });
+    case 'widgets.group.inputs.set': return phrase(context, 'Change shared settings for “{group}” on {surface}.', { group: groupName, surface: target });
+    case 'widgets.area.layout.create': return phrase(context, 'Create “{dashboard}” on {surface}.', {
+      dashboard: sentenceCaseIdentifier(value.name, '') || phrase(context, 'dashboard'), surface: target,
+    });
+    case 'widgets.area.layout.rename': return phrase(context, 'Rename the dashboard to “{dashboard}” on {surface}.', {
+      dashboard: sentenceCaseIdentifier(value.name, '') || phrase(context, 'dashboard'), surface: target,
+    });
+    case 'widgets.area.layout.delete': return phrase(context, 'Delete the selected view from {surface}.', { surface: target });
+    case 'widgets.area.layout.reorder': return phrase(context, 'Reorder the selected dashboard on {surface}.', { surface: target });
+    case 'widgets.area.layout.reset': return phrase(context, 'Reset {surface} to its preset.', { surface: target });
+    case 'widgets.area.layout.undo': return phrase(context, 'Undo the dashboard reset on {surface}.', {
+      surface: widgetSurfaceApprovalLabel(readWidgetActionSurfaceV1({ surface: readRecord(value.capture).surface }), context),
+    });
     default: return null;
   }
 }
@@ -437,21 +459,34 @@ export const WIDGET_LAYOUT_FRAGMENT_ACTION_SPECS_V1: readonly (PreNormalizedActi
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: WidgetLayoutFragmentActionInputSchemasV1[id], outputSchema: WidgetLayoutFragmentActionOutputSchemasV1[id],
-    approvalPresentation: { summary: input => {
+    approvalPresentation: { summary: (input, context) => {
       const value = readRecord(input);
       const fragment = readRecord(value.fragment);
-      const name = readWidgetLayoutFragmentApprovalNameV1(input);
       // Without a captured original name, a rename only supplies its new name.
-      const targetName = id === 'widgets.fragment.update'
-        ? typeof fragment.name === 'string' && fragment.name.trim() ? fragment.name.trim() : null : name;
-      const target = targetName ? quote(targetName) : 'the saved group';
-      const patch = readRecord(value.patch);
+      const name = readWidgetLayoutFragmentApprovalNameV1(id === 'widgets.fragment.update' ? { fragment } : input, context);
       switch (id) {
-        case 'widgets.fragment.create': return `Save ${name ? quote(name) : 'the group'} to Your widgets${widgetGroupApprovalContents(fragment.group)}.`;
-        case 'widgets.fragment.update': return typeof patch.name === 'string' && patch.name.trim()
-          ? `Rename ${target} to ${quote(patch.name.trim())} in Your widgets.` : `Change ${target} in Your widgets.`;
-        case 'widgets.fragment.duplicate': return `Duplicate ${target} in Your widgets.`;
-        case 'widgets.fragment.delete': return `Delete ${target} from Your widgets.`;
+        case 'widgets.fragment.create': {
+          const group = name ? phrase(context, '“{groupName}”', { groupName: name }) : phrase(context, 'the group');
+          const widgets = widgetGroupApprovalContents(fragment.group, context);
+          return widgets
+            ? phrase(context, 'Save {group} to Your widgets with {widgets}.', { group, widgets })
+            : phrase(context, 'Save {group} to Your widgets.', { group });
+        }
+        case 'widgets.fragment.update': {
+          const rename = readRecord(value.patch).name;
+          if (typeof rename === 'string' && rename.trim()) {
+            const newName = rename.trim();
+            return name
+              ? phrase(context, 'Rename “{group}” to “{newName}” in Your widgets.', { group: name, newName })
+              : phrase(context, 'Rename the saved group to “{newName}” in Your widgets.', { newName });
+          }
+          return name ? phrase(context, 'Change “{group}” in Your widgets.', { group: name })
+            : phrase(context, 'Change the saved group in Your widgets.');
+        }
+        case 'widgets.fragment.duplicate': return name ? phrase(context, 'Duplicate “{group}” in Your widgets.', { group: name })
+          : phrase(context, 'Duplicate the saved group in Your widgets.');
+        case 'widgets.fragment.delete': return name ? phrase(context, 'Delete “{group}” from Your widgets.', { group: name })
+          : phrase(context, 'Delete the saved group from Your widgets.');
         default: return null;
       }
     } },

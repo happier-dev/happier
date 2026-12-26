@@ -121,3 +121,14 @@ it('translates the captured Crew changes and preserves a legacy preview', async 
         .toBe('„Morning“ aktualisieren. Sam entfernen. Rose hinzufügen.');
     expect(readApprovalPreviewSummary({ summary }, request)).toBe(summary);
 });
+
+it('translates the captured name of a saved widget group', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const request = { actionId: 'widgets.fragment.delete',
+        actionArgs: { account: { serverId: 'home', accountId: 'account' }, artifactId: 'saved-group' } };
+    const summary = 'Delete “Old checks” from Your widgets.';
+    expect(readApprovalPreviewSummary({ summary, widgetLibraryName: 'Old checks' }, request))
+        .toBe('„Old checks“ aus „Deine Widgets“ löschen.');
+    expect(readApprovalPreviewSummary({ summary }, request)).toBe(summary);
+});

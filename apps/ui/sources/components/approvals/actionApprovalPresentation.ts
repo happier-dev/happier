@@ -183,10 +183,6 @@ export function readApprovalPreviewSummary(preview: unknown, request?: ApprovalS
         const presentation = presentActionApproval(presentationInput);
         return presentation.governance ? presentation.summary : null;
     }
-    // A library item's removed name comes from its owner at capture time.
-    const libraryName = readRecord(preview).widgetLibraryName;
-    if (WidgetLayoutFragmentActionIdV1Schema.safeParse(actionId.data).success
-        && typeof libraryName === 'string' && libraryName.trim()) return storedSummary;
     const spec = getActionSpec(actionId.data);
     // Confirm input carries the copy removals agreed at preparation, including an explicit empty list.
     const restoreReview = actionId.data === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1
@@ -571,12 +567,15 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     let homeLayoutTitle: string | null = null;
     const phase = readGovernanceApprovalPhase(input);
     const previewFacts = readRecord(input.preview);
+    const widgetLibraryName = WidgetLayoutFragmentActionIdV1Schema.safeParse(spec.id).success
+        ? readNonEmptyString(previewFacts.widgetLibraryName) : undefined;
     const crewUpdate = spec.id === CREW_UPDATE_ACTION_ID_V1 ? CrewUpdateApprovalFactsSchema.safeParse(previewFacts.crewUpdate).data : undefined;
     const deploymentRestoreSnapshotUnavailable = spec.id === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1
         ? DeploymentNativeSnapshotUnavailableV1Schema.safeParse(previewFacts.snapshotUnavailable).data : undefined;
     let usesPhrase = false;
     const summaryContext: ApprovalPresentationContext = {
         readSettingDeclaration: readVoiceSettingsDeclaration,
+        ...(widgetLibraryName ? { widgetLibraryName } : {}),
         ...(crewUpdate ? { crewUpdate } : {}),
         ...(deploymentRestoreSnapshotUnavailable ? { deploymentRestoreSnapshotUnavailable } : {}),
         phrase: (template, values) => {
@@ -609,7 +608,10 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         ? carriedSummary.slice(0, -spawnCredentialSuffix.length) : carriedSummary;
     // An Action's declared description tells an agent how to call it; it is never the person's review copy,
     // even when a receiver carries it as its summary. The person reads `approvalPresentation.summary` and facts.
-    const agentInstructions = authoredSummary === spec.description?.trim() || authoredSummary === spec.inputHints?.description?.trim();
+    const legacySettingsInstructions = usesPhrase && Object.hasOwn(SettingsDeclarationActionInputSchemasV1, spec.id)
+        && authoredSummary === 'Discover declared settings, read or change bound preferences';
+    const agentInstructions = legacySettingsInstructions
+        || authoredSummary === spec.description?.trim() || authoredSummary === spec.inputHints?.description?.trim();
     // The generated sentence ends with a full stop its Action may leave out; that alone does not make it authored copy.
     const generatedSummary = authoredSummary && `${authoredSummary}.` === summarySource ? authoredSummary : summarySource;
     const distinctAuthoredSummary = authoredSummary && !agentInstructions && authoredSummary !== generatedSummary

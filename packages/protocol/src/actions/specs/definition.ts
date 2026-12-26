@@ -97,6 +97,8 @@ export type ApprovalPresentationContext = Readonly<{
   formatPath?: (path: string) => string;
   /** Names captured from the admitted widget/catalog owners; presentation only, never routing. */
   widgetPresentation?: Readonly<{ widgetName?: string; pageName?: string; areaName?: string }>;
+  /** The saved widget group name captured by its library owner. */
+  widgetLibraryName?: string;
   /** The presenting client's canonical quantity formatter; never changes executable input. */
   formatDataBytes?: (bytes: number, options: Readonly<{ kind: 'memory' | 'storage' }>) => string;
   /** A localized view of the admitted Workflow trigger. */
