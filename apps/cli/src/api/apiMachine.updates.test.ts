@@ -645,7 +645,7 @@ describe('ApiMachineClient updates', () => {
     } finally { await client.shutdown(); }
   });
 
-  it("records a manager's change with the owner's key and then reads a fresh key worklist", async () => {
+  it("applies a manager's share and recognizes a later Use to Manage approval before its push arrives", async () => {
     const persistence = await import('@/persistence');
     const { runWithServerHttpBaseUrl } = await import('./client/serverHttpBaseUrl');
     const installationStore = await import('@/daemon/identity/store');
@@ -684,6 +684,7 @@ describe('ApiMachineClient updates', () => {
       ? { status: 200, data: { results: [{ machineId: identity.machineId, status: 'found', machine: row }] } } : { status: 404, data: { error: 'not_found' } });
     const recordedAtWorklist: boolean[] = [];
     let granted = false;
+    let bobLevel = 'view';
     let releaseEarlyPass: (() => void) | undefined;
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       const { pathname } = new URL(url);
@@ -695,7 +696,7 @@ describe('ApiMachineClient updates', () => {
         ? [{ cursor: 1, kind: 'machineRecipientAccess', entityId: identity.machineId, changedAt: 1 }] : [], nextCursor: granted ? 1 : 0 } };
       if (pathname === `/v1/machines/${identity.machineId}`) return { status: 200, data: { machine: row } };
       if (pathname === `/v1/machines/${identity.machineId}/access`) return { status: 200, data: { machineId: identity.machineId, custodian, access,
-        canManage: true, ownDirectGrant: false, ownAccessSources: [], grants: [{ principal: bob, level: 'view' }, { principal: { kind: 'account', accountId: 'mona' }, level: 'admin' }]
+        canManage: true, ownDirectGrant: false, ownAccessSources: [], grants: [{ principal: bob, level: bobLevel }, { principal: { kind: 'account', accountId: 'mona' }, level: 'admin' }]
           .map(grant => ({ machineId: identity.machineId, ...grant, display: { name: 'Somebody' }, readiness: 'key_pending', audience: [], removal: { losesAccessAccountIds: [] } })) } };
       if (pathname === `/v1/machines/${identity.machineId}/data-key-envelopes`) {
         recordedAtWorklist.push(metadataVersion > 1);
@@ -717,10 +718,14 @@ describe('ApiMachineClient updates', () => {
     bindApiSessionSocketSequenceMock(ioMock, [socket, createApiSessionSocketStub()]);
     const { ApiMachineClient } = await import('./apiMachine');
     const { RpcHandlerManager } = await import('./rpc/RpcHandlerManager');
+    const loadMachine = vi.fn(async () => ({
+      id: identity.machineId, encryptionMode: 'e2ee' as const, encryptionKey: key, encryptionVariant: 'dataKey' as const,
+      dataEncryptionKey: caller, metadata: metadata as typeof base, metadataVersion, daemonState: null, daemonStateVersion: 0,
+    }));
     const client = runWithServerHttpBaseUrl('https://owner-home.test', () => new ApiMachineClient(token, {
       id: identity.machineId, encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey', dataEncryptionKey: caller,
       metadata: metadata as typeof base, metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
-    }, undefined, { resolveCurrentServerIdentityId: () => identity.homeId }));
+    }, undefined, { resolveCurrentServerIdentityId: () => identity.homeId, loadMachine }));
     client.onConnectedServicesProjection(async () => {});
     await seedActiveAccountSnapshot(token);
     try {
@@ -747,6 +752,42 @@ describe('ApiMachineClient updates', () => {
       expect(await socketRpcCodec.decodeResult(content, { ok: true, result: await answer }, callId)).toEqual({ status: 'applied' });
       expect((await openMachineOwnerShareStatementV1(metadata.ownerShareStatement, identity, contentRoot))?.use?.accountIds).toEqual(['bob']);
       expect(recordedAtWorklist.at(-1)).toBe(true);
+
+      const mona = { kind: 'account', accountId: 'mona' } as const;
+      const manageAsBob = async (role: 'use' | 'manage', version: number) => {
+        const response = await manager.handleRequest({
+          method, params: await socketRpcCodec.encodeParams(content,
+            { machineId: identity.machineId, principal: mona, role: 'manage' }, { method, callId }),
+          machineAdmission: { machineId: identity.machineId, installationId: identity.installationId,
+            custodianAccountId: identity.accountId, actorAccountId: bob.accountId,
+            role, encryptionMode: 'e2ee', metadataVersion: version },
+        }, undefined, 'authenticated_home_socket');
+        return typeof response === 'string'
+          ? await socketRpcCodec.decodeResult(content, { ok: true, result: response }, callId)
+          : response;
+      };
+      expect(await manageAsBob('use', metadataVersion)).toMatchObject({ errorCode: 'RPC_FORBIDDEN' });
+      const readsBeforeApproval = loadMachine.mock.calls.length;
+      bobLevel = 'admin';
+      // The Home saves Manage before the owner's App publishes the signed statement.
+      expect(await manageAsBob('manage', metadataVersion)).toMatchObject({ errorCode: 'machine_manage_required' });
+      expect(loadMachine.mock.calls).toHaveLength(readsBeforeApproval);
+      expect(await updateMachineOwnerShareStatementV1({
+        identity, contentRoot, randomBytes: getRandomBytes, change: { principal: bob, role: 'manage' },
+        port: {
+          read: async () => ({ status: 'ready', metadata, metadataVersion }),
+          compareAndSwap: async input => {
+            metadata = input.metadata;
+            return { status: 'applied', metadata, metadataVersion: ++metadataVersion };
+          },
+        },
+      })).toBe('applied');
+      // Keep this receiver connected but withhold the metadata push. The next admitted request
+      // already carries the Home's version of the newly published statement.
+      expect(await manageAsBob('manage', metadataVersion)).toMatchObject({ status: 'applied' });
+      expect(loadMachine.mock.calls).toHaveLength(readsBeforeApproval + 1);
+      expect(await manageAsBob('manage', metadataVersion)).toMatchObject({ status: 'applied' });
+      expect(loadMachine.mock.calls).toHaveLength(readsBeforeApproval + 1);
     } finally { releaseEarlyPass?.(); await client.shutdown(); }
   });
 

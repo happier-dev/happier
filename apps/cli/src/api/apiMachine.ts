@@ -2099,9 +2099,13 @@ export class ApiMachineClient {
                 if (restrictedScope !== undefined) return { installed, restrictedScope };
                 return {
                     installed,
-                    read: async () => {
+                    read: async admittedMetadataVersion => {
                         const authority = await captureRecipientPreparationAuthority(signal ?? new AbortController().signal);
                         if (!authority) return null;
+                        if (admittedMetadataVersion !== undefined && admittedMetadataVersion > this.machine.metadataVersion) {
+                            await this.refreshMachineFromServer(signal);
+                            if (!authority.isCurrent() || !this.machineContentReady) return null;
+                        }
                         const material = readCliMachineOwnerShareMaterial(authority.credential, readMachineRuntimeServerHttpBaseUrl(), signal);
                         return material ? { ...material, statement: this.machine.metadata?.ownerShareStatement, metadataVersion: this.machine.metadataVersion } : null;
                     },

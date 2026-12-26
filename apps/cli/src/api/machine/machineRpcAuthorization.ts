@@ -688,7 +688,7 @@ export type MachineRpcAdmissionBoundary = Readonly<{
   machineId: string;
   /** Restricted installations have no owner content root. */
   readOwnerShareCustody?: (signal?: AbortSignal) => (Readonly<{ installed: Readonly<{ token: string }> }> & (
-    | Readonly<{ read: () => Promise<(MachineOwnerShareMaterialV1 & Readonly<{ statement: unknown; metadataVersion?: number }>) | null> }>
+    | Readonly<{ read: (admittedMetadataVersion?: number) => Promise<(MachineOwnerShareMaterialV1 & Readonly<{ statement: unknown; metadataVersion?: number }>) | null> }>
     | Readonly<{ restrictedScope: RestrictedMachineCredentialScopeV1 | null }>
   )) | null;
   isDaemonShuttingDown?: () => boolean;
@@ -1628,7 +1628,12 @@ export async function authorizeMachineRpcRequest(
       // A read or Stop of one's own operation is signed without a role: its operation owner decides, so it needs Use.
       const homeRole = root ? root.admittedMachineRole ?? (root.requesterOperationRead ? 'use' : undefined) : original?.role;
       if (!homeRole || !physical || !installationId) return forbidden('machine_admission');
-      const [storage, homeId] = await Promise.all([custody.read(), machine.resolveHomeServerIdentityId?.(request.signal)]);
+      // Only a version supplied by Home can show that the receiver missed a publication.
+      const admittedMetadataVersion = source === 'authenticated_home_socket' || physical === receiving
+        ? physical.metadataVersion : undefined;
+      const [storage, homeId] = await Promise.all([
+        custody.read(admittedMetadataVersion), machine.resolveHomeServerIdentityId?.(request.signal),
+      ]);
       if (!storage || !homeId) return forbidden('machine_admission');
       const record = await openMachineOwnerShareStatementV1(storage.statement, {
         accountId: storage.accountId, homeId, machineId: machine.machineId, installationId,
