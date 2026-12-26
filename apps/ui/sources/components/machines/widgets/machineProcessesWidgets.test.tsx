@@ -53,6 +53,7 @@ vi.mock('@/modal', async () => {
 });
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
+await import('@/sync/syncEngine');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 const { ModalProvider } = await import('@/modal');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
