@@ -2174,24 +2174,21 @@ describe('Happier SDK client', () => {
     const machine = client.machine('machine-7');
     const otherMachine = { kind: 'machine', machineId: 'machine-8' } as const;
     expectTypeOf(machine).toEqualTypeOf<HappierMachineClient>();
-    expectTypeOf<HappierSessionSpawnInput['modelSelection']>().toEqualTypeOf<
-      PublicActionInputById['session.spawn_new']['modelSelection']
-    >();
-    expectTypeOf<HappierSessionSpawnInput['agentModeId']>().toEqualTypeOf<
-      PublicActionInputById['session.spawn_new']['agentModeId']
-    >();
     expectTypeOf<HappierSessionSpawnInput['agent']>().toEqualTypeOf<string>();
-    // Raw launch environment reaches the daemon verbatim on this direct-to-daemon path; the
-    // browser-safe server-start draft is where `sessionSpawnNewInputV2.ts` omits it instead.
-    expectTypeOf<HappierSessionSpawnInput['environmentVariables']>().toEqualTypeOf<
-      PublicActionInputById['session.spawn_new']['environmentVariables']
-    >();
 
+    const modelSelection = {
+      v: 1,
+      ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'test-model' },
+      updatedAt: 0,
+    } as const;
+    const environmentVariables = { TEST_SESSION_OPTION: 'enabled' };
     const input = {
       directory: { kind: 'path', path: '/repo' },
       agent: 'codex',
       initialMessage: 'Inspect the failing tests.',
       agentModeId: 'review',
+      modelSelection,
+      environmentVariables,
       title: 'External agent session',
     } as const satisfies HappierSessionSpawnInput;
 
@@ -2246,6 +2243,8 @@ describe('Happier SDK client', () => {
             },
             initialInput: { text: 'Inspect the failing tests.' },
             agentModeId: 'review',
+            modelSelection,
+            environmentVariables,
             title: 'External agent session',
           },
         },

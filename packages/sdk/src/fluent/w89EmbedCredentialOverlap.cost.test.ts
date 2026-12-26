@@ -1,19 +1,12 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { createEmbed } from './embed.js';
 
-it('revokes the minted child on Session refusal without requesting Account key material', async () => {
-  const events: string[] = [];
+it('revokes the minted child on Session refusal without requesting the Embed Session recipient', async () => {
   const refusal = new Error('session_read_failed');
-  let settleMaterial!: (value: { type: 'dataKey'; machineKey: Uint8Array }) => void;
-  const material = new Promise<{ type: 'dataKey'; machineKey: Uint8Array }>((resolve) => {
-    settleMaterial = resolve;
-  });
-  let settleFirstEffect!: (value: 'key requested' | 'child revoked') => void;
-  const firstEffect = new Promise<'key requested' | 'child revoked'>((resolve) => {
-    settleFirstEffect = resolve;
-  });
+  const getEmbedSessionRecipient = vi.fn(async () => null);
+  const revokeChild = vi.fn(async (_tokenId: string) => ({ revoked: true }));
   const embed = createEmbed({
     apiTokens: {
       self: async () => ({
@@ -38,11 +31,7 @@ it('revokes the minted child on Session refusal without requesting Account key m
           newChat: { enabled: false },
         },
       }),
-      revokeChild: async (tokenId: string) => {
-        events.push(`revoked ${tokenId}`);
-        settleFirstEffect('child revoked');
-        return { revoked: true };
-      },
+      revokeChild,
     } as unknown as Parameters<typeof createEmbed>[0]['apiTokens'],
     createChildToken: async () => ({
       token: 'hap_child_tok',
@@ -52,24 +41,14 @@ it('revokes the minted child on Session refusal without requesting Account key m
     sessions: {} as Parameters<typeof createEmbed>[0]['sessions'],
     requireSessionId: (id) => id,
     readSession: async () => { throw refusal; },
-    getAccountMaterial: () => {
-      events.push('key requested');
-      settleFirstEffect('key requested');
-      return material;
-    },
+    getEmbedSessionRecipient,
   });
-  const result = embed.createCredential({
+  await expect(embed.createCredential({
     sessionId: 'sess-w89-1',
     expiresInSeconds: 600,
     embedPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(12)), 'base64url'),
-  }).catch((error: unknown) => error);
+  })).rejects.toBe(refusal);
 
-  try {
-    expect(await Promise.race([firstEffect, result])).toBe('child revoked');
-    expect(await result).toBe(refusal);
-    expect(events).toEqual(['revoked tok-child']);
-  } finally {
-    settleMaterial({ type: 'dataKey', machineKey: new Uint8Array(32) });
-    await result;
-  }
+  expect(revokeChild).toHaveBeenCalledExactlyOnceWith('tok-child');
+  expect(getEmbedSessionRecipient).not.toHaveBeenCalled();
 }, 30_000);

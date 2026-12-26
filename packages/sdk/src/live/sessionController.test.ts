@@ -346,9 +346,10 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     corruptDataKey() { dataEncryptionKey = encodeBase64(new Uint8Array(81), 'base64'); },
     holdFirstRowReadFailure() {
       let requested = false;
-      const { promise, resolve } = Promise.withResolvers<void>();
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => { release = resolve; });
       failNextFirstRowRead = () => { requested = true; return promise; };
-      return { requested: () => requested, release: resolve };
+      return { requested: () => requested, release };
     },
     holdHistory() { holdHistory = true; },
     releaseHistory() { holdHistory = false; for (const send of heldHistory.splice(0)) send(); },
