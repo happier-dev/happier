@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema, isPluginActionApprovalRequestCreated,
   prepareCanvasDiscussionMutationV1, SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
@@ -13,6 +13,7 @@ import { buildDesignCommentParts, DESIGN_COLLABORATION_CSS, DesignCommentPopover
   type DesignCommentInput, type DesignCommentSubmissionResult } from './editor/designCollaboration.js';
 import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import { DesignIcon } from './editor/designIcons.js';
+import { designFeedbackDraftKey, designFeedbackDraftTarget } from './editor/designMarkupDrafts.js';
 import { designLayerName } from './editor/designWorkProjection.js';
 import { DesignStylesheet } from './DesignStylesheet.js';
 import { failureText, readDesignHandoff, type PresentDesignFailure } from './designMessages.js';
@@ -97,6 +98,8 @@ export function DesignFeedbackSheet(props: Readonly<{
   onClose(): void;
 }>) {
   const { subject, signal } = props;
+  const { hostApi } = props.presentation;
+  const draftRequest = useMemo(() => hostApi.deviceState?.bind(hostApi), [hostApi]);
   const prepared = useRef<{ key: string; action: ReturnType<typeof prepareDesignComment> }>(undefined);
   const [posted, setPosted] = useState<{ tone: 'failed' | 'waiting'; text: string }>();
   const frame = subject?.work.frames[subject.frameId];
@@ -142,6 +145,7 @@ export function DesignFeedbackSheet(props: Readonly<{
         <div className="dce">
           <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_COLLABORATION_CSS} />
           <DesignCommentPopover thread={null} where={where} placement="sheet" style={{}} tell={{ inSession: true }} canComment
+            draftDevice={draftRequest && designFeedbackDraftTarget({ request: draftRequest, key: designFeedbackDraftKey(subject.ref) }, target, null)}
             onAskAgent={tell} onReply={comment} onClose={close} />
           {posted ? <div className="dce-thread sheet"><p className={`tell ${posted.tone}`} role={posted.tone === 'failed' ? 'alert' : 'status'}>
             <DesignIcon name="alert" size={13} /><span>{posted.text}</span></p></div> : null}

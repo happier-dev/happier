@@ -89,7 +89,7 @@ import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistor
 import { errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
 import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportSelection } from '../DesignAssetImportPicker.js';
-import { createDesignMarkupDrafts, type DesignDraftDevice } from './designMarkupDrafts.js';
+import { createDesignMarkupDrafts, designFeedbackDraftTarget, type DesignDraftDevice } from './designMarkupDrafts.js';
 import { DesignMenu, DesignOverflowMenu } from './DesignMenu.js';
 import { designLibrarySelection } from './designLibraryPlacements.js';
 import { designBlockParameterKey } from '../../artifacts/designBlocks.js';
@@ -1642,8 +1642,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       {...(props.onAskAgent ? { tell: { inSession: props.tellsThisSession === true } } : {})}
       canComment={Boolean(props.onComment)}
       expressionHost={props.expressionHost}
-      {...(props.commentDraftDevice ? { draftDevice: { request: props.commentDraftDevice.request,
-        key: `${props.commentDraftDevice.key}:${JSON.stringify([thread.frameId, thread.nodeId, thread.openingThreadId])}` } } : {})}
+      draftDevice={props.commentDraftDevice && designFeedbackDraftTarget(props.commentDraftDevice, thread, thread.openingThreadId)}
       onDraftChange={props.onCommentDraftChange}
       onReply={async (draft) => {
         const result = await props.onComment?.({ frameId: thread.frameId, nodeId: thread.nodeId }, draft, openedThread?.parent ?? null);

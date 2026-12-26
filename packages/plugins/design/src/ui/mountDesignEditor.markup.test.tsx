@@ -305,19 +305,41 @@ describe('Draw → Send', () => {
     );
     let detach: (() => void) | undefined;
     try {
-      await act(async () => { detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', sessionId: 'open-session',
-        chrome: 'details', readOnly: true, onStatus: () => {},
-        opened: { artifactId: 'work-markup', revision: { headerVersion: 1, bodyVersion: 7 }, title: 'Pricing review', work: createPricingWork(), canEdit: true },
-        hostApi: { openSideChat: async () => { throw new Error('Unexpected Side Chat'); },
-          publishCurrentUiContext() {}, watchCurrentUiAction: async () => ({ dispose() {} }) },
-        async executeAction(id, value) {
-          if (id === 'discussion.list') return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
-          if (id === DESIGN_ACTION_IDS.settings) return { preferences: { redesignSessionId: 'another-session' } };
-          if (id !== 'session.input.handoff') throw new Error(id);
-          requests.push(value);
-          return { kind: 'composed', receipt: { ok: true, result: 'composed' } };
-        },
-      }); });
+      const drafts = new Map<string, JsonValue>();
+      const open = async (bodyVersion: number) => {
+        await act(async () => detach?.());
+        await act(async () => {
+          detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', sessionId: 'open-session',
+            chrome: 'details', readOnly: true, onStatus: () => {},
+            opened: { artifactId: 'work-markup', revision: { headerVersion: 1, bodyVersion }, title: 'Pricing review', work: createPricingWork(), canEdit: true },
+            hostApi: { openSideChat: async () => { throw new Error('Unexpected Side Chat'); },
+              async deviceState(request) {
+                const previous = drafts.get(request.key) as Record<string, JsonValue> | undefined;
+                if (request.operation === 'read') return { status: 'ready', value: structuredClone(previous ?? null) };
+                if (request.operation === 'remove') drafts.delete(request.key);
+                if (request.operation === 'update') {
+                  const next = { ...(previous ?? request.initial), ...request.set };
+                  if (request.append) {
+                    const { field, items } = request.append;
+                    const current = next[field];
+                    next[field] = [...(Array.isArray(current) ? current : []), ...items];
+                  }
+                  drafts.set(request.key, structuredClone(next));
+                }
+                return { status: 'ready', value: null };
+              },
+              publishCurrentUiContext() {}, watchCurrentUiAction: async () => ({ dispose() {} }) },
+            async executeAction(id, value) {
+              if (id === 'discussion.list') return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
+              if (id === DESIGN_ACTION_IDS.settings) return { preferences: { redesignSessionId: 'another-session' } };
+              if (id !== 'session.input.handoff') throw new Error(id);
+              requests.push(value);
+              return { kind: 'composed', destination: { kind: 'existing', session: { serverId: 'home', sessionId: 'open-session' } } };
+            },
+          });
+        });
+      };
+      await open(7);
       await act(async () => button('Draw')!.click());
       const svg = host.querySelector<SVGSVGElement>('svg[aria-label="Markup"]')!;
       Object.defineProperty(svg, 'setPointerCapture', { configurable: true, value: () => {} });
@@ -331,10 +353,27 @@ describe('Draw → Send', () => {
           svg.dispatchEvent(event);
         }
       });
+      await act(async () => {
+        const field = host.querySelector<HTMLInputElement>('.dce-markbar input')!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Which option reads better?');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await open(8);
+      expect(host.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
+      expect(host.querySelector('.dce-markbar')).toBeNull();
+      await open(7);
+      expect(host.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
+      expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Which option reads better?');
       expect(button('Tell the agent')?.disabled).toBe(false);
       await act(async () => button('Tell the agent')!.click());
       await vi.waitFor(() => expect(requests).toHaveLength(1));
-      expect(requests[0]).toMatchObject({ defaults: { destination: { kind: 'existing', session: 'open-session' }, delivery: 'compose' } });
+      expect(requests[0]).toMatchObject({ defaults: { destination: { kind: 'existing', session: 'open-session' }, delivery: 'compose' },
+        input: { text: expect.stringContaining('Which option reads better?') },
+      });
+      await act(async () => button('Clear')!.click());
+      await open(7);
+      expect(host.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
+      expect(host.querySelector('.dce-markbar')).toBeNull();
     } finally {
       await act(async () => detach?.());
       lifetime.abort(); host.remove();

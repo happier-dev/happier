@@ -108,6 +108,7 @@ import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { createHostedDesignWork, duplicateDesignArtifact } from './designArtifactWrites.js';
 import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorFailure, type DesignRepoEditorOpened } from './repoDesignEditor.js';
 import { importDesignFigmaFile } from './designFigmaImport.js';
+import { designFeedbackDraftKey } from './editor/designMarkupDrafts.js';
 import { errorMessage, failureText, refusalText, presentDesignActionFailure, presentDesignMarkupFailure, presentDesignHandoff, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff } from './designMessages.js';
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
 import { DesignBulkRowOutcomesSchema, settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
@@ -357,8 +358,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
   const workRef = repo?.ref ?? artifactBasis().ref;
   const recordId = artifact?.ref.artifactId ?? (repo ? JSON.stringify([repo.ref.machineId, repo.ref.workspaceId, repo.ref.path]) : '');
-  const markupDraftDevice = draftDevice && !input.frozenPreview && !input.readOnly
-    ? { request: draftDevice, key: `designMarkup:${JSON.stringify([input.serverId, artifact ? 'artifact' : 'repo', recordId])}` }
+  const pinnedDraft = input.readOnly && artifact ? [artifact.revision.headerVersion, artifact.revision.bodyVersion] : [];
+  const markupDraftDevice = draftDevice && !input.frozenPreview && (artifact || !input.readOnly)
+    ? { request: draftDevice, key: `designMarkup:${JSON.stringify([input.serverId, artifact ? 'artifact' : 'repo', recordId, ...pinnedDraft])}` }
     : undefined;
   const options = { signal: input.signal };
   let committed: DesignWorkV1 | undefined = input.opened.work;
@@ -2491,8 +2493,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           {...(input.frozenPreview && artifact ? { frozenPreview: { revision: artifact.revision.bodyVersion } } : {})}
           markupDraftDevice={markupDraftDevice}
           {...(artifact && !input.frozenPreview && draftDevice ? {
-            commentDraftDevice: { request: draftDevice,
-              key: `designFeedback:${JSON.stringify([input.serverId, artifact.ref.artifactId])}` },
+            commentDraftDevice: { request: draftDevice, key: designFeedbackDraftKey(artifact.ref) },
           } : {})}
           onCommentDraftChange={clearPreparedComment}
           comments={discussionProjection.comments}

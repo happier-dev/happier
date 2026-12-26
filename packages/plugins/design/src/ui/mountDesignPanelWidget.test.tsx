@@ -1484,7 +1484,15 @@ describe('Design Panel journeys from the mounted card', () => {
             variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
         } } }];
         const started: string[] = [];
+        const drafts = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
         const page = await mountJourney(runId, {
+            async deviceState(request) {
+                if (request.operation === 'update') {
+                    const previous = drafts.get(request.key) as Record<string, import('@happier-dev/plugin-sdk').JsonValue> | undefined;
+                    drafts.set(request.key, { ...(previous ?? request.initial), ...request.set });
+                }
+                return { status: 'ready', value: drafts.get(request.key) ?? null };
+            },
             // The sheet's provider binds the host's resource reads; this journey reads none.
             async readResource() { throw new Error('No resource read in this journey'); },
             async watchResource() { return { dispose() {} }; },
@@ -1506,6 +1514,11 @@ describe('Design Panel journeys from the mounted card', () => {
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, note);
             field!.dispatchEvent(new Event('input', { bubbles: true }));
         });
+        await page.click('Cancel');
+        expect(native.sends).toHaveLength(0);
+        await page.click('More');
+        await page.click('Feedback');
+        expect(page.element.querySelector('textarea')).toHaveProperty('value', note);
         await page.click('Send');
         expect(native.sends).toHaveLength(1);
         const sent = native.sends[0] as { session: unknown; input: { text?: string } };

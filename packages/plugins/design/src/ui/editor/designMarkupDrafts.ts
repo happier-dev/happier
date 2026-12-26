@@ -2,6 +2,7 @@ import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreated
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { SessionInputHandoffResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import type { CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { z } from 'zod/v4';
 
@@ -13,6 +14,18 @@ export type DesignDraftDevice = Readonly<{
   request: NonNullable<PluginUiHostApi['deviceState']>;
   key: string;
 }>;
+
+export function designFeedbackDraftKey(ref: CanvasNodeRefV1['ref']): string {
+  return `designFeedback:${JSON.stringify([ref.serverId, ref.artifactId])}`;
+}
+
+export function designFeedbackDraftTarget(
+  device: DesignDraftDevice,
+  target: Readonly<{ frameId: string; nodeId: string }>,
+  openingThreadId: string | null,
+): DesignDraftDevice {
+  return { request: device.request, key: `${device.key}:${JSON.stringify([target.frameId, target.nodeId, openingThreadId])}` };
+}
 
 const MarkupDraftSchema = z.object({
   strokes: z.array(z.object({ points: z.array(z.tuple([z.number(), z.number()])), width: z.number().positive(), color: z.string().optional() })),
