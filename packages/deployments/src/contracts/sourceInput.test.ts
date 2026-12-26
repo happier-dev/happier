@@ -7,6 +7,8 @@ import { DeploymentDeployAdmissionInputV1Schema, DeploymentEnvironmentGetResultV
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentEnvironmentV1Schema } from '../artifacts/deploymentEnvironmentContent.js';
 
+const nativeSelectorSchema = { type: 'object', properties: {}, additionalProperties: false } as const;
+
 describe('protected pending transport', () => {
     it('carries explicit supersession through admission and the exact Environment read without flattening private intent', () => {
         const receipt = createDeploymentV1();
@@ -78,6 +80,7 @@ describe('platform upload and PR-head provenance', () => {
         const { actions: _runtimeActions, ...common } = runtime;
         const target = { ...common, role: 'data', targetKind: 'database',
             source: { kind: 'plugin', contribution: { pluginId: 'example.deploy', localId: 'database' } },
+            nativeSelectorSchema,
             dataV1: {
                 projects: { list: { kind: 'plugin', resourceId: 'example.deploy/projects/list' } },
                 branches: { create: { kind: 'plugin', actionId: 'example.deploy/actions/branches/create' } },
@@ -120,6 +123,7 @@ describe('platform upload and PR-head provenance', () => {
         const target = createDeploymentTargetV1();
         const descriptor = { ...target, targetKind: 'platform',
             source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.example', localId: 'platform' } },
+            nativeSelectorSchema,
             actions: { ...target.actions, uploadDeploy: { kind: 'plugin', actionId: 'happier.deploy.example/actions/deploy-upload-v1' } } };
         expect(DeploymentTargetV1Schema.parse(descriptor)).toEqual(descriptor);
         expect(DeploymentTargetV1Schema.safeParse({ ...descriptor, actions: { ...descriptor.actions,
