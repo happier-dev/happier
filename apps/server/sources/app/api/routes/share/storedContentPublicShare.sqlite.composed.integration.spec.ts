@@ -1025,6 +1025,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(share.json());
             const settings = `/v1/public-shares/${publicShare.id}`;
             const location = { origin: viewerOrigin, pathname: `/s/${lookupId}`, hash: `#k=${secret}` };
+            let loseGuestPostResponse = false;
             const fetch: typeof globalThis.fetch = async (url, init) => {
                 expect(init).toMatchObject({ credentials: 'omit', referrerPolicy: 'no-referrer' });
                 expect(String(url)).not.toContain(secret);
@@ -1038,6 +1039,11 @@ describe("stored-content public share owner (real SQLite)", () => {
                 }
                 expect(response.body).not.toContain('sourceWorkRef');
                 expect(response.body).not.toContain('ada@example.test');
+                if (method === 'POST' && request.pathname.endsWith('/comments') && loseGuestPostResponse) {
+                    loseGuestPostResponse = false;
+                    expect(response.statusCode).toBe(200);
+                    throw new TypeError('Response lost after Home accepted the comment');
+                }
                 return new Response(response.body, { status: response.statusCode });
             };
             const guestSecret = () => 'B'.repeat(43);
@@ -1055,8 +1061,12 @@ describe("stored-content public share owner (real SQLite)", () => {
             const guest = await open('Original headline');
             const draft = { name: 'Ada', text: 'Please update this headline', email: 'ada@example.test',
                 pin: { frameId: 'frame', nodeId: 'headline', x: 0.25, y: 0.5 } };
-            const posted = await guest.post(draft);
+            loseGuestPostResponse = true;
+            expect(await guest.post(draft)).toEqual({ ok: false, failure: 'network_error' });
+            const posted = await guest.post({ ...draft });
             if (!posted.ok) throw new Error(`Could not post a review (${posted.failure})`);
+            const afterRetry = await guest.list();
+            expect(afterRetry.ok && afterRetry.value.comments.map(comment => comment.id)).toEqual([posted.value.id]);
             const commentId = posted.value.id;
             expect(posted.value).toMatchObject({ mine: true, opened: { name: draft.name, text: draft.text, pin: draft.pin } });
             expect(await loadPublicShareViewerContent({ location, fetch, guestSecret: () => 'C'.repeat(43) })).toEqual({ status: 'unavailable' });

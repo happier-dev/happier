@@ -256,6 +256,20 @@ export function createPublicShareReviewClient(input: Readonly<{
         return await sealPublicShareReviewEmailV1(address, review.email, input.randomBytes);
     }
 
+    async function preparePost(draft: PublicShareCommentDraft) {
+        const sealedEmail = draft.replyTo ? undefined : await email(draft.email).catch(() => null);
+        if (sealedEmail === null) return null;
+        return {
+            localId: globalThis.crypto.randomUUID(),
+            content: await content(draft.text, draft.name, draft.replyTo ? null : draft.pin),
+            ...(draft.replyTo ? { replyTo: draft.replyTo } : {}),
+            ...(sealedEmail ? { email: sealedEmail } : {}),
+        };
+    }
+
+    // Keep the original write until an uncertain submission settles. Home matches the ID and the exact envelope.
+    let retry: Readonly<{ draft: string; body: NonNullable<Awaited<ReturnType<typeof preparePost>>> }> | null = null;
+
     return {
         readable,
         async list(beforeSeq) {
@@ -271,17 +285,23 @@ export function createPublicShareReviewClient(input: Readonly<{
         },
         async post(draft) {
             if (!readable) return { ok: false, failure: 'invalid' };
-            const sealedEmail = draft.replyTo ? undefined : await email(draft.email).catch(() => null);
-            if (sealedEmail === null) return { ok: false, failure: 'invalid' };
-            const response = await request('POST', base, {}, {
-                localId: globalThis.crypto.randomUUID(),
-                content: await content(draft.text, draft.name, draft.replyTo ? null : draft.pin),
-                ...(draft.replyTo ? { replyTo: draft.replyTo } : {}),
-                ...(sealedEmail ? { email: sealedEmail } : {}),
-            });
-            if (!response.ok) return response;
+            const draftKey = JSON.stringify([draft.name, draft.text, draft.replyTo, draft.pin, draft.email?.trim()]);
+            if (retry?.draft !== draftKey) retry = null;
+            const body = retry?.body ?? await preparePost(draft);
+            if (!body) return { ok: false, failure: 'invalid' };
+
+            const response = await request('POST', base, {}, body);
+            if (!response.ok) {
+                if (response.failure === 'network_error') retry = { draft: draftKey, body };
+                return response;
+            }
             const parsed = PublicShareReviewCommentResultV1Schema.safeParse(response.raw);
-            return parsed.success ? { ok: true, value: await open(parsed.data.comment) } : { ok: false, failure: 'invalid' };
+            if (!parsed.success) {
+                retry = { draft: draftKey, body };
+                return { ok: false, failure: 'invalid' };
+            }
+            retry = null;
+            return { ok: true, value: await open(parsed.data.comment) };
         },
         async edit(comment, text) {
             if (!readable || !comment.opened) return { ok: false, failure: 'invalid' };
