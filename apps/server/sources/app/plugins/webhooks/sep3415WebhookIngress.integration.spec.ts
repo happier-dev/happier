@@ -572,6 +572,15 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect((await postSigned("msg_http_stale", rawBody, undefined, String(Number(webhookTimestamp) - 301))).statusCode).toBe(401);
             expect(await db.automationRun.findMany({ where: { automationId: fixture.automation.id } })).toHaveLength(0);
 
+            // The same payload can carry a different event name on this signed callback.
+            const adjacent = Buffer.from(JSON.stringify({ ...event, name: "issues.closed", cursor: "wrong-name-cursor" }));
+            const adjacentResponse = await postSigned("msg_adjacent_event_name", adjacent);
+            await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(0);
+            await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({
+                where: { id: endpointId }, select: { routingPolicy: true },
+            })).resolves.not.toHaveProperty("routingPolicy.sep3415ReplayCursor");
+            expect(adjacentResponse.statusCode).toBe(400);
+
             // 2. Valid signed SEP-3415 event admits 1 AutomationRun even with the Machine offline.
             const firstRes = await postSigned("msg_http_1");
             expect(firstRes.statusCode).toBe(202);

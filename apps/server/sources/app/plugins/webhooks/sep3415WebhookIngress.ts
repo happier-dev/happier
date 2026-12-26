@@ -176,6 +176,10 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
         };
     }
 
+    if (params.endpoint.sep3415EventName !== undefined && parsedEvent.name !== params.endpoint.sep3415EventName) {
+        return { kind: "rejected", statusCode: 400, code: "invalid_payload" };
+    }
+
     const untrustedEvent = wrapSep3415UntrustedExternalEventV1({
         sourceIdentity: params.endpoint.sep3415SourceIdentity ?? params.endpoint.sourceInstanceId,
         event: parsedEvent,

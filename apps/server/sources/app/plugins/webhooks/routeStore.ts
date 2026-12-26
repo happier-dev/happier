@@ -47,6 +47,7 @@ export type ActivePluginWebhookEndpointV1 = Readonly<{
     sep3415SetupPending?: true;
     sep3415EncryptedAccount?: true;
     sep3415SourceIdentity?: string;
+    sep3415EventName?: string;
 }>;
 
 const ENDPOINT_ROUTE_SELECT_V1 = {
@@ -246,6 +247,7 @@ function projectActiveEndpointV1(
         providerInstallationId: endpoint.providerInstallationId,
         ...(routingPolicy ? { routingPolicy } : {}),
         ...(sep3415SourceIdentity ? { sep3415SourceIdentity } : {}),
+        ...(subscription?.eventName ? { sep3415EventName: subscription.eventName } : {}),
         ...(isSep3415McpEndpoint && endpoint.account?.encryptionMode === 'e2ee' ? { sep3415EncryptedAccount: true as const } : {}),
         targetMaterialization: {
             machineId: endpoint.targetMachineId ?? "",
