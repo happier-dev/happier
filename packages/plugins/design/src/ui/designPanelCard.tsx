@@ -29,7 +29,9 @@ import { DesignIcon, type DesignIconName } from './editor/designIcons.js';
 import {
   designMixCounts,
   designMixPart,
+  designMixPartKey,
   type DesignMixPart,
+  type DesignMixPinned,
 } from './editor/designNavigation.js';
 import { designFrameViewports, designViewports } from './editor/designWorkProjection.js';
 import { say, sayCount, inSentence } from './designText.js';
@@ -48,6 +50,7 @@ export type DesignPanelVariant = Readonly<{
   /** The idea this design tests, in one line. */
   hypothesis?: string;
   frameId?: string;
+  selectionPin?: DesignMixPinned;
   /** `queued` hasn't started; `unopenable` was saved, but its exact revision couldn't be read. */
   status: 'queued' | 'building' | 'ready' | 'failed' | 'unopenable';
   /** Drawn, and saving it waits for the person's approval. */
@@ -109,6 +112,7 @@ export type DesignPanelMix = DesignPanelPreview & Readonly<{
 
 export type DesignPanelSelecting = Readonly<{
   onToggle?: (part: DesignMixPart) => void;
+  onRemove?: (part: DesignMixPart) => void;
   onCancel: () => void;
   onMix: () => void;
   onExplore: () => void;
@@ -646,10 +650,21 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
   const modeId = (work: DesignWorkV1): string | null =>
     work.themeModes.find((mode) => mode.kind === modeKind)?.id ?? work.themeModes[0]?.id ?? null;
   const selectedMode = focusWork ? modeId(focusWork) : null;
-  // Parts picked on the design in view keep their ring while the person moves between tabs.
-  const pickedHere = useMemo(() => (props.mixParts ?? [])
-    .filter((part) => part.variantIndex === focus?.index && part.frameId === focus.frameId)
-    .map((part) => ({ layerId: part.layerId, label: `${part.name} · ${focus!.title}` })), [props.mixParts, focus]);
+  const { pickedHere, previousPicks } = useMemo(() => {
+    const pickedHere: { layerId: string; label: string }[] = [];
+    const previousPicks: DesignMixPart[] = [];
+    if (!focus || !focusWork || !focus.frameId) return { pickedHere, previousPicks };
+    for (const part of props.mixParts ?? []) {
+      if (part.variantIndex !== focus.index) continue;
+      const displayed = designMixPart(focusWork, focus.frameId, part.layerId, focus.index, focus.selectionPin);
+      if (designMixPartKey(part) === designMixPartKey(displayed)) {
+        pickedHere.push({ layerId: part.layerId, label: `${part.name} · ${focus.title}` });
+      } else {
+        previousPicks.push(part);
+      }
+    }
+    return { pickedHere, previousPicks };
+  }, [props.mixParts, focus, focusWork]);
   // A press that swaps the foot keeps the keyboard where the person is working: the picker, the preview's tab, or back.
   const [part, setPart] = useState<Readonly<{ variantId: string; part: DesignMixPart }> | null>(null);
   // The review note whose part is shown, and whether a phone shows all the notes.
@@ -1057,6 +1072,12 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           {row || round ? (
             <div className={`dpc-why${selecting?.refusal ? ' refusal' : ''}`}>
               {row}
+              {selecting?.onRemove && previousPicks.map(pick => (
+                <button key={designMixPartKey(pick)} type="button" className="dpc-link" onClick={() => selecting.onRemove?.(pick)}>
+                  {say('plugins.design.ui.remove', 'Remove {part}', { part: pick.name })}
+                  {pick.source ? ` · ${say('plugins.design.ui.revision', 'version {revision}', { revision: pick.source.revision.bodyVersion })}` : null}
+                </button>
+              ))}
               {round && !mix && !selecting ? (
                 <span className="round">
                   {round.onOpenPrevious ? (

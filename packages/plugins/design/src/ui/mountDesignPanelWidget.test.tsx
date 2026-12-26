@@ -32,6 +32,7 @@ import { publishedDiscussions } from '../testkit/publishedDiscussions.js';
 import { DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/designPanel.js';
 import { DESIGN_DETAILS_ID, DESIGN_PANEL_CARD_ID, designPlacements } from './designPage.js';
 import { mountDesignPanelWidget, type DesignPanelVariantRef } from './mountDesignPanelWidget.js';
+import { designDisplayedRevision } from './designDisplayedRevision.js';
 
 const runId = 'c0dd63be-eb6b-47b6-9c75-4f1439f529ab';
 const session = { serverId: 'home', sessionId: 'design-session' };
@@ -1348,6 +1349,59 @@ describe('Design Panel journeys from the mounted card', () => {
         await returned.click('Mix');
         expect([...returned.element.querySelectorAll('button')].map(button => button.textContent?.trim())).toContain('Back to parts');
         expect(native.sends).toHaveLength(0);
+    });
+
+    it('marks only parts from the displayed Work version and lets me replace an older pick', async () => {
+        const native = await createDesignMixFixture({ targetSession });
+        onTestFinished(native.dispose);
+        const destination = pinned('destination');
+        const variants = [destination, pinned('first')].map((source, index) => ({
+            index, status: 'completed', results: { variant: {
+                variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
+            } },
+        }));
+        const values = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
+        const hostApi: Partial<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi> = {
+            async deviceState(request) {
+                if (request.operation === 'update') {
+                    const value = values.get(request.key);
+                    const prior = value && typeof value === 'object' && !Array.isArray(value) ? value : request.initial;
+                    values.set(request.key, { ...prior, ...request.set });
+                }
+                if (request.operation === 'write') values.set(request.key, request.value);
+                return { status: 'ready', value: values.get(request.key) ?? null };
+            },
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === DESIGN_ACTION_IDS.mixHandoff) return native.invoke(id, input as Parameters<typeof native.invoke>[1]);
+                return native.executeNative(id, input);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        };
+        const before = await mountJourney(runId, hostApi);
+        const announcedPart = (element: HTMLElement) => element.querySelector('.dpc-preview [aria-live="polite"]')?.textContent;
+        await before.click('Select parts');
+        await before.pick(['ArrowDown', ' ']);
+        expect(announcedPart(before.element)).toBe('Existing design, selected');
+        await act(async () => before.close());
+
+        const revised = { headerVersion: 2, bodyVersion: 2 };
+        native.advance(destination.ref.artifactId, work('The revised headline'));
+        await designDisplayedRevision(hostApi).write(destination.ref, revised, { signal: new AbortController().signal });
+        const after = await mountJourney(runId, hostApi);
+        await after.pick(['ArrowDown']);
+        expect(announcedPart(after.element)).not.toContain(', selected');
+        await after.click('Remove Existing design · version 1');
+        await after.pick([' ']);
+        expect(announcedPart(after.element)).toContain(', selected');
+        await act(async () => findVariantTab(after.element, 2)?.click());
+        await after.pick(['ArrowDown', ' ']);
+        await after.click('Mix');
+        await after.click('Implement');
+        expect(await deliveredFrame(native)).toMatchObject({
+            destination: { ref: destination.ref, revision: revised },
+            bundle: { destination: { frame: { layerTree: { nodes: { copy: { text: 'The revised headline' } } } } } },
+        });
     });
 
     it.each(['Select this part', 'Ask the agent about this', 'Comment'] as const)(

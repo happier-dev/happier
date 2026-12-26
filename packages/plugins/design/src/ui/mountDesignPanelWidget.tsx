@@ -312,8 +312,10 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         candidates: rows.flatMap(row => row.selection ? [row.selection] : []),
         byId: new Map(rows.map(row => [row.variant.id, row.selection])),
         variants: rows.map(row => {
-            const written = row.selection && comments.get(row.selection.ref.artifactId);
-            return written ? { ...row.variant, comments: written } : row.variant;
+            if (!row.selection) return row.variant;
+            const { revision, ...ref } = row.selection.ref;
+            const written = comments.get(ref.artifactId);
+            return { ...row.variant, selectionPin: { ref, revision }, ...(written ? { comments: written } : {}) };
         }),
     };
     const { onRestoreTurn } = input;
@@ -519,6 +521,10 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             } : undefined}
             selecting={mixOpen && !mixPreview ? {
                 onToggle: canPick ? togglePart : undefined,
+                onRemove(part) {
+                    setParts(latestMixParts.current.filter(pick => designMixPartKey(pick) !== designMixPartKey(part)));
+                    setRefusal(undefined);
+                },
                 onCancel: cancelSelection,
                 onMix: () => { void previewMix(); },
                 onExplore() {
