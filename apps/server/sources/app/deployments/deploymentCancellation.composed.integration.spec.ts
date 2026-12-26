@@ -36,7 +36,7 @@ describe('storage-only cancellation through the sole receipt transition route', 
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
-    it.each(['platform', 'platform-retained-builder', 'own-server-disconnect', 'own-server-disconnect then fails', 'own-server-disconnect superseded', 'own-server', 'own-server-alias', 'late platform Stop', 'superseded platform Stop', 'provider Cancel', 'provider already live'] as const)(
+    it.each(['platform', 'platform-retained-builder', 'platform-disconnect', 'platform-disconnect superseded', 'own-server-disconnect', 'own-server-disconnect then fails', 'own-server-disconnect superseded', 'own-server', 'own-server-alias', 'late platform Stop', 'superseded platform Stop', 'provider Cancel', 'provider already live'] as const)(
         'captures and settles %s from persisted target custody through signed HTTP', async target => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const keys = nacl.sign.keyPair();
@@ -129,6 +129,32 @@ describe('storage-only cancellation through the sole receipt transition route', 
             // The URL uses the existing sole receipt transition route.
             const running = await transition(stage);
             expect(running.statusCode, running.body).toBe(200);
+            const readLink = () => db.deploymentTargetLink.findUniqueOrThrow({ where: { id: linked.targetLinkId } });
+            const reserveNext = async (environmentRevision: number) => {
+                const next = { ...input, expectedRevision: environmentRevision, expectedTargetLinkRevision: (await readLink()).revision,
+                    requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), ...await artifact('deployment-receipt.v1') };
+                const { actionOperationId: _nextOperation, ...nextAction } = next;
+                return app.inject({ method: 'POST', url: path, payload: next,
+                    headers: await createSignedExternalActionPostHeadersForTests(app, { accountId: owner.id, machineId, installationId,
+                        privateKey: keys.secretKey, actionId: 'deployments.deploy', actionInput: nextAction, path, body: next }) });
+            };
+            if (target.startsWith('platform-disconnect')) {
+                await recordMachineDisconnect({ accountId: owner.id, machineId }, async () => true, async () => {});
+                const unknown = await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } });
+                expect(unknown).toMatchObject({ state: 'outcome_unknown', revision: running.json().deploymentRevision + 1 });
+                const superseded = target === 'platform-disconnect superseded';
+                if (superseded) {
+                    const newer = await reserveNext(running.json().revision);
+                    expect(newer.statusCode, newer.body).toBe(200);
+                }
+                const confirmed = await transition({ ...stage, expectedRevision: unknown.revision, kind: 'settle', state: 'succeeded',
+                    expectedTargetLinkRevision: linked.targetLinkRevision });
+                expect(confirmed.statusCode, confirmed.body).toBe(superseded ? 409 : 200);
+                expect(await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } }))
+                    .toMatchObject({ state: superseded ? 'outcome_unknown' : 'succeeded' });
+                expect((await readLink()).activeDeploymentId).toBe(superseded ? null : receipt.id);
+                return;
+            }
             if (target.startsWith('own-server-disconnect')) {
                 await recordMachineDisconnect({ accountId: owner.id, machineId }, async () => false, async () => {});
                 expect((await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } })).state).toBe('running');
@@ -136,15 +162,6 @@ describe('storage-only cancellation through the sole receipt transition route', 
                 const settled = await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } });
                 expect(settled).toMatchObject({ state: 'outcome_unknown', settledAt: expect.any(Date),
                     revision: running.json().deploymentRevision + 1, cancelRequestedAt: null });
-                const readLink = () => db.deploymentTargetLink.findUniqueOrThrow({ where: { id: linked.targetLinkId } });
-                const reserveNext = async (environmentRevision: number) => {
-                    const next = { ...input, expectedRevision: environmentRevision, expectedTargetLinkRevision: (await readLink()).revision,
-                        requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), ...await artifact('deployment-receipt.v1') };
-                    const { actionOperationId: _nextOperation, ...nextAction } = next;
-                    return app.inject({ method: 'POST', url: path, payload: next,
-                        headers: await createSignedExternalActionPostHeadersForTests(app, { accountId: owner.id, machineId, installationId,
-                            privateKey: keys.secretKey, actionId: 'deployments.deploy', actionInput: nextAction, path, body: next }) });
-                };
                 // What a member did while its controller was out of reach is recorded; it settles nothing.
                 const linkBefore = await readLink();
                 const byMember = { ...stage, machineId: member!.id, installationId: member!.installationId!, expectedRevision: settled.revision };

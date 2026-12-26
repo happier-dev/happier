@@ -2213,12 +2213,14 @@ and terminal state use the same installation-signed transition and CAS as Deploy
 no second work queue or observation scheduler is introduced. A provider receipt
 may settle directly from queued when its build finishes between observations;
 the observer does not manufacture an intermediate running state. In current
-development source, explicit observation also recovers retained `outcome_unknown` provider
-receipts without reacquiring their released effect slot. Provider queued/running
-progress updates protected receipt content while retaining `outcome_unknown`.
-Observed terminal success uses the captured installation, receipt CAS and current
-TargetLink revision, and is refused when a newer receipt exists for that target
-or cancellation was requested. In current development
+development source, the live Deploy keeps observing its original provider build
+at the target's existing cadence when viewers leave. If Home marks that receipt
+`outcome_unknown` while the controller is out of reach, the live Deploy or an
+explicit observation can still record the provider's final result. Queued or
+running provider progress retains the unknown receipt and its released effect
+slot. Success uses the captured installation, receipt revision and TargetLink
+revision. A newer receipt for the target takes precedence. An admitted Stop can
+record success if the provider finished before the cancellation took effect. In current development
 source, own-server calls to `deployments.receipts.observe` and
 `deployments.observation.get` return `unsupported_action` with
 `reason: target_not_supported`, the target kind and a `deployments.receipts.get`

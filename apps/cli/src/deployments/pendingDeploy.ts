@@ -214,6 +214,8 @@ export type PlatformDeploymentReceiptKey = Readonly<{
     deploymentId: string;
 }>;
 
+export type PlatformDeploymentObservationResult = ActionExecuteResult & Readonly<{ providerStillRunning?: true }>;
+
 export type RetainedPlatformDeploymentObservation = Readonly<{
     observerPluginId: string;
     context: ActionExecutorContext;
@@ -222,7 +224,7 @@ export type RetainedPlatformDeploymentObservation = Readonly<{
 }>;
 
 const retainedPlatformDeploymentObservations = new Map<string, RetainedPlatformDeploymentObservation>();
-const inFlightPlatformReceiptObservations = new Map<string, Promise<ActionExecuteResult>>();
+const inFlightPlatformReceiptObservations = new Map<string, Promise<PlatformDeploymentObservationResult>>();
 
 function platformReceiptObservationKey(key: PlatformDeploymentReceiptKey): string {
     return JSON.stringify([key.serverId, key.environmentId, key.deploymentId]);
@@ -281,8 +283,8 @@ export function hasRetainedPlatformDeploymentObservationForInput(
 export async function observePlatformDeploymentReceiptOnceForHost(
     key: PlatformDeploymentReceiptKey,
     signal: AbortSignal | undefined,
-    observe: () => Promise<ActionExecuteResult>,
-): Promise<ActionExecuteResult> {
+    observe: () => Promise<PlatformDeploymentObservationResult>,
+): Promise<PlatformDeploymentObservationResult> {
     const encoded = platformReceiptObservationKey(key);
     let inflight = inFlightPlatformReceiptObservations.get(encoded);
     if (!inflight) {
@@ -316,20 +318,19 @@ function readObservedReceiptState(result: unknown): string | undefined {
     return typeof state === 'string' ? state : undefined;
 }
 
-/** Consume the follower's committed result, or drive retained observation when no follower is enrolled. */
+/** Follow the original receipt until its provider settles it or observation ends. */
 export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<{
     serverId: string; initial: Extract<DeploymentReceiptResultV1, { ok: true; deploymentId: string }>;
     context: ActionExecutorContext; events: StablePluginEventsBroker;
     statusIntervalMs?: number;
     failureObserver?: Readonly<{ status: 'enrolled' | 'unavailable' }>;
-    followerActiveSignal?: AbortSignal;
 }>, host: Readonly<{
     readReceipt(signal: AbortSignal): Promise<DeploymentReceiptHeaderV1>;
     readEnvironmentRevision(): Promise<number>;
-    observeReceipt?(signal: AbortSignal): Promise<ActionExecuteResult>;
+    observeReceipt?(signal: AbortSignal): Promise<PlatformDeploymentObservationResult>;
     now?(): number;
 }>) {
-    const { context, initial, serverId, followerActiveSignal } = request;
+    const { context, initial, serverId } = request;
     const { environmentId, deploymentId } = initial;
     const acceptance = context.operationAcceptance;
     if (!acceptance) return refuse('action_operation_unavailable');
@@ -337,11 +338,8 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
         ? request.statusIntervalMs : undefined;
     const observeReceipt = host.observeReceipt;
     const now = host.now ?? Date.now;
-    const isAutonomousObservationEnabled = () =>
-        request.failureObserver?.status !== 'enrolled'
-        && followerActiveSignal?.aborted !== true
-        && observeReceipt !== undefined
-        && statusIntervalMs !== undefined;
+    let canObserve = request.failureObserver?.status !== 'enrolled'
+        && observeReceipt !== undefined && statusIntervalMs !== undefined;
 
     const createDeferred = <T>() => {
         let resolve!: (value: T | PromiseLike<T>) => void;
@@ -361,8 +359,10 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
             const address = event.payload;
             if (address.serverId !== serverId || address.environmentId !== environmentId
                 || address.deploymentId !== deploymentId) return;
-            if (address.completion) settled.resolve(address.completion);
-            else if (address.completion === undefined) invalidated.resolve();
+            // Home can release the effect slot while the admitted provider build is still running.
+            if (address.completion && (address.completion.state !== 'outcome_unknown' || !canObserve)) {
+                settled.resolve(address.completion);
+            } else if (address.completion !== null) invalidated.resolve();
         },
     });
     const reconnect = request.events.subscribeHost({
@@ -383,27 +383,16 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
                 return;
             }
             let done = false;
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            const clearPendingTimer = () => {
-                if (timer !== undefined) {
-                    clearTimeout(timer);
-                    timer = undefined;
-                }
-            };
             const finish = (outcome: 'invalidated' | 'timeout' | 'abort') => {
                 if (done) return;
                 done = true;
-                clearPendingTimer();
+                clearTimeout(timer);
                 signal.removeEventListener('abort', onAbort);
-                followerActiveSignal?.removeEventListener('abort', clearPendingTimer);
                 if (outcome === 'abort') reject(signal.reason);
                 else resolve(outcome);
             };
             const onAbort = () => finish('abort');
-            if (followerActiveSignal?.aborted !== true) {
-                timer = setTimeout(() => finish('timeout'), Math.max(0, delayMs));
-                followerActiveSignal?.addEventListener('abort', clearPendingTimer, { once: true });
-            }
+            const timer = setTimeout(() => finish('timeout'), Math.max(0, delayMs));
             signal.addEventListener('abort', onAbort, { once: true });
             void invalidated.promise.then(() => finish('invalidated'));
         });
@@ -412,7 +401,6 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
         acceptance.accept({ ok: true, kind: 'pending', environmentId, revision: initial.revision,
             actionOperationId: acceptance.operationId });
         const reconcile = async () => {
-            let canObserve = isAutonomousObservationEnabled();
             let nextDelayMs: number | undefined = canObserve ? statusIntervalMs : undefined;
             let shouldReadReceipt = true;
             for (;;) {
@@ -424,18 +412,16 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
                         settledAt: current.settledAtMs === undefined ? null : new Date(current.settledAtMs),
                         cancelRequestedAt: current.cancelRequestedAtMs === undefined ? null : new Date(current.cancelRequestedAtMs),
                     }, current.revision, current.startedAtMs ?? current.requestedAtMs);
-                    if (completion) return completion;
+                    if (completion && (completion.state !== 'outcome_unknown' || !canObserve)) return completion;
                 }
-                if (!isAutonomousObservationEnabled()) canObserve = false;
                 const wake = await waitForInvalidationOrTimeout(canObserve ? nextDelayMs : undefined);
                 if (wake === 'invalidated') {
                     invalidated = createDeferred<void>();
-                    canObserve = canObserve && isAutonomousObservationEnabled();
                     nextDelayMs = canObserve ? statusIntervalMs : undefined;
                     shouldReadReceipt = true;
                     continue;
                 }
-                if (!isAutonomousObservationEnabled() || !observeReceipt || statusIntervalMs === undefined) {
+                if (!observeReceipt || statusIntervalMs === undefined) {
                     canObserve = false;
                     shouldReadReceipt = true;
                     continue;
@@ -445,8 +431,8 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
                 if (observed.ok) {
                     nextDelayMs = statusIntervalMs;
                     const observedState = readObservedReceiptState(observed.result);
-                    shouldReadReceipt = observedState === undefined
-                        || (observedState !== 'queued' && observedState !== 'running');
+                    if (observedState === 'outcome_unknown' && !observed.providerStillRunning) canObserve = false;
+                    shouldReadReceipt = !observed.providerStillRunning && observedState !== 'queued' && observedState !== 'running';
                     continue;
                 }
                 const disposition = classifyPlatformObservationFailure(observed);

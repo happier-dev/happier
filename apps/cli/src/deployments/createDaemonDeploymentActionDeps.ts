@@ -1102,6 +1102,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         const at = (revision: number) => ({ ...request, expectedRevision: revision, receiptHeader: { ...held, revision } });
         const current = at(latest.deployment.revision);
         if (request.state === 'running') return current;
+        // A provider can report its final result after Home released the effect slot.
+        if (held.operation === 'deploy' && request.content?.platform) return { ...current, receiptHeader: latest.deployment };
         const running = await targetHost.writeTransition({ ...current, state: 'running', content: undefined });
         return running.ok && running.state === 'running' ? at(running.deploymentRevision) : null;
     };
@@ -1493,7 +1495,6 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const initial = result.pendingPlatformReceipt;
             const serverId = context.externalActionExecutionAuthorization?.binding.serverIdentityId
                 ?? context.serverIdentityId ?? host.serverId;
-            const followerActive = new AbortController();
             const observeReceipt = async (callerSignal?: AbortSignal) => {
                 const combinedSignal = combinePlatformObservationSignals(context.signal, callerSignal);
                 return await result.observePending(combinedSignal ? { ...context, signal: combinedSignal } : context);
@@ -1510,15 +1511,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         serverId: host.serverId, environmentId: initial.environmentId, deploymentId: initial.deploymentId,
                     }, combinedSignal ? { ...context, signal: combinedSignal } : context);
                 },
-                observeReceipt: async callerSignal => {
-                    followerActive.abort();
-                    return await observeReceipt(callerSignal);
-                },
+                observeReceipt,
             });
             try {
                 return await waitForPlatformDeploymentReceiptForHost({
                     serverId, initial, context, events: result.events, statusIntervalMs: result.statusIntervalMs,
-                    followerActiveSignal: followerActive.signal,
                 }, {
                     readReceipt: async signal => (await readReceiptMetadata(initial.environmentId, initial.deploymentId, { ...context, signal })).deployment,
                     readEnvironmentRevision: async () => (await readEnvironmentMetadata({ environmentId: initial.environmentId, context })).environment.revision,

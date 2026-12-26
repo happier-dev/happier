@@ -45,7 +45,7 @@ import type { TargetLinkEnvironment } from '../readTargetLinkForHost';
 import { projectDeploymentException, projectDeploymentFailure as failure, projectDeploymentReceiptFailure,
     readProviderTeardownAbsenceFailure } from '../deploymentFailure';
 import { readDeploymentObservationTargetFailure } from '../readObservationForHost';
-import { observePlatformDeploymentReceiptOnceForHost } from '../pendingDeploy';
+import { observePlatformDeploymentReceiptOnceForHost, type PlatformDeploymentObservationResult } from '../pendingDeploy';
 import { resolveScmHostingRefForHost, type ExecuteScmSourceReadAction } from '@/scm/hostingProviders/resolveRefForHost';
 import { DeploymentLogsReadSuccessV1Schema, type DeploymentLogsReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { hasDeploymentReceiptContentV1, type DeploymentCancelInputV1, type DeploymentEnvironmentGetResultV1,
@@ -568,7 +568,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         controller: NonNullable<DeploymentReceiptDetailV1['deployment']['acceptedExecution']>['controller'];
         expectedTargetLinkRevision: number;
         context: ActionExecutorContext;
-    }>): Promise<ActionExecuteResult> {
+    }>): Promise<PlatformDeploymentObservationResult> {
         const { action, input, receipt, content, environmentRevision, controller, expectedTargetLinkRevision, context } = request;
         try {
             if (!context.hostReviewedChild) return failure('unsupported_action');
@@ -595,7 +595,10 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const written = await writeObservation(receipt, content, observation.data, context, environmentRevision,
                 controller, { observedTargetLinkRevision: receipt.deployment.operation === 'deploy'
                     && receipt.deployment.cancelRequestedAtMs !== undefined ? expectedTargetLinkRevision : undefined });
-            return written.ok ? { ok: true, result: written } : written;
+            return written.ok ? { ok: true, result: written,
+                ...(written.state === 'outcome_unknown' && deploymentInProgressStates().includes(observation.data.state)
+                    ? { providerStillRunning: true as const } : {}),
+            } : written;
         } catch (error) { return projectDeploymentException(error, { signal: context.signal }); }
     }
 
@@ -864,7 +867,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     && request.context.operationAcceptance?.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
                     const observeAction = scope.children.find(child => child.role === 'observe')?.action;
                     const targetFailure = readDeploymentObservationTargetFailure(observed.link.targetKind);
-                    const observePending = (wakeContext: ActionExecutorContext): Promise<ActionExecuteResult> =>
+                    const observePending = (wakeContext: ActionExecutorContext) =>
                         observePlatformDeploymentReceiptOnceForHost(
                             { serverId: host.serverId, environmentId: written.environmentId, deploymentId: written.deploymentId },
                             wakeContext.signal,
