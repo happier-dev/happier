@@ -339,6 +339,11 @@ const OWN_MACHINE_REQUIRED = {
     message: "This content is end-to-end encrypted. Only one of your own Machines can open it, and it must be online. A Machine someone shared with you can’t.",
 } as const;
 
+/** Home can neither ask about a change on an encrypted Account nor read whether its person wants to be asked. */
+const OWN_CONFIRMATION_REQUIRED = {
+    message: "The person has to make this change in the Happier app. Their account is end-to-end encrypted, so their Home can't ask them about it or read whether they want to be asked.",
+} as const;
+
 /** The credential still authenticates, so these stay tool errors: a 401 would make the assistant drop it. */
 const GRANT_UNAVAILABLE_MESSAGES = {
     credential_grant_updating: "The rules for this connection were changed and haven't reached it yet. Call again in a moment. If this stays, the person needs to choose Retry for it in Settings, API tokens.",
@@ -482,7 +487,10 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     if (!admission.ok) {
         if (admission.errorCode === "approval_required") {
             if (admission.encryptionMode !== "plain") {
-                return e2eeMachineRequired();
+                return formatMcpToolError("e2ee_machine_required", {
+                    ...OWN_CONFIRMATION_REQUIRED,
+                    ...(machineSelectable && target === undefined ? { retryWith: "machineId" } : {}),
+                });
             }
             const nowMs = Date.now();
             const artifactId = randomUUID();

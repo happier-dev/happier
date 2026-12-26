@@ -220,7 +220,8 @@ it.each(['plain', 'e2ee'] as const)('applies the %s Account’s Ask choice to a 
         const heldInput = { runId: heldRun.id, expectedRevision: 0 };
         const held = await call(token, heldInput);
         if (encryptionMode === 'e2ee') {
-            expect.soft(held).toMatchObject({ isError: true, payload: { errorCode: 'e2ee_machine_required' } });
+            expect.soft(held).toMatchObject({ isError: true, payload: { errorCode: 'e2ee_machine_required',
+                message: expect.stringContaining('has to make this change') } });
             await expect(runState(heldRun.id)).resolves.toEqual({ state: 'queued', revision: 0 });
             expect(dispatch).not.toHaveBeenCalled();
             return;
