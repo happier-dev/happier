@@ -3219,6 +3219,13 @@ describe('Account Workflow Library and settings', () => {
         expect(writes()[0]!.triggers).toEqual([]);
         expect(writes()[0]!.removedTriggers).toEqual([]);
     });
+    it.each([true, false])('offers Run now for a manual Workflow only while it is on (on: %s)', async enabled => {
+        serve({ ...fixture(true, []), enabled });
+        const screen = await renderAccountScreen(<AccountTriggersSection />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column:trigger:digest')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflows-column:trigger:digest');
+        expect(screen.findByTestId('workflows-column-trigger-popover-run-now')?.props.disabled).toBe(!enabled);
+    });
     it('deletes a manual set with no triggers through whole-set removal and refreshes', async () => {
         const set = fixture(false, []); serve(set);
         const screen = await renderAccountScreen(<AccountTriggersSection />);

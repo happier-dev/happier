@@ -701,7 +701,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                     {props.onHistory ? <RoundButton size="small" display="inverted" testID={`${props.testID}-history`}
                                         title={t("workflows.destination.history.title")} onPress={props.onHistory} /> : null}
                                     {props.onRunNow ? <RoundButton size="small" display="secondary" testID={`${props.testID}-run-now`}
-                                        title={t('workflows.editor.runNow')} disabled={pending}
+                                        title={t('workflows.editor.runNow')} disabled={pending || props.onToggleEnabled?.enabled === false}
                                         onPress={() => run(props.onRunNow!, false)} /> : null}
                                     {props.onToggleEnabled && (!props.readOnly || props.onToggleEnabled.enabled) ? <RoundButton size="small" display="inverted" testID={`${props.testID}-toggle`}
                                         title={t(props.onToggleEnabled.enabled ? 'workflows.triggers.popover.turnOff' : 'workflows.triggers.popover.turnOn')}
