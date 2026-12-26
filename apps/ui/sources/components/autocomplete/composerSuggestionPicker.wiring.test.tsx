@@ -9,6 +9,7 @@ import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/inpu
 
 import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
 import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
+import type { WorkspaceFileSearchPage } from '@/sync/domains/workspaces/files/workspaceFileSearch';
 import type { FileItem, FileSuggestionScope } from '@/sync/domains/input/suggestionFile';
 import {
     DISCUSSION_COMPOSER_SUGGESTION_KINDS,
@@ -42,6 +43,7 @@ import type { ComposerReferenceTriggerV1 } from '@happier-dev/protocol/plugins/c
  * session storage); every module between the keystroke and the menu item is real.
  */
 
+const incompleteFilePage = vi.hoisted(() => ({ value: false }));
 const searchFilesMock = vi.hoisted(() => vi.fn(
     async (_sessionId: string, _query: string, _options?: Readonly<{ limit?: number }>): Promise<FileItem[]> => [],
 ));
@@ -56,7 +58,13 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key: string) => key });
 });
 
-vi.mock('@/sync/domains/input/suggestionFile', () => ({ searchFiles: searchFilesMock }));
+vi.mock('@/sync/domains/input/suggestionFile', () => ({
+    searchFiles: async (...args: Parameters<typeof searchFilesMock>): Promise<WorkspaceFileSearchPage> => ({
+        items: await searchFilesMock(...args),
+        corpusTruncated: incompleteFilePage.value,
+        hasMore: incompleteFilePage.value,
+    }),
+}));
 vi.mock('@/sync/domains/input/suggestionCommands', () => ({ searchCommands: searchCommandsMock }));
 
 vi.mock(
@@ -262,6 +270,7 @@ function labelsByGroup(items: readonly { group?: string; label: string }[]): Rec
 describe('composer suggestion picker — host wiring', () => {
     beforeEach(() => {
         vi.useRealTimers();
+        incompleteFilePage.value = false;
         searchFilesMock.mockReset();
         searchFilesMock.mockResolvedValue([]);
         searchCommandsMock.mockReset();
@@ -332,6 +341,19 @@ describe('composer suggestion picker — host wiring', () => {
         }
         expect(read).toHaveBeenCalledTimes(3);
         expect(currentRead).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the Files section open with a status when an incomplete search has no matches', async () => {
+        incompleteFilePage.value = true;
+
+        const hook = await renderComposerPicker('@missing');
+        await flushHookEffects();
+
+        expect(hook.getCurrent().commandMenuOpen).toBe(true);
+        expect(labelsByGroup(hook.getCurrent().items)).toEqual({
+            'agentInput.suggestionGroups.files': ['externalSessions.browseContentStopped'],
+        });
+        expect(hook.getCurrent().items[0]).toMatchObject({ disabled: true });
     });
 
     it('opens the picker with the Files section for a warm session', async () => {

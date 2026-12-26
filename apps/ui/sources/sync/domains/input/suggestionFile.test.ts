@@ -55,9 +55,24 @@ describe('searchFiles', () => {
         const { searchFiles } = await import('./suggestionFile');
         const results = await searchFiles(SCOPE_A, '', { limit: 10 });
 
-        expect(results.map((entry) => entry.fullPath)).toContain('README.md');
-        expect(results.map((entry) => entry.fullPath)).toContain('src/index.ts');
-        expect(results.map((entry) => entry.fullPath)).toContain('src/');
+        expect(results.items.map((entry) => entry.fullPath)).toContain('README.md');
+        expect(results.items.map((entry) => entry.fullPath)).toContain('src/index.ts');
+        expect(results.items.map((entry) => entry.fullPath)).toContain('src/');
+    });
+
+    it('finds a direct name match even while the workspace inventory is incomplete', async () => {
+        machineRipgrepMock.mockImplementation(async (_machineId, input) => ({
+            ok: true,
+            paths: input.maxDepth === 1 ? ['home-marker.txt'] : [],
+            truncated: input.maxDepth !== 1,
+        }));
+
+        const { searchFiles } = await import('./suggestionFile');
+        await expect(searchFiles(SCOPE_A, '', { limit: 10 })).resolves.toMatchObject({ corpusTruncated: true });
+        await expect(searchFiles(SCOPE_A, 'home-marker', { limit: 10 })).resolves.toMatchObject({
+            items: [expect.objectContaining({ fullPath: 'home-marker.txt' })],
+            corpusTruncated: true,
+        });
     });
 
     it('matches hyphenated filenames and extensions', async () => {
@@ -75,37 +90,27 @@ describe('searchFiles', () => {
         const { searchFiles } = await import('./suggestionFile');
 
         const results = await searchFiles(SCOPE_A, 'publish-github-release', { limit: 50 });
-        expect(results.some((entry) => entry.fullPath === '.github/workflows/publish-github-release.yml')).toBe(true);
+        expect(results.items.some((entry) => entry.fullPath === '.github/workflows/publish-github-release.yml')).toBe(true);
 
         const resultsWithExt = await searchFiles(SCOPE_A, 'publish-github-release.yml', { limit: 50 });
-        expect(resultsWithExt.some((entry) => entry.fullPath === '.github/workflows/publish-github-release.yml')).toBe(true);
+        expect(resultsWithExt.items.some((entry) => entry.fullPath === '.github/workflows/publish-github-release.yml')).toBe(true);
     });
 
     it('falls back to ripgrep glob search when a partial file index misses a match', async () => {
-        machineRipgrepMock
-            .mockResolvedValueOnce({
-                ok: true,
-                paths: [
-                    '.github/workflows/tests.yml',
-                    'src/index.ts',
-                ],
-                truncated: true,
-            })
-            .mockResolvedValueOnce({
-                ok: true,
-                paths: ['.github/workflows/publish-github-release.yml'],
-                truncated: false,
-            });
+        machineRipgrepMock.mockImplementation(async (_machineId, input) => ({
+            ok: true,
+            paths: input.maxDepth === 1 ? [] : input.query
+                ? ['.github/workflows/publish-github-release.yml']
+                : ['.github/workflows/tests.yml', 'src/index.ts'],
+            truncated: input.query === undefined,
+        }));
 
         const { searchFiles } = await import('./suggestionFile');
 
         const results = await searchFiles(SCOPE_A, 'publish-github-release', { limit: 50 });
-        expect(results.some((entry) => entry.fullPath === '.github/workflows/publish-github-release.yml')).toBe(true);
+        expect(results.items.some((entry) => entry.fullPath === '.github/workflows/publish-github-release.yml')).toBe(true);
 
-        // Ensure we actually attempted a targeted ripgrep request.
-        expect(machineRipgrepMock.mock.calls.length).toBeGreaterThanOrEqual(2);
-        const secondInput = machineRipgrepMock.mock.calls[1]?.[1] as Readonly<{ query?: string }> | undefined;
-        expect(secondInput?.query).toBe('publish-github-release');
+        expect(results.corpusTruncated).toBe(true);
     });
 
     /**
@@ -129,7 +134,7 @@ describe('searchFiles', () => {
         const { searchFiles } = await import('./suggestionFile');
 
         const first = await searchFiles(SCOPE_A, '', { limit: 10 });
-        expect(first.some((entry) => entry.fullPath === 'README.md')).toBe(true);
+        expect(first.items.some((entry) => entry.fullPath === 'README.md')).toBe(true);
 
         // Same folder, second composer: served from the existing index, no second ripgrep.
         await searchFiles({ ...SCOPE_A }, '', { limit: 10 });
@@ -140,8 +145,8 @@ describe('searchFiles', () => {
         // A different folder on the same machine is a different index, and must return ITS
         // files — not the first folder's, which is what a collision would look like.
         const otherFolder = await searchFiles(scopeOtherFolder, '', { limit: 10 });
-        expect(otherFolder.some((entry) => entry.fullPath === 'OTHER.md')).toBe(true);
-        expect(otherFolder.some((entry) => entry.fullPath === 'README.md')).toBe(false);
+        expect(otherFolder.items.some((entry) => entry.fullPath === 'OTHER.md')).toBe(true);
+        expect(otherFolder.items.some((entry) => entry.fullPath === 'README.md')).toBe(false);
         expect(machineRipgrepMock).toHaveBeenCalledTimes(2);
 
         // The same folder path on a different machine is likewise a different index.
@@ -156,7 +161,7 @@ describe('searchFiles', () => {
 
     it('searches nothing when the composer has no workspace to address', async () => {
         const { searchFiles } = await import('./suggestionFile');
-        await expect(searchFiles(null, '', { limit: 10 })).resolves.toEqual([]);
+        await expect(searchFiles(null, '', { limit: 10 })).resolves.toEqual({ items: [], corpusTruncated: false, hasMore: false });
 
         expect(machineRipgrepMock).not.toHaveBeenCalled();
     });
@@ -168,9 +173,9 @@ describe('searchFiles', () => {
      */
     it('searches nothing when the workspace address is incomplete', async () => {
         const { searchFiles } = await import('./suggestionFile');
-        await expect(searchFiles({ serverId: 'server', machineId: 'm1', rootPath: '   ' }, '', { limit: 10 })).resolves.toEqual([]);
-        await expect(searchFiles({ serverId: 'server', machineId: '', rootPath: '/repo' }, '', { limit: 10 })).resolves.toEqual([]);
-        await expect(searchFiles({ serverId: '', machineId: 'm1', rootPath: '/repo' }, '', { limit: 10 })).resolves.toEqual([]);
+        await expect(searchFiles({ serverId: 'server', machineId: 'm1', rootPath: '   ' }, '', { limit: 10 })).resolves.toEqual({ items: [], corpusTruncated: false, hasMore: false });
+        await expect(searchFiles({ serverId: 'server', machineId: '', rootPath: '/repo' }, '', { limit: 10 })).resolves.toEqual({ items: [], corpusTruncated: false, hasMore: false });
+        await expect(searchFiles({ serverId: '', machineId: 'm1', rootPath: '/repo' }, '', { limit: 10 })).resolves.toEqual({ items: [], corpusTruncated: false, hasMore: false });
 
         expect(machineRipgrepMock).not.toHaveBeenCalled();
     });

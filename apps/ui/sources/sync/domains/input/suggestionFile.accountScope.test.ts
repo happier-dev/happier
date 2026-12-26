@@ -44,7 +44,7 @@ describe('composer file suggestions addressed to another Home', () => {
         await rejected;
         await answerFileLists('replacement-b');
         listFilesOnMachine.mockReturnValue({ ok: true, paths: ['new-b.ts'], truncated: false });
-        expect((await searchFiles(scope, '', { limit: 50 })).map(item => item.fullPath)).toEqual(['new-b.ts']);
+        expect((await searchFiles(scope, '', { limit: 50 })).items.map(item => item.fullPath)).toEqual(['new-b.ts']);
         await searchFiles(scope, '', { limit: 50 });
         expect(listFilesOnMachine.mock.calls).toEqual([['account-b'], ['replacement-b']]);
     });

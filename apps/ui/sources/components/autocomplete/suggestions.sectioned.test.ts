@@ -55,7 +55,9 @@ const logMock = vi.hoisted(() => vi.fn((_message: string) => {}));
 vi.mock('@/log', () => ({ log: { log: logMock } }));
 
 vi.mock('@/sync/domains/input/suggestionFile', () => ({
-    searchFiles: searchFilesMock,
+    searchFiles: async (...args: Parameters<typeof searchFilesMock>) => ({
+        items: await searchFilesMock(...args), corpusTruncated: false, hasMore: false,
+    }),
 }));
 
 vi.mock('@/sync/domains/input/suggestionCommands', () => ({

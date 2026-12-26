@@ -62,7 +62,7 @@ vi.mock('@/sync/domains/state/storage', async () => {
 
 vi.mock('@/sync/domains/input/suggestionFile', () => {
     moduleLoads.push('suggestionFile');
-    return { searchFiles: vi.fn(async () => []) };
+    return { searchFiles: vi.fn(async () => ({ items: [], corpusTruncated: false, hasMore: false })) };
 });
 
 vi.mock('@/sync/domains/input/slashCommands/promptInvocationSuggestion', () => {

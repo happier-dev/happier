@@ -319,32 +319,6 @@ async function buildFileItemsFromRipgrep(
     return { files: buildFileItemsFromPaths(res.paths), truncated: res.truncated };
 }
 
-async function buildFileItemsFromRipgrepGlob(
-    address: WorkspaceScopeBase,
-    accountId: string | null,
-    query: string,
-    signal: AbortSignal | undefined,
-    callerContext?: ActionExecutorContext,
-): Promise<Readonly<{ files: FileSearchItem[]; truncated: boolean }> | null> {
-    throwIfWorkspaceFileSearchAborted(signal);
-    const trimmed = query.trim();
-    if (!trimmed) return null;
-
-    const res = await machineWorkspaceFileList(
-        address.machineId,
-        { rootPath: address.rootPath, query: trimmed, includeHidden: true, ...(address.workspace ? { workspace: address.workspace } : {}) },
-        {
-            serverId: address.serverId,
-            callerContext,
-            ...(accountId ? { accountId } : {}),
-            ...(signal ? { signal } : {}),
-        },
-    );
-    throwIfWorkspaceFileSearchAborted(signal);
-    if (!res.ok) throw new WorkspaceFileSearchUnavailableError(res.errorCode, 'details' in res ? res.details : undefined);
-    return { files: buildFileItemsFromPaths(res.paths), truncated: res.truncated };
-}
-
 async function buildFileItemsFromDirectoryFallback(
     input: WorkspaceScopeBase,
     accountId: string | null,
@@ -617,42 +591,44 @@ export async function searchWorkspaceFiles(
     );
     throwIfWorkspaceFileSearchAborted(input.signal);
     throwIfWorkspaceFileSearchAccountRetired(accountLifetime);
-    if (input.mode === 'glob') {
+    const query = input.query.trim();
+    const accountId = readWorkspaceFileSearchAccountId(accountLifetime);
+    const listByName = async (resultType?: FileSearchItem['fileType'], maxDepth?: number, pageLimit?: number) => {
         const response = await machineWorkspaceFileList(input.scope.machineId, {
             rootPath: input.scope.rootPath,
             ...(input.scope.workspace ? { workspace: input.scope.workspace } : {}),
-            query: input.query.trim(),
+            query,
             includeHidden: input.includeHidden ?? true,
-            ...(input.resultType ? { resultType: input.resultType } : {}),
-            ...(input.maxDepth === undefined ? {} : { maxDepth: input.maxDepth }),
-            ...(input.limit === undefined ? {} : { limit: Math.max(1, Math.floor(input.limit)) }),
+            ...(resultType ? { resultType } : {}),
+            ...(maxDepth === undefined ? {} : { maxDepth }),
+            ...(pageLimit === undefined ? {} : { limit: Math.max(1, Math.floor(pageLimit)) }),
         }, {
             serverId: input.scope.serverId,
             callerContext: input.callerContext,
-            ...(readWorkspaceFileSearchAccountId(accountLifetime) ? { accountId: readWorkspaceFileSearchAccountId(accountLifetime) } : {}),
+            ...(accountId ? { accountId } : {}),
             ...(input.signal ? { signal: input.signal } : {}),
         });
         throwIfWorkspaceFileSearchAborted(input.signal);
         throwIfWorkspaceFileSearchAccountRetired(accountLifetime);
-        if (!response.ok) throw new WorkspaceFileSearchUnavailableError(response.errorCode, 'details' in response ? response.details : undefined);
-        const items = buildFileItemsFromPaths(response.paths);
-        const searchableItems = input.resultType ? items.filter((item) => item.fileType === input.resultType) : items;
+        if (!response.ok) {
+            if (!('error' in response) && response.errorCode === 'ripgrep_unavailable') return null;
+            throw new WorkspaceFileSearchUnavailableError(response.errorCode, 'details' in response ? response.details : undefined);
+        }
+        return { files: buildFileItemsFromPaths(response.paths), truncated: response.truncated };
+    };
+    const rankGlobItems = (items: readonly FileSearchItem[], resultType?: FileSearchItem['fileType']) => {
+        const searchableItems = resultType ? items.filter((item) => item.fileType === resultType) : items;
+        if (!query) return searchableItems;
         // The daemon bounds the transport page; the shared matcher owns the
         // stable relevance order consumed by every filename picker.
-        const query = input.query.trim();
-        const rankedItems = query
-            ? rankFileSearchResults(
-                createWorkspaceFileSearchIndex(searchableItems).search(query),
-                query,
-                limit + 1,
-            )
-            : searchableItems;
-        if (!query) return project(rankedItems, response.truncated);
-        const rankedPaths = new Set(rankedItems.map((item) => item.fullPath));
-        return project([
-            ...rankedItems,
-            ...searchableItems.filter((item) => !rankedPaths.has(item.fullPath)),
-        ], response.truncated);
+        const ranked = rankFileSearchResults(createWorkspaceFileSearchIndex(searchableItems).search(query), query, limit + 1);
+        const rankedPaths = new Set(ranked.map((item) => item.fullPath));
+        return [...ranked, ...searchableItems.filter((item) => !rankedPaths.has(item.fullPath))];
+    };
+    if (input.mode === 'glob') {
+        const page = await listByName(input.resultType, input.maxDepth, input.limit);
+        if (!page) throw new WorkspaceFileSearchUnavailableError('ripgrep_unavailable');
+        return project(rankGlobItems(page.files, input.resultType), page.truncated);
     }
     const partition = getOrCreateWorkspaceCachePartition(accountLifetime);
     // Fails closed on a scope that names no workspace, exactly as the empty-key guard this
@@ -679,7 +655,6 @@ export async function searchWorkspaceFiles(
         : cache.files;
     if (searchableFiles.length === 0 && !cache.truncated) return project([], false);
 
-    const query = String(input.query ?? '').trim();
     if (!query) {
         throwIfWorkspaceFileSearchAborted(input.signal);
         return project(searchableFiles, cache.truncated);
@@ -696,22 +671,18 @@ export async function searchWorkspaceFiles(
         return project(rankFileSearchResults(cachedResults, query, limit + 1), false);
     }
 
-    const globResult = await buildFileItemsFromRipgrepGlob(
-        input.scope,
-        readWorkspaceFileSearchAccountId(accountLifetime),
-        query,
-        input.signal,
-        input.callerContext,
-    );
-    throwIfWorkspaceFileSearchAborted(input.signal);
-    throwIfWorkspaceFileSearchAccountRetired(accountLifetime);
+    const globResult = await listByName();
     if (!globResult) {
         return project(rankFileSearchResults(cachedResults, query, limit + 1), cache.truncated);
     }
 
+    // The recursive lookup of a very large folder can stop before it reaches a file that
+    // lies directly in the root, so the root's own level is asked separately.
+    const rootFiles = globResult.truncated ? (await listByName('file', 1))?.files ?? [] : [];
+
     const known = cache.paths;
     let changed = false;
-    for (const item of globResult.files) {
+    for (const item of [...globResult.files, ...rootFiles]) {
         if (!known.has(item.fullPath)) {
             known.add(item.fullPath);
             cache.files.push(item);

@@ -303,11 +303,15 @@ async function resolveFileSuggestions(
     // Addressed by the composer's machine + folder, never by its session: `workspace` is
     // `null` only when this host genuinely has no folder yet, and then there is nothing to
     // search rather than a session-shaped lookup that silently answers for the wrong scope.
-    const files = await searchFiles(context.workspace, context.scopedQuery, {
+    const page = await searchFiles(context.workspace, context.scopedQuery, {
         limit: context.limit,
         ...(context.signal ? { signal: context.signal } : {}),
     });
-    return files.map(buildFileSuggestion);
+    if (!page.corpusTruncated) return page.items.map(buildFileSuggestion);
+    return [
+        ...page.items.slice(0, context.limit - 1).map(buildFileSuggestion),
+        { kind: 'file', key: 'status:incomplete', text: '', label: t('externalSessions.browseContentStopped'), disabled: true },
+    ];
 }
 
 function matchesNormalizedNeedle(value: string, needle: string): boolean {

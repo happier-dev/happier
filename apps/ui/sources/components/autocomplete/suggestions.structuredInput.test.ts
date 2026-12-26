@@ -13,7 +13,9 @@ const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
 const searchFilesMock = vi.hoisted(() => vi.fn(async () => []));
 
 vi.mock('@/sync/domains/input/suggestionFile', () => ({
-    searchFiles: searchFilesMock,
+    searchFiles: async (...args: Parameters<typeof searchFilesMock>) => ({
+        items: await searchFilesMock(...args), corpusTruncated: false, hasMore: false,
+    }),
 }));
 
 vi.mock('@/sync/domains/input/suggestionCommands', () => ({

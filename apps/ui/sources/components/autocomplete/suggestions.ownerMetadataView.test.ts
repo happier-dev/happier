@@ -22,7 +22,7 @@ vi.mock('@/sync/ops/sessionCatalogs', () => ({
 }));
 
 vi.mock('@/sync/domains/input/suggestionFile', () => ({
-    searchFiles: vi.fn(async () => []),
+    searchFiles: vi.fn(async () => ({ items: [], corpusTruncated: false, hasMore: false })),
 }));
 
 describe('autocomplete session catalog owner metadata', () => {

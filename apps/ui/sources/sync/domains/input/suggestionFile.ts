@@ -14,7 +14,7 @@
  * composer's addressing and the cache-invalidation bridge.
  */
 import type { FileSearchItem } from '@/sync/domains/fileSystem/fileSearchItem';
-import { searchWorkspaceFiles, workspaceFileSearchCache } from '@/sync/domains/workspaces/files/workspaceFileSearch';
+import { searchWorkspaceFiles, workspaceFileSearchCache, type WorkspaceFileSearchPage } from '@/sync/domains/workspaces/files/workspaceFileSearch';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 import { registerSuggestionFileSearchCacheClearer } from '@/sync/domains/input/suggestionFileCacheInvalidation';
 import {
@@ -67,17 +67,18 @@ export async function searchFiles(
     scope: FileSuggestionScope | null,
     query: string,
     options: SearchOptions = {},
-): Promise<FileItem[]> {
-    if (!scope) return [];
+): Promise<WorkspaceFileSearchPage> {
+    if (!scope) return { items: [], corpusTruncated: false, hasMore: false };
     // Normalize before keying AND before searching, so a trailing separator or a repeated
     // slash is spelling rather than a second index rooted at the same folder.
     const normalized = normalizeWorkspaceScopeBase(scope);
-    if (!normalized) return [];
+    if (!normalized) return { items: [], corpusTruncated: false, hasMore: false };
 
     return await searchWorkspaceFiles({
         scope: normalized,
         query,
         limit: options.limit,
+        includeCoverage: true,
         ...(options.signal ? { signal: options.signal } : {}),
     });
 }
