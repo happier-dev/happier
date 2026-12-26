@@ -187,7 +187,11 @@ describe('Saved Secret Environment Used-by census', () => {
             for (const environment of environments) await db.deploymentEnvironment.update({ where: { id: environment.id },
                 data: { referencedSavedSecretRevisions: [{ resourceId: 'unrelated-resource', revision: 1 }] } });
             expect(await replace()).toMatchObject({ ok: true, value: { revision: 2 } });
-            expect(await db.machineSecretGrant.count({ where: { resourceId } })).toBe(0);
+            // A successful replacement keeps the exact seals available to their installations.
+            expect(await db.machineSecretGrant.count({ where: {
+                resourceId, resourceRevision: 1, contentEnvelope: 'fixture-sealed',
+                environmentId: { in: environments.map(environment => environment.id) },
+            } })).toBe(2);
         } else expect(result).toMatchObject({ ok: true, value: { revision: 2 } });
     });
 
