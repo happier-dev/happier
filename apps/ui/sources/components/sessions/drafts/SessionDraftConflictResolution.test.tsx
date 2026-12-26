@@ -169,6 +169,37 @@ describe('SessionDraftConflictResolution', () => {
         await screen.unmount();
     });
 
+    it('opens both clipped drafts from the beginning independently and leaves a fitting version as text', async () => {
+        const { SessionDraftConflictResolution, SessionDraftConflictComparison } = await import('./SessionDraftConflictResolution');
+        const shared = 'Opening paragraph\n' + 'Shared line\n'.repeat(12);
+        const mine = shared + 'Friday';
+        const synced = shared + 'Monday';
+        const screen = await renderScreen(<SessionDraftConflictResolution
+            scope={{ serverId: 'server-a', accountId: 'account-a' }} address={{ kind: 'session', sessionId: 'session-a' }}
+            conflict={{ fields: [{ fieldId: 'composer.text', path: { kind: 'composer', field: 'text' }, mine, synced }] }} />);
+        const toggle = (side: string) => screen.findByTestId(`draft-comparison-${side}`);
+        expect(toggle('draft')?.props.accessibilityState).toMatchObject({ expanded: false });
+        await act(async () => toggle('draft')!.props.onPress());
+        expect(readText(toggle('draft')!)).toContain(mine);
+        expect(readText(toggle('other')!)).not.toContain(shared);
+        await act(async () => toggle('other')!.props.onPress());
+        await act(async () => toggle('draft')!.props.onPress());
+        expect(readText(toggle('draft')!)).not.toContain(shared);
+        expect(readText(toggle('other')!)).toContain(synced);
+
+        await screen.update(<SessionDraftConflictComparison draftLabel="Draft" draftText="Short" otherLabel="Link" otherText={mine} />);
+        const layout = (height: number) => ({ nativeEvent: { layout: { height } } });
+        await act(async () => {
+            for (const side of ['draft', 'other']) {
+                screen.findByTestId(`draft-comparison-${side}-preview`)!.props.onLayout(layout(side === 'draft' ? 20 : 80));
+                screen.findByTestId(`draft-comparison-${side}-measure`)!.props.onLayout(layout(side === 'draft' ? 20 : 280));
+            }
+        });
+        expect(toggle('draft')).toBeNull();
+        expect(toggle('other')?.props.accessibilityState).toMatchObject({ expanded: false });
+        await screen.unmount();
+    });
+
     it('collapses only its own composer banner and resets for a materially new conflict', async () => {
         const { useSessionDraftConflictComposerBanner } = await import('./SessionDraftConflictResolution');
         const first = {

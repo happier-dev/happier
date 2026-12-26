@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { ScrollView, useWindowDimensions, View } from 'react-native';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 import type { SessionDraftAddressV2} from '@happier-dev/protocol/drafts/sessionDraftsV2';
 
@@ -33,26 +34,68 @@ const stylesheet = StyleSheet.create((theme) => ({
     comparison: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, marginTop: theme.space.s8 },
     value: { flexBasis: 180, flexGrow: 1, gap: 3 },
     valueLabel: { color: theme.colors.state.warning.textForeground, ...Typography.default('semiBold') },
+    measure: { position: 'absolute', top: 0, left: 0, right: 0, opacity: 0, pointerEvents: 'none' },
     valueText: { color: theme.colors.text.primary },
     valueNote: { color: theme.colors.text.secondary },
 }));
 
+function useComparisonText() {
+    const [expanded, setExpanded] = React.useState(false);
+    const [previewHeight, setPreviewHeight] = React.useState(0);
+    const [fullHeight, setFullHeight] = React.useState(0);
+    return { expanded, setExpanded, previewHeight, setPreviewHeight, fullHeight, setFullHeight };
+}
+
 export function SessionDraftConflictComparison(props: Readonly<{
     draftLabel: string;
     draftText: React.ReactNode;
+    draftFullText?: React.ReactNode;
     otherLabel: string;
     otherText: React.ReactNode;
+    otherFullText?: React.ReactNode;
 }>) {
+    const { height } = useWindowDimensions();
+    const sides = [
+        { id: 'draft', label: props.draftLabel, preview: props.draftText, full: props.draftFullText, state: useComparisonText() },
+        { id: 'other', label: props.otherLabel, preview: props.otherText, full: props.otherFullText, state: useComparisonText() },
+    ];
     return (
         <View style={stylesheet.comparison}>
-            <View style={stylesheet.value}>
-                <Text style={stylesheet.valueLabel}>{props.draftLabel}</Text>
-                <Text style={stylesheet.valueText} numberOfLines={4}>{props.draftText}</Text>
-            </View>
-            <View style={stylesheet.value}>
-                <Text style={stylesheet.valueLabel}>{props.otherLabel}</Text>
-                <Text style={stylesheet.valueText} numberOfLines={4}>{props.otherText}</Text>
-            </View>
+            {sides.map(({ id, label, preview, full, state }) => {
+                const { expanded, previewHeight, fullHeight } = state;
+                // The difference preview can omit the beginning even when all its remaining lines fit.
+                const clipped = full !== undefined || (previewHeight > 0 && fullHeight > previewHeight);
+                const testID = `draft-comparison-${id}`;
+                const text = (
+                    <Text selectable style={stylesheet.valueText} testID={`${testID}-preview`}
+                        numberOfLines={expanded ? undefined : 4}
+                        onLayout={expanded || full !== undefined ? undefined : e => state.setPreviewHeight(e.nativeEvent.layout.height)}>
+                        {expanded ? full ?? preview : preview}
+                    </Text>
+                );
+                return (
+                    <View key={id} style={stylesheet.value}>
+                        <Text style={stylesheet.valueLabel}>{label}</Text>
+                        {full === undefined && !expanded && (
+                            <Text style={[stylesheet.valueText, stylesheet.measure]} testID={`${testID}-measure`}
+                                aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+                                onLayout={e => state.setFullHeight(e.nativeEvent.layout.height)}>{preview}</Text>
+                        )}
+                        {clipped ? (
+                            <ScrollView nestedScrollEnabled style={expanded ? { maxHeight: height / 6 } : undefined}>
+                                <HappierPressable testID={testID} expanded={expanded}
+                                    accessibilityHint={expanded ? t('common.collapse') : t('common.expand')}
+                                    onPress={() => {
+                                        if (typeof document !== 'undefined' && document.getSelection?.()?.isCollapsed === false) return;
+                                        state.setExpanded(!expanded);
+                                    }}>
+                                    {text}
+                                </HappierPressable>
+                            </ScrollView>
+                        ) : text}
+                    </View>
+                );
+            })}
         </View>
     );
 }
@@ -149,8 +192,10 @@ const SessionDraftConflictFieldView = React.memo(function SessionDraftConflictFi
             content={<SessionDraftConflictComparison
                 draftLabel={t('sessionDrafts.conflict.mine')}
                 draftText={<ConflictReading reading={shownMine} />}
+                draftFullText={shownMine === mine ? undefined : <ConflictReading reading={mine} />}
                 otherLabel={t('sessionDrafts.conflict.synced')}
                 otherText={<ConflictReading reading={shownSynced} />}
+                otherFullText={shownSynced === synced ? undefined : <ConflictReading reading={synced} />}
             />}
             actionTestID={`session-draft-conflict-action:${props.field.fieldId}:use-synced`}
             actionLabel={t('sessionDrafts.conflict.useSynced')}
