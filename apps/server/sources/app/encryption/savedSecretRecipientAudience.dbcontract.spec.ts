@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import {
@@ -13,8 +14,10 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 const postgres = process.env.HAPPIER_DB_PROVIDER === "postgres";
 let sqlite: LightSqliteHarness | undefined;
 const reads: string[] = [];
+// Only the counted transaction's own reads: background work of the database client reads too.
+const counted = new AsyncLocalStorage<true>();
 function observeRead(query: string) {
-    if (/^\s*SELECT\b/i.test(query)) reads.push(query);
+    if (counted.getStore() && /^\s*SELECT\b/i.test(query)) reads.push(query);
 }
 
 beforeAll(async () => {
@@ -61,8 +64,8 @@ it("reads the complete active Team audience without binding a parameter per memb
     ] });
 
     reads.length = 0;
-    const census = await db.$transaction(tx =>
-        readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, { teamIds: [team.id] }));
+    const census = await counted.run(true, () => db.$transaction(tx =>
+        readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, { teamIds: [team.id] })));
     expect(new Set(census.recipientAccountIds)).toEqual(new Set(audience));
     expect(new Set(census.recipients.map(row => row.account.accountId))).toEqual(new Set(audience));
     const retainedRecipient = census.recipients.find(row => row.account.accountId === retained.id);
@@ -76,8 +79,8 @@ it("reads the complete active Team audience without binding a parameter per memb
     expect(reads[0]?.match(/\?|\$\d+/g)?.length).toBeLessThan(10);
 
     reads.length = 0;
-    const batch = await db.$transaction(tx =>
-        readTeamResourceRecipientAccountsInTx(tx, [team.id, foreign.id], [audience[0]!, excluded[0]!]));
+    const batch = await counted.run(true, () => db.$transaction(tx =>
+        readTeamResourceRecipientAccountsInTx(tx, [team.id, foreign.id], [audience[0]!, excluded[0]!])));
     expect(new Set(batch.memberIdsByTeam.get(team.id))).toEqual(new Set(audience));
     expect(batch.memberIdsByTeam.get(foreign.id)).toEqual([excluded[1]]);
     expect(new Set(batch.accountsById.keys())).toEqual(new Set([...audience, ...excluded.slice(0, 2)]));
@@ -105,8 +108,8 @@ it("keeps the qualified census read count fixed from two to twenty enrollment-pe
     await addMembers(accounts.slice(0, 2));
     async function observeCensus(size: number) {
         reads.length = 0;
-        const census = await db.$transaction(tx =>
-            readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, { teamIds: [team.id] }));
+        const census = await counted.run(true, () => db.$transaction(tx =>
+            readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, { teamIds: [team.id] })));
         // By table, so that a further read says what it asked for.
         const statements = reads.map(sql => sql.match(/\bFROM\s+([^\s(]+)/i)?.[1] ?? sql);
         const byId = new Map(census.recipients.map(row => [row.account.accountId, row]));

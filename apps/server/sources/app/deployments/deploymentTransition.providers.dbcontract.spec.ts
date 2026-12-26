@@ -260,7 +260,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
         });
     });
 
-    it('cannot resurrect retired Secret delivery grants when rotation races an admitted binding write', async () => {
+    it('leaves no Secret delivery grant behind when access is withdrawn during an admitted binding write', async () => {
         if (provider !== 'postgres') return;
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const donor = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -309,7 +309,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
             const transaction = db.$transaction;
             let firstTransaction = true;
             let bindingPid = 0;
-            let rotationPid = 0;
+            let withdrawalPid = 0;
             let suspended = false;
             let pause!: () => void;
             let release!: () => void;
@@ -325,7 +325,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
                 return Reflect.apply(target, receiver, [async (tx: Tx) => {
                     const [backend] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
                     if (bindingTransaction) bindingPid = backend.pid;
-                    else rotationPid = backend.pid;
+                    else withdrawalPid = backend.pid;
                     return callback(new Proxy(tx, { get(inner, property, innerReceiver) {
                         if (!bindingTransaction || property !== 'machineSecretGrant') return Reflect.get(inner, property, innerReceiver);
                         return new Proxy(inner.machineSecretGrant, { get(delegate, method, delegateReceiver) {
@@ -344,8 +344,8 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
             } });
             type HttpResponse = { statusCode: number; body: string };
             let binding: Promise<HttpResponse> | undefined;
-            let rotation: Promise<HttpResponse> | undefined;
-            let rotationSettled = false;
+            let withdrawal: Promise<HttpResponse> | undefined;
+            let withdrawalSettled = false;
             try {
                 binding = Promise.resolve(app.inject({ method: 'POST',
                     url: `/v1/deployments/environments/${environment.id}/bindings`,
@@ -357,34 +357,36 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
                     const response = await binding;
                     throw new Error(`Binding did not reach grant SQL: ${response.statusCode} ${response.body}`);
                 }
-                rotation = Promise.resolve(app.inject({ method: 'POST', url: '/v1/account/saved-secrets/resources/update',
+                // Withdrawing reads what the binding changes, so PostgreSQL makes it start again, as on a real Home.
+                process.env.HAPPIER_DB_TX_MAX_RETRIES = '3';
+                withdrawal = Promise.resolve(app.inject({ method: 'POST', url: '/v1/account/saved-secrets/resources/grants',
                     headers: { 'x-test-user-id': donor.id }, payload: { resourceId, expectedRevision: 1,
-                        displayName: secret.name, kind: secret.kind,
-                        storedContent: { t: 'plain', v: { ...secret, value: 'synthetic-rotated' } } } }))
-                    .finally(() => { rotationSettled = true; });
-                // The corrected owner blocks rotation at Account admission. The
-                // broken owner lets it commit before the paused grant insertion.
+                        accountGrants: [], teamGrants: [], groupGrants: [] } }))
+                    .finally(() => { withdrawalSettled = true; });
+                // A changed value keeps the earlier copy for a running deployment (4a41b417436); withdrawn access
+                // doesn't. It has to wait for the binding, or the paused insertion comes back after it.
                 let waiting = false;
-                while (!waiting && !rotationSettled) {
+                while (!waiting && !withdrawalSettled) {
                     const [state] = await db.$queryRaw<Array<{ waiting: boolean }>>`
                         SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-                            WHERE pid = ${rotationPid} AND ${bindingPid} = ANY(pg_blocking_pids(pid))) AS waiting`;
+                            WHERE pid = ${withdrawalPid} AND ${bindingPid} = ANY(pg_blocking_pids(pid))) AS waiting`;
                     waiting = state.waiting;
                 }
                 release();
                 const bound = await binding;
                 expect(bound.statusCode, bound.body).toBe(200);
-                const rotated = await rotation;
-                expect(rotated.statusCode, rotated.body).toBe(200);
+                const withdrawn = await withdrawal;
+                expect(withdrawn.statusCode, withdrawn.body).toBe(200);
                 expect(await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId }, select: { revision: true } }))
                     .toEqual({ revision: 2 });
                 expect(await db.machineSecretGrant.findMany({ where: { environmentId: environment.id,
                     kind: 'secret', resourceId, resourceRevision: 1 } }),
-                'future installed delivery must not recover a retired revision-one seal').toEqual([]);
+                'a computer must not receive a secret whose access was withdrawn').toEqual([]);
             } finally {
+                process.env.HAPPIER_DB_TX_MAX_RETRIES = '0';
                 release();
                 db.$transaction = transaction;
-                await Promise.allSettled([binding, rotation]);
+                await Promise.allSettled([binding, withdrawal]);
             }
         });
     });

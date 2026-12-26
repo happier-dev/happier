@@ -224,7 +224,7 @@ async function withShortGrantScheduleWorker(
         fixture: Awaited<ReturnType<typeof seedOfflineAutomationTriggerFixture>>;
         cronId: string;
         now: number;
-        armed: (deadline: number) => Promise<void>;
+        armed: (deadline: number, times?: number) => Promise<void>;
         advance: (deadline: number) => Promise<void>;
     }) => Promise<void>,
     options: Readonly<{ forward?: ForwardManagedPluginWebhookOperation; cronDelay?: number }> = {},
@@ -245,8 +245,8 @@ async function withShortGrantScheduleWorker(
         readMachinePresence: async () => ({ state: "known", machineIds: new Set<string>() }),
         forwardManagedPluginWebhook: options.forward,
     });
-    const armed = async (deadline: number) => {
-        await vi.waitFor(() => expect(deadlines.includes(deadline)).toBe(true));
+    const armed = async (deadline: number, times = 1) => {
+        await vi.waitFor(() => expect(deadlines.filter(value => value === deadline).length).toBeGreaterThanOrEqual(times));
     };
     const advance = async (deadline: number) => {
         await vi.advanceTimersByTimeAsync(Math.max(0, deadline - Date.now()));
@@ -305,7 +305,9 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             });
             try {
                 await setupShortGrant(fixture, new Date(now + 300_000), { endpointUrl: "https://events.example/mcp" });
-                // The webhook and first cron have the same deadline. A second cron runs before the provider answers.
+                // The webhook and first cron have the same deadline: the worker sets it again once it knows the webhook.
+                // A second cron runs before the provider answers.
+                await armed(now + 240_000, 2);
                 await advance(now + 240_000);
                 await vi.waitFor(async () => {
                     expect(await db.automationRun.count({ where: { triggerId: cronId } })).toBe(1);
