@@ -8,6 +8,8 @@ import {
   MachinesAgentsListOutputSchema,
   resolveMachineAgentExecutionStateV1,
   type MachineAgentExecutionStateV1,
+  type MachineAgentInventoryItem,
+  type MachineAgentInventoryUnavailable,
 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -32,6 +34,9 @@ import { SESSION_HELP_LINES } from './shared/sessionCommandUsage';
 
 type CheckCode = NonNullable<ActiveServerAuthReadiness['credentialReason']>
   | Exclude<MachineAgentExecutionStateV1, 'ready' | 'unknown' | 'checking'>
+  | MachineAgentInventoryUnavailable['reason']
+  | Extract<MachineAgentInventoryItem['fit'], { kind: 'unknown' }>['reason']
+  | 'machine_agent_inventory_unavailable'
   | Extract<SessionCreationTargetPreparationResultV1, { ok: false }>['code']
   | 'not_authenticated' | 'directory_creation_required' | 'machine_unavailable' | 'permission_denied' | 'access_denied';
 type Check = Readonly<{ status: 'ready' | 'not_ready' | 'unknown'; code?: CheckCode }>;
@@ -39,6 +44,7 @@ type Check = Readonly<{ status: 'ready' | 'not_ready' | 'unknown'; code?: CheckC
 const ready: Check = { status: 'ready' };
 const notReady: Check = { status: 'not_ready' };
 const unknown: Check = { status: 'unknown' };
+const agentInventoryUnavailable: Check = { status: 'unknown', code: 'machine_agent_inventory_unavailable' };
 
 function readPreflightTarget(argv: readonly string[]) {
   const usage = `Usage: ${SESSION_HELP_LINES.preflight}`;
@@ -117,20 +123,25 @@ async function readAgent(input: Readonly<{
     const inventory = MachinesAgentsListOutputSchema.safeParse(await machinesAgentsList(
       { machineId, agentId }, { signal: input.signal },
     ));
-    if (!inventory.success) return { answered: false, agent: unknown };
+    if (!inventory.success) return { answered: false, agent: agentInventoryUnavailable };
     const fact = findMachineAgentInventoryItemForTargetV1(inventory.data.items, target);
-    if (!fact) return { answered: true, agent: unknown };
-    const state = resolveMachineAgentExecutionStateV1({ ...fact, authenticationRequired: true });
+    if (!fact) {
+      const probe = findMachineAgentInventoryItemForTargetV1(inventory.data.unavailable ?? [], target);
+      return { answered: true, agent: { status: 'unknown', code: probe?.reason ?? 'missing_result' } };
+    }
+    const state = resolveMachineAgentExecutionStateV1({ ...fact, authenticationRequired: fact.signIn.status !== 'unknown' });
     switch (state) {
       case 'ready': return { answered: true, agent: ready };
       case 'needsSignIn':
       case 'notInstalled': return { answered: true, agent: { status: 'not_ready', code: state } };
       case 'unsupported': return { answered: true, agent: { status: 'unknown', code: state } };
-      default: return { answered: true, agent: unknown };
+      default: return { answered: true, agent: fact.fit?.kind === 'unknown'
+        ? { status: 'unknown', code: fact.fit.reason } : agentInventoryUnavailable };
     }
-  } catch {
+  } catch (error) {
     input.signal?.throwIfAborted();
-    return { answered: false, agent: unknown };
+    return { answered: false, agent: readRpcErrorCode(error) === 'access_denied'
+      ? { status: 'unknown', code: 'access_denied' } : agentInventoryUnavailable };
   }
 }
 
@@ -161,7 +172,7 @@ export async function cmdSessionPreflight(
       workspacePath: directory.workspace,
       agent: inventory.agent,
     };
-  }) : { remoteMachine: unknown, workspacePath: unknown, agent: unknown };
+  }) : { remoteMachine: unknown, workspacePath: unknown, agent: agentInventoryUnavailable };
   const data = { relayAuth, localDaemon, ...remote };
   const exitCode = Object.values(data).every(check => check.status === 'ready') ? 0 : 1;
   if (wantsJson(argv)) {

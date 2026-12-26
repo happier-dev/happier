@@ -24,7 +24,7 @@ const target = ['--machine-id', 'private-machine-id', '--path', '/private/projec
 const inaccessibleMachineChecks = {
   remoteMachine: { status: 'not_ready', code: 'access_denied' },
   workspacePath: { status: 'unknown' },
-  agent: { status: 'unknown' },
+  agent: { status: 'unknown', code: 'access_denied' },
 };
 
 describe('session preflight', () => {
@@ -40,7 +40,7 @@ describe('session preflight', () => {
           localDaemon: { status: expect.stringMatching(/^(ready|not_ready|unknown)$/u) },
           remoteMachine: { status: 'unknown' },
           workspacePath: { status: 'unknown' },
-          agent: { status: 'unknown' },
+          agent: { status: 'unknown', code: 'machine_agent_inventory_unavailable' },
         } },
       });
       expect(process.exitCode).toBe(1);
@@ -60,27 +60,42 @@ describe('session preflight', () => {
       workspacePath: { status: 'ready' },
       agent: { status: 'ready' },
     } },
-    { scenario: 'missing directory and signed-out Agent', directory: 'missing', inventory: 'signedOut', expected: {
+    { scenario: 'runnable OpenCode with unknown native sign-in', agentId: 'opencode', directory: 'ready', inventory: 'unknownSignIn', expected: {
+      remoteMachine: { status: 'ready' },
+      workspacePath: { status: 'ready' },
+      agent: { status: 'ready' },
+    } },
+    { scenario: 'runnable Agent with known signed-out status', directory: 'ready', inventory: 'signedOut', expected: {
+      remoteMachine: { status: 'ready' },
+      workspacePath: { status: 'ready' },
+      agent: { status: 'not_ready', code: 'needsSignIn' },
+    } },
+    { scenario: 'missing directory and uninstalled Agent', directory: 'missing', inventory: 'notInstalled', expected: {
       remoteMachine: { status: 'ready' },
       workspacePath: { status: 'not_ready', code: 'directory_creation_required' },
-      agent: { status: 'not_ready', code: 'needsSignIn' },
+      agent: { status: 'not_ready', code: 'notInstalled' },
     } },
     { scenario: 'malformed directory and unsupported Agent', directory: 'malformed', inventory: 'unsupported', expected: {
       remoteMachine: { status: 'ready' },
       workspacePath: { status: 'unknown' },
       agent: { status: 'unknown', code: 'unsupported' },
     } },
+    { scenario: 'Agent probe without a result', agentId: 'opencode', directory: 'ready', inventory: 'missingResult', expected: {
+      remoteMachine: { status: 'ready' },
+      workspacePath: { status: 'ready' },
+      agent: { status: 'unknown', code: 'missing_result' },
+    } },
     { scenario: 'RPC deadlines', directory: 'timeout', inventory: 'timeout', expected: {
       remoteMachine: { status: 'unknown' },
       workspacePath: { status: 'unknown' },
-      agent: { status: 'unknown' },
+      agent: { status: 'unknown', code: 'machine_agent_inventory_unavailable' },
     } },
     { scenario: 'explicit Machine unavailability', directory: 'unavailable', inventory: 'timeout', expected: {
       remoteMachine: { status: 'not_ready', code: 'machine_unavailable' },
       workspacePath: { status: 'unknown' },
-      agent: { status: 'unknown' },
+      agent: { status: 'unknown', code: 'machine_agent_inventory_unavailable' },
     } },
-  ])('reports $scenario without preparing a Session', async ({ requestedMachineId = 'private-machine-id', directory, inventory, expected }) => {
+  ])('reports $scenario without preparing a Session', async ({ requestedMachineId = 'private-machine-id', directory, inventory, expected, agentId = 'codex' }) => {
     const machineId = requestedMachineId;
     const accountId = 'requester';
     const machineOwners = new Map([
@@ -128,15 +143,15 @@ describe('session preflight', () => {
           break;
         case RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE:
           result = { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
-            codex: { id: 'codex', title: 'Codex', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+            [agentId]: { id: agentId, title: agentId, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
           } } };
           break;
         case RPC_METHODS.CAPABILITIES_DETECT:
-          expect(decoded.params).toEqual({ requests: [{ id: 'cli.codex', params: { includeLoginStatus: true } }] });
+          expect(decoded.params).toEqual({ requests: [{ id: `cli.${agentId}`, params: { includeLoginStatus: true } }] });
           if (inventory === 'timeout') throw new Error('operation has timed out');
-          result = { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 1, data: {
-            installed: true, version: '1.2.3', latestVersion: '1.2.4', update: { supported: false, command: null },
-            signIn: { status: inventory === 'ready' ? 'signedIn' : 'signedOut', loginSupport: 'unsupported' },
+          result = { protocolVersion: 1, results: inventory === 'missingResult' ? {} : { [`cli.${agentId}`]: { ok: true, checkedAt: 1, data: {
+            installed: inventory !== 'notInstalled', version: '1.2.3', latestVersion: '1.2.4', update: { supported: false, command: null },
+            signIn: { status: inventory === 'unknownSignIn' ? 'unknown' : inventory === 'signedOut' ? 'signedOut' : 'signedIn', loginSupport: 'unsupported' },
             platform: inventory === 'unsupported' ? { supported: false, reason: 'os' } : { supported: true },
             install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
           } } } };
@@ -149,7 +164,7 @@ describe('session preflight', () => {
     const output = captureConsoleText();
     const exitCode = process.exitCode;
     try {
-      await handleSessionCommand(['preflight', '--machine-id', machineId, ...target.slice(2), '--json'],
+      await handleSessionCommand(['preflight', '--machine-id', machineId, ...target.slice(2, -1), agentId, '--json'],
         { readCredentialsFn: async () => credentials });
       expect(methods.sort()).toEqual(visibleMachine ? [
         RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,

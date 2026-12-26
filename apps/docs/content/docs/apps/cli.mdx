@@ -1285,7 +1285,7 @@ The JSON response has `v: 1` and `kind: "session_preflight"`. When all five chec
 | `localDaemon` | Whether the selected Home's local daemon answered its liveness probe |
 | `remoteMachine` | Whether the selected Machine answered its workspace or Agent inventory read |
 | `workspacePath` | Whether the existing directory is usable on the selected Machine |
-| `agent` | Whether the selected native Agent is runnable and its sign-in is known to be ready |
+| `agent` | Whether the selected Machine can run the Agent. A confirmed sign-out reports `not_ready`. An unknown sign-in status can still report `ready` when the Agent is runnable. |
 
 The `remoteMachine` check reports `access_denied` when the selected Machine is missing or your Account cannot access it.
 
