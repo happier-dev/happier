@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { TerminalConnectRouteBody } from '@/components/terminalConnect/TerminalConnectRouteBody';
 import { useTerminalConnectWebRequest } from '@/hooks/session/useTerminalConnectWebRequest';
-import TerminalScreen from './index';
+import { TerminalScreen } from '@/components/terminalConnect/TerminalScreen';
 import { markLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 
 function WebTerminalConnectScreen() {
