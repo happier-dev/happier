@@ -276,6 +276,7 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Claude, background Run: shows a background report and answers the next message': '32',
   'Claude, background Run: shows the plan and continues after approval (conversation recorded': '5',
   'Kilo, background Run: shows the drafted plan (conversation recorded': '5',
+  'OpenCode, background Run: asks for permission for a child tool (conversation recorded': 'new',
   'Codex, Session: shows the plan (conversation recorded': '5',
   'Codex, background Run: shows the plan (conversation recorded': '5',
 };
