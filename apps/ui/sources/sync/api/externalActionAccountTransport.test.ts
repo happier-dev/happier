@@ -1683,7 +1683,8 @@ describe('captured Account Action response decoding', () => {
         const projectSubject = { ...subject, credential: { kind: 'startProject' as const } };
         const signInSubject = { ...subject, credential: { kind: 'requesterSignIn' as const } };
         const signInPath = '/v1/account/sign-ins/other-computer';
-        homes.answer(serverId, `POST ${signInPath}`, { body: { token: 'sign-in-for-this-computer' } });
+        const computerToken = createAccountTokenForTests(binding.accountId, { currentAccount: true, signInId: 'sign-in-for-this-computer' });
+        homes.answer(serverId, `POST ${signInPath}`, { body: { token: computerToken } });
         const offersSignIn = renewsSignIn || kind === 'no readable start' || kind === 'an unsealed start' || kind === 'a Home that calls the Session plain';
         // The Home names the revision the start sent; the one saved now is newer.
         const secretSubject = { ...subject, credential: { kind: 'savedSecret' as const, resourceId: 'own-tool-key', resourceRevision: 1 } };
@@ -1744,14 +1745,16 @@ describe('captured Account Action response decoding', () => {
         if (renewal.operation !== 'set') throw new Error('Expected a renewal');
         expect(renewal).toMatchObject({ sessionId, ...target, grants: [...(renewsAccount ? [subject] : []),
             ...(renewsSecret ? [{ ...secretSubject, credential: { ...secretSubject.credential, resourceRevision: 2 } }] : []), ...(renewsProject ? [projectSubject] : []), ...(renewsSignIn ? [signInSubject] : [])] });
-        expect(JSON.stringify(renewal)).not.toMatch(/own-access|own-project-value|own-tool-value|sign-in-for-this-computer/u);
+        expect(renewal.requesterSignInId).toBe(renewsSignIn ? 'sign-in-for-this-computer' : undefined);
+        expect(JSON.stringify(renewal)).not.toMatch(/own-access|own-project-value|own-tool-value/u);
+        expect(JSON.stringify(renewal)).not.toContain(computerToken);
         const open = (sessionCipher: ReturnType<typeof createSessionDataKeyCipher> | null, grant = renewal.grants[0]!) => openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: binding.accountId }, grant, sessionCipher,
             ...target, sessionId, installationXWingSeed: new Uint8Array(32).fill(74) });
         // The Session's own key is the second lock: the computer that runs the Session has it.
         await expect(open(null)).resolves.toBeNull();
         expect(homes.requestsFor(signInPath).map(({ input }) => input)).toEqual(renewsSignIn ? [{ machineId: target.machineId }] : []);
         if (renewsSignIn) await expect(open(createSessionDataKeyCipher(sessionDataKey))).resolves.toEqual({ kind: 'requesterSignIn',
-            credentials: { token: 'sign-in-for-this-computer', accountXWingPublicKey: expect.any(String) } });
+            credentials: { token: computerToken, accountXWingPublicKey: expect.any(String) } });
         if (renewsProject) await expect(open(createSessionDataKeyCipher(sessionDataKey), renewal.grants.at(-1))).resolves.toEqual({ kind: 'startProject', project });
         if (renewsSecret) await expect(open(createSessionDataKeyCipher(sessionDataKey))).resolves.toEqual({ kind: 'savedSecret', value: 'own-tool-value' });
         if (batch) expect(homes.requests.filter(({ path }) => path.startsWith('/v1/account/saved-secrets/resources/materials')).map(({ path }) => path)).toEqual([materialPath]);
