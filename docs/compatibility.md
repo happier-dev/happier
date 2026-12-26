@@ -20913,3 +20913,9 @@ The App's conversion request to `/v1/account/encryption/migrate` and the answer 
 Home, App and CLI together: an earlier 0.3 build refuses a request or an answer that
 has the field. 0.2 isn't affected, because it neither sends the field nor reads this
 answer. The database step adds one nullable column.
+
+## Wallet export (0.2.25 and 0.3)
+
+`GET /v1/account/plan` includes an optional `walletAvailable` object with boolean `apple` and `google` fields based on that server's credential configuration. Clients can hide both export controls on older servers that omit the field.
+
+With the Supporter feature enabled, authenticated `GET /v1/supporter/wallet/apple.pkpass` and `POST /v1/supporter/wallet/google` issue a signed export for the account's explicit `card` selection. The GET accepts the selection as a query parameter and the POST accepts it in a JSON body. An omitted selection prefers an active financial Supporter grant and falls back to a Contributor grant. Missing provider configuration or a missing OpenSSL executable for Apple export returns `503 wallet_unavailable`. A missing grant returns `404 pass_not_found`. The exports carry the account's profile name and public QR destination. Google Wallet object IDs are scoped to the holder, so a grant transfer produces a new object. Saved passes are snapshots of the issued card.

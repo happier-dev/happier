@@ -17,6 +17,20 @@ describe('omitServerOnlyEnv', () => {
     expect(omitServerOnlyEnv({ ...KEPT, Okta_Value: 'fixture', DATABASE_URL: 'fixture', AUTH_PROVIDERS_CONFIG_JSON: PROVIDERS })).toEqual(KEPT);
   });
 
+  it('keeps Wallet signing configuration on the Server', () => {
+    expect(omitServerOnlyEnv({
+      ...KEPT,
+      APPLE_WALLET_PASS_TYPE_ID: 'fixture',
+      APPLE_WALLET_TEAM_ID: 'fixture',
+      APPLE_WALLET_SIGNER_CERT_PEM: 'fixture',
+      APPLE_WALLET_SIGNER_KEY_PEM: 'fixture',
+      APPLE_WALLET_WWDR_CERT_PEM: 'fixture',
+      GOOGLE_WALLET_ISSUER_ID: 'fixture',
+      GOOGLE_WALLET_SERVICE_ACCOUNT_EMAIL: 'fixture',
+      GOOGLE_WALLET_PRIVATE_KEY_PEM: 'fixture',
+    })).toEqual(KEPT);
+  });
+
   it('reads the provider file first, as the Server does', async () => {
     const folder = await mkdtemp(join(tmpdir(), 'happier-daemon-environment-')); folders.push(folder);
     await writeFile(join(folder, 'providers.json'), PROVIDERS);

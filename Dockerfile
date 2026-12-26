@@ -624,7 +624,7 @@ RUN set -eux; \
 FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS relay-server
 WORKDIR /opt/happier/server
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl sqlite3 \
+    && apt-get install -y --no-install-recommends ca-certificates curl openssl sqlite3 \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -s /bin/bash happier \
     && mkdir -p /data /opt/happier/server \

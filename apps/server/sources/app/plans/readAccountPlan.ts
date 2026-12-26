@@ -15,6 +15,7 @@ import { hasCustomerReferralPrice } from "@/app/billing/customerReferralEligibil
 import { isActiveSupporterRecord } from "@/app/billing/supporterRecords";
 import { countAccountPinsInTx } from "@/app/session/organization/sessionPinLimit";
 import { CONTRIBUTOR_PASS_SELECT, toContributorPass } from "@/app/supporter/contributorRecords";
+import { readWalletConfig } from "@/app/supporter/wallet/walletConfig";
 import type { Tx } from "@/storage/inTx";
 import { resolveHostedVoicePackOffers } from "@/app/voice/hostedVoiceQuota";
 import { resolvePublishedHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
@@ -119,6 +120,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         ? !team.planCancellationScheduled && endsAt !== null && endsAt > now.getTime()
         : account.planRenews;
     const supporterActive = isActiveSupporterRecord(record);
+    const wallet = readWalletConfig(params.env);
     const config = table.ok ? table.config : null;
     const { billingReference, polar, revenueCat } = readBillingConfig(params.env);
     const teamSeatPrice = selectHostedTeamSeatPrice(config?.teams, Boolean(polar?.webhookSecret));
@@ -207,6 +209,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         },
         supporterRing: account.supporterRing,
         contributor: contributor ? toContributorPass(contributor) : null,
+        walletAvailable: { apple: wallet.apple !== null, google: wallet.google !== null },
         ...(backupVaultReplacement && { backupVaultReplacement }),
         offers: {
             deploymentCredentialCustody: readDeploymentCredentialCustody(),

@@ -18,6 +18,7 @@ import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx } from "@/app/plans/accountPlanState";
 import { CONTRIBUTOR_PASS_SELECT, toContributorPass } from "@/app/supporter/contributorRecords";
 import { readSupporterLookupRecord, SUPPORTER_PROFILE_SELECT, toSupporterProfile } from "@/app/supporter/supporterPerks";
+import { registerSupporterWalletRoutes } from "@/app/supporter/wallet/registerSupporterWalletRoutes";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 
@@ -32,6 +33,7 @@ import {
  */
 export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billingConfigured: boolean }>): void {
     const gated = createServerFeatureGatedRouteApp(app, "supporter");
+    registerSupporterWalletRoutes(gated);
 
     // The session's own record, with its code (the app carries it to another server). Not an Action.
     gated.get("/v1/account/supporter", {
