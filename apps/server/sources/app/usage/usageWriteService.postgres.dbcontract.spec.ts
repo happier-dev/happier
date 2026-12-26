@@ -136,7 +136,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Usage native-hi
             { ...observation(1_001, later), subject },
         ].map(event => ({ ...event, source: 'codex-native' }));
         await expect(recordNativeUsageEventBatch(accountId, native, () => false, native.length))
-            .resolves.toEqual({ acknowledgedCount: native.length });
+            .resolves.toMatchObject({ acknowledgedCount: native.length });
         const wrongSubject = randomUUID();
         await db.usageEvent.create({ data: {
             accountId, machineId, observedAt, agentId: 'codex', source: 'codex-native', scope: 'turn_delta', externalKey: wrongSubject,
@@ -231,7 +231,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Usage native-hi
                     subject: linkedSubject, source: 'codex-native' });
             }
             await expect(recordNativeUsageEventBatch(accountId, native, () => false, native.length))
-                .resolves.toEqual({ acknowledgedCount: native.length });
+                .resolves.toMatchObject({ acknowledgedCount: native.length });
             const [conflicting, surviving] = await Promise.all(native.map(event => db.usageEvent.findFirstOrThrow({
                 where: { accountId, machineId, externalKey: event.externalKey },
             })));

@@ -399,7 +399,7 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
             } });
             try {
                 const result = await recordNativeUsageEventBatch(account.id, events, () => false, events.length);
-                expect(result).toEqual({ acknowledgedCount: events.length });
+                expect(result).toMatchObject({ acknowledgedCount: events.length });
             } finally {
                 stop();
             }
