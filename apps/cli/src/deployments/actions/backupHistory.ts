@@ -1,15 +1,13 @@
 import {
-    DeploymentBackupRunReceiptSchema, DeploymentBackupVerifyReceiptSchema, DeploymentBackupPruneResultV1Schema,
+    DeploymentBackupVerifyReceiptSchema, DeploymentBackupPruneResultV1Schema,
     DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1, DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1,
-    DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DeploymentBackupRestoreResultV1Schema,
+    DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBackupHistoryV2 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import type { DeploymentBackupRecordedHealthV1 } from '@happier-dev/protocol';
 import { readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments';
-import { DeploymentRestoreRecoveryPointV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { isRecord } from '@happier-dev/protocol/common/records';
+import { readDeploymentBackupReceiptV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupOperation } from '@/daemon/actionOperations/actionOperationStore';
-import { OwnServerRestorePreparationForHostSchema } from '../targets/ownServer/restorePreparation';
 
 const readStep = (result: unknown): string | undefined => result && typeof result === 'object' && !Array.isArray(result)
     && 'step' in result && typeof result.step === 'string' ? result.step : undefined;
@@ -23,19 +21,13 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
         .sort((a, b) => b.snapshot.settledAt! - a.snapshot.settledAt!);
     const captures = completed.flatMap(({ snapshot }) => {
         if (snapshot.actionId !== DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 || snapshot.state !== 'succeeded') return [];
-        const result = DeploymentBackupRunReceiptSchema.safeParse(snapshot.result);
-        return result.success && result.data.operationId === snapshot.operationId
-            ? [{ snapshot, manifests: result.data.manifests, restoreCaptures: result.data.restoreCaptures, missingServices: result.data.missingServices }] : [];
+        const receipt = readDeploymentBackupReceiptV1(snapshot);
+        return receipt ? [{ snapshot, manifests: receipt.manifests, restoreCaptures: receipt.restoreCaptures, missingServices: receipt.missingServices }] : [];
     });
     // Every backup this history can restore: a restore's own safety copy is the way back, never a backup someone made.
     const restorable = [...captures, ...completed.flatMap(({ snapshot }) => {
         if (snapshot.actionId !== DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 || snapshot.state !== 'succeeded') return [];
-        const result = DeploymentBackupRestoreResultV1Schema.safeParse(snapshot.result);
-        if (!result.success || !('evidence' in result.data) || !isRecord(result.data.evidence)) return [];
-        // A linked database's copy is taken while confirming, so its confirm holds it, whatever became of the restore.
-        const safety = result.data.kind === 'prepared'
-            ? OwnServerRestorePreparationForHostSchema.safeParse(result.data.evidence.native).data?.prepared.safetyBackup
-            : DeploymentRestoreRecoveryPointV1Schema.safeParse(result.data.evidence).data?.safetyBackup;
+        const safety = readDeploymentBackupReceiptV1(snapshot);
         return safety ? [{ snapshot, manifests: safety.manifests, restoreCaptures: safety.restoreCaptures }] : [];
     })];
     const verifications = completed.flatMap(({ snapshot, input: authoredInput }) => {

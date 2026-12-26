@@ -438,7 +438,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       actions: Pick<Actions, 'prepareCreate' | 'checkPlatformTarget' | 'inspectPlatformTarget' | 'link'> & Partial<Pick<Actions, 'deploy' | 'createHosted' | 'deleteEnvironment' | 'updateEnvironment'>> | null;
       copyFrom?: DeploymentEnvironmentDetailV1 | null;
       /** The backup pages open a copy with the newest backup already chosen. */
-      copyLatestBackup?: boolean;
+      copyLatestBackup?: 'latest' | string;
       createProduction?: boolean;
       /** A door that names what it starts from (Store → Apps): a stored definition, in any Project. */
       definitionKind?: DeploymentNewDefinitionKind | null;
@@ -2709,7 +2709,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                   <Item title={service} showChevron={false} rightElement={<SectionActionButton testID={`${id}.choose`}
                     disabled={saving} title={t('projects.deployments.restoreTitle')}
                     onPress={() => setChoosingNative(current => current === service ? null : service)} />} />
-                  {choosingNative === service || selected || selectLatest ? <DeploymentNativeBackupCapturePicker detail={nativeCopySource} selectLatest={selectLatest}
+                  {choosingNative === service || selected || selectLatest ? <DeploymentNativeBackupCapturePicker detail={nativeCopySource} preselect={selectLatest ? props.copyLatestBackup : undefined}
                     lifetime={props.lifetime!} service={service} selected={selected?.snapshotId ?? null} testID={id}
                     onSettled={() => setLatestSettled(current => current.includes(service) ? current : [...current, service])}
                     onSelect={({ copyFrom: { targetLinkId, deploymentId, snapshotId, backupOperationId } }) =>

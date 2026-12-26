@@ -727,7 +727,11 @@ describe('Environment draft Machine Home', () => {
               treeId: 'd'.repeat(64), hostname: 'source', time: '2026-11-08T10:00:00Z', paths: ['dump'], tags: [] },
               verification: { kind: 'verified', backupOperationId: 'older-capture', configRevision: 1 } }, { source: { sourceId: 'db', kind: 'dump' }, snapshot: { snapshotId,
               treeId: 'd'.repeat(64), hostname: 'source', time: '2026-11-09T10:00:00Z', paths: ['dump'], tags: [] },
-              verification: { kind: 'verified', backupOperationId: 'source-capture', configRevision: 1 } }] });
+              verification: { kind: 'verified', backupOperationId: 'source-capture', configRevision: 1 } },
+              // The copy a later restore kept is newer, but nobody made it as a backup.
+              { source: { sourceId: 'db', kind: 'dump' }, snapshot: { snapshotId: 'f'.repeat(64),
+              treeId: 'd'.repeat(64), hostname: 'source', time: '2026-11-10T10:00:00Z', paths: ['dump'], tags: [] },
+              verification: { kind: 'verified', backupOperationId: 'later-restore', configRevision: 1, fromRestore: true } }] });
         } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0, execute: input => {

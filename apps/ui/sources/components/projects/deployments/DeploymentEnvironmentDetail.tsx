@@ -314,7 +314,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       /** Duplicate opens the existing creation draft with this loaded source. */
       onDuplicate?: (source: DeploymentEnvironmentDetailV1) => void;
       /** The same draft with the latest backup chosen (the backup settings' restore drill). */
-      onCopyLatestBackup?: (source: DeploymentEnvironmentDetailV1) => void;
+      onCopyLatestBackup?: (source: DeploymentEnvironmentDetailV1, snapshotId?: string) => void;
       /** The Action owner's platform inspect and Link; absent where the page cannot write. */
       platformLink?: DeploymentPlatformLinkActions | null;
     }>,
@@ -1233,9 +1233,9 @@ export const DeploymentEnvironmentDetail = React.memo(
         ...(uploadTarget ? { uploadTarget } : {}),
         restore: (input, operation) => restoreAction(input, operation),
         onApproval: review.request,
-        onRestoreInCopy: service => {
+        onRestoreInCopy: (service, snapshotId) => {
           const copy = props.onCopyLatestBackup;
-          return copy && deploymentCopyLatestBackupServices(detail).includes(service) ? () => copy(detail) : null;
+          return copy && deploymentCopyLatestBackupServices(detail).includes(service) ? () => copy(detail, snapshotId) : null;
         },
         onOpenServiceLogs: logsOffered ? openLogs : undefined,
         onOpenRecovery: (destination) => openTab('settings', destination === 'backupSetup' ? 'backups' : 'registry'),

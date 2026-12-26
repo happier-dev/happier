@@ -138,7 +138,7 @@ export function DeploymentDatabasePage(
     onNavigate: (destination: DeploymentEnvironmentDestinationV1) => void;
     onOpenReceipt?: (deploymentId: string) => void;
     /** Opens Create copy with this Environment's latest backup chosen; absent where the page cannot create. */
-    onCopyLatestBackup?: (source: DeploymentEnvironmentDetailV1) => void;
+    onCopyLatestBackup?: (source: DeploymentEnvironmentDetailV1, snapshotId?: string) => void;
   }>,
 ) {
   const databaseRead = useDeploymentDataServicePage(props.controller, props.demand, { environmentId: props.environmentId, database: props.database });
@@ -236,7 +236,7 @@ export function DeploymentDatabasePage(
   } : undefined;
   const copyLatestBackup = props.onCopyLatestBackup;
   const openRestoreDrill = copyLatestBackup && detail && database?.kind === 'selfHosted'
-    && deploymentCopyLatestBackupServices(detail).includes(database.data.service) ? () => copyLatestBackup(detail) : null;
+    && deploymentCopyLatestBackupServices(detail).includes(database.data.service) ? (snapshotId?: string) => copyLatestBackup(detail, snapshotId) : null;
   // Use the section's existing outcome banner for target and navigation refusals.
   const consoleOpen = useDeploymentChangePress(props.review, noop);
   const deployPress = useDeploymentPress(props.review, props.onOpenReceipt ?? noop);
@@ -517,7 +517,7 @@ export function DeploymentDatabasePage(
       ...(uploadTarget ? { uploadTarget } : {}),
       restore: restoreAction,
       onApproval: props.review.request,
-      onRestoreInCopy: service => service === backupServiceId ? openRestoreDrill : null,
+      onRestoreInCopy: (service, snapshotId) => service === backupServiceId && openRestoreDrill ? () => openRestoreDrill(snapshotId) : null,
       ...(props.review.openRecovery ? { onOpenRecovery: props.review.openRecovery } : {}),
     });
   } : null;
@@ -629,7 +629,7 @@ export function DeploymentDatabasePage(
   const backupMore = [
     ...(backupOperations.prune ? [{ id: 'prune', title: t('projects.deployments.settingsSections.pruneTitle'),
       onPress: () => { void backupOperations.prune?.(); } }] : []),
-    ...(openRestoreDrill ? [{ id: 'drill', title: t('workflows.examples.restoreDrill.title'), onPress: openRestoreDrill }] : []),
+    ...(openRestoreDrill ? [{ id: 'drill', title: t('workflows.examples.restoreDrill.title'), onPress: () => openRestoreDrill() }] : []),
     { id: 'settings', title: t('projects.deployments.backupDestination'),
       onPress: () => props.onNavigate({ tab: 'settings', section: 'backups' }) },
   ];

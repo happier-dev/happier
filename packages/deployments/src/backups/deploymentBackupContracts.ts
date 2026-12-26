@@ -14,6 +14,9 @@ import { DeploymentBackupManifestSchema, DeploymentBackupManifestV1Schema, Deplo
     DeploymentPreMigrationBackupV1Schema, DeploymentSqliteBackupV1Schema, DeploymentMysqlBackupV1Schema,
     DeploymentMongoBackupV1Schema, DeploymentMysqlBackupMetadataV1Schema, DeploymentBackupRestoreCaptureSchema,
     DeploymentBackupNativeFailureV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentBackupRestoreResultV1Schema, DeploymentBackupRunReceiptSchema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { isRecord } from '@happier-dev/protocol/common/records';
 export { DeploymentBackupSourceV1Schema, DeploymentBackupRetentionV1Schema, DeploymentBackupSnapshotV1Schema,
     DeploymentBackupNativeFailureV1Schema, type DeploymentBackupNativeFailureV1,
     readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupMaintenanceFailureEvidenceV1,
@@ -113,6 +116,22 @@ export const DeploymentRestoreRecoveryPointV1Schema = lazyZodSchema(() => z.obje
     nativeFailure: z.optional(DeploymentBackupNativeFailureV1Schema),
 }));
 export type DeploymentRestoreRecoveryPointV1 = z.infer<typeof DeploymentRestoreRecoveryPointV1Schema>;
+
+/** The backup a finished operation holds: a run's own, or the copy a restore kept before it changed anything. */
+export function readDeploymentBackupReceiptV1(operation: Readonly<{ actionId: string; operationId: string; result?: unknown }>) {
+    if (operation.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1) {
+        const { data } = DeploymentBackupRunReceiptSchema.safeParse(operation.result);
+        return data?.operationId === operation.operationId ? data : null;
+    }
+    if (operation.actionId !== DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return null;
+    const { data } = DeploymentBackupRestoreResultV1Schema.safeParse(operation.result);
+    if (!data || !('evidence' in data) || !isRecord(data.evidence)) return null;
+    // A linked database's copy is taken while confirming, so its confirm holds it, whatever became of the restore.
+    const safety = data.kind === 'prepared'
+        ? DeploymentRestorePreparationV1Schema.safeParse(data.evidence.native).data?.prepared.safetyBackup
+        : DeploymentRestoreRecoveryPointV1Schema.safeParse(data.evidence).data?.safetyBackup;
+    return safety ? { ...safety, operationId: operation.operationId } : null;
+}
 
 /** The catalog has admitted the descriptor; its schema alone decides the nonsecret user fields. */
 export function validateDeploymentBackupDestinationConfigurationV1(input: Readonly<{

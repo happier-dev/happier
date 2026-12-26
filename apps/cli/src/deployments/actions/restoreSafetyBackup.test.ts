@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentBackupRunReceiptSchema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentBackupReceiptV1 } from '@happier-dev/deployments/contracts/v1';
 import { projectDeploymentBackupFailureResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
@@ -63,6 +65,12 @@ it('offers the copy a restore saved first as a restore point, and restores exact
     { ...context, operationAcceptance: { actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, operationId: 'way-back', accept() {} } });
   // Going back leaves every kept copy: the first restore's holds what was written after this one.
   expect(restored).toEqual({ manifest: safety, fromRestore: true });
+
+  // The App puts that same copy into a duplicated Environment, also one on another Machine that only gets the receipt.
+  const [first] = store.readDeploymentBackupOperations({ accountId: 'account', machineId: 'machine' }, target)
+    .filter(({ snapshot }) => snapshot.operationId === 'first-restore');
+  expect(DeploymentBackupRunReceiptSchema.parse(readDeploymentBackupReceiptV1(first!.snapshot)))
+    .toMatchObject({ operationId: 'first-restore', manifests: [safety] });
 
   // A copy that couldn't include the data about to be replaced stops the restore, and the kept result names the service.
   const refused = await createDeploymentRestoreActionForHost({ ...host, restore: async () => { throw Object.assign(new Error('x'), {

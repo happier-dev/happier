@@ -278,7 +278,7 @@ const ProjectDeploymentsPage = React.memo(
       scope: string;
       source: DeploymentEnvironmentDetailV1 | null;
       promoteAfterCreate?: (environmentId: string) => void;
-      latestBackup?: true;
+      latestBackup?: 'latest' | string;
     }>>();
     const ownDraft = localDraftSelected && localDraft?.scope === draftScope ? localDraft : undefined;
     const draftSource = ownDraft?.source;
@@ -429,8 +429,8 @@ const ProjectDeploymentsPage = React.memo(
       setLocalDraft({ scope: draftScope, source, promoteAfterCreate });
       setSelection(DRAFTING);
     }, [draftScope, setSelection]);
-    const copyLatestBackup = React.useCallback((source: DeploymentEnvironmentDetailV1) => {
-      setLocalDraft({ scope: draftScope, source, latestBackup: true });
+    const copyLatestBackup = React.useCallback((source: DeploymentEnvironmentDetailV1, snapshotId?: string) => {
+      setLocalDraft({ scope: draftScope, source, latestBackup: snapshotId ?? 'latest' });
       setSelection(DRAFTING);
     }, [draftScope, setSelection]);
     // New environment is the one Deploy an app sheet with this Project's code chosen (deploy-flow-final f-c1/f-d1; ORCH-TOP

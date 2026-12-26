@@ -78,7 +78,7 @@ export type DeploymentRestoreSheetInput = Readonly<{
   onApproval: (artifactId: string) => void;
   /** Existing destinations for registry and backup settings. */
   onOpenRecovery?: (destination: 'registryCredentials' | 'backupSetup') => void;
-  onRestoreInCopy?: (service: string) => (() => void) | null;
+  onRestoreInCopy?: (service: string, snapshotId?: string) => (() => void) | null;
   onOpenServiceLogs?: (service: string) => void;
   /**
    * The restore points to choose from, read when the sheet opens. Without it the sheet restores `backup`.
@@ -450,7 +450,7 @@ function DeploymentRestoreSheet(
     if (!failure) return null;
     const databaseDown = failure.errorCode === 'restore_destination_not_running';
     const service = databaseDown ? target?.backup?.service : undefined;
-    const restoreInCopy = service ? props.onRestoreInCopy?.(service) : null;
+    const restoreInCopy = service ? props.onRestoreInCopy?.(service, target?.backup?.restoreBackupId) : null;
     const recovery = readDeploymentRefusalRecovery(failure.errorCode, failure.details, { restoreInCopy: Boolean(restoreInCopy) }, undefined,
       { failureCause: failure.failureCause, machine: props.machine });
     if (!recovery) return null;

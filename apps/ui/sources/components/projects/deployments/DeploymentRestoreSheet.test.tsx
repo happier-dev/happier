@@ -990,7 +990,7 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       await view.until('project-deployments.restore.refused');
       expect(view.screen.getTextContent()).toContain("The database isn't running, so Happier can't save its current data first.");
       await view.screen.pressByTestIdAsync('project-deployments.restore.refused-action');
-      expect(copyLatestBackup).toHaveBeenCalledOnce();
+      expect(copyLatestBackup).toHaveBeenCalledExactlyOnceWith(expect.anything(), snapshotId);
     } finally { view.dispose(); }
   });
 

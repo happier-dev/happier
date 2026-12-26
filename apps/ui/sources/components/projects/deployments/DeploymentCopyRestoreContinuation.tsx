@@ -1,11 +1,9 @@
 import * as React from 'react';
 import { deploymentDataTargetOperands } from '@happier-dev/deployments';
-import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { readDeploymentBackupReceiptV1, type DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentEnvironmentCopyRestoreV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCopyV1';
-import { DeploymentBackupRunReceiptSchema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { isDeploymentDataMoveOnSourceMachineV1 } from '@happier-dev/protocol/workflows/builtins/deploymentDataMoveV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { z } from '@happier-dev/protocol/zodRuntimePolicy';
@@ -111,14 +109,14 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
     const backupOperationId = pick.source.backupOperationId;
     const retained = await getActionOperation({ ...lifetime.scope, machineId: from.machineId, operationId: backupOperationId });
     if (!lifetime.isCurrent()) return;
-    const result = retained.kind === 'found' && retained.operation.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1
-      ? readActionOperationTerminalResultV1(retained.operation) : null;
-    const backup = DeploymentBackupRunReceiptSchema.safeParse(result?.ok ? result.result : undefined);
-    const capture = backup.success && backup.data.operationId === backupOperationId ? backup.data.restoreCaptures?.find(item =>
+    const result = retained.kind === 'found' ? readActionOperationTerminalResultV1(retained.operation) : null;
+    const backup = retained.kind === 'found' && result?.ok ? readDeploymentBackupReceiptV1({ actionId: retained.operation.actionId,
+      operationId: backupOperationId, result: result.result }) : null;
+    const capture = backup?.restoreCaptures?.find(item =>
       item.configuration.ownership.environmentId === from.environmentId && item.target.service === pick.service && item.target.adapter === 'postgres-v1'
-      && item.source.snapshot.snapshotId === pick.source.snapshotId) : undefined;
-    const manifest = backup.success ? backup.data.manifests.find(item => item.snapshot.snapshotId === pick.source.snapshotId) : undefined;
-    if (!backup.success || !manifest || !capture || capture.target.adapter !== 'postgres-v1') {
+      && item.source.snapshot.snapshotId === pick.source.snapshotId);
+    const manifest = backup?.manifests.find(item => item.snapshot.snapshotId === pick.source.snapshotId);
+    if (!backup || !manifest || !capture || capture.target.adapter !== 'postgres-v1') {
       refuse('backup_required');
       return;
     }
@@ -140,7 +138,7 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
     const { service, database } = capture.target;
     setRestoring({ name: service, time: formatAsOfTime(Date.parse(capture.source.snapshot.time)) });
     const operands = { ...to, deploymentId: pick.deploymentId, source: { ...pick.source,
-      ...(sameInstallation ? {} : { backup: normalizeStrictJsonValue({ ...backup.data, manifests: [manifest], restoreCaptures: [capture] }) }) },
+      ...(sameInstallation ? {} : { backup: normalizeStrictJsonValue({ ...backup, manifests: [manifest], restoreCaptures: [capture] }) }) },
       destination: { kind: 'database' as const, service, database } };
     const checked = await actions.restore({ ...operands, mode: 'prepare' });
     const preparation = readDeploymentRestorePreparation(checked);

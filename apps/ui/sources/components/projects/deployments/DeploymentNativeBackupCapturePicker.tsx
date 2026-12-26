@@ -22,7 +22,7 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
   selected: string | null;
   onSelect(capture: Capture): void;
   /** Chooses the newest backup once the list answers; the person can still change it. */
-  selectLatest?: boolean;
+  preselect?: 'latest' | string;
   /** The list answered or failed: whether a backup is chosen is now visible here. */
   onSettled?: () => void;
   renderSelected?: (capture: Capture) => React.ReactNode;
@@ -35,14 +35,20 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
     | Readonly<{ kind: 'ready'; choices: readonly Capture[] }>>({ kind: 'loading' });
   const [attempt, setAttempt] = React.useState(0);
   const [open, setOpen] = React.useState(false);
-  const chooseLatest = useEventCallback((latest: Capture | undefined) => { if (props.selectLatest && latest) props.onSelect(latest); props.onSettled?.(); });
+  const preselect = useEventCallback((captures: readonly Capture[]) => {
+    // The latest is a backup somebody made; the copy a restore kept is only the way back from that restore.
+    const chosen = captures.find(entry => entry.snapshotId === props.preselect)
+      ?? captures.find(entry => entry.kind !== 'beforeRestore') ?? captures[0];
+    if (props.preselect && chosen) props.onSelect(chosen);
+    props.onSettled?.();
+  });
   React.useEffect(() => {
     const target = deploymentDataTargetOperands(detail);
     const deploymentId = detail.runtimeTargetLink?.activeDeploymentId;
     const backup = detail.content?.backup;
     const dump = backup && !('notNeeded' in backup)
       ? backup.sources.find(source => source.kind === 'dump' && source.service === service) : undefined;
-    if (!target || !deploymentId || !backup || 'notNeeded' in backup || !dump) { setState({ kind: 'ready', choices: [] }); chooseLatest(undefined); return; }
+    if (!target || !deploymentId || !backup || 'notNeeded' in backup || !dump) { setState({ kind: 'ready', choices: [] }); preselect([]); return; }
     const controller = new AbortController();
     setState({ kind: 'loading' });
     void actions.backupInventory({ ...target, deploymentId, configRevision: backup.configRevision }, { signal: controller.signal }).then(inventory => {
@@ -50,16 +56,16 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
       const choices = deploymentBackupCaptureChoices({ inventory, target, deploymentId, sourceIds: [dump.sourceId], service, database: dump.sourceId });
       const captures = choices.filter((choice): choice is Capture => choice.copyFrom !== null);
       setState({ kind: 'ready', choices: captures });
-      chooseLatest(captures[0]);
+      preselect(captures);
     }).catch(error => {
       if (controller.signal.aborted) return;
       const outcome = readDeploymentActionError(error);
       const code = outcome.kind === 'refused' ? outcome.code : 'deployment_unavailable';
       setState({ kind: 'failed', failure: (outcome.kind === 'refused' ? outcome.failure : undefined) ?? { ok: false, errorCode: code, error: code } });
-      chooseLatest(undefined);
+      preselect([]);
     });
     return () => controller.abort();
-  }, [actions, chooseLatest, detail, service, lifetime, attempt]);
+  }, [actions, preselect, detail, service, lifetime, attempt]);
   const id = props.testID;
   if (state.kind === 'loading') return <SurfaceStateCard testID={`${id}.captures.loading`} size="line" kind="loading" title={t('common.loading')} />;
   if (state.kind === 'failed') return <SurfaceStateCard testID={`${id}.captures.failed`} size="line" kind="error"
@@ -72,7 +78,8 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
   const selected = state.choices.find(entry => entry.snapshotId === props.selected);
   return <>
     <DropdownMenu testID={`${id}.capture`} open={open} onOpenChange={setOpen}
-      items={state.choices.map(entry => ({ id: entry.snapshotId, title: formatAsOfTime(entry.takenAtMs) }))} selectedId={props.selected}
+      items={state.choices.map(entry => ({ id: entry.snapshotId, title: formatAsOfTime(entry.takenAtMs),
+        ...(entry.kind === 'beforeRestore' ? { subtitle: t('projects.deployments.restorePointBeforeRestore') } : {}) }))} selectedId={props.selected}
       onSelect={next => {
         setOpen(false);
         const choice = state.choices.find(entry => entry.snapshotId === next);
