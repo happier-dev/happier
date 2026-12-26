@@ -7,12 +7,18 @@ import type { ResolvedActionDefinition } from '../../apps/cli/src/plugins/projec
 import { AGENT_ACTION_EXCLUSION_REASONS, listActionSpecs, listActionCliCommandDeclarations,
   listVoiceToolActionSpecs } from '../../packages/protocol/src/actions/actionSpecs.ts';
 import { listActionSpecsForCatalogSurface } from '../../packages/protocol/src/actions/actionCatalog.ts';
+import { SIDE_QUESTION_START_ACTION_ID, type ActionId } from '../../packages/protocol/src/actions/actionIds.ts';
 import { HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_ID_SET_V1 } from '../../packages/protocol/src/home/governance/actionIdsV1.ts';
 import { BUILT_IN_SETTINGS_DECLARATIONS_V1, buildBuiltInAccountSettingMutationV1,
   readPortablePlatformAccountSettingBindingV1, resolveBuiltInAccountSettingResetValueV1 } from '../../packages/protocol/src/actions/settings/settingsDeclarations.ts';
 import { accountSettingsParse } from '../../packages/protocol/src/account/settings/accountSettings.ts';
 import { collectActionDispatchParity, readActionDispatchGraph } from './lib/actionDispatchParity.ts';
 import { collectUiActionParity, readUiActionParitySources } from './lib/uiActionParity.ts';
+
+const UI_AUDIT_AGENT_EXCLUSION_REASONS = {
+  [SIDE_QUESTION_START_ACTION_ID]: 'Owner ruling on side questions in shared Sessions reserves this private flow for the person, using their own AI account (OWNER-RULINGS.md, Side questions in a shared Session).',
+  'session.export': 'The Plans and Support plan of 2026-11-03 lists UI and CLI only. The connected app saves the file on the person’s device (PROGRAM.md, Canonical Actions).',
+} satisfies Partial<Record<ActionId, string>>;
 
 /** Presence at the actual composition/registration boundary; journeys prove effects. */
 export function readCurrentActionDispatchParity(specs = listActionSpecs()) {
@@ -149,7 +155,7 @@ export function readCurrentUiActionParity() {
       requiredMcpIds: HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_ID_SET_V1,
       cliIds: new Set(listActionSpecsForCatalogSurface({ surface: 'cli' }).map(spec => spec.id)),
       cliCommandIds: new Set(listActionCliCommandDeclarations().map(({ spec }) => spec.id)),
-      agentExclusionReasons: new Map(Object.entries(AGENT_ACTION_EXCLUSION_REASONS)),
+      agentExclusionReasons: new Map(Object.entries({ ...AGENT_ACTION_EXCLUSION_REASONS, ...UI_AUDIT_AGENT_EXCLUSION_REASONS })),
       settingBindings,
     }) };
 }
