@@ -2891,10 +2891,8 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         details: { providerErrorCode: -32000, method, messageClass: 'JsonRpcApplicationError', failureCause: {
           ...(method === 'thread/start' ? { code: 'agent_startup_rpc_rejected' } : {}),
           phase: method === 'thread/start' ? 'thread_open' : 'turn_start', failureReason: 'plan', providerErrorCode: -32000,
-          providerErrorMessage: method === 'thread/start'
-            ? "model 'gpt-6.1-sol' is not enabled in rustponsesapi (Bearer [REDACTED])"
-            // A refused turn may echo the person's input, so its provider text is withheld.
-            : 'Codex rejected turn/start (JSON-RPC -32000).',
+          // The vendor's own text may echo the person's input, so only the refused model is named.
+          providerErrorMessage: "The connected account cannot use model 'gpt-6.1-sol'.",
           retryable: false,
         }, runtimeAuthClassification: {
           kind: 'plan', limitCategory: 'plan_invalid', serviceId: 'openai-codex',
@@ -2966,7 +2964,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
           ...(error.name === 'JsonRpcApplicationError' ? {
             providerErrorCode: -32000,
             providerErrorMessage: 'Codex rejected turn/start (JSON-RPC -32000).',
-          } : {}),
+          } : { providerErrorMessage: "The connected account cannot use model 'gpt-6.1-sol'." }),
           providerStartAcknowledged: false,
         }],
       ]);
