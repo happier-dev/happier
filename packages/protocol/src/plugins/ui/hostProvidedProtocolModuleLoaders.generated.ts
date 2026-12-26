@@ -1705,6 +1705,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/machines/identity/index': () => require('@happier-dev/protocol/machines/identity/index'),
     '@happier-dev/protocol/machines/identity/installationIdentity': () => require('@happier-dev/protocol/machines/identity/installationIdentity'),
     '@happier-dev/protocol/machines/identity/installationKeySchemas': () => require('@happier-dev/protocol/machines/identity/installationKeySchemas'),
+    '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1': () => require('@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1'),
     '@happier-dev/protocol/machines/identity/machineInstallationBindingV1': () => require('@happier-dev/protocol/machines/identity/machineInstallationBindingV1'),
     '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1': () => require('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1'),
     '@happier-dev/protocol/machines/identity/machineLocality': () => require('@happier-dev/protocol/machines/identity/machineLocality'),
