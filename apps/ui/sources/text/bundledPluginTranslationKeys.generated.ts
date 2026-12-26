@@ -2496,12 +2496,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.directory.unmeasured'
     | 'plugins.database.done'
     | 'plugins.database.export.complete'
+    | 'plugins.database.export.completeOne'
     | 'plugins.database.export.copy'
     | 'plugins.database.export.cutValues'
     | 'plugins.database.export.format'
     | 'plugins.database.export.partial'
     | 'plugins.database.export.partialOf'
     | 'plugins.database.export.partialOfTable'
+    | 'plugins.database.export.partialResult'
     | 'plugins.database.export.save'
     | 'plugins.database.export.scope'
     | 'plugins.database.export.scopeLoaded'
@@ -14195,12 +14197,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.directory.unmeasured",
   "plugins.database.done",
   "plugins.database.export.complete",
+  "plugins.database.export.completeOne",
   "plugins.database.export.copy",
   "plugins.database.export.cutValues",
   "plugins.database.export.format",
   "plugins.database.export.partial",
   "plugins.database.export.partialOf",
   "plugins.database.export.partialOfTable",
+  "plugins.database.export.partialResult",
   "plugins.database.export.save",
   "plugins.database.export.scope",
   "plugins.database.export.scopeLoaded",
