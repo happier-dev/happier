@@ -6962,6 +6962,11 @@ export async function verifyExternalActionDomainExecutionRequest(
     } else if ((verified.binding.actionId === 'deployments.templates.instantiate' || verified.binding.actionId === 'deployments.environments.create')
         && verified.signedChildPurpose.nativeTransition) {
         // verifyCommon has already admitted this exact installed receipt continuation.
+    } else if (verified.binding.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
+        && verified.binding.deploymentPreparationAdmission?.operation === 'create'
+        && verified.binding.deploymentPreparationAdmission.mode === 'apply'
+        && isShareRecordHttpPurpose(verified, proof)) {
+        // Keep the Account's share record alongside the Environment save.
     } else if (verified.acceptedDeploymentReceipt && (isDeploymentPreparationActionIdV1(verified.binding.actionId)
         || verified.binding.deploymentPreparationAdmission?.operation === 'create')) {
         // Preparation finished when this root acquired its receipt. Continue

@@ -37,6 +37,8 @@ import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/curre
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { buildItemSharesKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
@@ -368,6 +370,39 @@ describe('reviewed create preparation authority', () => {
         const read = (machineId: string) => readPath(`/v1/deployments/environments?serverId=${encodeURIComponent(serverId)}&machineId=${encodeURIComponent(machineId)}`);
         return { f, template, runtime, input, envelope, authorization, read, readPath };
     }
+
+    it('opens the requester’s artifact share record during the first Environment save', async () => {
+        const f = await fixture();
+        const account = await createRotatedE2eeAccount({ existingAccountId: f.actor.id });
+        const { copyFrom: _copy, projectSourceId: _source, ...base } = f.input;
+        const actionId = 'deployments.environments.create';
+        const input = { ...base, deployerMode: 'members' as const,
+            controllerMachineId: f.machine.id, newProject: { name: 'New Project', requestKey: crypto.randomUUID(), owner: { kind: 'account' as const, accountId: f.actor.id } } };
+        const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target: f.binding.target, input };
+        const authorization = await auth.mintExternalActionExecutionAuthorization({ ...f.binding,
+            authentication: { kind: 'account', tokenEpoch: account.tokenEpoch }, requestId: envelope.requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, input) }, { input });
+        await withAuthenticatedTestApp(kvRoutes, async app => {
+            const read = (key: string) => {
+                const path = `/v1/kv/${encodeURIComponent(key)}`;
+                return app.inject({ method: 'GET', url: path, headers: {
+                    ...currentAccountStoredContentCompatibilityHeaders,
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(envelope.target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                        authorizationToken: authorization.token, effectActionId: actionId, target: envelope.target,
+                        installationId: f.machine.installationId!, requestId: envelope.requestId, method: 'GET', path,
+                        privateKey: f.key.secretKey }),
+                } });
+            };
+            const other = await read(buildItemSharesKvKeyV1('discussion'));
+            expect(other.statusCode, other.body).toBe(401);
+            const first = await read(buildItemSharesKvKeyV1('artifact'));
+            expect(first.statusCode, first.body).toBe(404);
+        }, { authentication: 'real' });
+    });
 
     it.each(['template', 'retained'] as const)('opens only the server-selected %s preview builder under its signed Create root', async placement => {
         const { f, template, runtime, readPath } = await previewFixture();

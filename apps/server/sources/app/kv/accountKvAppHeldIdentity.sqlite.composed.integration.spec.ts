@@ -3,6 +3,16 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encodeHex } from 'privacy-kit';
 import type { AccountEncryptionMigrateUnsignedRequest } from '@happier-dev/protocol/account/encryptionMigrate';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { DeploymentEnvironmentCreateInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { buildItemSharesKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { environmentDeployersShareIdV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentDeployerV1';
+import { projectSourceOwnerShareIdV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
+import { newProjectSourceIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 
@@ -19,6 +29,11 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { installDisconnectedServerSocketBoundary } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '../../../../ui/sources/dev/testkit/harness/syncSingletonLoader';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '../../../../ui/sources/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { addSealingAccountHomeForTests } from '../../../../ui/sources/dev/testkit/harness/accountResourceRecipient';
+import { createExternalActionAuthorizedRequestHeaders } from '../../../../cli/src/api/externalActionExecutionAuthorization';
+import { openItemShareRecordForPress } from '../../../../cli/src/api/client/readShareRecord';
 import { resetRuntimeFetch, setRuntimeFetch } from '../../../../ui/sources/utils/system/runtimeFetch';
 
 vi.mock('socket.io-client', async importOriginal =>
@@ -29,6 +44,7 @@ vi.mock('expo-router', async () => (await import('../../../../ui/sources/dev/tes
 vi.mock('../../../../ui/sources/modal', async () => (await import('../../../../ui/sources/dev/testkit/mocks/modal')).createModalModuleMock().module);
 installDisconnectedServerSocketBoundary();
 
+const serverIdentityId = 'srv_kv_app_held_identity';
 const assertEmpty = { action: 'assert_empty' as const };
 
 /** The App holds the Account's identity from its connection; a change on the Home never reaches it. */
@@ -36,7 +52,7 @@ describe('an Account KV write from an App holding the Account identity', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'kv-app-held-identity-', initAuth: true, initEncrypt: true, initFiles: true, env: {
-            HAPPIER_SERVER_IDENTITY_ID: 'srv_kv_app_held_identity', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_SERVER_IDENTITY_ID: serverIdentityId, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1', AUTH_REQUIRED_LOGIN_PROVIDERS: '',
         } });
         await loadSyncSingletonForTests();
@@ -74,7 +90,7 @@ describe('an Account KV write from an App holding the Account identity', () => {
             request: createServerFetchAtEndpoint({ endpointUrl, credentials, accountEncryptionObservation: observation.binding }),
             shouldContinue: () => true });
         requests.length = 0;
-        return { accountId, transport, requests,
+        return { accountId, credentials, endpointUrl, secret, transport, requests,
             stored: () => db.userKVStore.findMany({ where: { accountId }, select: { version: true } }),
             async turnEncryptionOff() {
                 const current = await db.account.findUniqueOrThrow({ where: { id: accountId } });
@@ -96,6 +112,94 @@ describe('an Account KV write from an App holding the Account identity', () => {
                 await app.close();
             } };
     }
+
+    it('saves the first Environment for all Project members through the App and both encrypted records', async () => {
+        const home = await openApp(null);
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        try {
+            const { accountId, credentials, endpointUrl, secret } = home;
+            const serverUrl = 'https://project-record-home.test';
+            const { serverId } = await addSealingAccountHomeForTests(homes, {
+                name: 'Project Home', serverUrl, serverIdentityId, accountId, credentials, currentAccount: true,
+            });
+            const appRequests: string[] = [];
+            setRuntimeFetch((input, init) => {
+                const url = new URL(input instanceof Request ? input.url : String(input));
+                appRequests.push(url.pathname);
+                return url.origin === serverUrl && url.pathname.startsWith('/v1/kv')
+                    ? fetch(new URL(url.pathname + url.search, endpointUrl), init) : homes.request(input, init);
+            });
+            const actionId = DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
+            const key = tweetnacl.sign.keyPair();
+            const installationId = crypto.randomUUID();
+            const machine = await db.machine.create({ data: {
+                id: crypto.randomUUID(), accountId, metadata: 'test', active: true,
+                installationId, installationPublicKey: key.publicKey,
+            } });
+            const environmentId = crypto.randomUUID();
+            const projectSourceId = newProjectSourceIdV1(environmentId);
+            const cliHome = { credentials: { token: credentials.token, encryption: { type: 'legacy' as const, secret } },
+                serverBaseUrl: endpointUrl };
+            const input = DeploymentEnvironmentCreateInputV1Schema.parse({
+                serverId, preparedEnvironmentId: environmentId, requestKey: crypto.randomUUID(),
+                newProject: { name: 'New Project', requestKey: crypto.randomUUID(), owner: { kind: 'account' as const, accountId } },
+                controllerMachineId: machine.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'members',
+                contentArtifactId: crypto.randomUUID(), contentHeaderVersion: 1, contentBodyVersion: 1,
+            });
+            let saved = false;
+            const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+            await answerExternalActionAccountForHome(homes, serverId, {
+                actionId, machineId: machine.id, installationId, tokenEpoch: account.tokenEpoch,
+                requesterInvocation: 'optional',
+                failure: parseActionExecuteFailure,
+                execute: async (receivedInput, { target, requestId }) => {
+                    if (!requestId) throw new Error('Expected the App request identity');
+                    const envelope = { v: 1 as const, requestId, target, input: receivedInput };
+                    const authorization = await auth.mintExternalActionExecutionAuthorization({
+                        serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+                        actionId, requestId, target, machineId: machine.id,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                        deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, receivedInput),
+                    }, { input: receivedInput });
+                    const executor = createActionExecutor({
+                        itemShareRecord: ({ itemKind }) => openItemShareRecordForPress({
+                            ...cliHome, resolveAuthorizationHeaders: ({ method, path, body }) => createExternalActionAuthorizedRequestHeaders({
+                                authorization, effectActionId: actionId, target, installationId,
+                                method, path, body, privateKey: key.secretKey,
+                            }),
+                        }, itemKind),
+                        deploymentAction: async () => {
+                            saved = true;
+                            return { ok: true, environmentId, projectSourceId, revision: 1 };
+                        },
+                    });
+                    const result = await executor.execute(actionId, receivedInput, {
+                        surface: 'ui', authority: 'present_user', serverId: serverIdentityId, serverIdentityId,
+                    });
+                    return result.ok ? result.result : result;
+                },
+            });
+            const { createFrontDoorActionExecute } = await import('../../../../ui/sources/sync/ops/actions/frontDoorRuntimeActionExecutor');
+            const result = await createFrontDoorActionExecute().confirmed(actionId, input, {
+                surface: 'ui', authority: 'present_user', serverId, expectedAccountId: accountId,
+            });
+            expect(result, JSON.stringify({ result, appRequests })).toMatchObject({ ok: true, result: { environmentId, projectSourceId } });
+            expect(saved).toBe(true);
+            const record = await openItemShareRecordForPress(cliHome, 'artifact');
+            if (record.mode !== 'e2ee') throw new Error('Expected the saved encrypted share record');
+            const document = await record.store.read();
+            expect(document.items).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: environmentDeployersShareIdV1(environmentId) }),
+                expect.objectContaining({ id: projectSourceOwnerShareIdV1(projectSourceId) }),
+            ]));
+            expect(home.requests).toContain(`GET /v1/kv/${encodeURIComponent(buildItemSharesKvKeyV1('artifact'))}`);
+            expect(home.requests).toContain('POST /v1/kv');
+        } finally {
+            await homes.reset();
+            await home.close();
+        }
+    }, 60_000);
 
     it('stores an encrypted row with one request', async () => {
         const home = await openApp(new Date());
