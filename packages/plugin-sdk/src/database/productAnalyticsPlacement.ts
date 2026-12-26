@@ -11,7 +11,8 @@ import {
     DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 as getEnvironment,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionInputById } from '../actions/service.js';
+import { isPluginActionApprovalRequestCreated } from '../actions/approvalRequestCreated.js';
+import type { ActionsService, PluginActionInputById } from '../actions/service.js';
 import { ActionFailureCauseV1Schema, PluginError } from '../errors.js';
 import type { PluginUiHostApi } from '../ui/hostApi.js';
 

@@ -1,4 +1,3 @@
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { pluginActionDeclarationIsReadOnlyForInput as canonicalPluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { getActionSpec as canonicalGetActionSpec, PLUGIN_ACTION_INPUT_SCHEMAS, PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import type { PluginActionDeclaration } from '../definePlugin.js';
@@ -188,22 +187,7 @@ export type AdmittedTargetedOperationExecutionOptions = PluginCancellationOption
 export type AdmittedTargetedOperationExecutionWithOriginOptions =
   AdmittedTargetedOperationExecutionOptions & ContributedActionExecutionWithOriginOptions;
 
-/**
- * Narrows a host Action result to the canonical policy-deferral result.
- *
- * `execute` returns the deferral beside every domain arm, and a plugin has no
- * present-user host to satisfy it, so each caller must separate the two before
- * reading a domain field. A type predicate is required rather than an inline
- * `'kind' in value && value.kind === '…'` test: that compound condition does
- * not narrow the negative branch when the domain arms also carry `kind`, or
- * when they carry none at all. Classification stays with the canonical
- * Protocol schema so no second deferral shape is defined here.
- */
-export function isPluginActionApprovalRequestCreated(
-  value: unknown,
-): value is ActionApprovalRequestCreatedResult {
-  return ActionApprovalRequestCreatedResultSchema.safeParse(value).success;
-}
+export { isPluginActionApprovalRequestCreated } from './approvalRequestCreated.js';
 
 /**
  * Canonical host and contributed-action invocation for one bound plugin caller.
