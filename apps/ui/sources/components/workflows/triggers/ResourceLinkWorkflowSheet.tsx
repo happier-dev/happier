@@ -23,6 +23,8 @@ import { formatWorkflowProblemMessage } from '@/components/workflows/presentatio
 import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '@/components/workflows/editor/WorkflowStepDataEditor';
 import { t } from '@/text';
 
+import { isExactTurnWorkflowTrigger, type ExactTurnWorkflowTrigger } from './exactTurnWorkflowTrigger';
+import { formatTriggerSummary } from './formatTriggerSummary';
 import { TRIGGER_POPOVER_WIDTH } from './TriggerPopover';
 import { TriggerPluginEventRows } from './TriggerPluginEventRows';
 import {
@@ -79,6 +81,7 @@ export function ResourceLinkWorkflowSheet(
     serverId: string | null;
     machineId: string | null;
     accountLifetime: ResourceAutomationsSectionRead['accountLifetime'];
+    exactTurn?: ExactTurnWorkflowTrigger;
     onRequestClose: () => void;
     onLinked: () => void;
   }>,
@@ -105,12 +108,16 @@ export function ResourceLinkWorkflowSheet(
     [link.whenOptions, whenId],
   );
   const { setDraft } = link;
+  const exactTurn = props.exactTurn && (isExactTurnWorkflowTrigger(link.draft?.trigger) ? link.draft.trigger : props.exactTurn);
   const draftFor = React.useCallback(
     (
       ref: string | null,
       nextWhen: ResourceWorkflowTriggerStartOption['when'] | null,
       eventStart?: Extract<ResourceWorkflowTriggerStartOption, { relation: 'event' }>,
     ) => {
+      if (ref && exactTurn) {
+        return setDraft({ workflow: ref, trigger: exactTurn, lifetimeSession: { sessionId: exactTurn.subject.sessionId } });
+      }
       // An Event start is configured in its own rows first; the draft follows once its value exists.
       if (!ref || !nextWhen) return setDraft(null);
       if (nextWhen.kind === 'pluginEvent') {
@@ -118,7 +125,7 @@ export function ResourceLinkWorkflowSheet(
       }
       setDraft({ workflow: ref, trigger: { ...nextWhen, enabled: true } });
     },
-    [setDraft],
+    [exactTurn, setDraft],
   );
   // Closing the sheet drops its draft; a new setter identity on a later render must not clear it mid-choice.
   const clearDraft = React.useRef(setDraft);
@@ -185,7 +192,7 @@ export function ResourceLinkWorkflowSheet(
   const workflowTitle =
     workflowOptions.find((option) => option.ref === workflow)?.title ?? '';
   const sharing = missing.length > 0;
-  const whenBlock = link.whenStatus === 'unavailable' ? t('workflows.triggers.section.startsUnavailable')
+  const whenBlock = exactTurn ? null : link.whenStatus === 'unavailable' ? t('workflows.triggers.section.startsUnavailable')
     : link.whenStatus === 'machineOffline' ? t('workflows.triggers.section.startsNeedMachineOnline')
       : link.whenStatus !== 'ready' ? t('common.loading')
         : !choice ? t(whenItems.length === 0 ? 'workflows.triggers.link.noStarts' : 'workflows.triggers.link.chooseWhen')
@@ -364,41 +371,45 @@ export function ResourceLinkWorkflowSheet(
               label={t('workflows.triggers.link.when')}
               trackKey="resource-link-when"
             >
-              <View style={styles.selectBox}>
-                <ValueFieldSelect
-                  testID="resource-link-when"
-                  fill={presentation === 'sheet'}
-                  label={t('workflows.triggers.link.when')}
-                  items={whenItems}
-                  selectedId={whenId}
-                  placeholder={t('workflows.triggers.link.chooseWhen')}
-                  searchPlaceholder={t('workflows.triggers.card.searchTriggers')}
-                  emptyLabel={
-                    link.whenStatus === 'loading'
-                      ? t('common.loading')
-                      : link.whenStatus === 'unavailable'
-                        ? t('common.unavailable')
-                        : t('workflows.triggers.link.noStarts')
-                  }
-                  onSelect={(id) => {
-                    const next =
-                      link.whenOptions.find((option) => option.id === id) ??
-                      null;
-                    const when =
-                      next && next.relation !== 'event'
-                        ? {
-                            ...next.when,
-                            ...(next.relation === 'before'
-                              ? { mode: 'wait' as const }
-                              : {}),
-                          }
-                        : next?.when ?? null;
-                    setWhenId(id);
-                    setWhen(when);
-                    draftFor(workflow, when);
-                  }}
-                />
-              </View>
+              {exactTurn ? (
+                <Text testID="resource-link-exact-turn">{formatTriggerSummary(exactTurn, { sessionLifecycle: {} })}</Text>
+              ) : (
+                <View style={styles.selectBox}>
+                  <ValueFieldSelect
+                    testID="resource-link-when"
+                    fill={presentation === 'sheet'}
+                    label={t('workflows.triggers.link.when')}
+                    items={whenItems}
+                    selectedId={whenId}
+                    placeholder={t('workflows.triggers.link.chooseWhen')}
+                    searchPlaceholder={t('workflows.triggers.card.searchTriggers')}
+                    emptyLabel={
+                      link.whenStatus === 'loading'
+                        ? t('common.loading')
+                        : link.whenStatus === 'unavailable'
+                          ? t('common.unavailable')
+                          : t('workflows.triggers.link.noStarts')
+                    }
+                    onSelect={(id) => {
+                      const next =
+                        link.whenOptions.find((option) => option.id === id) ??
+                        null;
+                      const when =
+                        next && next.relation !== 'event'
+                          ? {
+                              ...next.when,
+                              ...(next.relation === 'before'
+                                ? { mode: 'wait' as const }
+                                : {}),
+                            }
+                          : next?.when ?? null;
+                      setWhenId(id);
+                      setWhen(when);
+                      draftFor(workflow, when);
+                    }}
+                  />
+                </View>
+              )}
             </TrackRow>
             {when?.kind === 'action' ? (
               <ActionTriggerPolicyRows

@@ -29,6 +29,7 @@ import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 
 import { useWorkflowSentenceDraft } from '../authoring/useWorkflowSentenceDraft';
+import { isExactTurnWorkflowTrigger, type ExactTurnWorkflowTrigger } from '../triggers/exactTurnWorkflowTrigger';
 import { readEnvironmentScheduleAuthoring } from '../triggers/environmentScheduleAuthoring';
 import type { WorkflowSentenceEditorIntent } from '../authoring/workflowSentenceAuthoring';
 import { useWorkflowEditorComposerCustody } from '../editor/useWorkflowEditorComposerCustody';
@@ -73,6 +74,7 @@ export type WorkflowSentenceBuilderProps = Readonly<{
   /** What is being automated, named in the title ("Automate Production · happier-web"); absent: "Automate this". */
   resourceName?: string;
   accountLifetime: ServerAccountScopeLifetime;
+  onLinkExisting?: (trigger: ExactTurnWorkflowTrigger) => void;
   onRequestClose: () => void;
 }>;
 
@@ -185,6 +187,12 @@ function WorkflowSentenceBuilderBody(
     requests: actionFieldRequests.requests,
   });
   const triggers = sentence.triggers;
+  const sourceTrigger = props.intent.trigger;
+  const linkExactTurn = props.onLinkExisting && isExactTurnWorkflowTrigger(sourceTrigger)
+    ? triggers.draft.adds.map(row => row.trigger).find((trigger): trigger is ExactTurnWorkflowTrigger =>
+        isExactTurnWorkflowTrigger(trigger) && trigger.subject.sessionId === sourceTrigger.subject.sessionId
+          && trigger.subject.serverId === sourceTrigger.subject.serverId)
+    : undefined;
   const scheduleNotice = triggers.draft.adds.some(row => row.trigger.kind === 'schedule')
     ? readEnvironmentScheduleAuthoring(props.intent.scheduleEnvironment, 'schedule', triggers.set,
         triggers.draft.adds.some(row => row.trigger.kind !== 'schedule')).notice : undefined;
@@ -296,6 +304,15 @@ function WorkflowSentenceBuilderBody(
               title={t('workflows.sentence.builder.openInEditor')}
               onPress={openEditor}
             />
+            {linkExactTurn && props.onLinkExisting ? (
+              <RoundButton
+                size="small"
+                display="inverted"
+                testID={`${TEST_ID}-link-existing`}
+                title={t('workflows.triggers.section.link')}
+                onPress={() => props.onLinkExisting?.(linkExactTurn)}
+              />
+            ) : null}
             <View style={styles.footEnd}>
               <RoundButton
                 size="small"

@@ -51,6 +51,7 @@ import {
   type SubjectTriggerStarter,
 } from './subjectTriggerStarters';
 import { TriggerRow, type TriggerRowOutcome } from './TriggerRow';
+import { isExactTurnWorkflowTrigger, type ExactTurnWorkflowTrigger } from './exactTurnWorkflowTrigger';
 import { ResourceLinkWorkflowSheet } from './ResourceLinkWorkflowSheet';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
@@ -95,7 +96,7 @@ type Opening =
   /** Add a check: the New trigger editor opened at the subject's own health form (the bound health-setup seed). */
   | Readonly<{ kind: 'check'; anchor: React.RefObject<View | null> }>
   /** Link workflow: an existing workflow, a When from this resource's starts, and the same-step share question (D8). */
-  | Readonly<{ kind: 'link'; anchor: React.RefObject<View | null> }>
+  | Readonly<{ kind: 'link'; anchor: React.RefObject<View | null>; exactTurn?: ExactTurnWorkflowTrigger }>
   /** Automate… and the sentence starters: the builder, seeded with this resource's place and the starter's When (D10). */
   | Readonly<{ kind: 'sentence'; anchor: React.RefObject<View | null>; intent: WorkflowSentenceEditorIntent;
       lifetime: ServerAccountScopeLifetime; key: number }>;
@@ -167,6 +168,7 @@ function DeferredResourceLinkWorkflowSheet(props: Readonly<{
   anchorRef: React.RefObject<View | null>;
   resourceName: string;
   deferredLink: ResourceDeferredLinkControllerInput;
+  exactTurn?: ExactTurnWorkflowTrigger;
   serverId: string | null;
   machineId: string | null;
   accountLifetime: ResourceAutomationsSectionRead['accountLifetime'];
@@ -179,6 +181,7 @@ function DeferredResourceLinkWorkflowSheet(props: Readonly<{
       anchorRef={props.anchorRef}
       resourceName={props.resourceName}
       link={link}
+      exactTurn={props.exactTurn}
       serverId={props.serverId}
       machineId={props.machineId}
       accountLifetime={props.accountLifetime}
@@ -263,7 +266,7 @@ export const SubjectTriggersSectionContent = React.memo(
     const linkExpanded = opening?.kind === 'link';
     const setOpening = React.useCallback((next: Opening | null) => {
       setOpeningState(next);
-      setLinkOpenRef.current?.(next?.kind === 'link');
+      setLinkOpenRef.current?.(next?.kind === 'link' && next.exactTurn === undefined);
     }, []);
     React.useEffect(() => () => setLinkOpenRef.current?.(false), []);
     const starterAvailable = (starter: SubjectTriggerStarter) => starter === 'scheduledJob'
@@ -413,12 +416,12 @@ export const SubjectTriggersSectionContent = React.memo(
         </HappierAutomationsSection>
         {editor.popover}
         {opening?.kind === 'link' && link ? (
-          <ResourceLinkWorkflowSheet anchorRef={opening.anchor} resourceName={props.subjectName} link={link}
+          <ResourceLinkWorkflowSheet anchorRef={opening.anchor} resourceName={props.subjectName} link={link} exactTurn={opening.exactTurn}
             serverId={accountLifetime?.scope.serverId ?? props.serverId ?? null}
             machineId={machineId ?? null} accountLifetime={accountLifetime}
             onRequestClose={close} onLinked={close} />
         ) : opening?.kind === 'link' && deferredLink ? (
-          <DeferredResourceLinkWorkflowSheet anchorRef={opening.anchor} resourceName={props.subjectName} deferredLink={deferredLink}
+          <DeferredResourceLinkWorkflowSheet anchorRef={opening.anchor} resourceName={props.subjectName} deferredLink={deferredLink} exactTurn={opening.exactTurn}
             serverId={accountLifetime?.scope.serverId ?? props.serverId ?? null}
             machineId={machineId ?? null} accountLifetime={accountLifetime}
             onRequestClose={close} onLinked={close} />
@@ -435,7 +438,9 @@ export const SubjectTriggersSectionContent = React.memo(
         ) : null}
         {opening?.kind === 'sentence' ? (
           <WorkflowSentenceBuilder key={opening.key} anchorRef={opening.anchor} intent={opening.intent}
-            resourceName={props.subjectName} accountLifetime={opening.lifetime} onRequestClose={close} />
+            resourceName={props.subjectName} accountLifetime={opening.lifetime} onRequestClose={close}
+            onLinkExisting={(link || deferredLink) && isExactTurnWorkflowTrigger(opening.intent.trigger)
+              ? exactTurn => setOpening({ kind: 'link', anchor: opening.anchor, exactTurn }) : undefined} />
         ) : null}
         {opening?.kind === 'deployOnPush' && props.pushSetup ? (
           <DeploymentPushTriggerSetup anchorRef={opening.anchor} onRequestClose={close}
