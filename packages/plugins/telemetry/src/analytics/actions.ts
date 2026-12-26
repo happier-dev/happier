@@ -186,6 +186,7 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                     const current = await environmentRead;
                     if (!('ok' in current) || !current.ok) throw new PluginError({ code: 'ok' in current ? current.error : 'approval_required' });
                     const { environment } = current;
+                    if (environment.contentArtifactId === null) throw new PluginError({ code: 'deployment_content_unavailable' });
                     const existing = await existingRead;
                     const patch = { telemetryFunnel: resolveFunnelPatch(input, existing?.funnel ?? null) };
                     type EnvironmentPatch = NonNullable<PluginActionInputById['deployments.environments.update']['patch']>;
