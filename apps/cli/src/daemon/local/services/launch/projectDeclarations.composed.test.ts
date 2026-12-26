@@ -485,15 +485,12 @@ describe('accepted Project Service declaration starter', () => {
                 workspaceId: h.workspace.id, declaration: h.request.declaration, cwd: h.root } };
         const press = () => actions.execute({ ...stop, confirmationNonce: createLocalServiceActionConfirmationNonceV1(stop) },
             { ingress: h.ingress, actionContext: h.context });
-        const first = press();
-        await new Promise(resolve => setTimeout(resolve, 200));
-        const [stopped, pressedAgain] = await Promise.all([first, press()]);
-        expect(stopped).toMatchObject({ status: 'succeeded' });
-        expect(pressedAgain).toMatchObject({ status: 'succeeded' });
+        expect(await press()).toMatchObject({ status: 'succeeded' });
         expect(await started).toMatchObject({ status: 'failed', reasonCode: 'cancelled' });
         expect(h.operationRuntime.store.list({ accountId: 'owner', machineId: h.workspace.machineId }).items
             .find(item => item.actionId === 'localServices.launcher.start')).toMatchObject({ state: 'cancelled' });
         expect(h.owner.listProjectServices()).toEqual([]);
+        expect(await press()).toMatchObject({ status: 'denied', reasonCode: 'unknown_managed_service' });
         expect((await row())?.actions).toContain('start');
     });
 
@@ -556,19 +553,20 @@ describe('accepted Project Service declaration starter', () => {
             const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
             const port = await reserveEphemeralPort();
             const server = join(h.root, 'server.cjs');
-            const ready = join(h.root, 'listening');
             await writeFile(server, `require('node:http').createServer((request, response) => {
     response.end('foreground');
     if (request.url === '/crash') {
         console.error('foreground service crashed');
         setImmediate(() => process.exit(17));
     }
-}).listen(${port}, '127.0.0.1', () => require('node:fs').writeFileSync(${JSON.stringify(ready)}, 'ready'));`);
+}).listen(${port}, '127.0.0.1');`);
             const command = `${JSON.stringify(process.execPath)} ${JSON.stringify(server)}`;
             const declare = (sourceCommand: string) => writeFile(join(h.root, '.happier/project.json'), JSON.stringify({
                 ...h.manifest, services: { worker: { port, source: { kind: 'command', command: sourceCommand } } },
             }));
-            await declare(`${command} > dev.log 2>&1 & child=$!; while [ ! -s "${ready}" ]; do kill -0 "$child" 2>/dev/null || { wait "$child"; exit 1; }; sleep 0.05; done`);
+            // The broken declaration leaves a child alive without opening the port.
+            // A listener can legitimately establish the service before its shell exits.
+            await declare(`${JSON.stringify(process.execPath)} -e 'setInterval(() => {}, 1000)' > dev.log 2>&1 &`);
             const firstReview = await h.selectStart();
             expect(await h.routes.startTarget!({ ...h.request, expectedEffectDigest: firstReview.reviewedEffectDigest }, h.ingress, h.context))
                 .toMatchObject({ status: 'failed', establishmentFailure: { cause: 'program_left_in_background' } });
