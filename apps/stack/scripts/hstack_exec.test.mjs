@@ -484,15 +484,16 @@ test('of several workers that fit, the one with the most room for runs is taken,
     writeFileSync(join(bin, 'df'), `#!/bin/sh\necho head; echo disk 0 0 ${freeDiskGb * 1e6} 0% /\n`, { mode: 0o755 });
     writeFileSync(join(bin, 'docker'), `#!/bin/sh\nexit ${dockerStatus}\n`, { mode: 0o755 });
     writeFileSync(join(bin, 'uname'), `#!/bin/sh\n[ "$1" != -m ] || { echo ${type}; exit; }\nexec /usr/bin/uname "$@"\n`, { mode: 0o755 });
-    return { name, ssh: name, remotePath: [bin, join(base, 'worker-bin'), dirname(process.execPath)] };
+    return { name, ssh: name, remotePath: [bin, join(base, 'worker-bin'), join(base, 'bin'), dirname(process.execPath)] };
   };
   const launch = (names, command = [], options = []) => {
     writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: names },
-      targets: [fake(names[0], 500, 1, 'aarch64'), fake(names[1], 21, 0, 'x86_64')] }));
+      targets: [fake(names[0], 500, 1, 'aarch64'), fake(names[1], 30, 0, 'x86_64')] }));
     return run('--worker', ...options, '--', 'true', ...command);
   };
   const order = (...args) => launch(...args).stderr.match(/running on (\w+)/)?.[1];
-  // Both have the same memory. The names must not decide.
+  // Both have the same memory. The names must not decide. The place of a run that just ended can be taken a moment longer,
+  // so the smaller disk has room for that too.
   assert.equal(order(['a', 'b']), 'a');
   assert.equal(order(['d', 'c']), 'd');
   // A journey starts its database in Docker, which the first of the two does not have.
