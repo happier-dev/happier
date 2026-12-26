@@ -396,10 +396,12 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
         : null;
     const originCause = params.run.origin.kind === 'automation' ? params.run.origin.cause : undefined;
     // The failed classifier returned no answer. The Session still owns whether the request is open.
-    const attentionClassifierFailed = params.progress?.blockKind === 'step' && invocation?.lifecycle !== 'outcome_uncertain'
+    const attentionClassifierFailed = invocation?.lifecycle !== 'outcome_uncertain'
         && originCause?.kind === 'trigger' && originCause.triggerKind === 'sessionLifecycle'
         && originCause.evidence.event === 'userActionRequired'
-        && (reason?.failureCause !== undefined || runtimeIssue?.failureCause !== undefined || reason?.code === 'workflow_step_timeout');
+        && ((params.progress?.blockKind === 'step' && (reason?.failureCause !== undefined
+            || runtimeIssue?.failureCause !== undefined || reason?.code === 'workflow_step_timeout' || reason?.code === 'invalid_result_contract'))
+            || (params.progress?.blockKind === 'code' && reason?.code === 'schema_mismatch'));
     // A code no step reader knows may be one the Run's own reader explains. Unmapped codes remain technical facts;
     // the page and pane already own generic outcomes.
     const visibleHeadline = headline !== null && (headline === reason?.code || headline === runtimeIssue?.code)

@@ -163,10 +163,12 @@ describe('managed workflow Run presentation', () => {
     });
 
     it.each([
-        { code: 'action_disabled', failureCause: { phase: 'action.policy', errorClass: 'Error',
+        { blockKind: 'step', code: 'action_disabled', failureCause: { phase: 'action.policy', errorClass: 'Error',
             errorCode: 'action_disabled', httpStatus: null, nativeErrorReason: 'disabled_by_settings' } },
-        { code: 'workflow_step_timeout' },
-    ])('explains an unanswered Session request after a classifier step reports $code', reason => {
+        { blockKind: 'step', code: 'workflow_step_timeout' },
+        { blockKind: 'step', code: 'invalid_result_contract' },
+        { blockKind: 'code', code: 'schema_mismatch' },
+    ])('explains an unanswered Session request after a classifier reports $code', ({ blockKind, ...reason }) => {
         const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: reason.code,
             origin: WorkflowRunOriginV1Schema.parse({
                 kind: 'automation', automationId: 'automation-1',
@@ -178,7 +180,7 @@ describe('managed workflow Run presentation', () => {
         });
         const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'needs_attention' });
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
-            blockKind: 'step', attempt: invocation.attempt, logicalInvocationRecordId: invocation.id,
+            blockKind, attempt: invocation.attempt, logicalInvocationRecordId: invocation.id,
             invocationPath: { blockId: 'classify', scope: [] }, reason });
         const input = { run, invocation, progress, machineHomeDirectory: null, structure: new Map(), projection: null };
         const failure = projectWorkflowRunFailure(input)!;
