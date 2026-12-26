@@ -623,6 +623,11 @@ describe('useWorkspaceFileEditorState autosave', () => {
         });
         expect(writtenRequests()[1]).toMatchObject({ content: 'theirs', expectedHash: 'mine-hash' });
         try {
+            // The person's own text left the disk with the Undo; it stays one press away.
+            const putBack = readPresentationNotice()?.undo;
+            expect(putBack).toBeDefined();
+            await act(async () => putBack?.run());
+            expect(hook.getCurrent()).toMatchObject({ editorSeedText: 'mine', editorDirty: true, conflict: null });
             await act(async () => hook.getCurrent().onEditorChange('edited after Undo'));
             writeRpcSpy.mockResolvedValueOnce({ success: true, hash: 'after-undo-hash' });
             await act(async () => { expect(await hook.getCurrent().saveFileEdits()).toBe(true); });

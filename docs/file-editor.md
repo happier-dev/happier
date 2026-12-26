@@ -412,7 +412,7 @@ receives two snapshots and caller-owned subtitle copy. It neither resolves a
 file-editor conflict nor owns a draft; the File page's comparison stays inline.
 
 Use mine Undo writes the displaced version back guarded by the just-written
-hash. Use theirs Undo restores the set-aside draft and derives the conflict
+hash and sets the person's own text aside like Use theirs. Use theirs Undo restores the set-aside draft and derives the conflict
 again. `PresentationNotice.sticky` supplies the shared dismissible Undo notice:
 it has no timed window and retires on the next relevant edit/save/Compare/review
 action, explicit dismissal or replacement. It is not a second draft history.

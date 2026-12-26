@@ -477,8 +477,15 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
                 void target.refreshAll().catch(() => undefined); return;
             }
             supersededDisk.current = { text: target.fileText, hash: target.fileHash };
+            const mine = editorHandleRef.current?.getValue() ?? text.current;
             updateBase({ text: snapshot.text, hash: response.hash, encoding: snapshot.encoding }); reseed(snapshot.text);
             updateRefusal(null);
+            if (offered?.undo && mine !== snapshot.text) {
+                // The same place as after Use theirs: the person's own text is set aside, one press away.
+                setAside.current = { kind: 'draft', text: mine, base: baseRef.current };
+                publishPresentationNotice({ key: noticeKey, severity: 'info', sticky: true,
+                    message: t('files.editing.editsSetAside'), undo: offered.undo });
+            }
             target.publishSavedFile?.({ text: snapshot.text, hash: response.hash }); persist();
             void target.refreshAll(target.publishSavedFile ? { allowFileReuse: true } : undefined).catch(() => undefined);
         } catch (error) {
