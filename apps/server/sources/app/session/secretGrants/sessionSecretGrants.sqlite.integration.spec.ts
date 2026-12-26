@@ -20,7 +20,7 @@ import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingD
 import { signMachineInstallationBindingV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 
 import { createSavedSecretResourceInTx, updateSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
-import { mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth, readQualifiedConnectedAccountSourceIdentitiesInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
+import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth, readQualifiedConnectedAccountSourceIdentitiesInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -424,6 +424,41 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             expect(await renew([renewed])).toEqual(refused);
             expect(await stored()).toBe(held.sealedContent);
         }, { authentication: "real" });
+    });
+
+    it("stops handing the installation a guest's sealed account after the guest disconnects it", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        await f.connectAccount();
+        await pairInstallation(f);
+        const target = f.target(f.sessionA.id);
+        const grant = f.connectedGrant(f.sessionA.id);
+        const secret = f.savedSecretGrant(f.sessionA.id);
+        await seedGrant(grant);
+        await seedGrant(secret);
+        const read = () => f.access(f.signed({ operation: "read", ...target }));
+        expect(await read()).toMatchObject({ ok: true, grants: expect.arrayContaining([grant, secret]) });
+
+        const ref = { service: { pluginId: "example.oauth", localId: "mail" }, accountId: "acct-1" };
+        const [source] = await inTx(tx => readQualifiedConnectedAccountSourceIdentitiesInTx(tx, [{ accountId: f.account.id, ref }]));
+        expect(await deleteQualifiedConnectedServiceCredential({ accountId: f.account.id, ref,
+            expectedCredentialRevision: source!.credentialRevision, cleanupGroupReferences: false })).toEqual({ status: "deleted" });
+        expect(await read()).toEqual({ ok: true, grants: [secret] });
+        const { sealedContent: _old, ...subject } = grant;
+        expect(await inTx(tx => readSessionLentAccountsInTx(tx, { accountId: f.account.id, sessionId: target.sessionId })))
+            .toMatchObject({ subjects: [subject] });
+
+        await f.connectAccount();
+        const renewed = { ...grant, sealedContent: "sealed-after-reconnect" };
+        const token = await auth.createToken(f.account.id, undefined, {
+            kind: "account", authority: AUTH_TOKEN_KIND_AUTHORITIES.account, signIn: "new",
+        });
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const response = await app.inject({ method: "POST", url: `/v1/sessions/${target.sessionId}/machine-secret-grants`,
+                headers: { authorization: `Bearer ${token}` }, payload: { operation: "set", ...target, grants: [renewed] } });
+            expect(SessionSecretGrantResultV1Schema.parse(response.json())).toEqual({ ok: true, grants: [renewed] });
+        }, { authentication: "real" });
+        expect(await read()).toEqual({ ok: true, grants: expect.arrayContaining([renewed, secret]) });
     });
 
     it("takes a sign-in that is being refreshed, and says when it must be made again", async () => {

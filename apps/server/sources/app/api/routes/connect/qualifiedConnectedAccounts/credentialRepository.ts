@@ -33,6 +33,7 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 import { SavedSecretResourceTransactionAbort, updateSavedSecretResourceInTx, validateSavedSecretResourceReferencesInTx, withdrawHomeCloudCredentialCopiesInTx, type UpdateSavedSecretResourceInput } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { withdrawSessionConnectedAccountLoanInTx } from '@/app/session/secretGrants/sessionSecretGrants';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import {
     decodeAccountContentFromAtRestStorage,
@@ -3569,6 +3570,7 @@ export async function deleteQualifiedConnectedServiceCredential(
             }
 
             await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId, ref, connectionRemoved: true });
+            await withdrawSessionConnectedAccountLoanInTx(tx, { accountId: params.accountId, ref });
             await recheckAdmission();
             if (memberships.length > 0) {
                 const groups = new Map<

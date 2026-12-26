@@ -13,6 +13,7 @@ import {
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isConnectedServiceCredentialHealthStatusUsable } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -396,6 +397,23 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         grants.push(grant);
     }
     return { ok: true, grants, ...(withheld.length > 0 ? { withheld } : {}) };
+}
+
+export async function withdrawSessionConnectedAccountLoanInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    ref: QualifiedConnectedAccountRef;
+}>): Promise<void> {
+    await tx.machineSecretGrant.updateMany({
+        where: {
+            kind: 'session',
+            session: { accountId: input.accountId },
+            teamCredentialResourceId: null,
+            providerPluginId: input.ref.service.pluginId,
+            providerLocalId: input.ref.service.localId,
+            connectedAccountId: input.ref.accountId,
+        },
+        data: { contentEnvelope: '' },
+    });
 }
 
 /** What the Session's own person may seal again for it on another person's Machine; the renewing `set` decides once more. */
