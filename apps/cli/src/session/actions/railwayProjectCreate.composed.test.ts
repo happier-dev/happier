@@ -1,3 +1,4 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,10 +9,9 @@ import * as undici from 'undici';
 import { expect, it, onTestFailed, vi } from 'vitest';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
-import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { PLUGIN_MANIFEST as railway } from '../../../../../packages/plugins/deploy-railway/src/manifest';
@@ -38,7 +38,8 @@ it('returns the named Railway project and production environment through the enc
     const accountId = 'railway-owner';
     let serverHttpBaseUrl = '';
     const keys = tweetnacl.box.keyPair();
-    const material = { type: 'dataKey' as const, machineKey: keys.secretKey, publicKey: keys.publicKey };
+    const material = { type: 'dataKey' as const, machineKey: keys.secretKey, publicKey: keys.publicKey,
+        contentRoot: deriveAccountContentRootV2(keys.secretKey) };
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const credentials = { token, encryption: material, credentialProvenance: 'stored_session' as const };
     const action = { pluginId: railway.id, localId: 'project-create' };
@@ -60,9 +61,8 @@ it('returns the named Railway project and production environment through the enc
         app.get('/v1/features/authenticated', async () => features);
         app.get('/v1/account/profile', async () => ({ id: accountId }));
         app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
-        app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({
-            mode: 'e2ee', version: 1, updatedAt: 1, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(keys.publicKey),
-        }));
+        const enrolledAccount = await createAccountSealCurrentnessFixture(credentials, serverId);
+        app.get('/v1/account/encryption/currentness', async () => ({ ...enrolledAccount, version: 1, updatedAt: 1 }));
         app.get('/v2/account/settings', async () => ({ content: settings, version: 1 }));
         const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
         app.get('/v4/connect/qualified/accounts', async () => ({ service: credentialRef.service, accounts: [{
