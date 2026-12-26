@@ -135,14 +135,16 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
   const response = asRecord(body);
   const responseError = asRecord(response?.error);
   const vendorFacts = readProviderErrorDiagnosticFacts(response);
+  const nativeMessage = normalizeString(record?.message) || normalizeString(data?.message)
+    || (record?.name === 'MessageOutputLengthError' ? 'OpenCode stopped at its output limit.' : undefined);
   const message = formatOpenCodeServerPromptErrorMessage(
     record && !(params.error instanceof Error)
-      ? normalizeString(record.message) || normalizeString(data?.message) || 'OpenCode provider request failed.'
+      ? nativeMessage || 'OpenCode provider request failed.'
       : params.error,
   );
   // What the person reads about a failed turn: the model provider's own sentence, where OpenCode passes one on.
   const wrapperReason = (params.phase ?? 'turn') === 'turn' && !(params.error instanceof Error)
-    && (normalizeString(record?.message) || normalizeString(data?.message)) ? message.replace(/^error: /iu, '')
+    && nativeMessage ? message.replace(/^error: /iu, '')
     : readOpenCodeRefusalReason(params.error);
   const nativeAuthEvidence = nativeType === 'provider.auth' && httpStatus !== 403
     || isOpenCodeServerAuthFailure(params.error) || record?.name === 'ProviderAuthError'
@@ -188,14 +190,14 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
   return buildOpenCodeRuntimeIssue({
     code: params.code,
     source: authFailure ? 'auth_error' : limit.usageLimit?.limitCategory === 'usage_limit' ? 'usage_limit' : 'agent_session_error',
-    message,
+    message: projectPluginFailureText(new Error(message.split(/\r?\n/u, 1)[0])),
     occurredAt: params.occurredAt,
     ...limit,
     ...(nativeProviderFailure ? { nativeProviderFailure } : {}),
     // A sign-in failure has its own line.
     failureCause: withOpenCodeReason(typedFailureCause
       ?? (reason ? { phase: params.phase ?? 'turn', failureReason: 'unclassified_provider_error' } : undefined),
-    authFailure ? undefined : reason),
+    authFailure ? undefined : reason?.split(/\r?\n/u, 1)[0]),
   });
 }
 
