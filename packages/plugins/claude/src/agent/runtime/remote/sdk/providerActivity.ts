@@ -226,7 +226,7 @@ function readStrictClaudeProviderTaskActivity(
   const taskId = normalizeClaudeAgentSdkProviderTaskId(row.task_id);
   if (!sessionId || !taskId) return null;
   if (row.subtype === 'task_started') {
-    if (row.task_type !== 'local_workflow' && row.task_type !== 'local_bash'
+    if (row.task_type !== 'local_workflow' && row.task_type !== 'local_bash' && row.task_type !== 'mcp_task'
       && !(row.task_type === 'local_agent' && row.is_backgrounded === true)) return null;
     const parentTaskId = normalizeClaudeAgentSdkProviderTaskId(row.parent_task_id);
     const childToolUseId = row.task_type === 'local_agent' ? readClaudeProviderIdentityValue(row.tool_use_id) : null;
