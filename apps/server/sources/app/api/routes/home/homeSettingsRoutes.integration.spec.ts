@@ -480,6 +480,47 @@ describe("Home settings routes", () => {
         }
     });
 
+    it("shows the full verified certificate name when its common name contains a comma", async () => {
+        vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", "127.0.0.1");
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT", "nginx_escaped_pem");
+        try {
+            const owner = await createAccount("owner");
+            expect(await setHomeSettings({
+                actorAccountId: owner.accountId,
+                write: { expectedRevision: 0, values: { HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: true } },
+            })).toMatchObject({ status: "applied" });
+            const pem = `-----BEGIN CERTIFICATE-----
+MIIBwzCCAWmgAwIBAgIUVgcTroRifv6ORRUxC2eLG6OgZ3swCgYIKoZIzj0EAwIw
+JjESMBAGA1UEAwwJRG9lLCBKYW5lMRAwDgYDVQQKDAdFeGFtcGxlMB4XDTI2MTIy
+NjIyMTAxNVoXDTM2MTIyMzIyMTAxNVowJjESMBAGA1UEAwwJRG9lLCBKYW5lMRAw
+DgYDVQQKDAdFeGFtcGxlMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEfNV+GvaO
+55cI8Qjl3Xvgv0L9b2a2FUheUg3oeQB05sjLT9iss9wlbOGZAQSLoVmZNASiOX/n
+ww1M2fMXXK2KjqN1MHMwHQYDVR0OBBYEFH1ahPetY6LZMyK9Ar3crHVjunceMB8G
+A1UdIwQYMBaAFH1ahPetY6LZMyK9Ar3crHVjunceMA8GA1UdEwEB/wQFMAMBAf8w
+IAYDVR0RBBkwF4EVb3BlcmF0b3JAZXhhbXBsZS50ZXN0MAoGCCqGSM49BAMCA0gA
+MEUCIHZi5pXl1+ym62SX0Z3oOSCLbL9RcxU8dNsiHQ72R4jPAiEAyt49ga4yD9PF
+mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
+-----END CERTIFICATE-----
+`;
+            const result = await createTestApp("certificate_gateway").inject({
+                method: "POST",
+                url: "/v1/home/mtls/test",
+                headers: {
+                    authorization: `Bearer ${owner.token}`,
+                    "x-happier-client-cert": encodeURIComponent(pem),
+                },
+                payload: {},
+                remoteAddress: "127.0.0.1",
+            });
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toMatchObject({
+                status: "recognized", identity: { displayName: "Doe, Jane" },
+            });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("says what a good certificate still lacks: an account, or the key of an encrypted one", async () => {
         vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", "127.0.0.1");
         try {

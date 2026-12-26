@@ -54,7 +54,9 @@ export async function testSavedMtlsConfiguration(input: Readonly<{
                 status: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
             } } },
         });
-        const commonName = extractSubjectCommonName(identity.profile.subject);
+        const commonName = identity.profile.evidence === "verified_leaf_v1"
+            ? identity.profile.subjectCommonName
+            : extractSubjectCommonName(identity.profile.subject);
         const displayName = commonName ?? identity.profile.email ?? identity.profile.upn;
         const displayIdentity = { displayName: displayName?.replace(/[\p{Cc}\p{Cf}]/gu, "").trim() || null };
 
