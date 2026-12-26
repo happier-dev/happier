@@ -251,7 +251,8 @@ describe('Claude SDK turn failure diagnostics', () => {
             }
             // Recorded from Claude Code for an API account without credit.
             const refusal = { api_error_status: 400, api_error_type: 'invalid_request_error' };
-            const text = billing === 'other billing' ? null : 'Credit balance is too low';
+            const text = billing === 'other billing' ? null : billing === 'empty-credit after allowance'
+                ? 'Credit balance is too low \u00b7 Add funds: clau.de/add-funds' : 'Credit balance is too low';
             await exec.emit({ ...refusal, type: 'assistant', error: 'billing_error', is_api_error_message: true, parent_tool_use_id: null,
                 message: { role: 'assistant', content: text ? [{ type: 'text', text }] : [] } });
             await exec.emit({ ...refusal, type: 'result', subtype: 'success', is_error: true, ...(text ? { result: text } : {}) });

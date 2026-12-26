@@ -337,7 +337,8 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
   // Claude Code reports an exhausted API balance as a billing error, including on HTTP 400.
   if (canBeAssistantApiError && record.error === 'billing_error' && isRecord(record.message)
     && Array.isArray(record.message.content) && record.message.content.some((block: unknown) =>
-      isRecord(block) && block.type === 'text' && block.text === 'Credit balance is too low')) {
+      isRecord(block) && block.type === 'text' && typeof block.text === 'string'
+      && /^Credit balance is too low(?: \u00b7 |$)/u.test(block.text))) {
     return {
       v: 1, limitCategory: 'usage_limit', quotaScope: 'account', recoverability: 'switch_account',
       resetAtMs: null, retryAfterMs: null, planType: null, utilization: null, overage: null, action: null, connectedService: null,
