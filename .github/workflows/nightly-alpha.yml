@@ -54,7 +54,7 @@ jobs:
       rehearsal: ${{ steps.prepare.outputs.rehearsal }}
       verification_risks: ${{ steps.prepare.outputs.verification_risks }}
       verified_versions: ${{ steps.resolve.outputs.verified_versions_json }}
-      resume_versions: >-
+      resume_versions: &alpha_resume_versions >-
         {
           "cli": ${{ toJSON(steps.resolve.outputs.cli_version) }},
           "stack": ${{ toJSON(steps.resolve.outputs.stack_version) }},
@@ -62,7 +62,7 @@ jobs:
           "runner": ${{ toJSON(steps.resolve.outputs.runner_version) }},
           "ui-web": ${{ toJSON(steps.resolve.outputs.ui_web_version) }}
         }
-      resume_completion: >-
+      resume_completion: &alpha_resume_completion >-
         {
           "cli": ${{ toJSON(steps.resolve.outputs.cli_rolling_complete == 'true') }},
           "stack": ${{ toJSON(steps.resolve.outputs.stack_rolling_complete == 'true') }},
@@ -125,7 +125,18 @@ jobs:
           REHEARSAL: ${{ inputs.rehearsal }}
           RESUME_SOURCE_SHA: ${{ steps.resolve.outputs.source_sha }}
           RESUME_VERIFICATION_RISKS: ${{ steps.resolve.outputs.verification_risks_json }}
+          RESUME_VERSIONS: *alpha_resume_versions
+          RESUME_COMPLETION: *alpha_resume_completion
         run: node scripts/pipeline/release/release-alpha.mjs prepare
+      # A cancelled run never reaches its final status. This one lets it be resumed without publishing twice.
+      - name: Save the starting release status
+        if: ${{ steps.prepare.outputs.release_needed == 'true' && steps.prepare.outputs.rehearsal == 'false' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: happier-release-status-alpha
+          path: ${{ runner.temp }}/release-status.json
+          if-no-files-found: error
+          overwrite: true
   performance:
     name: Collect informational nightly performance
     needs:

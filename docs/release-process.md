@@ -167,7 +167,12 @@ SQLite helper images. The npm job allocates the SDK versions. When npm publicati
 broke off after a package was published, a resume reruns the failed jobs of that
 npm run: they publish the files it already packed, so no package is published
 twice. Pass the run ID of the attempt that started it. Its
-terminal artifact is `happier-release-status-alpha`. Native and stable
+status artifact is `happier-release-status-alpha`. The run saves it with its source
+before any candidate starts and replaces it at the end, so a cancelled run can be
+resumed as well: the resume finds the versions in the publication runs which that
+run started, waits for those still running, and publishes none of them again. When
+the resume is cancelled too, versions that only the first run published are not
+known to a later resume, which then publishes a new version. Native and stable
 publication remain on their respective release entries. The protected
 `release-shared` environment must allow the `v0.3` coordinator and the
 `release.yml` nodes. npm uses `release.yml` as its top-level publisher.
@@ -410,7 +415,8 @@ These workflow changes apply to the next release dispatch; they do not alter
 already-published releases.
 
 A verified resume origin with no built immutable candidates restarts builds under
-the same prepared operation, with one message from the resume resolver. Origins
+the same prepared operation, or for the same alpha source, with one message from the
+resume resolver. Origins
 with candidates continue reusing those candidates.
 
 Linux Tauri jobs acquire prerequisites through

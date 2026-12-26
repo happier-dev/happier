@@ -535,8 +535,11 @@ export function resolveReleaseResume(input) {
   completed.npm = completedNpmAccepted && !expandedNpmIntegrityRequested;
   const validated = validateCandidateVersions({ channel: input.expected.channel, versions });
   if (!Object.values(validated.versions).some(Boolean)) {
-    if (!expectedOperationId) throw new Error('[release] resume origin contains no verified immutable candidates to reuse');
-    console.warn('[release] Resume origin has no built immutable candidates; starting a fresh run for the same prepared operation.');
+    // An alpha run that was cancelled names only its source; its publication runs name the versions they made.
+    if (!expectedOperationId && workflowPath !== '.github/workflows/nightly-alpha.yml') {
+      throw new Error('[release] resume origin contains no verified immutable candidates to reuse');
+    }
+    console.warn(`[release] Resume origin has no built immutable candidates; starting a fresh run for the same ${expectedOperationId ? 'prepared operation' : 'source'}.`);
   }
   const snapshot = status.surfaces.find(surface => surface?.id === 'immutable_candidate_verification')?.identity?.verificationRisks;
   // Only historical statuses without a snapshot keep the prior conservative recovery behavior.

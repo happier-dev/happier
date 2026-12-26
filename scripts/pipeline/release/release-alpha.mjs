@@ -84,6 +84,38 @@ async function prepareAlpha(env) {
   };
 }
 
+async function writeAlphaStatus(facts, sourceSha, env) {
+  const status = projectReleaseStatus('standard', {
+    RELEASE_RUN: env.GITHUB_RUN_ID, RELEASE_RUN_URL: `https://github.com/${repository}/actions/runs/${env.GITHUB_RUN_ID}`,
+    RELEASE_RUN_NAME: 'NIGHTLY — Alpha Releases', RELEASE_CHANNEL: channel, SOURCE_SHA: sourceSha,
+    VERIFICATION_PROFILE: 'integrated', REQUEST_DOCKER: 'true', REQUEST_NPM: 'true',
+    ...Object.fromEntries(products.map((product) => [`REQUEST_${outputKey(product).toUpperCase()}`, 'true'])),
+    ...facts,
+  });
+  await writeFile(join(env.RUNNER_TEMP, 'release-status.json'), `${JSON.stringify(status, null, 2)}\n`);
+  return status;
+}
+
+/**
+ * A cancelled run never reaches its final status. This record from its start names the source, so the run can be
+ * resumed; its publication runs then say which versions exist. The final status replaces it.
+ */
+export async function recordAlphaStart({ source_sha: sourceSha, verification_risks: risks }, env) {
+  const versions = JSON.parse(env.RESUME_VERSIONS || '{}');
+  const completed = JSON.parse(env.RESUME_COMPLETION || '{}');
+  await writeAlphaStatus({
+    VERIFICATION_RISKS_JSON: JSON.stringify(risks),
+    CANDIDATE_RESULT: 'pending', IMMUTABLE_VERIFICATION_RESULT: 'pending', RELEASE_VERIFY_RESULT: 'pending',
+    ...Object.fromEntries(products.flatMap((product) => {
+      const key = outputKey(product).toUpperCase();
+      return [[`${key}_CANDIDATE_RESULT`, versions[product] ? 'success' : 'pending'],
+        [`${key}_VERSION`, versions[product] ?? ''], [`${key}_RESULT`, 'pending']];
+    })),
+    DOCKER_RESULT: 'pending', DOCKER_RESUME_COMPLETE: String(completed.docker === true),
+    NPM_RESULT: 'pending', NPM_RESUME_COMPLETE: String(completed.npm === true),
+  }, sourceSha, env);
+}
+
 async function settleAlphaProducts(execute, selectedProducts = products) {
   const results = await Promise.allSettled(selectedProducts.map(async (product) => execute(product)));
   return Object.fromEntries(results.map((result, index) => {
@@ -198,24 +230,20 @@ async function finalizeAlpha(request, env) {
     }
   }
 
-  const status = projectReleaseStatus('standard', {
-    RELEASE_RUN: env.GITHUB_RUN_ID, RELEASE_RUN_URL: `https://github.com/${repository}/actions/runs/${env.GITHUB_RUN_ID}`,
-    RELEASE_RUN_NAME: 'NIGHTLY — Alpha Releases', RELEASE_CHANNEL: channel, SOURCE_SHA: request.sourceSha,
-    VERIFICATION_PROFILE: 'integrated', VERIFICATION_RISKS_JSON: env.ALPHA_VERIFICATION_RISKS,
+  const status = await writeAlphaStatus({
+    VERIFICATION_RISKS_JSON: env.ALPHA_VERIFICATION_RISKS,
     SOURCE_MYSQL_RESULT: request.gates.mysql, SOURCE_PLATFORM_RESULT: request.gates.platform,
     SOURCE_TRUST_ROOTS_RESULT: request.gates.trustRoots,
     CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: allVerified ? 'success' : 'failure',
     ...Object.fromEntries(products.flatMap((product) => {
       const key = outputKey(product).toUpperCase();
-      return [[`REQUEST_${key}`, 'true'], [`${key}_CANDIDATE_RESULT`, candidates[product]?.result ?? 'skipped'],
+      return [[`${key}_CANDIDATE_RESULT`, candidates[product]?.result ?? 'skipped'],
         [`${key}_VERSION`, candidates[product]?.version ?? ''],
         [`${product === 'stack' ? 'HSTACK' : key}_RESUME_VERIFIED`, verified[product]],
         [`${key}_RESULT`, promotions[product].result]];
     })),
-    REQUEST_DOCKER: 'true', DOCKER_RESULT: dockerResult, REQUEST_NPM: 'true', NPM_RESULT: npmResult,
-    RELEASE_VERIFY_RESULT: releaseVerifyResult,
-  });
-  await writeFile(join(env.RUNNER_TEMP, 'release-status.json'), `${JSON.stringify(status, null, 2)}\n`);
+    DOCKER_RESULT: dockerResult, NPM_RESULT: npmResult, RELEASE_VERIFY_RESULT: releaseVerifyResult,
+  }, request.sourceSha, env);
   await appendFile(env.GITHUB_STEP_SUMMARY, renderReleaseStatusMarkdown(status, 'standard'));
   if (!['complete', 'published'].includes(status.terminal)) throw new Error(`[release] alpha ended ${status.terminal}`);
 }
@@ -226,6 +254,7 @@ export async function main([phase], env = process.env) {
   const values = phase === 'prepare' ? await prepareAlpha(env)
     : phase === 'candidates' ? await runCandidates(requestFromEnvironment(env), env) : null;
   if (!values) throw new Error('[release] alpha phase must be prepare, candidates or finalize');
+  if (phase === 'prepare' && values.release_needed && !values.rehearsal) await recordAlphaStart(values, env);
   await appendFile(env.GITHUB_OUTPUT, Object.entries(values).map(([name, value]) =>
     `${name}=${typeof value === 'object' ? JSON.stringify(value) : value}\n`).join(''));
 }
