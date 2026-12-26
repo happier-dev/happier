@@ -252,6 +252,8 @@ describe('registry native GitHub credentials after Machine admission', () => {
       const blobSha = computeGitBlobShaV1(fileBytes);
       const treeSha = computeGitTreeShaV1([{ path: 'SKILL.md', unixMode: 0o644, bytes: fileBytes }]);
       const forgeAuthorization: (string | null)[] = [];
+      // This Home answers its features differently per scenario.
+      (await import('@/features/serverFeaturesClient')).resetServerFeaturesClientForTests();
       const homeFetch = globalThis.fetch;
       const catalogOrigin = 'https://store-copy.example.test';
       const catalogSource = { id: 'public-store', title: 'Public Store', format: 'happier-catalog' as const,
