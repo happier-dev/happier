@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { afterEach, expect, it, vi } from 'vitest';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { expandDisclosureAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
@@ -33,6 +33,33 @@ it('uses the localized widget size in the retained approval sentence', async () 
     const preview = { summary: 'Add “Reiseplan” (small) to Session board.' };
     expect(readApprovalPreviewSummary(preview, { actionId, actionArgs, status: 'open' }))
         .toBe(`„Reiseplan“ (${t('widgetAdd.sizes.small')}) hinzufügen: Session-Board.`);
+});
+
+it('localizes technical widget and setting labels while retaining exact operands', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const actionId = 'widgets.item.add';
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({
+        surface: { serverId: 'travel-home', accountId: 'travel-account', owner: { kind: 'sessionBoard', sessionId: 'session' } },
+        instance: { v: 1, id: 'travel-widget', definition: { kind: 'artifact', artifactId: 'travel-widget' },
+            bindings: {}, displayName: 'Reiseplan' },
+        size: 'small',
+    });
+    const requests = [{ actionId, actionArgs, expected: ['Widget-Bereich › Home-ID', 'travel-home', 'travel-account'] },
+        { actionId: 'settings.set', actionArgs: { anchor: 'appearance.themeMode', value: 'dark' },
+            expected: ['Einstellung', 'appearance.themeMode'] }];
+    for (const { expected, ...request } of requests) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" presentation={describeApprovalActionFields(request)} />);
+        try {
+            await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
+            const text = screen.getTextContent();
+            for (const value of expected) expect(text).toContain(value);
+            expect(text).not.toContain('Widget surface');
+            expect(text).not.toContain('Setting');
+        } finally {
+            await screen.unmount();
+        }
+    }
 });
 
 it('explains document creation in German on an approval card', async () => {

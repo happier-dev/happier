@@ -644,7 +644,7 @@ function collectApprovalTechnicalLines(rows: readonly ApprovalFieldRow[]): reado
     for (const row of rows) {
         if (row.kind !== 'value') continue;
         // A field title may be a translation key (`approvals.publicLinkFields.*`): it reads in words here too.
-        const title = readApprovalFieldLabel(row.title);
+        const title = readApprovalFieldLabel(localizeBuiltinInputFieldTitle(row.title));
         if (row.reference) lines.push({ key: row.path, label: title, value: row.value });
         // The input's own schema version (`v`, or `input.v` under a contributed Action) does not identify the effect.
         else if (row.technical && !row.entries && !/^(input\.)?v$/.test(row.path)
@@ -653,13 +653,13 @@ function collectApprovalTechnicalLines(rows: readonly ApprovalFieldRow[]): reado
         const trail: string[] = [];
         row.entries.forEach((entry, index) => {
             trail.length = entry.depth;
-            if (entry.value === null) { trail.push(readApprovalFieldLabel(entry.label)); return; }
+            if (entry.value === null) { trail.push(readApprovalFieldLabel(localizeBuiltinInputFieldTitle(entry.label))); return; }
             // Versions and empty values do not identify the effect. Exact ids behind resolved
             // names do, so the disclosure retains only those references.
             // A member the request leaves out has no value to show.
             if (entry.reference && entry.value !== '' || entry.technical && entry.label !== 'V'
                 && !['', '{}', '[]', 'null'].includes(entry.value)) {
-                lines.push({ key: `${row.path}:${index}`, label: [title, ...trail, readApprovalFieldLabel(entry.label)].join(' › '), value: entry.value });
+                lines.push({ key: `${row.path}:${index}`, label: [title, ...trail, readApprovalFieldLabel(localizeBuiltinInputFieldTitle(entry.label))].join(' › '), value: entry.value });
             }
         });
     }
