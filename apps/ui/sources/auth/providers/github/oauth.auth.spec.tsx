@@ -193,7 +193,7 @@ describe('/oauth/[provider] (auth flow)', () => {
         await runWithOAuthScreen(async () => {
             await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/'));
             expect(fetchMock).toHaveBeenCalled();
-            expect(await TokenStorage.getCredentialsForServerUrl('http://api.example.test')).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET });
+            expect(await TokenStorage.getCredentialsForServerUrl('http://api.example.test')).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) });
         });
     });
 
@@ -242,7 +242,7 @@ describe('/oauth/[provider] (auth flow)', () => {
                     expect.stringContaining('/v1/auth/external/github/finalize'),
                     expect.anything(),
                 );
-                expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET });
+                expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) });
                 expect(replaceSpy).toHaveBeenCalledWith('/');
             });
         } finally {
@@ -299,7 +299,7 @@ describe('/oauth/[provider] (auth flow)', () => {
                     expect.stringContaining('/v1/auth/external/github/finalize'),
                     expect.anything(),
                 );
-                expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET });
+                expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) });
                 expect(replaceSpy).toHaveBeenCalledWith('/');
             });
         } finally {
@@ -341,7 +341,7 @@ describe('/oauth/[provider] (auth flow)', () => {
                 expect.stringContaining('/v1/auth/external/github/finalize'),
                 expect.anything(),
             );
-            expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET });
+            expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) });
             expect(trackAccountCreatedSpy).toHaveBeenCalledTimes(1);
         });
     });
@@ -415,7 +415,7 @@ describe('/oauth/[provider] (auth flow)', () => {
             await screen.pressByTestIdAsync('oauth-username-save');
             await flushOAuthEffects();
 
-            expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET });
+            expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) });
             expect(replaceSpy).toHaveBeenCalledWith('/');
         } finally {
             await screen.unmount();
@@ -445,7 +445,7 @@ describe('/oauth/[provider] (auth flow)', () => {
 
         await runWithOAuthScreen(async () => {
             await flushOAuthEffects();
-            expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET });
+            expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) });
             expect(replaceSpy).toHaveBeenCalledWith('/settings/account');
         });
     });
@@ -486,7 +486,7 @@ describe('/oauth/[provider] (auth flow)', () => {
                 expect.anything(),
             );
             expect((await import('@/sync/domains/server/serverRuntime')).getActiveServerSnapshot().serverUrl).toBe('http://api.example.test');
-            expect(await TokenStorage.getCredentialsForServerUrl('http://api.example.test')).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET });
+            expect(await TokenStorage.getCredentialsForServerUrl('http://api.example.test')).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) });
         });
     });
 
@@ -544,7 +544,7 @@ describe('/oauth/[provider] (auth flow)', () => {
             await flushOAuthEffects();
 
             await vi.waitFor(async () => {
-                expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET });
+                expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) });
                 expect(replaceSpy).toHaveBeenCalledWith('/');
             });
         } finally {

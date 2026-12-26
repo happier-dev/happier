@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 
 installTokenStorageWebPlatformMocks();
+await initializeAuthRouteRuntimeForTests();
 
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const profiles = await import('@/sync/domains/server/serverProfiles');
