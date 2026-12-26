@@ -1291,12 +1291,11 @@ test('source web export uses fresh private source projections and one-shot origi
   const repoDir = fileURLToPath(new URL('../../../../', import.meta.url));
   const baseDir = join(scratch, 'expo-state');
   const outputDir = join(scratch, 'export');
-  let expectedOutputDir = outputDir;
   const exportInputs = [];
   const env = { ...process.env, EXPO_PUBLIC_HAPPIER_SERVER_URL: 'https://moving-producer.invalid', EXPO_PUBLIC_DEBUG: '0' };
   delete env.HAPPIER_STACK_EXPO_SHARED_TMPDIR_BASE_DIR;
   delete env.HAPPIER_STACK_EXPO_SHARED_TMPDIR_KEY;
-  let exportCalls = 0;
+  let servedBytes;
   const residentEsbuildChildren = () => {
     if (process.platform !== 'linux' && process.platform !== 'darwin') return [];
     return execFileSync('ps', ['-axo', 'pid=,ppid=,stat=,comm='], { encoding: 'utf8' })
@@ -1308,16 +1307,22 @@ test('source web export uses fresh private source projections and one-shot origi
   };
   // Other tests use the compiler in this process. This finite preparation
   // owns only services it creates, not a preceding source tool's service.
+  // The source loader's service for worker threads starts here, or it would only start with the first of them.
+  const loader = createRequire(createRequire(join(repoDir, 'packages/cli-common/package.json')).resolve('tsx/package.json'));
+  await loader('esbuild').transform('');
   const existingEsbuildChildren = new Set(residentEsbuildChildren());
   // Expo is the external process boundary. Source preparation and its entire
   // first-party compiler/generator graph remain real beneath this boundary.
   const runImpl = async (command, args, options) => {
     if (args[0] !== 'export') return run(command, args, options);
-    exportCalls += 1;
+    if (servedBytes !== undefined) {
+      assert.equal(await readFile(join(outputDir, 'web/app.js'), 'utf8'), servedBytes,
+        'the live server must keep serving its previous export during preparation');
+    }
     await access(join(options.cwd, '../cli/scripts/buildPublication.mjs'));
     assert.equal(options.env.CI, '1');
     assert.equal(options.env.EXPO_PUBLIC_HAPPIER_SERVER_URL, '');
-    assert.equal(options.env.EXPO_PUBLIC_DEBUG, expectedOutputDir === outputDir ? '0' : '1');
+    assert.equal(options.env.EXPO_PUBLIC_DEBUG, servedBytes === undefined ? '0' : '1');
     assert.deepEqual(residentEsbuildChildren().filter(pid => !existingEsbuildChildren.has(pid)), [],
       'source preparation must release its esbuild service before Expo starts');
     const inventory = await readFile(options.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8');
@@ -1333,8 +1338,9 @@ test('source web export uses fresh private source projections and one-shot origi
       cacheIdentity: options.env.HAPPIER_UI_METRO_CACHE_IDENTITY,
       inventoryPath: options.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, uiDir });
     await mkdir(uiDir);
-    await writeFile(join(uiDir, 'index.html'), '<!doctype html><html><script src="./app.js"></script></html>');
-    await writeFile(join(uiDir, 'app.js'), `globalThis.ready = ${exportCalls};\n`.repeat(300));
+    const entry = servedBytes === undefined ? 'app.js' : 'current.js';
+    await writeFile(join(uiDir, 'index.html'), `<!doctype html><html><script src="./${entry}"></script></html>`);
+    await writeFile(join(uiDir, entry), servedBytes === undefined ? 'globalThis.ready = 1;\n'.repeat(300) : 'globalThis.current = true;');
   };
   const result = await exportSourceWebUi({ repoDir, baseDir, outputDir, env, runImpl });
   const firstInput = exportInputs.at(-1);
@@ -1342,12 +1348,12 @@ test('source web export uses fresh private source projections and one-shot origi
   assert.equal(result.uiDir, join(outputDir, 'web'));
   assert.equal(result.entrypoint, 'index.html');
   await assert.rejects(access(join(result.uiDir, 'node_modules')), { code: 'ENOENT' });
-  const firstBytes = await readFile(join(result.uiDir, 'app.js'), 'utf8');
-  assert.equal(brotliDecompressSync(await readFile(join(result.uiDir, 'app.js.br'))).toString(), firstBytes);
-  assert.equal(gunzipSync(await readFile(join(result.uiDir, 'app.js.gz'))).toString(), firstBytes);
-  expectedOutputDir = join(scratch, 'second-export');
+  servedBytes = await readFile(join(result.uiDir, 'app.js'), 'utf8');
+  assert.equal(brotliDecompressSync(await readFile(join(result.uiDir, 'app.js.br'))).toString(), servedBytes);
+  assert.equal(gunzipSync(await readFile(join(result.uiDir, 'app.js.gz'))).toString(), servedBytes);
   delete env.EXPO_PUBLIC_DEBUG;
-  const second = await exportSourceWebUi({ repoDir, baseDir, outputDir: expectedOutputDir, env, runImpl });
+  const reloaded = await exportSourceWebUi({ repoDir, baseDir, outputDir: join(scratch, 'reload'),
+    replaceUiDir: result.uiDir, env, runImpl });
   const secondInput = exportInputs.at(-1);
   assert.notEqual(firstInput.tmpDir, secondInput.tmpDir);
   for (const input of exportInputs) {
@@ -1360,20 +1366,7 @@ test('source web export uses fresh private source projections and one-shot origi
     'changing the public debug option must invalidate transforms');
   assert.equal(firstInput.inventoryPath, secondInput.inventoryPath,
     'the compiler retains its validated candidates across exports in one context');
-  assert.notEqual(result.uiDir, second.uiDir);
-  assert.equal(await readFile(join(result.uiDir, 'app.js'), 'utf8'), firstBytes);
-  assert.notEqual(await readFile(join(second.uiDir, 'app.js'), 'utf8'), firstBytes);
-  const beforeReload = await readFile(join(result.uiDir, 'app.js'), 'utf8');
-  const reloaded = await exportSourceWebUi({ repoDir, baseDir, outputDir: join(scratch, 'reload'),
-    replaceUiDir: result.uiDir, env,
-    runImpl: async (_command, args) => {
-      assert.equal(await readFile(join(result.uiDir, 'app.js'), 'utf8'), beforeReload,
-        'the live server must keep serving its previous export during preparation');
-      const web = args[args.indexOf('--output-dir') + 1];
-      await mkdir(web);
-      await writeFile(join(web, 'index.html'), '<script src="./current.js"></script>');
-      await writeFile(join(web, 'current.js'), 'globalThis.current = true;');
-    } });
+  assert.notEqual(firstInput.uiDir, secondInput.uiDir);
   assert.equal(reloaded.uiDir, result.uiDir, 'reload publishes at the existing server path without restarting it');
   assert.equal(await readFile(join(result.uiDir, 'current.js'), 'utf8'), 'globalThis.current = true;');
   await assert.rejects(access(join(result.uiDir, 'app.js')), { code: 'ENOENT' });

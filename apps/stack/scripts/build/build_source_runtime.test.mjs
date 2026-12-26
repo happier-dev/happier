@@ -1132,7 +1132,7 @@ test('source edits refresh the inventory module consumed by a running Metro', as
   assert.ok(before);
   const config = require(join(uiPackageDir, 'metro.config.js'));
   config.projectRoot = uiPackageDir;
-  config.watchFolders = [join(repoRoot, 'packages'), dirname(inventoryPath)];
+  config.watchFolders = [uiPackageDir, join(repoRoot, 'packages'), dirname(inventoryPath)];
   config.resolver.blockList = [...[config.resolver.blockList].flat(), new RegExp(rejectedDigest)];
   config.maxWorkers = 2;
   config.fileMapCacheDirectory = fixture.path('cache');
@@ -1162,7 +1162,9 @@ test('source edits refresh the inventory module consumed by a running Metro', as
     }, clocks);
   });
   metro = await require('metro').createConnectMiddleware(config, { watch: true, waitForBundler: true });
-  const graph = await metro.metroServer.getBundler().getBundler().getDependencyGraph();
+  const bundler = metro.metroServer.getBundler().getBundler();
+  const graph = await bundler.getDependencyGraph();
+  const watcher = bundler.getWatcher();
   const indexedAsset = (asset, platform) => graph.resolveDependency(inventoryPath, {
     name: asset, data: { key: asset, asyncType: null, isESMImport: false, locs: [] },
   }, platform, { dev: true }).filePath;
@@ -1239,7 +1241,7 @@ test('source edits refresh the inventory module consumed by a running Metro', as
       artifactRoots: { channels: roots.get('happier.channels'), inspector: roots.get('happier.inspector') },
       artifactOutputDirs: { channels: fixture.path('consumer/explicit/channels'), inspector: fixture.path('consumer/explicit/inspector') } });
     await t.waitFor(() => assert.ok(heldAssets.length > 0), { timeout: 120_000, interval: 100 });
-    const baseline = graph.listenerCount('change');
+    const baseline = watcher.listenerCount('change');
     const server = createServer((req, res) => metro.middleware(req, res, error => {
       res.statusCode = error ? 500 : 404;
       res.end(error?.message ?? 'not found');
@@ -1252,9 +1254,9 @@ test('source edits refresh the inventory module consumed by a running Metro', as
     const request = fetch(assetUrl(fixture.path('consumer/explicit/inspector/react-native/inspector-app-native/entry.cjs.bundle')))
       .then(value => { response = value; return value; });
     try {
-      // A waiting request binds to the real graph. Without admission it instead
+      // A waiting request binds to the real watcher. Without admission it instead
       // reaches HTTP completion; no guessed sleep determines which occurred.
-      await t.waitFor(() => assert.ok(response || graph.listenerCount('change') > baseline), { timeout: 120_000, interval: 100 });
+      await t.waitFor(() => assert.ok(response || watcher.listenerCount('change') > baseline), { timeout: 120_000, interval: 100 });
       assert.equal(response, undefined, 'the HTTP asset request must stay pending while its inventory assets are unindexed');
       holdingAssets = false;
       for (const release of heldAssets.splice(0)) release();
@@ -4103,8 +4105,7 @@ test('Node source-light runs the canonical SQLite migration before startup witho
   await cp(canonicalMigrations, join(serverDir, 'prisma/sqlite/migrations'), {recursive:true});
   await installSourcePreparationInputs(fixture.path('repo'), 'server');
   // The scratch sources borrow the real server installation through symlinks.
-  const runtime = await buildSourceRuntimeBundle({repoDir:fixture.path('repo'), stackBaseDir:fixture.path('stacks/consumer'),
-    dependencyRootDir:fileURLToPath(new URL('../../../../', import.meta.url)),
+  const runtime = await buildSourceRuntimeBundle({repoDir:fixture.path('repo'), outputDir:fixture.path('runtime'),
     component:'server', serverComponent:'happier-server-light', dbProvider:'sqlite'});
   assert.equal(runtime.migration.mode, 'external', 'Node cannot perform the Bun-only in-process migration');
   const dataDir = fixture.path('retained-data');

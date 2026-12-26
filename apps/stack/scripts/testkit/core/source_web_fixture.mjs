@@ -48,6 +48,7 @@ export async function prepareFiniteSourceWebFixture({ sourceRepo, repoDir }) {
   const { happierExpoRuntimeVersion } = JSON.parse(await readFile(uiManifestPath, 'utf8'));
   await writeFile(uiManifestPath, JSON.stringify({ name: '@happier-dev/ui', happierExpoRuntimeVersion,
     dependencies: { [pluginName]: '0.0.0' } }));
+  await writeFile(join(repoDir, 'apps/ui/app.config.js'), 'module.exports = { name: "Web fixture", slug: "web-fixture", platforms: ["web"] };\n');
   await mkdir(join(repoDir, 'apps/ui/sources/app'), { recursive: true });
   const uiInput = join(repoDir, 'apps/ui/sources/app/_layout.tsx');
   const uiSource = 'export const sourceWebInput = "captured-ui-input";';
