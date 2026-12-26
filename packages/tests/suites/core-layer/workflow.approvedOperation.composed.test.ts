@@ -77,6 +77,7 @@ import { createWorkflowRunActionOwner } from '../../../../apps/cli/src/session/a
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
 import { createCliWorkflowRunStorage } from '../../../../apps/cli/src/session/actions/workflowRunStorage';
+import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { createCliApprovalsArtifactStore } from '../../../../apps/cli/src/session/actions/approvals/artifactStore';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '../../../../apps/cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
@@ -120,6 +121,7 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { ApiMachineClient } from '../../../../apps/cli/src/api/apiMachine';
 import { RpcHandlerManager } from '../../../../apps/cli/src/api/rpc/RpcHandlerManager';
+import { recordInstalledMachineKey } from '../../../../apps/cli/src/api/machine/installedMachineKey';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ApiClient } from '../../../../apps/cli/src/api/api';
 import { startDaemonSessionControlRuntime } from '../../../../apps/cli/src/daemon/startup/startDaemonSessionControlRuntime';
@@ -295,11 +297,12 @@ vi.mock('node:child_process', async importOriginal => {
     } };
 });
 
-type Machine = Readonly<{ id: string; installationId: string; keys: tweetnacl.SignKeyPair; token?: string }>;
+type Machine = Readonly<{ id: string; installationId: string; keys: tweetnacl.SignKeyPair; token?: string; contentKey?: Uint8Array | null }>;
 type PublishHostChoice = 'environment' | 'person' | 'agent';
 type DeploymentContentReference = Readonly<{ contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number }>;
 type ServerBoundary = Readonly<{
     accountId: string; tokenEpoch: number; token: string; homeId: string; baseUrl: string;
+    cliEncryption: StoredCredentials['encryption'];
     currentness: AutomationAccountCurrentnessWitnessV1; machines: readonly Machine[];
     createTerminalCredential(): Promise<string>;
     createDeploymentArtifact(input: Readonly<{ header: Readonly<Record<string, unknown>>; body: string; storedKind?: string }>): Promise<DeploymentContentReference>;
@@ -331,7 +334,8 @@ type ServerBoundary = Readonly<{
 // implementation behind its owner-exported testkit rather than recursively
 // including server internals in the CLI-oriented shared TypeScript program.
 const serverTestkitPath = '../../../../apps/server/sources/testkit/workflowApprovedOperationServer.testkit';
-type ServerFixtureInput = Readonly<{ deploymentTeamOwned?: boolean; workflowSessions?: boolean; requireE2ee?: boolean; e2ee?: Readonly<{ contentPublicKey: Uint8Array;
+type ServerFixtureInput = Readonly<{ deploymentTeamOwned?: boolean; workflowSessions?: boolean; requireE2ee?: boolean; e2ee?: Readonly<{
+    readInstallationXWingPublicKey(keys: tweetnacl.SignKeyPair): Promise<Uint8Array>;
     encodeMachine(key: Uint8Array, value: unknown): string;
     decodeMachine(key: Uint8Array, value: string): unknown }> }>;
 async function startServer(input: ServerFixtureInput = {}): Promise<ServerBoundary> {
@@ -778,11 +782,14 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     const mode = catalogAccountMode ?? 'plain';
     const catalog = catalogAccountMode !== undefined;
     const custodyRecovery = control === 'recoverable_reply_lost' || control === 'correspondence_write_lost';
-    const contentKeys = mode === 'e2ee' ? tweetnacl.box.keyPair() : null;
     const server = await startServer({ deploymentTeamOwned: deploymentAdmission !== undefined,
-        requireE2ee: deploymentWalk !== undefined && mode === 'e2ee',
+        requireE2ee: mode === 'e2ee',
         ...(custodyRecovery || deploymentWalk ? { workflowSessions: true } : {}),
-        ...(contentKeys ? { e2ee: { contentPublicKey: contentKeys.publicKey,
+        ...(mode === 'e2ee' ? { e2ee: {
+            readInstallationXWingPublicKey: async keys => {
+                const { machineSecretGrantTestKeys } = await import('../../../../apps/cli/src/deployments/secrets/machineSecretGrant.testkit');
+                return (await machineSecretGrantTestKeys(keys.secretKey.subarray(0, 32))).xWingPublicKey;
+            },
             encodeMachine: (key: Uint8Array, value: unknown) => encodeBase64(encryptWithDataKey(value, key)),
             decodeMachine: (key: Uint8Array, value: string): unknown => decryptWithDataKey(decodeBase64(value), key) } } : {}) });
     flow?.attach(server);
@@ -790,8 +797,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         nativeBoundary.costRead = kind => flow.recordDaemonRead(kind);
         cleanups.push(async () => { nativeBoundary.costRead = null; });
     }
-    const credentials: StoredCredentials = { token: server.token, encryption: contentKeys
-        ? { type: 'dataKey', publicKey: contentKeys.publicKey, machineKey: contentKeys.secretKey } : null };
+    const credentials: StoredCredentials = { token: server.token, encryption: server.cliEncryption };
     cleanups.push(server.close);
     const workflowDirectory = await mkdtemp(join(tmpdir(), 'happier-combined-workflow-project-'));
     cleanups.push(async function removeWorkflowProjectDirectory() { await removeTempDir(workflowDirectory); });
@@ -1437,6 +1443,8 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
           setup: desired } };
       if (registeredSetup) await server.seedMachineSetupDesired(machine.id, desired);
       const machineCredentials: StoredCredentials = machine.token ? { ...credentials, token: machine.token } : credentials;
+      if (machine.contentKey) await recordInstalledMachineKey({ activeServerDir: configuration.activeServerDir,
+          accountId: server.accountId, machineId: machine.id, key: machine.contentKey });
       const previousIdentity = nativeBoundary.identity;
       let client: ApiMachineClient;
       try {
@@ -2557,20 +2565,26 @@ async function executeReviewedDeploymentFixtureAction(fixtureRun: Awaited<Return
 
 async function seedWorkflowDeploymentEnvironment(fixtureRun: Awaited<ReturnType<typeof fixture>>, machine: Machine,
     content: ReturnType<typeof DeploymentEnvironmentContentV1Schema.parse>) {
-    const { server } = fixtureRun;
+    const { server, credentials } = fixtureRun;
     const project = await server.createDeploymentProjectSource();
-    const environmentArtifact = await server.createDeploymentArtifact({
-        storedKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
-        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name }, body: JSON.stringify(content),
+    const preparedEnvironmentId = randomUUID();
+    const header = { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name, environmentId: preparedEnvironmentId };
+    const body = JSON.stringify(content);
+    const createAuthoredArtifact = (header: Readonly<Record<string, unknown>>, body: string) => runWithServerHttpBaseUrl(server.baseUrl, async () => {
+        const artifacts = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: server.homeId });
+        const saved = await artifacts.create({ header, body });
+        return { contentArtifactId: saved.artifactId, contentHeaderVersion: saved.revision.headerVersion,
+            contentBodyVersion: saved.revision.bodyVersion };
     });
-    const linkArtifact = await server.createDeploymentArtifact({
-        storedKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-        header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: content.name }, body: '{}',
-    });
+    const environmentArtifact = server.currentness.mode === 'e2ee' ? await createAuthoredArtifact(header, body)
+        : await server.createDeploymentArtifact({ storedKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, header, body });
+    const linkHeader = { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: content.name, environmentId: preparedEnvironmentId };
+    const linkArtifact = server.currentness.mode === 'e2ee' ? await createAuthoredArtifact(linkHeader, '{}')
+        : await server.createDeploymentArtifact({ storedKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, header: linkHeader, body: '{}' });
     const headers = { Authorization: `Bearer ${server.token}`, 'Content-Type': 'application/json' };
     const created = await fetch(`${server.baseUrl}/v1/deployments/environments`, { method: 'POST', headers,
         body: JSON.stringify({ serverId: server.homeId, projectSourceId: project.projectSourceId, requestKey: randomUUID(),
-            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id,
+            preparedEnvironmentId, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id,
             buildMachineId: machine.id, ...environmentArtifact }) });
     const environment = DeploymentEnvironmentCreateResultV1Schema.parse(await created.json());
     if (!environment.ok) throw new Error(`Move fixture Environment: ${environment.error}`);

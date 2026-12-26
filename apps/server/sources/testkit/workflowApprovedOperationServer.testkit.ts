@@ -67,7 +67,8 @@ import { buildRpcMethodRoom } from '@/app/api/socket/rpc/rpcMethodRoom';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol';
 import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
-import { createSignedAccountContentBinding } from './accountEncryption';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, sealResourceRecipientEnvelopeFixture } from './accountEncryption';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { registerPromptLibraryRoutes } from '@/app/account/prompts/registerPromptLibraryRoutes';
 import { registerAccountPublicProfileRoutes } from '@/app/api/routes/account/registerAccountPublicProfileRoutes';
@@ -102,7 +103,8 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
     deploymentTeamOwned?: boolean;
     requireE2ee?: boolean;
     /** The owning client supplies codecs; Home stores only opaque Machine content. */
-    e2ee?: Readonly<{ contentPublicKey: Uint8Array; accountScopedWriteV2At?: Date; settingsCiphertext?: string;
+    e2ee?: Readonly<({ contentPublicKey: Uint8Array; accountScopedWriteV2At?: Date; settingsCiphertext?: string }
+        | { readInstallationXWingPublicKey(keys: tweetnacl.SignKeyPair): Promise<Uint8Array> }) & {
         encodeMachine(key: Uint8Array, value: unknown): string;
         decodeMachine(key: Uint8Array, value: string): unknown }>;
 }> = {}) {
@@ -322,10 +324,16 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
         }
         registerExternalActionRoutes(app, actionRoutes);
         if (input.remoteMcp) registerRemoteMcpRoutes(app, actionRoutes);
-        const account = await db.account.create({ data: input.e2ee
-            ? { ...createSignedAccountContentBinding(input.e2ee.contentPublicKey), encryptionMode: 'e2ee',
-                ...(input.e2ee.accountScopedWriteV2At ? { accountScopedWriteV2At: input.e2ee.accountScopedWriteV2At } : {}),
-                ...(input.e2ee.settingsCiphertext ? { settings: input.e2ee.settingsCiphertext, settingsVersion: 1 } : {}) }
+        const enrolled = input.e2ee && 'readInstallationXWingPublicKey' in input.e2ee
+            ? await createEnrolledE2eeFixtureAccount() : null;
+        const legacy = input.e2ee && 'contentPublicKey' in input.e2ee ? input.e2ee : undefined;
+        const contentPublicKey = enrolled?.content.publicKey ?? legacy?.contentPublicKey;
+        const account = enrolled ? await db.account.findUniqueOrThrow({ where: { id: enrolled.id },
+                select: { id: true, tokenEpoch: true } })
+            : await db.account.create({ data: legacy
+            ? { ...createSignedAccountContentBinding(legacy.contentPublicKey), encryptionMode: 'e2ee',
+                ...(legacy.accountScopedWriteV2At ? { accountScopedWriteV2At: legacy.accountScopedWriteV2At } : {}),
+                ...(legacy.settingsCiphertext ? { settings: legacy.settingsCiphertext, settingsVersion: 1 } : {}) }
             : { publicKey: null, encryptionMode: 'plain' } });
         const deploymentTeam = input.deploymentTeamOwned
             ? await db.team.create({ data: { name: 'Publish deployment admission' } }) : null;
@@ -343,15 +351,29 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
             const metadata = { host: name, platform: 'linux', happyCliVersion: 'test',
                     homeDir: installed?.happyHomeDir ?? '/users/worker', happyHomeDir: installed?.happyHomeDir ?? '/users/worker/.happier',
                     ...(installed ? { agentIsolation: { enabled: false } } : {}),
-                    ...(input.requireE2ee ? { installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } : {}) };
-            const machine = await db.machine.create({ data: { id: installed?.machineId ?? randomUUID(), accountId,
+                    ...(input.requireE2ee || enrolled ? { installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } : {}) };
+            const machineId = installed?.machineId ?? randomUUID();
+            const installationId = installed?.installation.installationId ?? randomUUID();
+            const installationPublicKey = Uint8Array.from(keys.publicKey);
+            const installationXWingPublicKey = e2ee && 'readInstallationXWingPublicKey' in e2ee
+                ? await e2ee.readInstallationXWingPublicKey(keys) : null;
+            const machine = await db.machine.create({ data: { id: machineId, accountId,
                 metadata: contentKey && e2ee ? e2ee.encodeMachine(contentKey, metadata) : encodePlainMachineStoredContent(metadata),
-                dataEncryptionKey: contentKey && e2ee ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: contentKey,
-                    recipientPublicKey: e2ee.contentPublicKey, randomBytes: tweetnacl.randomBytes }))
+                dataEncryptionKey: contentKey && contentPublicKey ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: enrolled ? 'machine' : 'workflow-run', suite: 'legacy', dataKey: contentKey,
+                    recipientPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes }))
                     : Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)), active: true,
                 operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
-                installationId: installed?.installation.installationId ?? randomUUID(), installationPublicKey: Uint8Array.from(keys.publicKey),
+                installationId, installationPublicKey,
+                ...(installationXWingPublicKey ? { installationXWingPublicKey: Uint8Array.from(installationXWingPublicKey) } : {}),
+                ...(enrolled && installationXWingPublicKey ? {
+                    installationKeySelfBindingV1: Uint8Array.from(decodeBase64(sealMachineInstallationKeySelfBindingV1({
+                        contentRoot: enrolled.cliEncryption.contentRoot, randomBytes: tweetnacl.randomBytes,
+                        target: { homeId: enrolled.homeId, accountId, machineId, installationId,
+                            installationPublicKey, installationXWingPublicKey },
+                    }))),
+                } : {}),
                 signInId } });
             return { id: machine.id, installationId: machine.installationId!, keys, contentKey, token: machineToken };
         };
@@ -379,15 +401,18 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
         const createDeploymentArtifact = async (artifact: Readonly<{ header: Readonly<Record<string, unknown>>; body: string; storedKind?: string }>) => {
             const encryption = input.requireE2ee ? input.e2ee : undefined;
             const dataKey = encryption ? tweetnacl.randomBytes(32) : undefined;
+            const recipient = enrolled && dataKey ? await sealResourceRecipientEnvelopeFixture(account.id, 'artifact', dataKey) : null;
             const encode = (value: unknown) => decodeBase64(encryption && dataKey
                 ? encryption.encodeMachine(dataKey, value) : encodePlainArtifactStoredContent(value));
             const created = await createArtifact({ actorUserId: account.id, artifactId: randomUUID(), kind: artifact.storedKind,
                 header: encode(artifact.header),
                 body: encode({ body: artifact.body }),
-                dataEncryptionKey: encryption && dataKey ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({
+                ...(recipient ? { expectedOwnerContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint } : {}),
+                dataEncryptionKey: recipient ? decodeBase64(recipient.encryptedDataKey)
+                  : encryption && dataKey && contentPublicKey ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({
                     purpose: 'workflow-run',
                     suite: 'legacy',
-                    dataKey, recipientPublicKey: encryption.contentPublicKey, randomBytes: tweetnacl.randomBytes,
+                    dataKey, recipientPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes,
                 })) : decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
             if (!created.ok) throw new Error(created.error);
             if (deploymentTeam) await db.artifactGrant.create({ data: { principalKind: 'team',
@@ -398,6 +423,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
         };
         return {
             accountId: account.id, tokenEpoch: account.tokenEpoch, token, installedToken, homeId, baseUrl, currentness, machines,
+            cliEncryption: enrolled?.cliEncryption ?? null,
             createTerminalCredential: () => auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }),
             setCostPhase: (phase: string) => { costPhase = phase; },
             readRequestCosts: () => requestCosts.map(cost => ({ ...cost })),
