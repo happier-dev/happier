@@ -741,12 +741,13 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
     TEST_SERVICE_ARGS: join(fixture.root, 'service-args'),
     TEST_STOPS: join(fixture.root, 'stops'),
     TEST_DOWN: join(fixture.root, 'down'),
+    TEST_FAILED: join(fixture.root, 'failed'),
     TEST_LISTENER_PID: String(process.pid),
   });
   fixture.mock({
-    systemctl: 'case "$2" in is-active) [ ! -e "$TEST_DOWN" ];; show) cut -d: -f3 "/proc/$TEST_LISTENER_PID/cgroup";; stop) echo "$3" >> "$TEST_STOPS";; esac',
+    systemctl: 'case "$2" in is-active) [ ! -e "$TEST_DOWN" ];; show) cut -d: -f3 "/proc/$TEST_LISTENER_PID/cgroup";; stop) echo "$3" >> "$TEST_STOPS";; reset-failed) rm -f "$TEST_FAILED";; esac',
     pnpm: 'printf "12.14.0\n"',
-    'systemd-run': 'case "$*" in *--wait*) ;; *) rm -f "$TEST_DOWN"; printf "%s\n" "$@" > "$TEST_SERVICE_ARGS";; esac',
+    'systemd-run': 'case "$*" in *--wait*) ;; *) [ ! -e "$TEST_FAILED" ] || { echo "Unit was already loaded" >&2; exit 1; }; rm -f "$TEST_DOWN"; printf "%s\n" "$@" > "$TEST_SERVICE_ARGS";; esac',
     ss: 'case "$*" in *"( sport"*) ;; *) echo "pid=$TEST_LISTENER_PID";; esac',
     sudo: 'case "$*" in *"status --json") echo "{}";; esac',
     curl: 'echo packager-status:running',
@@ -828,13 +829,17 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
   stack.kill('SIGTERM');
   await stackExited;
   writeFileSync(fixture.env.TEST_DOWN, '');
+  writeFileSync(fixture.env.TEST_FAILED, '');
   writeFileSync(fixture.env.TEST_SERVICE_ARGS, '');
+  writeFileSync(join(stackDir, 'env'), 'HAPPIER_PUBLIC_SERVER_URL=https://public.test:10000\n');
   const revived = refresh('lane-a');
   assert.equal(revived.status, 0, revived.stderr);
   assert.equal(readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8'), startedService, 'the service starts again with its flags');
   assert.equal(readFileSync(join(seat, 'ports'), 'utf8'), startedPorts);
   assert.equal(execFileSync('git', ['-C', join(seat, 'checkout'), 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), next);
   assert.equal(readFileSync(join(stackDir, 'env'), 'utf8').match(/^HAPPIER_PUBLIC_SERVER_URL=.*$/gmu).length, 1);
+  assert.match(readFileSync(join(stackDir, 'env'), 'utf8'), /^HAPPIER_STACK_SERVER_BACKEND_PORT=19600$/mu,
+    'an older seat gets its own server ports when it starts again');
 });
 
 test('QA seats advertise the published App ingress to Expo and preserve the Home public origin', { skip: process.platform !== 'linux' }, t => {
@@ -880,6 +885,8 @@ test('QA seats advertise the published App ingress to Expo and preserve the Home
       expectedHomeOrigin.map(origin => `--server-public-url=${origin}`));
     assert.deepEqual(envPairs.filter(pair => pair.startsWith('HAPPIER_PUBLIC_SERVER_URL=')),
       expectedHomeOrigin.map(origin => `HAPPIER_PUBLIC_SERVER_URL=${origin}`));
+    // Observed 2026-12-26: two Homes in a row lost the port they had chosen inside the claimed range to a neighbour.
+    if (mode !== 'app') assert.ok(envPairs.includes('HAPPIER_STACK_SERVER_BACKEND_PORT=19600'), 'the server port lies outside the claimed range');
     if (publicOrigin) assert.ok(envPairs.includes('HAPPIER_FEATURE_EXAMPLE=1'));
     const expectedAppOrigin = mode === 'both' ? [pairedAppIngress] : mode === 'app' ? [ingress] : [];
     if (mode === 'both') assert.equal(pairedAppIngress, 'https://worker.test:9481');

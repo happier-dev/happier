@@ -326,6 +326,10 @@ claim_seat_port() {
   fail 'No free seat port pair'
 }
 
+# Where a Home looks for the port of the server behind its proxy: ten of its own for each seat, outside
+# the claimed range. The server binds it long after choosing it, and another seat could claim it until then.
+seat_server_port() { echo $((19600 + ($1 - 9480) * 10)); }
+
 publish_seat_ingress() {
   local kind=$1 unit=$2 dns=$3 seat=$4 https_port=$5 backend=$6
   local status_route="http://127.0.0.1:$backend/status" response cgroup pid found=false
@@ -506,6 +510,7 @@ launch() {
     node "$hstack" stack new "$stack" --repo="$checkout" --server=happier-server-light --db-provider=sqlite \
       "--port=$backend" --no-copy-auth --non-interactive >&2
     node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=direct \
+      "HAPPIER_STACK_SERVER_BACKEND_PORT=$(seat_server_port "$https_port")" \
       "HAPPIER_PUBLIC_SERVER_URL=$public_url" "HAPPIER_WEBAPP_URL=${peer_origin/#self/$url}" "${expo_env[@]}" "${stack_env[@]}" >&2
     if [[ $mode == home ]]; then printf '%s\n' "$home_ui" > "$seat/home-ui"; fi
   else
@@ -549,6 +554,8 @@ restart_seat() {
   if systemctl --user is-active --quiet "$unit"; then
     systemctl --user stop "$unit" || fail "Could not stop $unit"
   fi
+  # A service that failed keeps its name until then.
+  systemctl --user reset-failed "$unit" 2>/dev/null || :
   exec {checkout_guard}>>"$seat/checkout.lock"
   flock -s "$checkout_guard"
   git -C "$checkout" checkout --quiet --force --detach "$revision"
@@ -556,7 +563,8 @@ restart_seat() {
   install_seat_checkout
   set_seat_service_command "$mode" "$checkout" "$public_url" "$peer_origin" "$home_ui"
   node packages/protocol/scripts/generate-embedded-feature-policies.mjs >&2
-  node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=direct >&2
+  node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=direct \
+    "HAPPIER_STACK_SERVER_BACKEND_PORT=$(seat_server_port "$https_port")" >&2
   node "$hstack" stack env "$stack" unset HAPPIER_STACK_EXPO_PINNED_REVISION >&2
   start_seat_service
   flock -u 8
