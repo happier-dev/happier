@@ -1,8 +1,8 @@
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
 
 /**
- * A Workflow armed for a new Restricted cloud computer starts there but does not continue yet. Released builds
- * deny `workflows.hostedEscrow` for that reason, so every such arm follows that switch.
+ * Whether this build offers Workflows on a cloud computer the Home makes. A build that denies
+ * `workflows.hostedEscrow` offers none of them.
  */
 export function canArmWorkflowAwayFromOwnComputers(): boolean {
     return getFeatureBuildPolicyDecision('workflows.hostedEscrow') !== 'deny';
