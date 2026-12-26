@@ -6,10 +6,13 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
-import { ExternalActionRequestEnvelopeV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, type HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionInvocationTransportKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { getRandomBytes } from '@/platform/cryptoRandom';
+import { installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { useMachineServiceLogsResource } from './useMachineServiceLogsResource';
 import { installHostResourceWatchSocket } from '@/components/projects/deployments/resourceWatchSocket.testFixture';
 
@@ -69,38 +72,39 @@ describe('native Machine logs Resource demand', () => {
             return { bytesBase64: bytes.toString('base64'), digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` as const };
         };
         const methods: string[] = [];
-        const row = { ...createPlainMachineRowFixture({ id: 'machine', accountId: 'account' }), installationId: 'installation' };
-        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
-            body: await createMachineReadBatchResponseFixture(body, () => row).json(),
-        }) });
         const actionId = kind === 'build' ? 'deployments.logs.read' : 'machines.services.logs.read';
-        const actionPath = `/v1/actions/${actionId}`;
-        homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
-            const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
-            return { body: { v: 1, token: 'home-native-resource-proof', binding: {
-                serverIdentityId: 'srv_native_logs_resource', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
-                actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'machine' },
-                machineId: 'machine', installationId: 'installation', custodianAccountId: 'account', accountEncryptionMode: 'plain',
-                ...(kind === 'build' ? { deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, envelope.input) } : {}),
-                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-            } } };
-        } });
-        homes.answer(serverId, actionPath, { select: body => {
-            const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
-            const continuation = envelope.resourceContinuation;
-            if (!continuation) throw new Error('Expected the original logs Resource continuation');
-            methods.push(continuation.method);
-            const reply = (result: unknown): HomeDomainAnswer => ({ body: {
-                v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result },
-            } });
-            if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)
-                return reply({ ok: true, resource: reference, contentType: 'application/json', ...content() });
-            throw new Error(`Unexpected finite logs Resource method: ${continuation.method}`);
-        } });
+        const daemon = await answerExternalActionAccountForHome(homes, serverId, {
+            actionId, machineId: 'machine', installationId: 'installation', tokenEpoch: 0, requesterInvocation: 'optional',
+            execute: (_input, { resourceContinuation: continuation }) => {
+                if (!continuation) throw new Error('Expected the original logs Resource continuation');
+                methods.push(continuation.method);
+                if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)
+                    return { ok: true, resource: reference, contentType: 'application/json', ...content() };
+                throw new Error(`Unexpected finite logs Resource method: ${continuation.method}`);
+            },
+        });
         let invalidate: ((digest: `sha256:${string}`) => void) | undefined;
         let disconnected = false;
         installHostResourceWatchSocket({ actionId, digest: () => content().digest,
-            onOpen: opened => { invalidate = opened.invalidate; }, onDisconnect: () => { disconnected = true; } });
+            onOpen: opened => { invalidate = opened.invalidate; }, onDisconnect: () => { disconnected = true; } },
+        ({ envelope, executionAuthorization }) => {
+            if (envelope.v !== 2 || !executionAuthorization || kind !== 'build') {
+                throw new Error('Expected the authorized protected build log watch request');
+            }
+            const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+            const material = openExternalActionInvocationTransportKeyV1({ authorization: executionAuthorization,
+                machineId: daemon.machine.id, installationId: 'installation', serverIdentityId: 'srv_native_logs_resource',
+                installationXWing: installationXWingFixture(daemon.installationPrivateKey) });
+            if (!material) throw new Error('Expected the installation-sealed build log watch key');
+            const opened = openExternalActionRequestV2({ envelope, binding, material,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+            if (!opened) throw new Error('Expected the protected build log watch input');
+            return {
+                continuation: opened.resourceContinuation,
+                encodeResult: result => prepareExternalActionResponseV2({ binding, request: envelope, material,
+                    executedMachineId: daemon.machine.id, execution: { ok: true, result }, randomBytes: getRandomBytes }).response,
+            };
+        });
         const hook = await renderHook((props: { active: boolean; follow: boolean }) => useMachineServiceLogsResource({
             reference, accountLifetime, ...props,
         }), { initialProps: { active: false, follow: true } });

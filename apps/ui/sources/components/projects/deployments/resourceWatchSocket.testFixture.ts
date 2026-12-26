@@ -1,5 +1,5 @@
 import { expect, vi } from 'vitest';
-import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema, type ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { PluginUiResourceSubscriptionEventV1 } from '@happier-dev/protocol/plugins/ui/subscriptions';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -25,23 +25,32 @@ type ResourceWatchFixture = {
 
 export type SelectResourceWatchFixture = (resource: PluginUiHostReadReferenceV1) => ResourceWatchFixture;
 
-export function installHostResourceWatchSocket(input: ResourceWatchFixture | SelectResourceWatchFixture) {
+export function installHostResourceWatchSocket(input: ResourceWatchFixture | SelectResourceWatchFixture,
+    openProtectedRequest?: (request: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>) => Readonly<{
+        continuation: ExternalActionRequestEnvelopeV1['resourceContinuation'];
+        encodeResult(result: unknown): unknown;
+    }>) {
     return vi.spyOn(scopedSocket, 'createEphemeralServerSocketClient').mockImplementation(async () => {
         let deliver: ((value: unknown) => void) | undefined;
         let stop: (() => void) | undefined;
         let onDisconnect: (() => void) | undefined;
         const emitWithAck = async (event: string, packet: { requestId: string; params: { envelope: unknown } }) => {
             expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
-            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(packet.params.envelope);
-            if (envelope.resourceContinuation?.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
+            const envelope = ExternalActionRequestEnvelopeSchema.parse(packet.params.envelope);
+            const protectedRequest = envelope.v === 2 ? openProtectedRequest?.(
+                ExternalActionExecutionAuthorizationRequestV1Schema.parse(packet.params)) : undefined;
+            const continuation = envelope.v === 1 ? envelope.resourceContinuation : protectedRequest?.continuation;
+            if (continuation?.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
                 throw new Error('Expected a Resource watch open');
             }
-            const watch = typeof input === 'function' ? input(envelope.resourceContinuation.params.resource) : input;
-            const subscriptionId = envelope.resourceContinuation.params.subscriptionId;
+            const watch = typeof input === 'function' ? input(continuation.params.resource) : input;
+            const subscriptionId = continuation.params.subscriptionId;
             const requestId = packet.requestId;
             deliver?.({ requestId, selectedSocketId: 'daemon-socket' });
             const publish = (result: unknown) => deliver?.({ requestId, senderSocketId: 'daemon-socket', callId: 'a'.repeat(32),
-                params: { v: 1, actionId: watch.actionId, requestId: envelope.requestId, execution: { ok: true, result } } });
+                params: protectedRequest ? protectedRequest.encodeResult(result) : {
+                    v: 1, actionId: watch.actionId, requestId: envelope.requestId, execution: { ok: true, result },
+                } });
             const publishEvent = (event: PluginUiResourceSubscriptionEventV1) => publish({ ok: true, status: 'event', event });
             const baseline = watch.baseline?.();
             if (baseline) publishEvent({ version: 1, subscriptionId, kind: 'pages', pages: baseline });

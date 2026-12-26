@@ -184,6 +184,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             authorization?: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>;
             /** The rows of the one Sync link the request names, brought by an encrypted person's own device. */
             workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
+            resourceContinuation?: ExternalActionRequestEnvelopeV1['resourceContinuation'];
             envelope: ExternalActionRequestEnvelope;
             requestId?: string;
             /** Actual network headers, for policy assertions at the HTTP boundary. */
@@ -398,16 +399,17 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 ? openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: { ...binding, requestId: envelope.requestId }, material }) : null;
             const input = envelope.v === 1 ? envelope.input : openedRequest?.input;
             if (input === undefined) throw new Error('Invalid encrypted external Action fixture request');
+            const resourceContinuation = envelope.v === 1 ? envelope.resourceContinuation : openedRequest?.resourceContinuation;
             const requestHeaders = new Headers(init?.headers);
             let result: unknown;
             if (params.requesterInvocation === 'optional' && usesControllerCodec) {
                 if (!controllerCodec || !request?.executionAuthorization) throw new Error('Invalid requester operation carrier');
                 result = await params.execute(input, { target: machineTarget, invocation: controllerCodec.invocation,
                     ...(controllerCodec.workspaceSyncRows ? { workspaceSyncRows: controllerCodec.workspaceSyncRows } : {}),
-                    authorization: request.executionAuthorization, envelope, requestId: envelope.requestId,
+                    authorization: request.executionAuthorization, envelope, resourceContinuation, requestId: envelope.requestId,
                     signal: init?.signal, requestHeaders });
             } else if (params.requesterInvocation === 'optional' && !request?.executionAuthorization?.requesterAccountContext) {
-                result = await params.execute(input, { target: machineTarget, envelope, requestId: envelope.requestId, signal: init?.signal, requestHeaders });
+                result = await params.execute(input, { target: machineTarget, envelope, resourceContinuation, requestId: envelope.requestId, signal: init?.signal, requestHeaders });
             } else if (params.requesterInvocation === 'none') {
                 if (!requesterOperationRead && request?.executionAuthorization?.requesterAccountContext) {
                     throw new Error('Unexpected private requester Account carrier');
@@ -424,7 +426,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 if (params.requesterInvocation === 'optional') {
                     if (!invocation) throw new Error('Missing private requester invocation');
                     result = await params.execute(input, { target: machineTarget, invocation,
-                        authorization: request.executionAuthorization, envelope,
+                        authorization: request.executionAuthorization, envelope, resourceContinuation,
                         requestId: envelope.requestId, signal: init?.signal, requestHeaders });
                 } else if (params.requesterInvocation === 'credentials') result = await params.execute(input, {
                     target: machineTarget, requesterAccountContext: opened.credentials, requestId: envelope.requestId, signal: init?.signal, requestHeaders,
