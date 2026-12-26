@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/currentRouteLocation';
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
+import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
 import { createThemeFixture } from '@/dev/testkit/fixtures/themeFixtures';
 import { t } from '@/text';
 import {
@@ -40,18 +41,24 @@ it('names Home in an unpinned draft when there is no scoped record context', asy
   }
 });
 
-it('keeps the minimized bar current from the shell Session row while the transcript is absent', async () => {
+it('updates two minimized bars from Session rows without scheduling a clock wake', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const subscribeWake = vi.spyOn(sessionListRuntimeClock, 'subscribeWake');
   const serverId = 'side-chat-chrome-status-home';
-  const address = { serverId, sessionId: 'live-side-chat' };
+  const first = { serverId, sessionId: 'first-chat' };
+  const second = { serverId, sessionId: 'second-chat' };
   const previous = storage.getState();
-  const setWorking = (thinking: boolean) => {
+  const setWorking = (working: string) => {
     const now = Date.now();
     storage.setState({
       profileScope: { serverId, accountId: 'account' },
       sessionListRowsByServerId: {
         [serverId]: {
-          [address.sessionId]: createSessionListRenderableSessionFixture({
-            id: address.sessionId, active: true, activeAt: now, thinking, thinkingAt: now,
+          [first.sessionId]: createSessionListRenderableSessionFixture({
+            id: first.sessionId, active: true, activeAt: now, thinking: working === first.sessionId, thinkingAt: now,
+          }),
+          [second.sessionId]: createSessionListRenderableSessionFixture({
+            id: second.sessionId, active: true, activeAt: now, thinking: working === second.sessionId, thinkingAt: now,
           }),
         },
       },
@@ -61,17 +68,27 @@ it('keeps the minimized bar current from the shell Session row while the transcr
   document.body.append(container);
   const root = createRoot(container);
   try {
-    setWorking(true);
-    await act(async () => root.render(<SideChatWindowTitle address={address} compact title="Live Side Chat" />));
+    setWorking(first.sessionId);
+    await act(async () => root.render(<>
+      <div id="first"><SideChatWindowTitle address={first} compact title="First chat" /></div>
+      <div id="second"><SideChatWindowTitle address={second} compact title="Second chat" /></div>
+    </>));
     const workLabel = t('status.working');
-    expect(container.textContent).toContain(workLabel);
-    await act(async () => setWorking(false));
-    expect(container.textContent).not.toContain(workLabel);
-    expect(container.textContent).toContain('Live Side Chat');
+    const firstBar = container.querySelector('#first');
+    const secondBar = container.querySelector('#second');
+    expect(firstBar?.textContent).toContain(workLabel);
+    expect(secondBar?.textContent).not.toContain(workLabel);
+    await act(async () => setWorking(second.sessionId));
+    expect(firstBar?.textContent).not.toContain(workLabel);
+    expect(secondBar?.textContent).toContain(workLabel);
+    expect.soft(subscribeWake).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   } finally {
     await act(async () => root.unmount());
     storage.setState(previous);
     container.remove();
+    subscribeWake.mockRestore();
+    vi.useRealTimers();
   }
 });
 

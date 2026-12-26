@@ -365,7 +365,7 @@ function SideChatMinimizedStatus({ address, renderSettled }: Readonly<{
 }>) {
   const { serverId, sessionId } = address;
   const session = useSessionListRowSelector(serverId, sessionId, selectMinimizedStatusRow);
-  const status = useSessionStatus(session, { subscribeToSession: false, subscribeToTranscript: false });
+  const status = useSessionStatus(session, { subscribeToSession: false, subscribeToTranscript: false, subscribeToClock: false });
   const line = status?.shouldShowStatus ? (
     <View style={styles.minimizedStatus} accessibilityLiveRegion="polite">
       {status.isPulsing ? <ActivitySpinner size={12} color={status.statusDotColor} accessible={false} /> : null}

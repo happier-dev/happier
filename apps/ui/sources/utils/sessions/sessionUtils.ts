@@ -165,6 +165,7 @@ type GetSessionStatusOptionsInput = number | GetSessionStatusOptions;
 type UseSessionStatusOptions = Readonly<{
     subscribeToSession?: boolean;
     subscribeToTranscript?: boolean;
+    subscribeToClock?: boolean;
 }>;
 
 /** Hook inputs while no Session is bound. Never published as a Session or rendered as a status. */
@@ -570,7 +571,7 @@ export function useSessionStatus(session: SessionStatusSource | null, options: U
             hasPendingUserMessages, optimisticPendingUserMessageAt, pendingRequestObservedAt }, nowMs),
     [resolvedSession, hasPendingPermissionRequests, hasPendingUserActionRequests, hasPendingUserMessages, optimisticPendingUserMessageAt, pendingRequestObservedAt]);
     const presentation = useLayoutPresentationSignal();
-    const now = useSessionListRuntimeDeadlineNowMs(readNextRefresh, session !== null && presentation);
+    const now = useSessionListRuntimeDeadlineNowMs(readNextRefresh, options.subscribeToClock !== false && session !== null && presentation);
 
     if (!session && !rawSession) return null;
     return getSessionStatus(resolvedSession, now, {
