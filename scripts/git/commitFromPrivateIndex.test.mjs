@@ -258,6 +258,51 @@ test('an interruption loses no file: the next run puts it back and moves on', t 
   assert.deepEqual(readdirSync(a.root).sort(), ['.git', 'one.txt', 'two.txt']);
 });
 
+test('a linked landing leaves the interrupted draft for the following checkout', t => {
+  const { dir, a, b } = setup(t, { 'one.txt': numbered, 'two.txt': 'two\n' });
+  const linked = join(dir, 'linked');
+  a.git('worktree', 'add', '--quiet', '--detach', linked, 'HEAD');
+  const landed = numbered.replace('line 5\n', 'line 5 from b\n');
+  b.write('one.txt', landed);
+  b.land(['one.txt']);
+  const draft = `${numbered}open\n`;
+  a.write('one.txt', draft);
+  const done = interrupt(t, 'renameSync', aside('one.txt'), { after: () => { throw new Error('crash'); } });
+  assert.throws(() => catchUp(a.root), /crash/u);
+  done();
+
+  const saved = join(a.root, '.git/p03-swap/old/one.txt');
+  assert.equal(readFileSync(saved, 'utf8'), draft);
+  const messageFile = join(dir, 'message');
+  writeFileSync(join(linked, 'two.txt'), 'two from linked\n');
+  land({ cwd: linked, paths: ['two.txt'], messageFile, dry: true });
+  assert.equal(existsSync(join(linked, 'one.txt.saved-1')), false, 'the draft never enters the linked checkout');
+  assert.equal(readFileSync(saved, 'utf8'), draft, 'the owner still has its swap to recover');
+
+  catchUp(a.root);
+  assert.equal(a.read('one.txt'), `${landed}open\n`);
+  assert.equal(existsSync(join(a.root, '.git/p03-swap')), false);
+});
+
+test('a linked landing starts from its own version when the following checkout holds a draft', t => {
+  const { dir, a, b } = setup(t, { 'one.txt': numbered });
+  b.write('one.txt', numbered.replace('line 5\n', 'line 5 from b\n'));
+  b.land(['one.txt']);
+  const draft = numbered.replace('line 5\n', 'line 5 from a\n');
+  a.write('one.txt', draft);
+  catchUp(a.root);
+  assert.throws(() => a.land(['one.txt']), /--merged/u);
+
+  const linked = join(dir, 'linked');
+  a.git('worktree', 'add', '--quiet', '--detach', linked, 'HEAD');
+  const change = numbered.replace('line 5\n', 'line 5 from b, edited in linked\n');
+  writeFileSync(join(linked, 'one.txt'), change);
+  const commit = land({ cwd: linked, paths: ['one.txt'], messageFile: join(dir, 'message'), dry: true });
+  assert.equal(a.git('show', `${commit}:one.txt`), change);
+  assert.equal(a.read('one.txt'), draft);
+  assert.throws(() => a.land(['one.txt']), /--merged/u);
+});
+
 test('a folder becomes a file, a file a folder, and a link a folder', t => {
   const { a, b } = setup(t, { 'dir/deep/x.txt': 'x\n', 'plain': 'p\n', 'real/y.txt': 'y\n' });
   fs.symlinkSync('real', join(b.root, 'link'));

@@ -36,7 +36,8 @@ function openRepo(cwd) {
   const git = (args, options) => raw(args, { at: root, ...options }).stdout;
   const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir']).trim();
   const rev = name => git(['rev-parse', '--verify', '--quiet', `${name}^{commit}`]).trim();
-  return { root, common, git, raw: (args, options) => raw(args, { at: root, ...options }), rev };
+  const follows = git(['symbolic-ref', '--quiet', 'HEAD'], { exits: [0, 1] }).trim() === BRANCH;
+  return { root, common, follows, git, raw: (args, options) => raw(args, { at: root, ...options }), rev };
 }
 
 // A version of a file is "<mode> <blob>", or undefined when it does not exist.
@@ -232,6 +233,7 @@ function undoneText(found, base) {
 // landed version the edit started from, so that landing the file later cannot undo that change.
 const holdFile = (repo, name) => join(repo.common, 'p03-checkout-holds', createHash('sha256').update(name).digest('hex'));
 function holdOf(repo, name) {
+  if (!repo.follows) return;
   try { return JSON.parse(readFileSync(holdFile(repo, name), 'utf8')).from; }
   catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
 }
@@ -510,7 +512,7 @@ function withLock(repo, run) {
       const lock = spawnSync('flock', ['3'], { stdio: ['ignore', 'ignore', 'inherit', fd] });
       if (lock.status !== 0) throw new Error('Could not lock the checkout for landing');
     }
-    recoverSwap(repo);
+    if (repo.follows) recoverSwap(repo);
     return run(scratch);
   } finally {
     closeSync(fd);
@@ -522,7 +524,6 @@ const fetchTip = repo => {
   repo.git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance', 'origin', `+${BRANCH}:${ORIGIN}`]);
   return repo.rev(ORIGIN);
 };
-const follows = repo => repo.raw(['symbolic-ref', '--quiet', 'HEAD'], { exits: [0, 1] }).stdout.trim() === BRANCH;
 const isAncestor = (repo, older, newer) => repo.raw(['merge-base', '--is-ancestor', older, newer], { exits: [0, 1] }).status === 0;
 const startOf = (repo, name, merged) => (merged.get(name) ?? holdOf(repo, name) ?? repo.rev('HEAD')).slice(0, 11);
 const conflict = (repo, names, base, merged) => new Error(`Lines you changed also changed in v0.3:\n${names.map(name =>
@@ -616,7 +617,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
       }
       git(['update-ref', ORIGIN, commit]);
       console.error(`Landed ${commit.slice(0, 11)}: ${rows.length} file(s)`);
-      if (follows(repo)) advance(repo, commit, scratch, patchFile ? undefined : merged);
+      if (repo.follows) advance(repo, commit, scratch, patchFile ? undefined : merged);
       tellTypeErrors(repo, message);
       return commit;
     }
@@ -626,7 +627,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
 /** Brings a checkout of v0.3 to the newest landed version. */
 export function catchUp(cwd = process.cwd()) {
   const repo = openRepo(cwd);
-  if (!follows(repo)) throw new Error('Only a checkout of v0.3 can follow origin');
+  if (!repo.follows) throw new Error('Only a checkout of v0.3 can follow origin');
   return withLock(repo, scratch => {
     const head = repo.rev('HEAD');
     const tip = fetchTip(repo);
