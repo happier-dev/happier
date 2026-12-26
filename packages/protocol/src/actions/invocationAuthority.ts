@@ -45,9 +45,10 @@ export function isOwnWorkflowStepV1(caller: ActionExecutorContext['actionCaller'
     && (isOwnWorkflowStartV1(run) || run.automation !== undefined && (run.automation.cause.kind !== 'manual' || run.invokedByOwner === true));
 }
 
-/** The same call without any answer given beforehand: the person's own step, an approval profile or a yes for the Session. */
+/** The same call without standing answers from the person, the Session, an approval profile or a named API token. */
 export function withoutStandingAnswersV1(ctx: ActionExecutorContext): ActionExecutorContext {
   return { ...ctx, bypassApprovals: undefined, approvalProfileId: undefined, approvalProfile: undefined, sessionApprovalConsents: undefined,
+    externalActionCredential: undefined,
     ...(ctx.actionCaller?.kind === 'workflowRun' ? { actionCaller: { ...ctx.actionCaller, stepSavedByOwner: undefined } } : {}) };
 }
 

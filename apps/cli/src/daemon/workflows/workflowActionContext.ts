@@ -14,7 +14,7 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { isWorkflowStepOfOwner, type WorkflowActionAdmission } from './workflowActionAdmission';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import { admitAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
+import { admitAcceptedWorkflowRunAuthorization, readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 
 /** Says which of the starting Run's limits a step works under, so a missing tool is no riddle. */
@@ -348,7 +348,7 @@ export function createWorkflowActionContextResolver(
     const current = materialization.agentStartPolicySnapshot;
     const context = buildWorkflowActionContext(execution, requesterWorkAttributionV1);
     const root = context.externalActionExecutionAuthorization;
-    const requesterHttpAuthorization = root && requesterHttpHost && execution.authorization.principal.kind === 'api'
+    const requesterHttpAuthorization = root && requesterHttpHost && execution.authorization.principal.kind === 'api' && readAcceptedWorkflowRunId(root)
       ? await projectExternalActionRequesterHttpAuthorization({
         ...requesterHttpHost, authorization: root, target: root.binding.target, rootAdmitted: true, signal,
       }) : null;
