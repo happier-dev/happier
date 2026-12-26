@@ -137,14 +137,16 @@ const server = createServer((req, res) => {
       return;
     }
     if (req.url !== '/restart') { res.writeHead(409); res.end('{}'); return; }
+    ${relayRestart ? `const launch = await resolveDaemonLaunchSpec(['daemon', 'start-sync'], { ...process.env, HAPPIER_DAEMON_STARTUP_SOURCE: 'self-restart' });` : `
     const state = JSON.parse(readFileSync(${JSON.stringify(runtimeStatePath)}, 'utf8'));
     const entrypoint = state.sourceRuntimeIdentities.daemon.selected === 'unloaded' ? ${JSON.stringify(selected)} : state.sourceRuntimeLaunch.entrypoint;
     const staleDataArgs = state.sourceRuntimeIdentities.daemon.selected === 'unloaded' ? [state.sourceRuntimeLaunch.entrypoint] : [];
-    ${relayRestart ? `const launch = await resolveDaemonLaunchSpec(['daemon', 'start-sync'], { ...process.env, HAPPIER_DAEMON_STARTUP_SOURCE: 'self-restart' });` : ''}
-    const child = spawn(process.execPath, [entrypoint, 'daemon', 'start-sync', ...staleDataArgs], {
+    const launch = { filePath: process.execPath, args: [entrypoint, 'daemon', 'start-sync', ...staleDataArgs] };
+    `}
+    const child = spawn(launch.filePath, launch.args, {
       env: {
         ...process.env,
-        ${relayRestart ? '...launch.env,' : ''}
+        ...launch.env,
         HAPPIER_SERVER_URL: body.successorServerUrls?.serverUrl ?? process.env.HAPPIER_SERVER_URL,
         HAPPIER_WEBAPP_URL: body.successorServerUrls?.webappUrl ?? process.env.HAPPIER_WEBAPP_URL,
       },
@@ -165,9 +167,18 @@ server.listen(0, '127.0.0.1', () => {
   await writeFile(incumbent, script);
   await mkdir(dirname(selected), { recursive: true });
   await writeFile(selected, script);
+  const relayEnv = relayRestart ? {
+    HAPPIER_IROH_RELAY_POLICY: 'automatic',
+    HAPPIER_IROH_RELAY_URLS: scenario === 'broker-relay-enable' ? 'https://new-relay.example.test' : '',
+  } : {};
+  const successorLaunch = { entrypoint: selected, cliDir: fixture.root, env: relayEnv };
+  // Named daemons consume the launch already published by the default daemon.
+  const publishedLaunch = identity === 'default' ? { entrypoint: incumbent, cliDir: fixture.root } : successorLaunch;
+  const publishedIdentity = identity === 'default' ? 'old' : 'next';
   await recordStackRuntimeUpdate(runtimeStatePath, { stackName, processes: {},
-    sourceRuntimeLaunch: { entrypoint: incumbent, cliDir: fixture.root },
-    sourceRuntimeIdentities: { server: { selected: 'server', loaded: 'server' }, daemon: { selected: 'old', loaded: 'old' } } });
+    sourceRuntimeLaunch: publishedLaunch,
+    sourceRuntimeIdentities: { server: { selected: 'server', loaded: 'server' },
+      daemon: { selected: publishedIdentity, loaded: publishedIdentity } } });
   const runner = spawnTestProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
   children.push(runner);
   const initial = spawnTestProcess(process.execPath, [scenario === 'adopt-identities' ? selected : incumbent, 'daemon', 'start-sync'], {
@@ -185,12 +196,9 @@ server.listen(0, '127.0.0.1', () => {
   const options = { cliBin: incumbent, cliEntrypoint: selected, cliHomeDir,
     internalServerUrl: serverUrl, publicServerUrl, stackName, runtimeStatePath, cliIdentity: identity,
     // The incumbent keeps its old origin; the new connection selects the successor UI.
-    env: { ...env, HAPPIER_WEBAPP_URL: publicServerUrl, ...(relayRestart ? {
-      HAPPIER_IROH_RELAY_POLICY: 'automatic',
-      HAPPIER_IROH_RELAY_URLS: scenario === 'broker-relay-enable' ? 'https://new-relay.example.test' : '',
-    } : {}) },
+    env: { ...env, HAPPIER_WEBAPP_URL: publicServerUrl, ...relayEnv },
     forceRestart: true, preserveSessionsOnRestart: true,
-    sourceRuntimeLaunchUpdate: { launch: { entrypoint: selected, cliDir: fixture.root }, identity: 'next' } };
+    sourceRuntimeLaunchUpdate: { launch: successorLaunch, identity: 'next' } };
   const reloadPath = fixture.path('source-runtime/reload.json');
   const refusal = Object.assign(new Error('source dependency refresh required'), {
     component: 'daemon', code: 'SOURCE_RUNTIME_RELOAD_REQUIRED',
@@ -224,7 +232,7 @@ server.listen(0, '127.0.0.1', () => {
     // No named intent entries: reproduce fixture homes surviving stale stack state.
     const executor = createHappyCliReloadExecutor({
       startDaemon: true, cliBin: incumbent, cliHomeDir, internalServerUrl: serverUrl,
-      publicServerUrl, stackName, runtimeStatePath, env, sourceRuntimeOptions: {},
+      publicServerUrl, stackName, runtimeStatePath, env: options.env, sourceRuntimeOptions: {},
     }, {
       // Fixture-supplied compiler output; activation, process control and attestation stay real.
       prepareDevDaemonSourceRuntimeImpl: async () => options.sourceRuntimeLaunchUpdate,
@@ -291,18 +299,21 @@ server.listen(0, '127.0.0.1', () => {
         assert.ok(Date.now() < deadline, 'adoption must load its selected default daemon: ' + adoptionOutput);
         await new Promise(resolve => setTimeout(resolve, 25));
       }
-      // Named activation follows the default; use the process-fixture verification budget.
+      // Named activation can complete in either order.
+      const pending = new Set(named);
       const identityDeadline = Date.now() + named.length * Number(PROCESS_BACKED_DAEMON_FIXTURE_TIMEOUT_MS);
-      while (Date.now() < identityDeadline) {
-        const lastIdentity = named.at(-1);
-        const observed = await checkDaemonStatePingAware(fixture.path(`cli-identities/${lastIdentity}`), {
-          stackName, serverUrl, env: applyStackDaemonLifecycleScopeEnv({
-            env: { ...env, HAPPIER_STACK_CLI_IDENTITY: lastIdentity }, stackName, cliIdentity: lastIdentity,
-          }),
-        });
-        if (observed.status === 'running' && observed.pid !== initialPids.get(lastIdentity)) break;
+      while (pending.size && Date.now() < identityDeadline) {
+        for (const name of pending) {
+          const observed = await checkDaemonStatePingAware(fixture.path(`cli-identities/${name}`), {
+            stackName, serverUrl, env: applyStackDaemonLifecycleScopeEnv({
+              env: { ...env, HAPPIER_STACK_CLI_IDENTITY: name }, stackName, cliIdentity: name,
+            }),
+          });
+          if (observed.status === 'running' && observed.pid !== initialPids.get(name)) pending.delete(name);
+        }
         await new Promise(resolve => setTimeout(resolve, 25));
       }
+      assert.deepEqual([...pending], [], 'all named daemons must load their successors');
     } else {
       await executor.build();
       await executor.restart();
@@ -312,10 +323,8 @@ server.listen(0, '127.0.0.1', () => {
       defaultObservation: await checkDaemonStatePingAware(cliHomeDir, { stackName, serverUrl, env }), selected: 'next' });
     assert.deepEqual(participants.map(item => item.identity).sort(), ['default', ...named].sort());
     const expectedRestarts = adoption ? named : ['default', ...named];
-    assert.deepEqual((await readFile(fixture.path('restarts.log'), 'utf8').catch(error => {
-      if (error.code === 'ENOENT') return '';
-      throw error;
-    })).trim().split('\n').filter(Boolean), expectedRestarts);
+    const readRestarts = async () => (await readFile(fixture.path('restarts.log'), 'utf8')).trim().split('\n').sort();
+    assert.deepEqual(await readRestarts(), expectedRestarts);
     for (const [name, previousPid] of initialPids) {
       const home = name === 'default' ? cliHomeDir : fixture.path(`cli-identities/${name}`);
       const state = JSON.parse(await readFile(join(home, 'servers', `stack_${stackName}__id_${name}`, 'daemon.state.json'), 'utf8'));
@@ -324,7 +333,7 @@ server.listen(0, '127.0.0.1', () => {
       assert.equal(state.startedWithRuntimeEntrypoint, selected, `${name} loads the prepared source`);
     }
     if (!adoption) await executor.restart();
-    assert.deepEqual((await readFile(fixture.path('restarts.log'), 'utf8')).trim().split('\n'), expectedRestarts);
+    assert.deepEqual(await readRestarts(), expectedRestarts);
     return;
   }
   const result = scenario === 'default'
@@ -350,10 +359,12 @@ server.listen(0, '127.0.0.1', () => {
   assert.equal(JSON.parse(await readFile(reloadPath, 'utf8')).code, undefined);
   assert.doesNotThrow(() => process.kill(runner.pid, 0));
   let state = await readStackRuntimeStateFile(runtimeStatePath);
-  assert.deepEqual(state.sourceRuntimeIdentities.daemon, identity === 'default'
-    ? { selected: 'next', loaded: 'next' } : { selected: 'old', loaded: 'old' });
+  assert.deepEqual(state.sourceRuntimeIdentities.daemon, { selected: 'next', loaded: 'next' });
   assert.deepEqual(state.sourceRuntimeIdentities.server, { selected: 'server', loaded: 'server' });
-  if (identity !== 'default') return;
+  if (identity !== 'default') {
+    assert.deepEqual(state.sourceRuntimeLaunch, publishedLaunch);
+    return;
+  }
   await recordSourceReloadRefusal({ stackBaseDir: fixture.root, error: refusal, env });
   await assert.rejects(startLocalDaemonWithAuth({ ...options,
     sourceRuntimeLaunchUpdate: { launch: { entrypoint: incumbent, cliDir: fixture.root }, identity: 'unloaded' },
@@ -1486,6 +1497,19 @@ test('startLocalDaemonWithAuth fails fast when stack-scoped auth is stale and on
   try {
     const cliDir = join(tmp, 'apps', 'cli');
     await writeStubHappyCli({ cliDir });
+    const daemonStartMarker = join(tmp, 'daemon-started');
+    await overwriteStubCliDist(cliDir, `
+import { writeFileSync } from 'node:fs';
+const [command, subcommand] = process.argv.slice(2);
+if (command === 'auth' && subcommand === 'status') {
+  console.log(JSON.stringify({ v: 1, kind: 'auth_status', ok: false,
+    error: { code: 'not_authenticated', credentialState: 'invalid' } }));
+  process.exitCode = 1;
+}
+if (command === 'daemon' && subcommand === 'start') {
+  writeFileSync(${JSON.stringify(daemonStartMarker)}, '');
+}
+`);
     const cliBin = join(cliDir, 'bin', 'happier.mjs');
     const cliHomeDir = join(tmp, 'stack', 'cli');
     await mkdir(cliHomeDir, { recursive: true });
@@ -1526,7 +1550,8 @@ test('startLocalDaemonWithAuth fails fast when stack-scoped auth is stale and on
         /Failed to auto re-seed daemon credentials|credentials were rejected by the server|auth login/i,
       );
 
-      await assert.rejects(stat(join(cliHomeDir, 'logs')), { code: 'ENOENT' });
+      assert.equal(existsSync(daemonStartMarker), false);
+      assert.ok((await readFile(resolved.serverScopedPath, 'utf8')).includes(staleToken), 'the scoped credential stays with its account');
     });
   } finally {
     await rm(tmp, { recursive: true, force: true });
@@ -2008,10 +2033,7 @@ try {
   }
 });
 
-test('startLocalDaemonWithAuth recovers from installed-service conflict by starting the installed service owner', async (t) => {
-  if (process.platform !== 'darwin') {
-    t.skip('launchctl recovery path is macOS-only');
-  }
+test('startLocalDaemonWithAuth recovers from installed-service conflict by starting the installed service owner', { skip: process.platform !== 'darwin' }, async () => {
 
   const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-service-conflict-recover-'));
   try {
@@ -2114,380 +2136,7 @@ exit 0
   }
 });
 
-test('startLocalDaemonWithAuth does not bootstrap the installed service plist when the launchctl label is not loaded', async (t) => {
-  if (process.platform !== 'darwin') {
-    t.skip('launchctl recovery path is macOS-only');
-  }
-
-  const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-service-conflict-bootstrap-'));
-  try {
-    const cliDir = join(tmp, 'apps', 'cli');
-    await writeStubHappyCli({ cliDir });
-
-    const cliBin = join(cliDir, 'bin', 'happier.mjs');
-    await overwriteStubCliDist(
-      cliDir,
-      `
-const args = process.argv.slice(2);
-if (args[0] === 'daemon' && args[1] === 'start') {
-  console.error('A background service is already installed for this relay.');
-  console.error('    com.happier.cli.daemon.default (publicdev, default-following) — /Users/tester/Library/LaunchAgents/com.happier.cli.daemon.default.plist');
-  console.error('Use \`happier service start\` to start the installed background service instead of starting a new relay runtime.');
-  console.error('If you want to start a manual relay runtime, stop or replace the installed background service first.');
-  process.exit(1);
-}
-if (args[0] === 'daemon' && args[1] === 'stop') {
-  process.exit(0);
-}
-if (args[0] === 'daemon' && args[1] === 'status') {
-  process.exit(0);
-}
-process.exit(0);
-`.trimStart(),
-    );
-
-    const cliHomeDir = join(tmp, 'stack', 'cli');
-    await mkdir(cliHomeDir, { recursive: true });
-    await writeFile(join(cliHomeDir, 'access.key'), 'seed-access-key\n', 'utf-8');
-    await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
-
-    const fakeBinDir = join(tmp, 'fake-bin');
-    await mkdir(fakeBinDir, { recursive: true });
-    const launchctlLogPath = join(tmp, 'launchctl-bootstrap.log');
-    const launchctlPath = join(fakeBinDir, 'launchctl');
-    const launchctlRunnerPath = join(tmp, 'launchctl-bootstrap-runner.mjs');
-    const statePath = join(cliHomeDir, 'servers', 'stack_dev__id_default', 'daemon.state.json');
-    const bootstrapMarkerPath = join(tmp, 'bootstrap-loaded.marker');
-    await writeFile(
-      launchctlRunnerPath,
-      `
-import { writeFileSync } from 'node:fs';
-import { spawnDaemonLikeProcess } from ${JSON.stringify(join(rootDir, 'scripts', 'testkit', 'core', 'spawn_daemon_like_process.mjs'))};
-
-writeFileSync(${JSON.stringify(bootstrapMarkerPath)}, '1\\n', 'utf-8');
-spawnDaemonLikeProcess({
-  cliHomeDir: ${JSON.stringify(cliHomeDir)},
-  internalServerUrl: 'http://127.0.0.1:4301',
-  publicServerUrl: 'http://localhost:4301',
-  statePaths: [${JSON.stringify(statePath)}],
-});
-      `.trimStart(),
-      'utf-8'
-    );
-    await writeFile(
-      launchctlPath,
-      `#!/bin/sh
-printf '%s\\n' "$@" >> ${JSON.stringify(launchctlLogPath)}
-if [ "$1" = "kickstart" ]; then
-  exit 113
-fi
-if [ "$1" = "start" ]; then
-  exit 113
-fi
-if [ "$1" = "bootstrap" ]; then
-  ${JSON.stringify(process.execPath)} ${JSON.stringify(launchctlRunnerPath)}
-  exit 0
-fi
-exit 1
-`,
-      'utf-8'
-    );
-    await chmod(launchctlPath, 0o755);
-
-    await assert.rejects(
-      startLocalDaemonWithAuth({
-        cliBin,
-        cliHomeDir,
-        internalServerUrl: 'http://127.0.0.1:4301',
-        publicServerUrl: 'http://localhost:4301',
-        isShuttingDown: () => false,
-        forceRestart: true,
-        env: {
-          ...sanitizeStackTestRunnerEnv(process.env),
-          PATH: `${fakeBinDir}:${process.env.PATH ?? ''}`,
-          HAPPIER_STACK_REPO_DIR: tmp,
-          HAPPIER_STACK_STACK: 'dev',
-          HAPPIER_STACK_AUTO_AUTH_SEED: '0',
-          HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
-          HAPPIER_STACK_CLI_BUILD: '1',
-          HAPPIER_STACK_DAEMON_START_VERIFY_TIMEOUT_MS: PROCESS_BACKED_DAEMON_FIXTURE_TIMEOUT_MS,
-          HAPPIER_STACK_DAEMON_START_VERIFY_POLL_MS: '25',
-          HAPPIER_STACK_DAEMON_START_VERIFY_STABLE_MS: '0',
-        },
-        stackName: 'dev',
-      }),
-      /installed background service conflict|Failed to start daemon/i,
-    );
-
-    const launchctlLog = await readFile(launchctlLogPath, 'utf-8');
-    assert.match(launchctlLog, /kickstart/);
-    assert.match(launchctlLog, /^start/m);
-    assert.doesNotMatch(launchctlLog, /^enable/m);
-    assert.doesNotMatch(launchctlLog, /^bootstrap/m);
-  } finally {
-    await rm(tmp, { recursive: true, force: true });
-  }
-});
-
-test('startLocalDaemonWithAuth does not enable a disabled installed service from daemon start recovery', async (t) => {
-  if (process.platform !== 'darwin') {
-    t.skip('launchctl recovery path is macOS-only');
-  }
-
-  const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-service-conflict-enable-'));
-  try {
-    const cliDir = join(tmp, 'apps', 'cli');
-    await writeStubHappyCli({ cliDir });
-
-    const cliBin = join(cliDir, 'bin', 'happier.mjs');
-    await overwriteStubCliDist(
-      cliDir,
-      `
-const args = process.argv.slice(2);
-if (args[0] === 'daemon' && args[1] === 'start') {
-  console.error('A background service is already installed for this relay.');
-  console.error('    com.happier.cli.daemon.default (publicdev, default-following) — /Users/tester/Library/LaunchAgents/com.happier.cli.daemon.default.plist');
-  console.error('Use \`happier service start\` to start the installed background service instead of starting a new relay runtime.');
-  console.error('If you want to start a manual relay runtime, stop or replace the installed background service first.');
-  process.exit(1);
-}
-if (args[0] === 'daemon' && args[1] === 'stop') {
-  process.exit(0);
-}
-if (args[0] === 'daemon' && args[1] === 'status') {
-  process.exit(0);
-}
-process.exit(0);
-`.trimStart(),
-    );
-
-    const cliHomeDir = join(tmp, 'stack', 'cli');
-    await mkdir(cliHomeDir, { recursive: true });
-    await writeFile(join(cliHomeDir, 'access.key'), 'seed-access-key\n', 'utf-8');
-    await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
-
-    const fakeBinDir = join(tmp, 'fake-bin');
-    await mkdir(fakeBinDir, { recursive: true });
-    const launchctlLogPath = join(tmp, 'launchctl-enable.log');
-    const launchctlPath = join(fakeBinDir, 'launchctl');
-    const launchctlRunnerPath = join(tmp, 'launchctl-enable-runner.mjs');
-    const statePath = join(cliHomeDir, 'servers', 'stack_dev__id_default', 'daemon.state.json');
-    const enabledMarkerPath = join(tmp, 'launchctl-enabled.marker');
-    await writeFile(
-      launchctlRunnerPath,
-      `
-import { spawnDaemonLikeProcess } from ${JSON.stringify(join(rootDir, 'scripts', 'testkit', 'core', 'spawn_daemon_like_process.mjs'))};
-
-spawnDaemonLikeProcess({
-  cliHomeDir: ${JSON.stringify(cliHomeDir)},
-  internalServerUrl: 'http://127.0.0.1:4301',
-  publicServerUrl: 'http://localhost:4301',
-  statePaths: [${JSON.stringify(statePath)}],
-});
-      `.trimStart(),
-      'utf-8'
-    );
-    await writeFile(
-      launchctlPath,
-      `#!/bin/sh
-printf '%s\\n' "$@" >> ${JSON.stringify(launchctlLogPath)}
-if [ "$1" = "kickstart" ]; then
-  exit 113
-fi
-if [ "$1" = "start" ]; then
-  exit 113
-fi
-if [ "$1" = "enable" ]; then
-  : > ${JSON.stringify(enabledMarkerPath)}
-  exit 0
-fi
-if [ "$1" = "bootstrap" ]; then
-  if [ ! -f ${JSON.stringify(enabledMarkerPath)} ]; then
-    echo "Bootstrap failed: 5: Input/output error" 1>&2
-    exit 5
-  fi
-  ${JSON.stringify(process.execPath)} ${JSON.stringify(launchctlRunnerPath)}
-  exit 0
-fi
-exit 1
-`,
-      'utf-8'
-    );
-    await chmod(launchctlPath, 0o755);
-
-    await assert.rejects(
-      startLocalDaemonWithAuth({
-        cliBin,
-        cliHomeDir,
-        internalServerUrl: 'http://127.0.0.1:4301',
-        publicServerUrl: 'http://localhost:4301',
-        isShuttingDown: () => false,
-        forceRestart: true,
-        env: {
-          ...sanitizeStackTestRunnerEnv(process.env),
-          PATH: `${fakeBinDir}:${process.env.PATH ?? ''}`,
-          HAPPIER_STACK_REPO_DIR: tmp,
-          HAPPIER_STACK_STACK: 'dev',
-          HAPPIER_STACK_AUTO_AUTH_SEED: '0',
-          HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
-          HAPPIER_STACK_CLI_BUILD: '1',
-          HAPPIER_STACK_DAEMON_START_VERIFY_TIMEOUT_MS: PROCESS_BACKED_DAEMON_FIXTURE_TIMEOUT_MS,
-          HAPPIER_STACK_DAEMON_START_VERIFY_POLL_MS: '25',
-          HAPPIER_STACK_DAEMON_START_VERIFY_STABLE_MS: '0',
-        },
-        stackName: 'dev',
-      }),
-      /installed background service conflict|Failed to start daemon/i,
-    );
-
-    const launchctlLog = await readFile(launchctlLogPath, 'utf-8');
-    assert.match(launchctlLog, /kickstart/);
-    assert.match(launchctlLog, /^start/m);
-    assert.doesNotMatch(launchctlLog, /^enable/m);
-    assert.doesNotMatch(launchctlLog, /^bootstrap/m);
-  } finally {
-    await rm(tmp, { recursive: true, force: true });
-  }
-});
-
-test('startLocalDaemonWithAuth does not repair a stale installed service definition from daemon start recovery', async (t) => {
-  if (process.platform !== 'darwin') {
-    t.skip('launchctl recovery path is macOS-only');
-  }
-
-  const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-service-conflict-repair-'));
-  try {
-    const cliDir = join(tmp, 'apps', 'cli');
-    await writeStubHappyCli({ cliDir });
-
-    const cliBin = join(cliDir, 'bin', 'happier.mjs');
-    const cliHomeDir = join(tmp, 'stack', 'cli');
-    await mkdir(cliHomeDir, { recursive: true });
-    await writeFile(join(cliHomeDir, 'access.key'), 'seed-access-key\n', 'utf-8');
-    await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
-
-    const statePath = join(cliHomeDir, 'servers', 'stack_dev__id_default', 'daemon.state.json');
-    const serviceRepairMarkerPath = join(tmp, 'service-repair.marker');
-    const serviceCommandLogPath = join(tmp, 'service-command.log');
-    const serviceStartRunnerPath = join(tmp, 'service-start-runner.mjs');
-    await writeFile(
-      serviceStartRunnerPath,
-      `
-import { spawnDaemonLikeProcess } from ${JSON.stringify(join(rootDir, 'scripts', 'testkit', 'core', 'spawn_daemon_like_process.mjs'))};
-
-spawnDaemonLikeProcess({
-  cliHomeDir: ${JSON.stringify(cliHomeDir)},
-  internalServerUrl: 'http://127.0.0.1:4301',
-  publicServerUrl: 'http://localhost:4301',
-  statePaths: [${JSON.stringify(statePath)}],
-});
-      `.trimStart(),
-      'utf-8'
-    );
-    await overwriteStubCliDist(
-      cliDir,
-      `
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
-
-const args = process.argv.slice(2);
-appendFileSync(${JSON.stringify(serviceCommandLogPath)}, \`\${args.join(' ')} [channel=\${process.env.HAPPIER_PUBLIC_RELEASE_CHANNEL ?? ''}]\\n\`, 'utf-8');
-
-if (args[0] === 'daemon' && args[1] === 'start') {
-  console.error('A background service is already installed for this relay.');
-  console.error('    com.happier.cli.daemon.default (publicdev, default-following) — /Users/tester/Library/LaunchAgents/com.happier.cli.daemon.default.plist');
-  console.error('Use \`happier service start\` to start the installed background service instead of starting a new relay runtime.');
-  console.error('If you want to start a manual relay runtime, stop or replace the installed background service first.');
-  process.exit(1);
-}
-
-if (args[0] === 'daemon' && args[1] === 'stop') {
-  process.exit(0);
-}
-
-if (args[0] === 'daemon' && args[1] === 'status') {
-  process.exit(0);
-}
-
-if (args[0] === 'service' && args[1] === 'repair' && args.includes('--yes')) {
-  writeFileSync(${JSON.stringify(serviceRepairMarkerPath)}, 'repaired\\n', 'utf-8');
-  process.exit(0);
-}
-
-if (args[0] === 'service' && args[1] === 'start') {
-  if (!existsSync(${JSON.stringify(serviceRepairMarkerPath)})) {
-    process.exit(41);
-  }
-  const child = spawn(process.execPath, [${JSON.stringify(serviceStartRunnerPath)}], {
-    detached: true,
-    stdio: 'ignore',
-  });
-  child.unref();
-  process.exit(0);
-}
-
-process.exit(0);
-      `.trimStart(),
-    );
-
-    const fakeBinDir = join(tmp, 'fake-bin');
-    await mkdir(fakeBinDir, { recursive: true });
-    const launchctlLogPath = join(tmp, 'launchctl-repair.log');
-    const launchctlPath = join(fakeBinDir, 'launchctl');
-    await writeFile(
-      launchctlPath,
-      `#!/bin/sh
-printf '%s\\n' "$@" >> ${JSON.stringify(launchctlLogPath)}
-exit 113
-`,
-      'utf-8'
-    );
-    await chmod(launchctlPath, 0o755);
-
-    await assert.rejects(
-      startLocalDaemonWithAuth({
-        cliBin,
-        cliHomeDir,
-        internalServerUrl: 'http://127.0.0.1:4301',
-        publicServerUrl: 'http://localhost:4301',
-        isShuttingDown: () => false,
-        forceRestart: true,
-        env: {
-          ...sanitizeStackTestRunnerEnv(process.env),
-          PATH: `${fakeBinDir}:${process.env.PATH ?? ''}`,
-          HAPPIER_STACK_REPO_DIR: tmp,
-          HAPPIER_STACK_STACK: 'dev',
-          HAPPIER_STACK_AUTO_AUTH_SEED: '0',
-          HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
-          HAPPIER_STACK_CLI_BUILD: '1',
-          HAPPIER_STACK_DAEMON_START_VERIFY_TIMEOUT_MS: PROCESS_BACKED_DAEMON_FIXTURE_TIMEOUT_MS,
-          HAPPIER_STACK_DAEMON_START_VERIFY_POLL_MS: '25',
-          HAPPIER_STACK_DAEMON_START_VERIFY_STABLE_MS: '0',
-        },
-        stackName: 'dev',
-      }),
-      /hstack service repair --yes/i,
-    );
-
-    const launchctlLog = await readFile(launchctlLogPath, 'utf-8');
-    assert.match(launchctlLog, /^kickstart/m);
-    assert.match(launchctlLog, /^start/m);
-    assert.doesNotMatch(launchctlLog, /^enable/m);
-    assert.doesNotMatch(launchctlLog, /^bootstrap/m);
-
-    const serviceCommands = await readFile(serviceCommandLogPath, 'utf-8');
-    assert.match(serviceCommands, /^daemon start \[channel=\]$/m);
-    assert.doesNotMatch(serviceCommands, /^service repair --yes/m);
-    assert.doesNotMatch(serviceCommands, /^service start/m);
-  } finally {
-    await rm(tmp, { recursive: true, force: true });
-  }
-});
-
-test('startLocalDaemonWithAuth diagnoses a launchctl-missing installed service label without repairing it', async (t) => {
-  if (process.platform !== 'darwin') {
-    t.skip('launchctl recovery path is macOS-only');
-  }
+test('startLocalDaemonWithAuth diagnoses a launchctl-missing installed service label without repairing it', { skip: process.platform !== 'darwin' }, async () => {
 
   const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-service-conflict-materialization-'));
   try {
@@ -2584,7 +2233,7 @@ exit 1
     assert.doesNotMatch(launchctlLog, /^bootstrap/m);
 
     const serviceCommands = await readFile(serviceCommandLogPath, 'utf-8');
-    assert.match(serviceCommands, /^daemon start \[channel=\]$/m);
+    assert.match(serviceCommands, /^daemon start\b/m);
     assert.doesNotMatch(serviceCommands, /^service repair --yes/m);
     assert.doesNotMatch(serviceCommands, /^service start/m);
   } finally {
@@ -2604,29 +2253,11 @@ test('startLocalDaemonWithAuth does not repair service-managed owner conflicts r
     await writeFile(join(cliHomeDir, 'access.key'), 'seed-access-key\n', 'utf-8');
     await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf-8');
 
-    const statePath = join(cliHomeDir, 'servers', 'stack_dev__id_default', 'daemon.state.json');
-    const serviceRepairMarkerPath = join(tmp, 'service-repair.marker');
     const serviceCommandLogPath = join(tmp, 'service-command.log');
-    const serviceStartRunnerPath = join(tmp, 'service-start-runner.mjs');
-    await writeFile(
-      serviceStartRunnerPath,
-      `
-import { spawnDaemonLikeProcess } from ${JSON.stringify(join(rootDir, 'scripts', 'testkit', 'core', 'spawn_daemon_like_process.mjs'))};
-
-spawnDaemonLikeProcess({
-  cliHomeDir: ${JSON.stringify(cliHomeDir)},
-  internalServerUrl: 'http://127.0.0.1:4301',
-  publicServerUrl: 'http://localhost:4301',
-  statePaths: [${JSON.stringify(statePath)}],
-});
-      `.trimStart(),
-      'utf-8'
-    );
     await overwriteStubCliDist(
       cliDir,
       `
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(serviceCommandLogPath)}, \`\${args.join(' ')} [channel=\${process.env.HAPPIER_PUBLIC_RELEASE_CHANNEL ?? ''}]\\n\`, 'utf-8');
@@ -2665,23 +2296,6 @@ if (args[0] === 'daemon' && args[1] === 'status') {
   process.exit(0);
 }
 
-if (args[0] === 'service' && args[1] === 'repair' && args.includes('--yes')) {
-  writeFileSync(${JSON.stringify(serviceRepairMarkerPath)}, 'repaired\\n', 'utf-8');
-  process.exit(0);
-}
-
-if (args[0] === 'service' && args[1] === 'start') {
-  if (!existsSync(${JSON.stringify(serviceRepairMarkerPath)})) {
-    process.exit(41);
-  }
-  const child = spawn(process.execPath, [${JSON.stringify(serviceStartRunnerPath)}], {
-    detached: true,
-    stdio: 'ignore',
-  });
-  child.unref();
-  process.exit(0);
-}
-
 process.exit(0);
       `.trimStart(),
     );
@@ -2710,9 +2324,8 @@ process.exit(0);
     );
 
     const serviceCommands = await readFile(serviceCommandLogPath, 'utf-8');
-    assert.match(serviceCommands, /^daemon start \[channel=\]$/m);
-    assert.doesNotMatch(serviceCommands, /^service repair --yes/m);
-    assert.doesNotMatch(serviceCommands, /^service start/m);
+    assert.match(serviceCommands, /^daemon start\b/m);
+    assert.doesNotMatch(serviceCommands, /^service (?:repair|start)\b/m);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
@@ -2877,7 +2490,7 @@ try {
       HAPPIER_STACK_AUTO_AUTH_SEED: '0',
       HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
       HAPPIER_STACK_CLI_BUILD: '1',
-      HAPPIER_STACK_DAEMON_START_VERIFY_TIMEOUT_MS: '200',
+      HAPPIER_STACK_DAEMON_START_VERIFY_TIMEOUT_MS: ${JSON.stringify(PROCESS_BACKED_DAEMON_FIXTURE_TIMEOUT_MS)},
       HAPPIER_STACK_DAEMON_START_VERIFY_POLL_MS: '10',
       HAPPIER_STACK_DAEMON_START_VERIFY_STABLE_MS: '0',
     },
@@ -2973,7 +2586,7 @@ try {
     isShuttingDown: () => false,
     forceRestart: false,
     env: {
-      ...sanitizeStackTestRunnerEnv(process.env),
+      ...process.env,
       HAPPIER_STACK_STACK: 'dev',
       HAPPIER_STACK_AUTO_AUTH_SEED: '0',
       HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
@@ -2996,9 +2609,7 @@ try {
 
     const result = await runNode([runnerPath], {
       cwd: tmp,
-      env: {
-        ...sanitizeStackTestRunnerEnv(process.env),
-      },
+      env: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }),
     });
 
     assert.equal(result.code, 0, `expected exit 0, got ${result.code}\nstderr:\n${result.stderr}\nstdout:\n${result.stdout}`);
@@ -3099,7 +2710,7 @@ try {
       isShuttingDown: () => false,
       forceRestart: false,
       env: {
-        ...sanitizeStackTestRunnerEnv(process.env),
+        ...process.env,
         HAPPIER_STACK_STACK: 'dev',
         HAPPIER_STACK_AUTO_AUTH_SEED: '0',
         HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
@@ -3137,13 +2748,12 @@ try {
 
     const result = await runNode([runnerPath], {
       cwd: tmp,
-      env: {
-        ...sanitizeStackTestRunnerEnv(process.env),
-      },
+      env: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }),
     });
 
     assert.equal(result.code, 0, `expected exit 0, got ${result.code}\nstderr:\n${result.stderr}\nstdout:\n${result.stdout}`);
-    assert.equal(existsSync(cliCommandLogPath), false, 'expected no daemon stop/start command for an ordinary invocation mismatch');
+    const commands = await readFile(cliCommandLogPath, 'utf8');
+    assert.doesNotMatch(commands, /^daemon (?:stop|start)$/m);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

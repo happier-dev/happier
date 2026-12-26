@@ -38,6 +38,7 @@ const results = [];
 const envBase = Object.fromEntries(Object.entries(process.env).filter(([key]) => (
   !/^(?:HAPPIER|HAPPY|HSTACK|NODE_OPTIONS|TSX_)/u.test(key)
 )));
+const sourceRuntimeArgs = ['--conditions=happier-source', '--import', join(repo, 'packages/cli-common/registerSourceRuntime.mjs')];
 
 async function run(runtime, command, args, index, profile = false) {
   const home = await mkdtemp(join(root, 'home-'));
@@ -48,7 +49,7 @@ async function run(runtime, command, args, index, profile = false) {
   if (interactive) {
     // Use the canonical writer outside the measured process; the resulting
     // stored-session provenance must reach the shared Action admission path.
-    const seed = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval',
+    const seed = spawn(process.execPath, [...sourceRuntimeArgs, '--input-type=module', '--eval',
       'const { writeCredentialsTokenOnly } = await import("./src/persistence.ts"); await writeCredentialsTokenOnly({ token: "interactive" });'], {
       cwd: join(repo, 'apps/cli'), env: { ...envBase, HAPPIER_HOME_DIR: home,
         HAPPIER_SERVER_URL: baseUrl, HAPPIER_API_SERVER_URL: baseUrl }, stdio: ['ignore', 'ignore', 'pipe'],
@@ -72,7 +73,7 @@ async function run(runtime, command, args, index, profile = false) {
   const start = performance.now();
   const nodeArgs = [...(plain ? [] : ['--require', probe]),
     ...(profile ? ['--cpu-prof', `--cpu-prof-dir=${root}`, `--cpu-prof-name=${runtime}-${command}.cpuprofile`] : []),
-    ...(runtime === 'source' ? ['--conditions=happier-source', '--import', join(repo, 'packages/cli-common/registerSourceRuntime.mjs'), 'src/index.ts']
+    ...(runtime === 'source' ? [...sourceRuntimeArgs, 'src/index.ts']
       : [process.env.CLISTART_BUNDLE]), ...args];
   const child = spawn(process.execPath, nodeArgs, { cwd: join(repo, 'apps/cli'), env: { ...envBase,
     HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: baseUrl, HAPPIER_API_SERVER_URL: baseUrl,

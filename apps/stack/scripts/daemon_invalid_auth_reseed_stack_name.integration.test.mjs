@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { startLocalDaemonWithAuth, stopLocalDaemon } from './daemon.mjs';
 import { writeStubHappierCliFiles } from './testkit/core/stub_happier_cli_files.mjs';
 import { buildStubHappierServerSetSource } from './testkit/core/stub_happier_cli_server_set.mjs';
+import { writeFakeServerDatabaseOwner } from './testkit/core/server_database_fixture.mjs';
 import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 
 const DAEMON_TEST_PROCESS_HELPER_PATH = fileURLToPath(
@@ -74,14 +75,14 @@ async function writeStubPnpm({ binDir }) {
 async function writeStackEnv({ storageDir, stackName, env }) {
   const baseDir = join(storageDir, stackName);
   await mkdir(baseDir, { recursive: true });
-  const lines = Object.entries(env)
+  const lines = Object.entries({ DATABASE_URL: `postgresql:///${stackName}`, ...env })
     .map(([k, v]) => `${k}=${v}`)
     .join('\n');
   await writeFile(join(baseDir, 'env'), `${lines}\n`, 'utf-8');
   return baseDir;
 }
 
-async function writeStubHappyCli({ cliDir }) {
+async function writeStubHappyCli({ cliDir, sourceAccounts }) {
   const script = `
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -154,6 +155,19 @@ if (sub === 'start') {
 	process.exit(0);
 	`;
   const monoRoot = join(cliDir, '..', '..');
+  await writeFakeServerDatabaseOwner({
+    serverDir: join(monoRoot, 'apps', 'server'),
+    createClientSource: `
+      const stackName = new URL(databaseUrl).pathname.slice(1);
+      const accounts = (${JSON.stringify(sourceAccounts)})[stackName] ?? [];
+      const account = {
+        findMany: async () => accounts.map(id => ({ id, publicKey: null })),
+        findUnique: async () => null,
+        create: async ({ data }) => data,
+      };
+      return { account, $transaction: async run => run({ account }), async $disconnect() {} };
+    `,
+  });
   const { cliBinDir } = await writeStubHappierCliFiles(monoRoot, {
     packageJsonContent: '{}\n',
     distIndexScript: script.trimStart(),
@@ -169,7 +183,7 @@ test('invalid-auth auto-reseed uses resolved stack name instead of null placehol
   try {
     const storageDir = join(tmp, 'storage');
     const cliDir = join(tmp, 'apps', 'cli');
-    const cliBin = await writeStubHappyCli({ cliDir });
+    const cliBin = await writeStubHappyCli({ cliDir, sourceAccounts: { 'dev-auth': ['user-1'] } });
     const binDir = join(tmp, 'bin');
     await mkdir(binDir, { recursive: true });
     await writeStubPnpm({ binDir });
@@ -265,7 +279,7 @@ test(policy === 'reseed' ? 'invalid-auth auto-reseed overwrites stale target cre
   try {
     const storageDir = join(tmp, 'storage');
     const cliDir = join(tmp, 'apps', 'cli');
-    const cliBin = await writeStubHappyCli({ cliDir });
+    const cliBin = await writeStubHappyCli({ cliDir, sourceAccounts: { 'dev-auth': ['user-1'] } });
     const binDir = join(tmp, 'bin');
     await mkdir(binDir, { recursive: true });
     await writeStubPnpm({ binDir });
@@ -391,7 +405,7 @@ test('invalid-auth auto-reseed falls back to the next usable seed when the confi
   try {
     const storageDir = join(tmp, 'storage');
     const cliDir = join(tmp, 'apps', 'cli');
-    const cliBin = await writeStubHappyCli({ cliDir });
+    const cliBin = await writeStubHappyCli({ cliDir, sourceAccounts: { main: ['user-1'] } });
     const binDir = join(tmp, 'bin');
     await mkdir(binDir, { recursive: true });
     await writeStubPnpm({ binDir });
@@ -500,7 +514,7 @@ test('invalid-auth auto-reseed falls through to a later usable local seed when t
   try {
     const storageDir = join(tmp, 'storage');
     const cliDir = join(tmp, 'apps', 'cli');
-    const cliBin = await writeStubHappyCli({ cliDir });
+    const cliBin = await writeStubHappyCli({ cliDir, sourceAccounts: { 'dev-auth': ['user-shared'] } });
     const binDir = join(tmp, 'bin');
     await mkdir(binDir, { recursive: true });
     await writeStubPnpm({ binDir });

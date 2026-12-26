@@ -12,22 +12,27 @@ test('stored interactive Account read keeps admission without importing unrelate
     env: { ...process.env, CLISTART_CREDENTIAL: 'interactive', CLISTART_COMMAND: 'security', CLISTART_REPEATS: '1' },
     maxBuffer: 8 * 1024 * 1024,
   });
-  const row = stdout.trim().split('\n').map(line => JSON.parse(line)).find(row => row.command === 'security');
+  const runtime = process.env.CLISTART_BUNDLE ? 'bundle' : 'source';
+  const row = stdout.trim().split('\n').map(line => JSON.parse(line))
+    .find(row => row.command === 'security' && row.runtime === runtime);
   assert.equal(row.valid, true);
   const requests = row.requests.filter(request => request.path === '/v1/account/security');
   assert.ok(requests.length > 0, 'the real admitted Action reaches the selected Account route');
   assert.ok(requests.every(request => request.method === 'GET' && request.authorized));
   assert.deepEqual(row.requests.map(({ method, path, authorized }) => ({ method, path, authorized })), [
-    { method: 'GET', path: '/v1/account/security', authorized: true },
     { method: 'GET', path: '/v2/account/settings', authorized: true },
     { method: 'GET', path: '/v1/account/settings', authorized: true },
     { method: 'GET', path: '/v1/account/security', authorized: true },
-  ], 'policy, supported-version fallback and fresh selected read remain; unused approval identity does not fetch');
+  ], 'policy falls back to the supported settings endpoint and the admitted read fetches security once');
   const trace = JSON.parse(await readFile(row.trace, 'utf8'));
   const evaluated = [...(trace.coverageAtFirstRequest ?? []), ...trace.coverage]
     .filter(script => script.functions.some(fn => fn.ranges.some(range => range.count > 0)));
   let members = evaluated.map(script => script.url);
-  if (process.env.CLISTART_BUNDLE) {
+  // The source catalog evaluates metadata that the compiled CLI tree-shakes.
+  const agentGraph = runtime === 'bundle'
+    ? /packages\/agents\/(?:src|dist)\//u
+    : /agent\/runtime\/registry\/engineRegistry\/runtimeCore\.[cm]?[jt]s/u;
+  if (runtime === 'bundle') {
     assert.ok(process.env.CLISTART_METAFILE, 'a compiled import contract needs the matching metafile');
     const { outputs } = JSON.parse(await readFile(process.env.CLISTART_METAFILE, 'utf8'));
     const emitted = Object.entries(outputs).map(([path, value]) => [path.replace(/^(?:\.\.\/)+/u, ''), value]);
@@ -43,7 +48,7 @@ test('stored interactive Account read keeps admission without importing unrelate
     /packages\/sdk\/(?:src|dist)\//u.test(path)
     || /(?:createCredentialedFilesystemTransferClient|preparedFilesystemTransferClient)\.[cm]?[jt]s/u.test(path)
     || /daemon\/browser\/actions\/controlTransport\.[cm]?[jt]s/u.test(path)
-    || /packages\/agents\/(?:src|dist)\//u.test(path)
+    || agentGraph.test(path)
     || /daemon\/externalActions\/daemonExternalActionTargetResolver\.[cm]?[jt]s/u.test(path)
     || /api\/session\/transcriptQueries\.[cm]?[jt]s/u.test(path)
     || /session\/services\/spawnConnectedServicesDefaults\.[cm]?[jt]s/u.test(path)

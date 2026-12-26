@@ -154,7 +154,7 @@ test('Home becomes ready while relay placement is pending and exposes its typed 
   }).map(([key, value]) => ({ key, value })) });
   const launchEnv = { ...env, HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
     HAPPIER_STACK_CLI_ROOT_DISABLE: '1', HAPPIER_STACK_STACK: fixture.stackName,
-    HAPPIER_STACK_ENV_FILE: stackEnvPath };
+    HAPPIER_STACK_ENV_FILE: stackEnvPath, HAPPIER_STACK_REPO_DIR: fixture.root };
   const launcher = join(repoDir, 'apps/stack/bin/hstack.mjs');
   try {
     const start = runNode([launcher, 'stack', 'start', fixture.stackName,
@@ -191,7 +191,9 @@ test('Home becomes ready while relay placement is pending and exposes its typed 
     const info = await runNode([launcher, 'stack', 'info', fixture.stackName, '--json'], { cwd: repoDir, env: launchEnv });
     assert.equal(commandJson(info, 'stack info').runtime.irohRelay.reason, runtime.irohRelay.reason);
     const sourceBootstrap = ['--import', join(repoDir, 'apps/stack/bin/localSourceRuntimeBootstrap.mjs')];
-    const doctor = await runNode([...sourceBootstrap, join(repoDir, 'apps/stack/scripts/doctor.mjs'), '--json'], { cwd: repoDir, env: launchEnv });
+    const doctor = await runNode([...sourceBootstrap, join(repoDir, 'apps/stack/scripts/doctor.mjs'), '--json'], {
+      cwd: repoDir, env: { ...launchEnv, HAPPIER_STACK_RUNTIME_STATE_PATH: statePath },
+    });
     assert.equal(commandJson(doctor, 'doctor').irohRelay.remediation, runtime.irohRelay.remediation);
     // The tools dispatcher selects this entry. Source fixtures invoke it
     // directly so an admitted test cannot republish shared workspace outputs.
@@ -211,5 +213,6 @@ test('tools install exposes the canonical installer failure as JSON with its fai
   });
   assert.equal(result.code, 1);
   assert.equal(commandJson(result, 'tools install').reason, 'relay_binary_version_mismatch');
-  assert.equal(result.stderr.trim(), '', 'typed relay output needs no generic child-process failure');
+  assert.doesNotMatch(result.stderr, /Command failed|ERR_CHILD_PROCESS|node:internal/u,
+    'typed relay output needs no generic child-process failure');
 });

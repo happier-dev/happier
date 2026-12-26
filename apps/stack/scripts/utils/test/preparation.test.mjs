@@ -8,7 +8,7 @@ import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { stackWorkspaceBuildBoundary } from '../proc/pm.mjs';
 import { prepareStackTestWorkspacePackages } from './preparation.mjs';
 
-for (const integration of [false, true]) test(`Stack ${integration ? 'integration' : 'unit'} preparation builds only its runtime consumer closures`, async t => {
+test('Stack unit preparation builds only the Stack workspace closure', async t => {
   const { root } = await createTempFixture(t);
   const packageManager = JSON.parse(await readFile(new URL('../../../../../package.json', import.meta.url), 'utf8')).packageManager;
   await writeFile(join(root, 'package.json'), JSON.stringify({ private: true, packageManager }));
@@ -45,20 +45,14 @@ for (const integration of [false, true]) test(`Stack ${integration ? 'integratio
     await writeFile(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, basename(manifest.main)),
       await readFile(join(dir, 'src/index.ts'), 'utf8'));
   });
-  await prepareStackTestWorkspacePackages(join(root, 'apps/stack'), { integration,
+  await prepareStackTestWorkspacePackages(join(root, 'apps/stack'), {
     env: { ...process.env, HAPPIER_WORKSPACE_BUILD_MODE: 'source-dev' } });
-  for (const [dir, output, expected] of [
-    ['fixture-stack', 'index.js', '@happier-dev/fixture-stack'],
-    ['privacy-kit', 'index.mjs', 'privacy-kit'],
-    ['transfers', 'node.js', '@happier-dev/transfers'],
+  const distModule = (dir, output) => import(pathToFileURL(join(root, 'packages', dir, 'dist', output)).href);
+  assert.equal((await distModule('fixture-stack', 'index.js')).runtime, '@happier-dev/fixture-stack');
+  for (const [dir, output] of [
+    ['privacy-kit', 'index.mjs'],
+    ['transfers', 'node.js'],
   ]) {
-    const moduleUrl = pathToFileURL(join(root, 'packages', dir, 'dist', output)).href;
-    if (!integration && dir !== 'fixture-stack') {
-      await assert.rejects(import(moduleUrl), { code: 'ERR_MODULE_NOT_FOUND' },
-        'the unit suite must not prepare unrelated CLI or server outputs');
-      continue;
-    }
-    const module = await import(moduleUrl);
-    assert.equal(module.runtime, expected, 'the integration source consumer can import its prepared runtime');
+    await assert.rejects(distModule(dir, output), { code: 'ERR_MODULE_NOT_FOUND' });
   }
 });

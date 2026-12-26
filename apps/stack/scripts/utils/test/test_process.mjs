@@ -52,8 +52,7 @@ export async function runStackTestFiles(testFiles, { env, ...options } = {}) {
     // Existing mkdtemp(tmpdir()) fixtures must be below the runner's root.
     env: root ? { ...env, TMPDIR: root, TMP: root, TEMP: root } : env,
     serial: true,
-    // Both complete Stack suites execute real server/daemon source bundles.
-    // Let the launcher place the suite once, including its nested builds.
+    // Let the launcher place the suite once, including builds owned by individual tests.
     placement: true,
   });
 }

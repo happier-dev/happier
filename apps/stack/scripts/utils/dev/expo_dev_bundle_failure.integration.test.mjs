@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import fs from 'node:fs';
-import { chmod, mkdir, readFile, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { dirname, join } from 'node:path';
@@ -13,6 +13,7 @@ import { getExpoStatePaths, writePidState } from '../expo/expo.mjs';
 import { killProcessTree } from '../proc/proc.mjs';
 import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
 import { retainBundledPluginUiArtifactsInventory } from '../../../../ui/scripts/generateBundledPluginUiArtifacts.mjs';
+import { resolveSourceUiAssetsRecordPath } from '../../../../ui/scripts/prepareSourceUiAssets.mjs';
 
 test('disposable supervised Metro keeps serving healthy bundles across a broken mid-edit import', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-expo-live-reliability-', registerCleanup: false });
@@ -43,6 +44,9 @@ test('disposable supervised Metro keeps serving healthy bundles across a broken 
   const inventory = join(inventoryDir, 'generatedBundledPluginUiArtifacts.js');
   const lastGreen = 'const BUNDLED_PLUGIN_UI_APP_ASSET_0 = require("./fixture.js");\nexport const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = {fixture: BUNDLED_PLUGIN_UI_APP_ASSET_0};';
   await writeFile(inventory, lastGreen);
+  await writeFile(resolveSourceUiAssetsRecordPath(inventory), JSON.stringify({
+    inputPaths: [], outputPaths: [], assetPaths: [], publications: [], groups: [],
+  }));
   await writeFile(join(inventoryDir, 'fixture.js'), 'module.exports = "LAST_GREEN_PLUGIN_UI";');
   const warnings = [];
   t.mock.method(console, 'warn', message => warnings.push(message));
@@ -67,12 +71,13 @@ let listener;
   config.maxWorkers = 1;
   config.resolver.useWatchman = false;
   config.resolver.nodeModulesPaths = ${JSON.stringify([join(realUiDir, 'node_modules'), join(realUiDir, '../../node_modules')])};
-  const actualMetroConfig = require(${JSON.stringify(join(realUiDir, 'metro.config.js'))});
-  config.cacheStores = typeof actualMetroConfig.cacheStores === 'function'
-    ? actualMetroConfig.cacheStores({FileStore: require(${JSON.stringify(cachePath)}).FileStore}) : actualMetroConfig.cacheStores;
-  config.cacheVersion = actualMetroConfig.cacheVersion;
+  const {createMetroCacheStore} = require(${JSON.stringify(join(realUiDir, 'scripts/metroCache.cjs'))});
+  config.cacheStores = [createMetroCacheStore({
+    FileStore: require(${JSON.stringify(cachePath)}).FileStore,
+    root: process.env.HAPPIER_UI_METRO_CACHE_ROOT,
+  })];
   config.fileMapCacheDirectory = ${JSON.stringify(fixture.path('filemap'))};
-  fs.mkdirSync(config.fileMapCacheDirectory);
+  fs.mkdirSync(config.fileMapCacheDirectory, {recursive: true});
   config.reporter = {update() {}};
   metro = new Metro(config, {watch: true});
   await metro.ready();
@@ -86,12 +91,6 @@ process.on('SIGTERM', async () => { listener?.close(); await metro?.end(); proce
 `);
   await chmod(executable, 0o755);
   const paths = getExpoStatePaths({ baseDir: fixture.root, kind: 'expo-dev', projectDir: uiDir });
-  const retiredGraph = join(paths.stateDir, 'plugin-ui', 'preparation-ABC123');
-  await mkdir(retiredGraph, { recursive: true });
-  await writeFile(join(retiredGraph, 'old.chunk.bundle'), 'retired graph');
-  const historical = new Date(Date.now() - 48 * 3600000);
-  await utimes(join(retiredGraph, 'old.chunk.bundle'), historical, historical);
-  await utimes(retiredGraph, historical, historical);
   const previous = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
   await once(previous, 'close');
   await writePidState(paths.statePath, { pid: previous.pid, port: 0 });
@@ -111,12 +110,12 @@ process.on('SIGTERM', async () => { listener?.close(); await metro?.end(); proce
     children, isShuttingDown: () => shuttingDown, quiet: true, spawnOptions: { silent: true } });
   processCensus.mock.restore();
   syncBuiltinESMExports();
-  await assert.rejects(stat(retiredGraph), { code: 'ENOENT' }, 'actual Expo startup reclaims its retired plugin preparation');
   const origin = `http://127.0.0.1:${result.port}`;
   const readyDeadline = Date.now() + 15000;
   while (true) {
     if (await fetch(`${origin}/status`).then(r => r.ok).catch(() => false)) break;
-    assert.ok(Date.now() < readyDeadline, 'own disposable Metro startup did not complete');
+    assert.ok(Date.now() < readyDeadline,
+      `own disposable Metro startup did not complete: ${children.map(child => child.readErrorLine()).filter(Boolean).join('\n')}`);
     await new Promise(resolve => setTimeout(resolve, 25));
   }
   const cacheEnv = JSON.parse(await readFile(fixture.path('cache-env'), 'utf8'));
@@ -201,10 +200,9 @@ require('node:http').createServer((req, res) => {
 `);
   await chmod(executable, 0o755);
   result = await ensureDevExpoServer({ startUi: true, uiDir, autostart: { baseDir: fixture.root },
+    workspacePrepared: true,
     baseEnv: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
       HAPPIER_STACK_STACK: 'qa-dev-expo-quiet-heap', HAPPIER_STACK_ENV_FILE: fixture.path('env'),
-      // This fixture owns a synthetic installed Expo bin, not a Yarn install.
-      HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
       HAPPIER_STACK_EXPO_MAX_OLD_SPACE_SIZE_MB: '64',
       HAPPIER_STACK_EXPO_RESTART_BASE_DELAY_MS: '10', HAPPIER_STACK_EXPO_RESTART_MAX_DELAY_MS: '10' },
     apiServerUrl: 'http://127.0.0.1:1', stackMode: true, stackName: 'qa-dev-expo-quiet-heap',

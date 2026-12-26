@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -407,6 +407,9 @@ printf '%s\\n' 'inconclusive' >> "$HAPPIER_TEST_LISTENER_DISCOVERY_LOG_PATH"
 sleep 5
 `, 'utf8');
     await chmod(lsofPath, 0o755);
+    if (process.platform === 'linux' && listenerDiscoveryMode === 'all-inconclusive-after-ready') {
+      await symlink('lsof', join(binDir, 'ss'));
+    }
     listenerDiscoveryEnv = {
       PATH: `${binDir}:${process.env.PATH ?? ''}`,
       HAPPIER_TEST_LISTENER_DISCOVERY_MODE: listenerDiscoveryMode,

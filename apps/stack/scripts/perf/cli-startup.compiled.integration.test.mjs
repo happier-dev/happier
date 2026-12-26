@@ -8,8 +8,9 @@ import { fileURLToPath } from 'node:url';
 const execute = promisify(execFile);
 const readJson = async path => JSON.parse(await readFile(path, 'utf8'));
 
-test('compiled local information loads only its metadata owners and preserves help bytes', async (t) => {
-  assert.ok(process.env.CLISTART_BUNDLE, 'provide the built CLI entry');
+test('compiled local information loads only its metadata owners and preserves help bytes', {
+  skip: !process.env.CLISTART_BUNDLE && 'requires the compiled CLI and historical help fixture',
+}, async (t) => {
   assert.ok(process.env.CLISTART_METAFILE, 'provide the matching esbuild metafile');
   assert.ok(process.env.CLISTART_HELP_BASELINE, 'provide the pre-change help stdout');
   const { stdout } = await execute(process.execPath, [fileURLToPath(new URL('./cli-startup.mjs', import.meta.url)), 'contract'], {

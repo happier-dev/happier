@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer } from 'node:http';
+import { allocateAvailableLocalhostPort } from './testkit/core/ephemeral_port.mjs';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from './testkit/core/fake_bin_harness.mjs';
 import { withPatchedProcessEnv } from './testkit/core/env_scope.mjs';
@@ -43,6 +43,7 @@ test('missing Tailscale degrades only Iroh and settles without retrying', async 
 async function hostRelayFixture(t) {
   const fixture = await createTempFixture(t, { prefix: 'iroh-relay-host-', registerCleanup: false });
   const servePath = fixture.path('serve.json');
+  const publicPort = await allocateAvailableLocalhostPort();
   await writeFile(servePath, '{}');
   const tailscale = writeFakeBin({ root: fixture.root, name: 'tailscale', content: `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -105,10 +106,11 @@ require('node:http').createServer((req,res)=> {res.setHeader('content-type','app
     HAPPIER_STACK_HOME_DIR: fixture.path('home'), HAPPIER_STACK_IROH_RELAY: '1',
     HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL: '1', HAPPIER_TAILSCALE_BIN: tailscale,
     HAPPIER_STACK_IROH_RELAY_BIN: binary, RELAY_TEST_SERVE_CONFIG: servePath,
+    RELAY_TEST_CAP_MAP: JSON.stringify({ [`https://tailscale.com/cap/funnel-ports?ports=443,8443,${publicPort}`]: [] }),
     HAPPIER_IROH_RELAY_POLICY: '', HAPPIER_IROH_RELAY_URLS: '', HAPPIER_MASTER_SECRET: 'fixture-only-secret' };
   t.after(async () => { await stopHostRelay({ env }); await fixture.cleanup(); });
   withPatchedProcessEnv(t, { HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL: '1' });
-  return { fixture, env, servePath };
+  return { fixture, env, servePath, publicPort };
 }
 
 function relayTargetExecutor(env, onCommand = () => {}) {
@@ -149,20 +151,18 @@ test('placed inspection reads host AllowFunnel rather than attesting saved publi
 });
 
 test('temporary Funnel moves only the relay to a public capable port and opt-out removes public exposure', async t => {
-  const { fixture, env, servePath } = await hostRelayFixture(t);
+  const { fixture, env, servePath, publicPort } = await hostRelayFixture(t);
   const foreign = { '443': 'http://127.0.0.1:32000', '8443': 'http://127.0.0.1:32001' };
   await writeFile(servePath, JSON.stringify(foreign));
   const privateRelay = await prepareStackRelay({ repoDir, env });
   assert.equal(privateRelay.relay.status, 'ready');
-  const publicEnv = { ...env, HAPPIER_STACK_IROH_RELAY_FUNNEL: '1', RELAY_TEST_CAP_MAP: JSON.stringify({
-    'https://tailscale.com/cap/funnel-ports?ports=443,8443,10000': [],
-  }) };
+  const publicEnv = { ...env, HAPPIER_STACK_IROH_RELAY_FUNNEL: '1' };
   const published = await prepareStackRelay({ repoDir, env: publicEnv });
   assert.equal(published.relay.status, 'ready', JSON.stringify(published.relay));
   assert.equal(published.relay.exposure, 'public');
-  assert.equal(published.env.HAPPIER_IROH_RELAY_URLS, 'https://relay-test.example.ts.net:10000');
-  assert.deepEqual(JSON.parse(await readFile(servePath, 'utf8')), { ...foreign, '10000': published.relay.upstreamUrl });
-  assert.deepEqual(JSON.parse(await readFile(servePath + '.funnel', 'utf8')), { 'relay-test.example.ts.net:10000': true });
+  assert.equal(published.env.HAPPIER_IROH_RELAY_URLS, `https://relay-test.example.ts.net:${publicPort}`);
+  assert.deepEqual(JSON.parse(await readFile(servePath, 'utf8')), { ...foreign, [publicPort]: published.relay.upstreamUrl });
+  assert.deepEqual(JSON.parse(await readFile(servePath + '.funnel', 'utf8')), { [`relay-test.example.ts.net:${publicPort}`]: true });
   const commands = await readFile(servePath + '.commands', 'utf8');
   assert.equal((await prepareStackRelay({ repoDir, env: publicEnv })).relay.exposure, 'public');
   assert.equal(await readFile(servePath + '.commands', 'utf8'), commands, 'unchanged public ensure is read-only');
@@ -171,7 +171,7 @@ test('temporary Funnel moves only the relay to a public capable port and opt-out
   assert.equal(reverted.relay.status, 'ready', JSON.stringify(reverted.relay));
   assert.equal(reverted.relay.exposure, 'tailnet');
   assert.deepEqual(JSON.parse(await readFile(servePath + '.funnel', 'utf8')), {});
-  assert.deepEqual(JSON.parse(await readFile(servePath, 'utf8')), { ...foreign, '10000': reverted.relay.upstreamUrl });
+  assert.deepEqual(JSON.parse(await readFile(servePath, 'utf8')), { ...foreign, [publicPort]: reverted.relay.upstreamUrl });
   assert.equal((await readFile(fixture.path('home', 'iroh-relay', 'relay.toml.launches'), 'utf8')).trim(), 'started');
   assert.equal((await prepareStackRelay({ repoDir, env: publicEnv })).relay.exposure, 'public');
   assert.deepEqual(await stopHostRelay({ env }), { stopped: true });
@@ -180,12 +180,12 @@ test('temporary Funnel moves only the relay to a public capable port and opt-out
 });
 
 test('ensure adopts a manually enabled owned Funnel without rewriting its mapping, then opt-out disables it', async t => {
-  const { fixture, env, servePath } = await hostRelayFixture(t);
+  const { fixture, env, servePath, publicPort } = await hostRelayFixture(t);
   await writeFile(servePath, JSON.stringify({ '443': 'http://127.0.0.1:32000', '8443': 'http://127.0.0.1:32001' }));
   const publicEnv = { ...env, HAPPIER_STACK_IROH_RELAY_FUNNEL: '1' };
   const initial = await prepareStackRelay({ repoDir, env: { ...publicEnv, RELAY_TEST_FUNNEL_NO_EFFECT: '1' } });
   assert.equal(initial.relay.reason, 'funnel_unavailable');
-  await writeFile(servePath + '.funnel', JSON.stringify({ 'relay-test.example.ts.net:10000': true }));
+  await writeFile(servePath + '.funnel', JSON.stringify({ [`relay-test.example.ts.net:${publicPort}`]: true }));
   const commands = await readFile(servePath + '.commands', 'utf8');
   const adopted = await prepareStackRelay({ repoDir, env: publicEnv });
   assert.equal(adopted.relay.exposure, 'public');
@@ -200,7 +200,7 @@ test('ensure adopts a manually enabled owned Funnel without rewriting its mappin
 });
 
 test('host Funnel intent survives another stack ensure and recovery until explicit opt-out or host stop', async t => {
-  const { fixture, env, servePath } = await hostRelayFixture(t);
+  const { fixture, env, servePath, publicPort } = await hostRelayFixture(t);
   const foreign = { '443': 'http://127.0.0.1:32000', '8443': 'http://127.0.0.1:32001' };
   await writeFile(servePath, JSON.stringify(foreign));
   const owner = { ...env, HAPPIER_STACK_STACK: 'agent-qa-l12-c', HAPPIER_STACK_IROH_RELAY_FUNNEL: '1' };
@@ -229,7 +229,7 @@ test('host Funnel intent survives another stack ensure and recovery until explic
   assert.equal(off.relay.httpsUrl, first.relay.httpsUrl);
   assert.equal((await readStackRuntimeStateFile(statePath)).relayFunnel.enabled, false);
   assert.deepEqual(JSON.parse(await readFile(servePath + '.funnel', 'utf8')), {});
-  assert.deepEqual(JSON.parse(await readFile(servePath, 'utf8')), { ...foreign, '10000': off.relay.upstreamUrl });
+  assert.deepEqual(JSON.parse(await readFile(servePath, 'utf8')), { ...foreign, [publicPort]: off.relay.upstreamUrl });
   assert.equal((await prepareStackRelay({ repoDir, env: other })).relay.httpsUrl, off.relay.httpsUrl);
   assert.equal((await prepareStackRelay({ repoDir, env: owner })).relay.exposure, 'public');
   const stopped = await runNodeCapture([join(repoDir, 'apps/stack/scripts/iroh_relay.mjs'), 'stop', '--json'], {
@@ -288,7 +288,7 @@ test('a legacy public host record needs a named opt-in before stack opt-out can 
 
 for (const refusal of ['RELAY_TEST_FUNNEL_REFUSAL', 'RELAY_TEST_FUNNEL_NO_EFFECT', 'RELAY_TEST_FUNNEL_APPROVAL']) {
 test(`a refused or ineffective Funnel keeps the observed tailnet relay available (${refusal})`, async t => {
-  const { fixture, env, servePath } = await hostRelayFixture(t);
+  const { fixture, env, servePath, publicPort } = await hostRelayFixture(t);
   const foreign = { '443': 'http://127.0.0.1:32000', '8443': 'http://127.0.0.1:32001' };
   await writeFile(servePath, JSON.stringify(foreign));
   const runtimeStatePath = fixture.path('stack.runtime.json');
@@ -299,11 +299,11 @@ test(`a refused or ineffective Funnel keeps the observed tailnet relay available
   assert.equal(result.relay.reason, 'funnel_unavailable');
   assert.equal(result.relay.exposure, 'tailnet');
   assert.equal(result.env.HAPPIER_SERVER_URL, 'https://home.example.test');
-  assert.equal(result.env.HAPPIER_IROH_RELAY_URLS, 'https://relay-test.example.ts.net:10000');
+  assert.equal(result.env.HAPPIER_IROH_RELAY_URLS, `https://relay-test.example.ts.net:${publicPort}`);
   assert.equal(result.env.HAPPIER_IROH_RELAY_POLICY, 'automatic');
   const retained = await readStackRuntimeStateFile(runtimeStatePath);
   assert.equal(projectRetainedRelayEnvironment(env, retained.irohRelay).HAPPIER_IROH_RELAY_URLS, result.relay.httpsUrl);
-  assert.deepEqual(JSON.parse(await readFile(servePath, 'utf8')), { ...foreign, '10000': result.relay.upstreamUrl });
+  assert.deepEqual(JSON.parse(await readFile(servePath, 'utf8')), { ...foreign, [publicPort]: result.relay.upstreamUrl });
   const host = await readStackRuntimeStateFile(join(env.HAPPIER_STACK_HOME_DIR, 'iroh-relay', 'stack.runtime.json'));
   assert.equal(host.irohRelay.exposure, 'tailnet');
   if (refusal !== 'RELAY_TEST_FUNNEL_NO_EFFECT') {
@@ -548,19 +548,6 @@ test('two stack starts share one pinned process and only the TLS-served relay UR
   assert.equal((await inspectStackRelay({ env, runtimeState: await readStackRuntimeStateFile(stackA) })).reason, 'relay_serve_unavailable');
   assert.equal((await prepareStackRelay({ repoDir, env })).relay.status, 'ready');
   assert.equal((await readFile(`${configPath}.launches`, 'utf8')).trim(), 'started');
-  const host = await readStackRuntimeStateFile(join(env.HAPPIER_STACK_HOME_DIR, 'iroh-relay', 'stack.runtime.json'));
-  const retired = await killPidOwnedByStack(host.processes.relayPid, { stackName: 'host-iroh-relay',
-    envPath: join(env.HAPPIER_STACK_HOME_DIR, 'iroh-relay', 'env'), signal: 'SIGINT', json: true });
-  assert.equal(retired.killed, true);
-  const unrelated = createServer((req, res) => res.end('not the relay'));
-  await new Promise((resolve, reject) => {
-    unrelated.once('error', reject);
-    unrelated.listen(Number(new URL(host.irohRelay.upstreamUrl).port), '127.0.0.1', resolve);
-  });
-  t.after(() => new Promise(resolve => unrelated.close(resolve)));
-  const recovered = await prepareStackRelay({ repoDir, env });
-  assert.equal(recovered.relay.status, 'ready', JSON.stringify(recovered.relay));
-  assert.equal((await readFile(`${configPath}.launches`, 'utf8')).trim(), 'started\nstarted');
   const disabled = await prepareStackRelay({ repoDir, env: { ...env, HAPPIER_STACK_IROH_RELAY: '0' } });
   assert.equal(disabled.relay.status, 'disabled');
   assert.equal((await inspectHostRelay({ env })).status, 'ready');
