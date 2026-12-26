@@ -22,7 +22,7 @@ export default defineConfig({
     // from source there too, as the CLI tests do, because test workers have no built packages.
     execArgv: ['--conditions=happier-source', '--import',
       pathToFileURL(resolve(__dirname, '../../packages/cli-common/registerSourceRuntime.mjs')).href],
-    setupFiles: [resolve(__dirname, '../../scripts/testing/vitestHomeSetup.mjs'), './sources/configureZodLocale.ts'],
+    setupFiles: [resolve(__dirname, '../../scripts/testing/vitestHomeSetup.mjs'), './sources/configureZodLocale.ts', './sources/testkit/reportUnexpectedErrors.ts'],
     globalSetup: ['./scripts/prepareIntegrationRedis.ts'],
     sequence: { setupFiles: 'list' },
     testTimeout: 60_000,

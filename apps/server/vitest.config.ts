@@ -21,7 +21,7 @@ export default defineConfig({
     ...resolveVitestWorkers(),
     globals: true,
     environment: 'node',
-    setupFiles: [resolve(__dirname, '../../scripts/testing/vitestHomeSetup.mjs'), './sources/configureZodLocale.ts'],
+    setupFiles: [resolve(__dirname, '../../scripts/testing/vitestHomeSetup.mjs'), './sources/configureZodLocale.ts', './sources/testkit/reportUnexpectedErrors.ts'],
     sequence: { setupFiles: 'list' },
     testTimeout: 20_000,
     hookTimeout: 20_000,

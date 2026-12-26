@@ -19,7 +19,7 @@ export default defineConfig({
         ...resolveVitestWorkers(),
         globals: true,
         environment: "node",
-        setupFiles: [resolve(__dirname, '../../packages/tests/scripts/dbContractDatabase.mjs'), resolve(__dirname, '../../scripts/testing/vitestHomeSetup.mjs'), "./sources/configureZodLocale.ts"],
+        setupFiles: [resolve(__dirname, '../../packages/tests/scripts/dbContractDatabase.mjs'), resolve(__dirname, '../../scripts/testing/vitestHomeSetup.mjs'), "./sources/configureZodLocale.ts", "./sources/testkit/reportUnexpectedErrors.ts"],
         sequence: { setupFiles: 'list' },
         include: [
             "sources/**/*.dbcontract.spec.ts",
