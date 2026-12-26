@@ -16,7 +16,7 @@ import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
 import { SessionRolesV1Schema } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { RequestPluginDataV1Schema, type RequestPluginDataV1 } from '../../plugins/data/requestPluginDataV1.js';
-import { isDeploymentReadCarrierAdmissionV1, readAdmittedDeploymentDatabaseAccessFailureV1, type DeploymentReadAdmissionV1 } from '../../deployments/deploymentReadAdmissionV1.js';
+import { isDeploymentDatabaseStatementWriteAdmissionV1, isDeploymentReadCarrierAdmissionV1, readAdmittedDeploymentDatabaseAccessFailureV1, type DeploymentReadAdmissionV1 } from '../../deployments/deploymentReadAdmissionV1.js';
 import type { DeploymentArtifactContentReferenceV1 } from '../../deployments/deploymentArtifactContentReferenceV1.js';
 import type { DeploymentSavedHealthWatcherPinV1 } from '../../deployments/deploymentTelemetryV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
@@ -990,9 +990,19 @@ function isRestrictedDeploymentGuestV1(binding: ExternalActionExecutionAuthoriza
   return 'authentication' in binding && binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId;
 }
 
-/** Use the installation codec without a sign-in for a signed Restricted guest read. */
 export function isRestrictedDeploymentReadCodecV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
-  return isRestrictedDeploymentGuestV1(binding) && isDeploymentReadOnlyCarrierAdmissionV1(binding.deploymentReadAdmission);
+  return 'authentication' in binding && binding.restrictedTarget === true
+    && isDeploymentReadOnlyCarrierAdmissionV1(binding.deploymentReadAdmission);
+}
+
+export function isRestrictedDeploymentDatabaseWriteCodecV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  return isRestrictedDeploymentGuestV1(binding) && isDeploymentDatabaseStatementWriteAdmissionV1(binding.deploymentReadAdmission)
+    && binding.deploymentDatabaseAccess?.summary.canWrite === true && binding.deploymentDatabaseAccess.summary.canRead;
+}
+
+/** Use the installation codec for a signed Restricted read or a guest's exact admitted Console write. */
+export function isRestrictedDeploymentCarrierCodecV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  return isRestrictedDeploymentReadCodecV1(binding) || isRestrictedDeploymentDatabaseWriteCodecV1(binding);
 }
 
 export function readRestrictedDeploymentDatabaseWriteRefusalV1(binding: ExternalActionExecutionAuthorizationV1['binding']) {
@@ -1005,7 +1015,7 @@ export function readRestrictedDeploymentDatabaseWriteRefusalV1(binding: External
 /** Account roots and reviewed Setup leaves carry this codec; ordinary PAT roots use their own transport. */
 export function isManagedControllerCodecRootV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
   return binding.restrictedSessionSpawnCodec === true || binding.restrictedReviewStartCodec === true || binding.telemetryCollectorCodec === true
-    || binding.requesterOperationRead === true || isDelegatedPresetStartV1(binding) || isRestrictedDeploymentReadCodecV1(binding)
+    || binding.requesterOperationRead === true || isDelegatedPresetStartV1(binding) || isRestrictedDeploymentCarrierCodecV1(binding)
     || isManagedControllerCodecActionV1(binding)
     && ('authentication' in binding || isReviewedMachineSetupCodecV1(binding));
 }
@@ -1015,6 +1025,7 @@ export function usesManagedControllerExternalActionCodecV1(binding: ExternalActi
   return (binding.accountId !== binding.custodianAccountId
     // A Restricted computer opens its own person's start with this codec too. A step it starts itself was never sealed.
     || binding.restrictedSessionSpawnCodec === true && !binding.enrolledWorkflowRunStep
+    || isRestrictedDeploymentReadCodecV1(binding)
     || binding.requesterOperationRead === true
     || binding.telemetryCollectorCodec === true
     || isReviewedMachineSetupCodecV1(binding))
@@ -1370,10 +1381,11 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
     ...(plaintext.invocation ? { invocation: plaintext.invocation } : {}) };
 }
 
-/** Plain deployment reads can use the installation's one-use key even when Home admits own custody. */
+/** Plain deployment invocations can use the installation's one-use key. */
 export function isPlainDeploymentReadInvocationTransportV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
   return 'authentication' in binding && binding.accountEncryptionMode === 'plain'
-    && isDeploymentReadOnlyCarrierAdmissionV1(binding.deploymentReadAdmission);
+    && (isDeploymentReadOnlyCarrierAdmissionV1(binding.deploymentReadAdmission)
+      || binding.accountId !== binding.custodianAccountId && isDeploymentDatabaseStatementWriteAdmissionV1(binding.deploymentReadAdmission));
 }
 
 function readInvocationTransportKeyBinding(authorization: ExternalActionExecutionAuthorizationV1) {

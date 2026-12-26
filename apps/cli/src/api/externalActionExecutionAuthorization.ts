@@ -69,8 +69,8 @@ import type { ManagedPresetAcquireOriginV1 } from '@happier-dev/cli-common/machi
 import { prepareOriginalAccountManagedPresetAcquire, prepareOriginalAccountWorkflowPlacement } from './managedPresetOrigination';
 import { projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1, projectDeploymentPreparationAdmissionV1,
   projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isDeploymentEnvironmentMachineReadAdmissionV1, isDeploymentReadCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1, readDeploymentReadAdmissionHomeIdV1, type DeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { sealExternalActionOwnInstallationInvocationV1, isManagedControllerCodecActionV1, isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentReadCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isDeploymentEnvironmentMachineReadAdmissionV1, isDeploymentDatabaseStatementWriteAdmissionV1, isDeploymentReadCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1, readDeploymentReadAdmissionHomeIdV1, type DeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { sealExternalActionOwnInstallationInvocationV1, isManagedControllerCodecActionV1, isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec } from '@/api/machine/machineDataEncryptionKey';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
@@ -1936,7 +1936,11 @@ async function prepareOriginalAccountAction(
     || workflowActionOrigin && isReviewedMachineSetupCodecV1({ actionId: input.actionId, workflowActionOrigin }))
     ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined;
   let actionCrypto: Readonly<{ material: ExternalActionEncryptionMaterialV2; writePolicy: AdmittedAccountWritePolicy | 'invocation' }> | undefined;
-  const plainDeploymentRead = mode.mode === 'plain' && foreign && isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadCarrier);
+  const restrictedReadCandidate = !foreign && installedRead.status === 'fulfilled'
+    && installedRead.value?.accessClass === 'restricted' && isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadCarrier);
+  const plainDeploymentRead = mode.mode === 'plain' && (restrictedReadCandidate || foreign
+    && (isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadCarrier)
+      || isDeploymentDatabaseStatementWriteAdmissionV1(deploymentReadCarrier)));
   let transportMaterial: ExternalActionInvocationMaterialV2 | undefined = plainDeploymentRead
     ? { type: 'dataKey', machineKey: randomBytes(32) } : undefined;
   let material: ExternalActionEncryptionMaterialV2 | undefined = controllerMaterial ?? transportMaterial;
@@ -1968,7 +1972,7 @@ async function prepareOriginalAccountAction(
           currentness = account.currentness;
           if (account.mode !== 'e2ee' || !await isCurrent()) return fail('content_unavailable');
           const recipientTransport = prepareRecipientSealedExternalActionTransportV2({
-            foreignCustodian: workflowRecipient ? workflowRecipient.custodianAccountId !== accountId : foreign,
+            foreignCustodian: workflowRecipient ? workflowRecipient.custodianAccountId !== accountId : foreign || restrictedReadCandidate,
             accountEncryptionMode: 'e2ee',
           }, randomBytes);
           transportMaterial = recipientTransport?.material;
@@ -2292,7 +2296,7 @@ async function prepareOriginalAccountAction(
       : 'authentication' in root && root.authentication.kind === authentication.data.kind
         && root.authentication.tokenEpoch === authentication.data.tokenEpoch;
     if (!matchesRequester || root.accountId !== accountId
-      || (transportMaterial && !plainDeploymentRead && root.custodianAccountId === root.accountId)
+      || (transportMaterial && !plainDeploymentRead && root.custodianAccountId === root.accountId && !isRestrictedDeploymentCarrierCodecV1(root))
       || root.serverIdentityId !== input.serverIdentityId || root.machineId !== destinationId
       || (telemetryRead ? !root.telemetryCollectorCodec || ('telemetryCollector' in telemetryRead && !root.deploymentTelemetryRead)
         || !sameStrictJsonValue(root.deploymentReadAdmission, telemetryRead)
@@ -2440,7 +2444,7 @@ async function prepareOriginalAccountAction(
       teamPicks.push(...pickedTeam);
       if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');
     }
-    const restrictedDeploymentRead = isRestrictedDeploymentReadCodecV1(root);
+    const restrictedDeploymentCarrier = isRestrictedDeploymentCarrierCodecV1(root);
     const signedForeign = root.accountId !== root.custodianAccountId;
     const prepareDelivery = async (invocation = input.invocation, signal = input.signal): Promise<Exclude<OriginalAccountActionPreparation, null>> => {
       if (signal?.aborted) return fail('cancelled');
@@ -2449,7 +2453,7 @@ async function prepareOriginalAccountAction(
       try {
         // A Team Preset's start on such a controller sends no sign-in: its invocation carries this person's Action
         // settings, captured Session defaults and references to secrets. Only the signed admission names one.
-        if ((isDelegatedPresetStartV1(root) || (restrictedDeploymentRead || plainDeploymentRead && signedForeign)
+        if ((isDelegatedPresetStartV1(root) || (restrictedDeploymentCarrier || plainDeploymentRead && signedForeign)
           && actionId === ACTION_INVOKE_ACTION_ID_V1)
           && !invocation?.requesterPolicy?.actionChoices) {
           const decided = invocation?.requesterPolicy;
@@ -2462,12 +2466,12 @@ async function prepareOriginalAccountAction(
               ...(decided.approvedAsk ? { approvedAsk: decided.approvedAsk } : {}) } } : projected;
         }
         const controllerCodecMaterial = controllerMaterial
-          ?? (restrictedDeploymentRead ? transportMaterial
+          ?? (restrictedDeploymentCarrier ? transportMaterial
             : isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined);
-        if (restrictedDeploymentRead && !controllerCodecMaterial) return fail('admission_unavailable', 'dispatch.controller_codec');
+        if (restrictedDeploymentCarrier && !controllerCodecMaterial) return fail('admission_unavailable', 'dispatch.controller_codec');
         if (controllerCodecMaterial) {
           const scopedReadKey = telemetryRead ? telemetryReadInstallationPublicKey
-            : restrictedDeploymentRead ? deploymentReadCarrierInstallationPublicKey : undefined;
+            : restrictedDeploymentCarrier ? deploymentReadCarrierInstallationPublicKey : undefined;
           const installationPublicKey = restrictedInstallationKey
             ?? (scopedReadKey ? decodeBase64(scopedReadKey, 'base64url') : installed?.installationPublicKey
               ? decodeBase64(installed.installationPublicKey, scopedController ? 'base64url' : 'base64') : undefined);
@@ -2484,8 +2488,9 @@ async function prepareOriginalAccountAction(
                 serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) })) : undefined;
             if (requiresPin && !await isCurrent()) return fail('target_unavailable', 'dispatch.collector_key_pin.currentness');
             authorization = sealManagedControllerActionCodecV1({ authorization, material: controllerCodecMaterial,
-              ...(encryptedForeignReview ? { executorKeyPin: installedPublication && typeof installedPublication.metadata === 'string'
-                ? await readOwnInstalledExecutorKeyPin(installedPublication, input.credentials, mode.mode) : null } : {}),
+              ...(restrictedReadCandidate ? { executorKeyPin: await readOwnSignInPin(root.machineId, installedPublication) }
+                : encryptedForeignReview ? { executorKeyPin: installedPublication && typeof installedPublication.metadata === 'string'
+                  ? await readOwnInstalledExecutorKeyPin(installedPublication, input.credentials, mode.mode) : null } : {}),
               ...(collectorKeyPins ? { collectorKeyPins } : {}),
               ...(savedHealthWatcherPin ? { savedHealthWatcherPin } : {}),
               ...(invocation ? { invocation } : {}),
@@ -2597,7 +2602,7 @@ async function prepareOriginalAccountAction(
           ...(surface ? { onIssued: () => {
             const notice = { credentials: input.credentials, serverBaseUrl: homeUrl, surface } as const;
             const wake = authorization.managedFiniteWake;
-            if (signedForeign && authorization.requesterAccountContext && !controllerMaterial && !sealSavedDescribe && !restrictedDeploymentRead && !isDelegatedPresetStartV1(root)) {
+            if (signedForeign && authorization.requesterAccountContext && !controllerMaterial && !sealSavedDescribe && !restrictedDeploymentCarrier && !isDelegatedPresetStartV1(root)) {
               reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
                 owner: access?.custodian?.displayName || null });
             } else if (restrictedSpawn && surface === 'cli') {

@@ -19,7 +19,7 @@ import { ActionInvokeInputSchema } from '../actions/actionInvokeInput.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { DatabaseDeploymentServiceTargetV1Schema, DatabaseManagedDeploymentTargetV1Schema, DatabaseTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
-import { DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
+import { DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
   isDatabaseActionIdV1, isTelemetrySavedCheckReadActionIdV1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1,
   TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1.js';
 import { DeploymentEnvironmentRefV1Schema } from './deploymentEnvironmentRefV1.js';
@@ -163,6 +163,13 @@ export function isDeploymentReadCarrierAdmissionV1(
     || admission.actionId === 'deployments.health.read'
     || admission.actionId === 'deployments.drift.read'
     || admission.actionId === 'deployments.logs.read';
+}
+
+/** Only Console statements use the bounded database write role through a Restricted installation. */
+export function isDeploymentDatabaseStatementWriteAdmissionV1(admission: DeploymentReadAdmissionV1 | undefined):
+    admission is Extract<DeploymentReadAdmissionV1, { databaseTarget: unknown }> & { access: 'write' } {
+  return admission !== undefined && 'databaseTarget' in admission && admission.access === 'write'
+    && formatQualifiedPluginActionId(admission.action) === DATABASE_STATEMENT_RUN_ACTION_ID_V1;
 }
 
 /** Native build-log references name the installed carrier. Platform references may omit it. */

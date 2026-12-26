@@ -71,7 +71,7 @@ import { refuseExternalActionEnvelope, type StrictOpenPhase } from './externalAc
 import type { DeploymentChildDerivationRefusal } from '@/api/externalActionExecutionAuthorization';
 import { projectExternalActionRequesterHttpAuthorization, readReviewedExternalActionInput, resolveExternalActionAccountInvocationSurface,
   resolveExternalActionRootInvocationAuthority, withScopedExternalActionAuthorizationVerification } from '@/api/externalActionExecutionAuthorization';
-import { admitExternalActionRequesterInvocationAttributionV1, isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentReadCodecV1, usesManagedControllerExternalActionCodecV1, openManagedCreationActionCodecV1,
+import { admitExternalActionRequesterInvocationAttributionV1, isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, usesManagedControllerExternalActionCodecV1, openManagedCreationActionCodecV1,
   savedProviderDescribeTargetV1, type ExternalActionRequesterAccountContextPurposeV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ManagedMachinePolicyRequest } from '../startup/managedMachineActionAdapter';
@@ -442,7 +442,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ...(envelope.data.requestId === undefined ? {} : { requestId: envelope.data.requestId }) };
   }
   let requesterContext: Awaited<ReturnType<PrepareExternalActionRequesterAccountContext>> = null;
-  const restrictedDeploymentRead = executionAuthorization?.success && isRestrictedDeploymentReadCodecV1(executionAuthorization.data.binding);
+  const restrictedDeploymentCarrier = executionAuthorization?.success && isRestrictedDeploymentCarrierCodecV1(executionAuthorization.data.binding);
   const managedControllerCodec = executionAuthorization?.success
     && (executionAuthorization.data.providerDescribeCodec || usesManagedControllerExternalActionCodecV1(executionAuthorization.data.binding));
   let envelopeCodecMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | null = null;
@@ -488,14 +488,14 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (isDelegatedPresetStartV1(authorization.binding) && !controllerInvocation?.requesterPolicy) {
       return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
     }
-    if (restrictedDeploymentRead && envelope.data.v !== 2) {
+    if (restrictedDeploymentCarrier && envelope.data.v !== 2) {
       return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
     }
-    const restrictedPluginRead = restrictedDeploymentRead && actionId.data === ACTION_INVOKE_ACTION_ID_V1;
-    if (restrictedPluginRead && !controllerInvocation?.requesterPolicy?.actionChoices) {
+    const restrictedPluginInvocation = restrictedDeploymentCarrier && actionId.data === ACTION_INVOKE_ACTION_ID_V1;
+    if (restrictedPluginInvocation && !controllerInvocation?.requesterPolicy?.actionChoices) {
       return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
     }
-    if (authorization.providerDescribeCodec || restrictedPluginRead) {
+    if (authorization.providerDescribeCodec || restrictedPluginInvocation) {
       const policy = await runExternalActionPhase('requester_prepare', input.currentMachineId, () => {
         assertRequesterActionPolicy(controllerInvocation?.requesterPolicy, authorization.binding);
         return true;
@@ -1512,14 +1512,14 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const guestDeploymentRead = actionId.data === ACTION_INVOKE_ACTION_ID_V1 && admittedBinding
     && admittedBinding.accountId !== admittedBinding.custodianAccountId
     && isDeploymentReadOnlyCarrierAdmissionV1(admittedBinding.deploymentReadAdmission);
-  const requesterPolicy = savedDescribeCodec || restrictedReviewBirth || delegatedPresetStart || restrictedDeploymentRead || requesterContext?.recipientTransport
+  const requesterPolicy = savedDescribeCodec || restrictedReviewBirth || delegatedPresetStart || restrictedDeploymentCarrier || requesterContext?.recipientTransport
     ? invocation?.requesterPolicy
     : controllerInvocation?.requesterPolicy && getActionSpec(actionId.data).originalExecution?.requesterCredentials === 'none'
       ? controllerInvocation.requesterPolicy : undefined;
   const context: RpcActionExecutorContext = {
     ...(apiTokenPrincipal && requesterContext?.actionsSettings ? { actionsSettings: requesterContext.actionsSettings } : {}),
     // The steps of a Team Preset's start follow the same person's choices, which came with it.
-    ...((delegatedPresetStart || guestDeploymentRead) && requesterPolicy?.actionChoices
+    ...((delegatedPresetStart || guestDeploymentRead || restrictedDeploymentCarrier) && requesterPolicy?.actionChoices
       ? { actionsSettings: requesterPolicy.actionChoices.settings } : {}),
     ...(managedSessionCreationTag ? { managedContinuationSessionCreationTag: managedSessionCreationTag,
       // An approved start goes on here. The executor matches it with the Home's record before it counts.

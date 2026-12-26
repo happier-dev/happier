@@ -11,7 +11,7 @@ import { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1, ope
 import { prepareRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -44,18 +44,27 @@ it.each([
     { guest: 'off', owner: 'allow', outcome: 'off' },
     { guest: 'ask', owner: 'allow', outcome: 'ask' },
     { guest: 'allow', owner: 'off', outcome: 'run' },
-] as const)('uses guest $guest / owner $owner at the Restricted contributed Action', async ({ guest, owner, outcome }) => {
-    const guestId = 'link-only-guest';
+    { guest: 'allow', owner: 'off', outcome: 'run', own: true },
+    { guest: 'off', owner: 'allow', outcome: 'off', write: true },
+    { guest: 'ask', owner: 'allow', outcome: 'ask', write: true },
+    { guest: 'allow', owner: 'off', outcome: 'run', write: true },
+] as const)('uses requester $guest / installed $owner at the Restricted contributed Action (own: $own, write: $write)', async example => {
+    const { guest, owner, outcome } = example;
+    const own = 'own' in example;
+    const write = 'write' in example;
+    const actionId = write ? DATABASE_STATEMENT_RUN_ACTION_ID_V1 : DATABASE_DESCRIBE_ACTION_ID_V1;
+    const action = parseQualifiedPluginActionId(actionId)!;
+    const guestId = own ? 'resource-owner' : 'link-only-guest';
     const ownerId = 'resource-owner';
     credentials.encryption = null;
     const settings = (choice: 'off' | 'ask' | 'allow') => ActionsSettingsV1Schema.parse({ v: 1,
-        actions: { [DATABASE_DESCRIBE_ACTION_ID_V1]: choice === 'off' ? { enabled: false }
+        actions: { [actionId]: choice === 'off' ? { enabled: false }
             : choice === 'ask' ? { approvalRequiredSurfaces: ['ui'] } : {} } });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({ actionsSettingsV1: settings(owner) }),
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
     let reads = 0;
     const database = definePlugin({ id: DATABASE_PLUGIN_ID_V1, version: '0.0.0', entrypoints: { daemon: './daemon.mjs' },
-        actions: { describe: { title: 'Describe database', surfaces: ['ui'], inputSchema: { type: 'object', additionalProperties: true },
+        actions: { [action.localId]: { title: 'Database', surfaces: ['ui'], inputSchema: { type: 'object', additionalProperties: true },
             resultSchema: { type: 'object', properties: { read: { type: 'boolean' } }, required: ['read'], additionalProperties: false }, run: async () => { reads++; return { read: true }; } } } });
     const target = { kind: 'machine' as const, machineId: 'resource-machine' };
     const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: database.manifest,
@@ -76,8 +85,10 @@ it.each([
         });
         const binding = { serverIdentityId: 'srv_resource', accountId: guestId, authentication: { kind: 'account' as const, tokenEpoch: 0 },
             actionId: 'action.invoke' as const, requestId: `guest-policy-${guest}`, target };
-        const input = { action: parseQualifiedPluginActionId(DATABASE_DESCRIBE_ACTION_ID_V1)!, input: {
-            operation: 'describe', target: { kind: 'managed_deployment', environment: {
+        const input = { action, input: {
+            ...(write ? { operation: 'statement.run', mode: 'write', executionMode: 'transaction',
+                statements: [{ sql: 'UPDATE test_rows SET active = 1', parameters: [] }] } : { operation: 'describe' }),
+            target: { kind: 'managed_deployment', environment: {
                 serverId: 'srv_resource', projectSourceId: 'source', environmentId: 'environment',
             }, targetLinkId: 'data-link', contribution: { pluginId: 'happier.neon', contributionId: 'database' },
             platformProjectId: 'project', branchId: 'branch', database: 'selected' },
@@ -87,9 +98,12 @@ it.each([
         const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation',
             projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: tweetnacl.randomBytes });
         const admission = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-home-proof', binding: {
-            ...binding, contributedActionId: DATABASE_DESCRIBE_ACTION_ID_V1, custodianAccountId: ownerId, machineId: target.machineId,
+            ...binding, contributedActionId: actionId, custodianAccountId: ownerId, machineId: target.machineId,
             installationId: 'installation', admittedMachineRole: 'use', accountEncryptionMode: 'plain', restrictedTarget: true,
             deploymentReadAdmission: projectDeploymentReadAdmissionV1(binding.actionId, input),
+            ...(write ? { deploymentDatabaseAccess: {
+                summary: { canRead: true, canWrite: true }, agentLevel: 'read', policyEnvironmentId: 'environment', policyRevision: 1,
+            } } : {}),
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         } });
         const invocation = projectExternalActionRequesterInvocationV1({ actionId: binding.actionId,

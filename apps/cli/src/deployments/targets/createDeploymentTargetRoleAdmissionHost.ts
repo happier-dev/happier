@@ -8,7 +8,7 @@ import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { readDeploymentTargetLinkForHost } from '../readTargetLinkForHost';
-import { isRestrictedDeploymentReadCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isRestrictedDeploymentCarrierCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createAccountArtifactStore, createCredentialedAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -108,7 +108,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
     // The receiving Action has opened the one-use box. Its Home projection powers
     // scoped reads; installed custody is used only for deployment content.
     const scopedRead = authorization && projection && captured
-        && isRestrictedDeploymentReadCodecV1(authorization.binding)
+        && isRestrictedDeploymentCarrierCodecV1(authorization.binding)
         && projection.accountId === bindingAccountId && projection.serverIdentityId === bindingServerIdentityId
         && capturedAccountId === authorization.binding.custodianAccountId
         && captured.serverIdentityId === bindingServerIdentityId && machineId === authorization.binding.machineId
@@ -218,7 +218,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         if (scopedRead) {
             const { deploymentReadAdmission, deploymentDatabaseAccess } = authorization.binding;
             if (!databaseRead || !deploymentReadAdmission || !('databaseTarget' in deploymentReadAdmission)
-                || deploymentReadAdmission.access !== 'read' || !deploymentDatabaseAccess?.summary.canRead
+                || !deploymentDatabaseAccess?.summary.canRead
                 || !sameStrictJsonValue(deploymentReadAdmission.databaseTarget, databaseRead)
                 || !captured.connectedAccountPurposes) return null;
             await assertCurrent(context);

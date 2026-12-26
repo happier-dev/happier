@@ -22,7 +22,7 @@ import { DATABASE_TARGETS_LIST_ACTION_ID_V1, isTelemetryCollectorDestructiveActi
 import { databaseAccessRefusalMessageV1, type DatabaseAccessRefusalV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
-import { isRestrictedDeploymentReadCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isRestrictedDeploymentCarrierCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readDeploymentEnvironmentInventoryPagesV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -820,8 +820,8 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             }
             const { target, admission, summary } = admitted;
             const selected = admitted.selected ?? refuse('target_mismatch');
-            const databaseRead = target.kind === 'managed_deployment' && operation === 'read'
-                && binding && isRestrictedDeploymentReadCodecV1(binding) ? target : undefined;
+            const databaseRead = target.kind === 'managed_deployment'
+                && binding && isRestrictedDeploymentCarrierCodecV1(binding) ? target : undefined;
             const bound = await bind(admission, selected, { access: operation, database: target.database, databaseRead });
             const providerRead = !databaseRead && operation === 'read' && bound.runtime.readFallbackWithoutDataRole === true;
             const useReadFallback = providerRead

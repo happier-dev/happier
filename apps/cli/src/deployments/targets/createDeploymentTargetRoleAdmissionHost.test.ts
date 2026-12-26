@@ -212,7 +212,7 @@ it('preserves Environment failure precedence over Link failure and Link array-or
     } finally { restore(); await app.close(); }
 });
 
-it('lends only the installed purpose reader for a Restricted guest’s exact managed database', async () => {
+it.each(['read', 'write'] as const)('lends only the installed purpose reader for a Restricted guest’s exact managed database (%s)', async mode => {
     const target = {
         kind: 'managed_deployment' as const,
         environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'environment' },
@@ -222,7 +222,7 @@ it('lends only the installed purpose reader for a Restricted guest’s exact man
     };
     const deploymentReadAdmission = projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, {
         action: parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1),
-        input: { target, mode: 'read', statement: 'select 1' },
+        input: { target, mode, ...(mode === 'read' ? { statement: 'select 1' } : { statements: [{ sql: 'update fixture set value = 1' }] }) },
     });
     let current = true;
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
@@ -236,7 +236,7 @@ it('lends only the installed purpose reader for a Restricted guest’s exact man
             deploymentReadAdmission,
             deploymentDatabaseAccess: {
                 agentLevel: 'read', policyEnvironmentId: 'environment', policyRevision: 1,
-                summary: { canRead: true, canWrite: false, reason: 'database_not_an_editor' },
+                summary: { canRead: true, canWrite: mode === 'write', ...(mode === 'read' ? { reason: 'database_not_an_editor' } : {}) },
             },
         },
     });

@@ -71,7 +71,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild, readReviewedExternalActionInput, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
 import { doesWorkspaceSyncCopyRetirementRootMatchV1, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
-import { isRestrictedDeploymentReadCodecV1, openExternalActionRequesterAccountContextV1, openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isRestrictedDeploymentCarrierCodecV1, openExternalActionRequesterAccountContextV1, openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { deploymentOperationForRootActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReferenceServiceListEnvironmentIdV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { readDeploymentChildRpcV1, doesDeploymentChildInputMatchRootV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
@@ -2355,7 +2355,7 @@ export class RpcHandlerManager {
         if (isSessionDeploymentTelemetryReadAdmissionV1(read.data) || 'savedHealthWatcher' in read.data) return true;
         if (request.method !== this.getPrefixedMethod(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1) || readRecord(params.envelope).v !== 2) return false;
         const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(params.executionAuthorization);
-        return authorization.success && isRestrictedDeploymentReadCodecV1(authorization.data.binding);
+        return authorization.success && isRestrictedDeploymentCarrierCodecV1(authorization.data.binding);
     }
 
     private readServerOriginRpcFamily(request: RpcRequest) {
