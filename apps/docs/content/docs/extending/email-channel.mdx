@@ -234,7 +234,8 @@ On the same machine, Happier materializes files in the Session's attachment fold
 PDF text layers and `text/*` are also inlined with untrusted/forwarded provenance,
 so an exclusive MCP-only recipe can read their text without a file tool.
 
-Across machines, inline text remains available, but the file outcome is
+Across machines, the Session names each file that isn't available there and quotes the
+text of text files and PDFs. The file outcome is
 `{ kind: 'unavailable', reason: 'attachmentNotAvailableOnThisMachine' }`.
 Use the connection's machine for Sessions that need image or binary files.
 Cross-machine byte transfer remains a follow-up; outbound attachments are outside

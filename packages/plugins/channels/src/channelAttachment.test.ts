@@ -245,7 +245,9 @@ describe('Channels file attachment', () => {
     expect(result).toMatchObject({ attachments: [{ status: 'ready',
       data: { file: { kind: 'unavailable', reason: 'attachmentNotAvailableOnThisMachine' } },
     }] });
-    expect(result).toMatchObject({ inputText: expect.stringContaining(attachment.text) });
+    // A person reads this text too: the missing file by name, then what it says, quoted line by line.
+    expect(result).toMatchObject({ inputText: expect.stringMatching(new RegExp(`isn't available on this machine\\. Its text:\n\n> ${attachment.text}`)) });
+    expect(result).toMatchObject({ inputText: expect.not.stringContaining('happier_channel_attachment') });
     expect(result).toMatchObject({ inputText: expect.stringContaining('Original inline mail') });
     if (attachment.mediaType === 'text/plain') expect(JSON.stringify(result).length).toBeGreaterThan(16 * 1024);
     expect(JSON.stringify(result)).toContain('Attachment not available on this machine');
@@ -258,7 +260,7 @@ describe('Channels file attachment', () => {
     expect(result).toMatchObject({ attachments: [{ status: 'ready',
       data: { file: { kind: 'unavailable', reason: 'attachmentNotAvailableOnThisMachine' } },
     }] });
-    expect(result).toMatchObject({ inputText: expect.stringContaining('Original inline mail') });
+    expect(result).toMatchObject({ inputText: expect.stringMatching(/Original inline mail[\s\S]*isn't available on this machine\./) });
     expect(fileBytes).toBeNull();
   });
 

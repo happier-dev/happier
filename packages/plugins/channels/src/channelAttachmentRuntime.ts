@@ -178,6 +178,12 @@ export async function readChannelFileInputs(
   });
 }
 
+/** Shown in the Session as well, so it is written for a person. The quote marks where the file's text ends. */
+function remoteFileNotice(value: ChannelFileValueV1, text: string | undefined): string {
+  const missing = `The file ${JSON.stringify(value.descriptor.name)} isn't available on this machine.`;
+  return text === undefined ? missing : `${missing} Its text:\n\n${text.trimEnd().split(/\r\n|\r|\n/).map(line => `> ${line}`).join('\n')}`;
+}
+
 /** Remote Sessions keep inline text at admission; local dispatch consumes bytes and text together. */
 export async function prepareChannelFileSessionInput(input: Readonly<{
   text: string;
@@ -185,19 +191,22 @@ export async function prepareChannelFileSessionInput(input: Readonly<{
   sessionId: string;
 }>, context: PluginInvocationContext): Promise<Readonly<{ text: string }>> {
   const sections = [input.text];
-  const values = input.attachments.map(attachment => ChannelFileValueV1Schema.parse(attachment.value.value))
-    .filter(value => attachmentMime(value.descriptor.mediaType).startsWith('text/') || attachmentMime(value.descriptor.mediaType) === 'application/pdf');
+  const values = input.attachments.map(attachment => ChannelFileValueV1Schema.parse(attachment.value.value));
   if (values.length === 0) return { text: input.text };
-  const fetch = operationFiles(values, context);
+  const hasText = (value: ChannelFileValueV1) => attachmentMime(value.descriptor.mediaType).startsWith('text/')
+    || attachmentMime(value.descriptor.mediaType) === 'application/pdf';
+  const fetch = operationFiles(values.filter(hasText), context);
   const readConnection = operationConnections(context);
   const session = await context.services.sessions.get(input.sessionId, { signal: context.signal });
   const summary = await session?.summary({ signal: context.signal });
   const inlineSections = await mapWithConcurrency(values, CHANNEL_ATTACHMENT_FETCH_CONCURRENCY, context.signal, async (value) => {
-    const connection = await readConnection(value);
-    if (summary?.machineId === connection.transportOrigin.machineId) return undefined;
-    const text = await inlineText(await fetch(value, connection), value.descriptor.mediaType);
+    // A file without text only gets a notice here; dispatch reports a connection it can't read.
+    const connection = hasText(value) ? await readConnection(value) : await readConnection(value).catch(() => undefined);
+    if (!connection || summary?.machineId === connection.transportOrigin.machineId) return undefined;
+    if (!hasText(value) && summary?.machineId === undefined) return undefined;
+    const text = hasText(value) ? await inlineText(await fetch(value, connection), value.descriptor.mediaType) : undefined;
     context.signal.throwIfAborted();
-    return text === undefined ? undefined : attachmentContext(value, { text });
+    return remoteFileNotice(value, text);
   });
   for (const section of inlineSections) {
     if (section !== undefined) sections.push(section);
