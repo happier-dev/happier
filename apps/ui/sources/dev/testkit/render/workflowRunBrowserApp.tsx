@@ -9,7 +9,8 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ExpoRoot } from 'expo-router/build/ExpoRoot';
 import { UnistylesRuntime } from 'react-native-unistyles';
 import { AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
-import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { GetOtherAccountFollowResponseV1Schema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
+import { parseOtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/followSourceRefTransportV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowDefinitionV1Schema, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowRunStateV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -20,10 +21,12 @@ import { DestinationInstanceHost } from '@/components/appShell/workspace/Destina
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
+import { MobileBottomChromeHost } from '@/components/navigation/mobile/chrome/MobileBottomChromeHost';
 import { AppShellMaterialFrame } from '@/components/navigation/shell/AppShellMaterialFrame';
 import { GlassMaterialRuntime } from '@/components/ui/glass/GlassMaterialRuntime';
 import { WorkflowRunScreen } from '@/components/workflows/screens/WorkflowRunScreen';
-import { WorkflowsColumn } from '@/components/workflows/column/WorkflowsColumn';
+import { WorkflowsRunsRoute } from '@/app/(app)/workflows/runs';
 import { InboxPage } from '@/app/(app)/inbox';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/UniversalSearchRuntimeContext';
@@ -32,13 +35,16 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { createRootLayoutFeaturesResponse } from '../fixtures/featureFixtures';
 import { configureSessionDraftRepository, writeNewSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
-import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { WorkflowRunListRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ModalProvider } from '@/modal';
 import { storage } from '@/sync/domains/state/storage';
 import { upsertServerProfileOnly, setActiveServer, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot, getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { createAccountTokenForTests } from '../fixtures/accountToken';
+import { createExternalActionAccountHttpBoundary } from '../harness/externalActionAccountHttpBoundary';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -46,7 +52,13 @@ import { createWorkflowRunSummaryFixture, createWorkflowInvocationIndexFixture }
 import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
-import { createMachineFixture } from '../fixtures/machineFixtures';
+import {
+    createHydratedPlainMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture,
+} from '../fixtures/machineFixtures';
+import { createPlainAccountReadHttpResponse } from '../fixtures/accountEncryptionCurrentness';
+import { createAccountKvHttpFixture } from '../fixtures/accountKvHttpFixture';
+import { createWorkflowActionHttpTransport } from '../fixtures/workflowActionHttpTransport';
+import { applyProjectAccountRowsFixture } from '../fixtures/projectAccountRows';
 import { installUrlMirror } from './workspaceHistoryBrowserBoundary';
 import { WorkspaceBrowserPresentation } from './WorkspaceBrowserPresentation';
 import { createWorkflowRunReleaseScene } from './workflowRunDesignScene';
@@ -63,6 +75,8 @@ const search = { open: () => {}, buildCommands: () => [] };
 export async function mount(phone: boolean, theme: 'light' | 'dark', initialState: WorkflowRunStateV1 = 'waiting_for_review', defaultWaitName = false, requiredAnswer = false, seams = false, columnProject = false,
     /** `release`: the design lab's multi-lane Run (DESIGN-13) through the same real owners. */
     scene: 'hold' | 'release' | 'release-failed' | 'release-review' | 'release-usage-limit' = 'hold') {
+    // The real app entry registers this runtime before rendering feature routes.
+    await import('@/sync/syncEngine');
     const failedScene = scene === 'release-failed' || scene === 'release-usage-limit';
     const design = scene === 'hold' ? null : createWorkflowRunReleaseScene({ runId, rootId, holdId, failed: failedScene,
         ...(scene === 'release-usage-limit' ? { usageLimitResetAtMs: Date.parse('2026-10-20T12:00:00.000Z') } : {}), review: scene === 'release-review' });
@@ -77,9 +91,12 @@ export async function mount(phone: boolean, theme: 'light' | 'dark', initialStat
         document: { text: 'Check **the release notes** before continuing. Are the changes ready to share?', references: [], attachments: [] },
         result: resultContract,
     }] });
+    const project = columnProject ? { machineId: 'machine-a', directory: '/home/ubuntu/happier', workspaceRefId: 'release-project' } : undefined;
     let run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: accountId, machineId: 'machine-a',
-        state: initialState, origin: { kind: 'direct' }, revision: 7, attentionRequired: initialState === 'waiting_for_review' || (design !== null && !failedScene) });
-    // Exact server projection: succeeded + pending custody + existing invocation
+        state: initialState, origin: { kind: 'direct' }, revision: 7, ...(project ? { where: project } : {}),
+        invocationAttentionRequired: initialState === 'waiting_for_review' || (design !== null && !failedScene),
+        attentionRequired: initialState === 'waiting_for_review' || (design !== null && !failedScene) });
+    // Exact server projection: terminal Run with an existing invocation
     // (workflowRunService.ts#deriveWorkflowRunAvailability), not UI-derived policy.
     const completedAvailability = {
         pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false, inspectExecution: true,
@@ -127,32 +144,76 @@ export async function mount(phone: boolean, theme: 'light' | 'dark', initialStat
                 parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt }, progress }));
         return [index.id, { index, contentEnvelope, parentRevision: run.revision }] satisfies [string, BrowserRow];
     }));
+    const projectProgress = (row: BrowserRow | undefined) => row ? { index: row.index, contentEnvelope: row.contentEnvelope } : null;
+    const heldProgress = () => projectProgress([...rows.values()].find(row => row.index.lifecycle === 'waiting_for_review'));
     const operations: string[] = [];
     let pendingStart: { runId: string; resolve: (reply: unknown) => void } | null = null;
     const admitted = new Map<string, { run: WorkflowRunSummaryV1; acceptedEnvelope: string }>();
-    Object.assign(globalThis, { runBrowserMachineRpc: async (request: { method: string; payload: unknown }) => {
-        operations.push(`rpc:${request.method}`);
-        if (request.method !== getActionSpec('workflow.run.start').bindings?.rpcMethod) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-        const targeted = TargetedActionRpcRequestV1Schema.safeParse(request.payload);
-        const start = WorkflowRunStartRequestV1Schema.parse(targeted.success ? targeted.data.input : request.payload);
-        return await new Promise<unknown>(resolve => { pendingStart = { runId: start.runId, resolve }; });
-    } });
+    if (columnProject) {
+        const triggerRunId = '77777777-7777-4777-8777-777777777777';
+        const origin = { kind: 'automation', automationId: 'release-trigger' } as const;
+        const summary = createWorkflowRunSummaryFixture({ id: triggerRunId, ownerAccountId: accountId, machineId: 'machine-a',
+            origin, state: 'succeeded', startedBy: 'trigger', availability: completedAvailability, workflowCustodyState: 'settled', where: project });
+        const snapshot = WorkflowAcceptedSnapshotV1Schema.parse({ ...acceptedSnapshot, source: origin, startedBy: 'trigger', metadata: { title: 'Scheduled release review' } });
+        admitted.set(triggerRunId, { run: summary, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+            sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: triggerRunId },
+                acceptedSnapshot: snapshot })) });
+    }
     const transportReads: Array<Readonly<{ operation: string; state: WorkflowRunStateV1; revision: number }>> = [];
     const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+    const accountKv = createAccountKvHttpFixture();
+    const machineOverrides = { id: 'machine-a', activeAt: Date.now(), accessClass: 'full' as const,
+        ...(seams || design !== null ? { metadata: { ...createMachineFixture().metadata!,
+            ...(seams ? { homeDir: '/home/ubuntu' } : {}),
+            ...(design !== null ? { displayName: 'MacBook Pro' } : {}) } } : {}) };
+    const machineRow = createPlainMachineRowFixture({ id: machineOverrides.id, accountId,
+        machine: createMachineFixture({ ...machineOverrides, presenceProtocolVersion: 1 }) });
+    const serverIdentityId = 'srv_workflow_run_browser';
+    const startBoundary = await createExternalActionAccountHttpBoundary({
+        serverUrl: location.origin, serverIdentityId, accountId,
+        machineId: machineOverrides.id, installationId: 'workflow-run-browser-installation',
+        machine: { ...machineOverrides, presenceProtocolVersion: 1 }, actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+        tokenEpoch: 0,
+        execute: input => {
+            const start = WorkflowRunStartRequestV1Schema.parse(input);
+            return new Promise<unknown>(resolve => { pendingStart = { runId: start.runId, resolve }; });
+        },
+        failure: result => {
+            const parsed = ActionExecuteFailureSchema.safeParse(result);
+            return parsed.success ? parsed.data : null;
+        },
+    });
+    const features = createRootLayoutFeaturesResponse({
+        features: { automations: { enabled: true }, workflows: { enabled: true }, sessions: { following: { enabled: true } } },
+        capabilities: { serverIdentity: { serverIdentityId } },
+    });
+    const accountTransport = createWorkflowActionHttpTransport({
+        fixtureResponse: async () => { throw new Error('Unexpected non-settings Account action'); },
+        accountId: () => accountId,
+    });
     setRuntimeFetch(async (url, init) => {
-        const path = new URL(String(url)).pathname;
+        const requestUrl = new URL(String(url));
+        const path = requestUrl.pathname;
         operations.push(`http:${path}`);
         if (path === '/health' || path === '/v1/auth/ping') return json({});
-        if (path === '/v1/features') return json({ features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {
-            accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
-                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
-        } });
-        if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
-        if (path === '/v2/account/settings') return json({ content: null, version: 0 });
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return json(features);
+        if (path === SESSION_FOLLOW_HTTP_PATHS_V1.otherSource && (!init?.method || init.method === 'GET')) {
+            const source = parseOtherFollowSourceRefV1(requestUrl.searchParams.get('sourceRef') ?? '');
+            return source?.kind === 'workflow_run' && source.runId === runId
+                ? json(GetOtherAccountFollowResponseV1Schema.parse({ follow: null })) : json({ error: 'run_not_found' }, 404);
+        }
+        if (path === '/v2/account/settings') return accountTransport.fetch(url, init);
+        const started = await startBoundary.handle(requestUrl, init);
+        if (started) return started;
         if (path === '/v1/artifacts') return json({ artifacts: [] });
-        if (path === '/v1/account/encryption/currentness') return json({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
-            updatedAt: 0, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
-        // The real Run notification owner reads Account-inline Automations.
+        if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
+            return createMachineReadBatchResponseFixture(init.body, id => id === machineOverrides.id ? machineRow : null);
+        }
+        if (path === '/v1/machines/machine-a' && (init?.method ?? 'GET') === 'GET') return json({ machine: machineRow });
+        const accountResponse = createPlainAccountReadHttpResponse(path, init);
+        if (accountResponse) return accountResponse;
+        const kvResponse = await accountKv.handleFetch(url, init);
+        if (kvResponse) return kvResponse;
         if (path === '/v3/automations' && (!init?.method || init.method === 'GET')) {
             return json(AutomationDefinitionListResponseSchema.parse({ automations: [], nextCursor: null }));
         }
@@ -167,19 +228,33 @@ export async function mount(phone: boolean, theme: 'light' | 'dark', initialStat
             const other = admitted.get(String(operation.runId));
             if (operation.runId !== runId && !other) return json({ error: 'run_not_found' }, 404);
             return json({ run: other?.run ?? run, acceptedEnvelope: other?.acceptedEnvelope ?? acceptedEnvelope,
-                checkpointEnvelope: null, resultEnvelope: null, keyCensus: { ...keyCensus, runId: String(operation.runId) } });
+                checkpointEnvelope: null, resultEnvelope: null, keyCensus: { ...keyCensus, runId: String(operation.runId) },
+                rootProgress: other ? null : projectProgress(rows.get(rootId)), heldProgress: other ? null : heldProgress() });
         }
         // Mirror listWorkflowRuns' opaque HTTP projection, including the census
         // for plain Accounts: the public Action opens the private sidecars itself.
         if (operation.operation === 'list') {
-            const attention = operation.request !== null && typeof operation.request === 'object'
-                && 'attention' in operation.request && operation.request.attention === 'required';
-            const held = attention ? [...rows.values()].filter(row => row.index.lifecycle === 'waiting_for_review')
-                .sort((a, b) => BigInt(a.index.sequence) < BigInt(b.index.sequence) ? -1 : 1)[0] : undefined;
-            return json({ runs: [run], acceptedEnvelopesByRunId: { [runId]: acceptedEnvelope },
-            keyCensusByRunId: { [runId]: keyCensus }, rootProgressByRunId: {
-                [runId]: { index: rows.get(rootId)!.index, contentEnvelope: rows.get(rootId)!.contentEnvelope },
-            }, ...(attention ? { heldProgressByRunId: { [runId]: held ? { index: held.index, contentEnvelope: held.contentEnvelope } : null } } : {}) });
+            const request = WorkflowRunListRequestV1Schema.parse(operation.request);
+            const attention = request.attention === 'required';
+            const selected = (request.runId === runId ? [{ run, acceptedEnvelope }]
+                : request.runId ? [admitted.get(request.runId)].filter(row => row !== undefined)
+                    : [{ run, acceptedEnvelope }, ...admitted.values()]).filter(row =>
+                (!request.runIds || request.runIds.includes(row.run.id))
+                && (!request.states || request.states.includes(row.run.state))
+                && (!attention || row.run.attentionRequired));
+            const membership = request.projection === 'membership';
+            const includeHeld = request.projection === undefined && (attention || request.runId !== undefined || request.runIds !== undefined);
+            const includesMainRun = selected.some(row => row.run.id === runId);
+            return json({
+                projection: request.projection,
+                runs: selected.map(row => row.run),
+                acceptedEnvelopesByRunId: membership ? {} : Object.fromEntries(selected.map(row => [row.run.id, row.acceptedEnvelope])),
+                keyCensusByRunId: membership ? {} : Object.fromEntries(selected.map(row => [row.run.id, { ...keyCensus, runId: row.run.id }])),
+                rootProgressByRunId: request.projection === undefined && includesMainRun
+                    ? { [runId]: projectProgress(rows.get(rootId)) } : {},
+                ...(includeHeld ? { heldProgressByRunId: !membership && includesMainRun
+                    ? { [runId]: heldProgress() } : {} } : {}),
+            });
         }
         if (operation.operation === 'run-key.census') return json(keyCensus);
         if (operation.operation === 'invocations.list') {
@@ -198,7 +273,7 @@ export async function mount(phone: boolean, theme: 'light' | 'dark', initialStat
         if (operation.operation === 'invocations.complete_review') {
             const row = rows.get(String(operation.invocationId));
             if (!row || row.index.contentRevision !== operation.expectedContentRevision) return json({ error: 'currentness_conflict' }, 409);
-            run = { ...run, state: 'succeeded', revision: run.revision + 1, availability: completedAvailability };
+            run = { ...run, state: 'succeeded', attentionRequired: false, invocationAttentionRequired: false, revision: run.revision + 1, availability: completedAvailability };
             const completed = { ...row, contentEnvelope: String(operation.contentEnvelope),
                 index: { ...row.index, contentRevision: String(BigInt(row.index.contentRevision) + 1n), lifecycle: 'completed' as const },
                 parentRevision: run.revision };
@@ -207,29 +282,39 @@ export async function mount(phone: boolean, theme: 'light' | 'dark', initialStat
         }
         return json({ error: 'run_not_found' }, 404);
     });
-    const home = await upsertServerProfileOnly({ serverUrl: location.origin, name: 'Browser Home' });
-    const token = `e30.${btoa(JSON.stringify({ sub: accountId })).replaceAll('=', '')}.signature`;
+    await upsertServerProfileOnly({ serverUrl: location.origin, name: 'Browser Home' });
+    const home = await setServerProfileIdentityForUrl(location.origin, serverIdentityId);
+    if (!home) throw new Error('Unable to register the browser fixture Home');
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const stored = await TokenStorage.setCredentialsForServerUrlWithRollback(home.serverUrl, { serverId: serverIdentityId }, credentials);
+    if (!stored) throw new Error('Unable to store the browser fixture Account');
     await setActiveServer({ serverId: home.id });
-    await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token });
-    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-    primeServerFeaturesSnapshot({ serverId: home.id, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse() } });
-    storage.setState({ profileScope: { serverId: home.id, accountId }, isDataReady: true, isSessionDraftsReady: true,
+    const selected = getActiveServerSnapshot();
+    const { serverId } = selected;
+    publishAppliedActiveServerSnapshot(selected);
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    storage.setState({ profileScope: { serverId, accountId }, isDataReady: true, isSessionDraftsReady: true,
+        settingsScope: { serverId, accountId }, settingsVersion: 1,
         settings: { ...settingsDefaults, experiments: true, featureToggles: { automations: true } },
-        machines: { 'machine-a': createMachineFixture({ id: 'machine-a', activeAt: Date.now(),
-            ...(seams ? { metadata: { ...createMachineFixture().metadata!, homeDir: '/home/ubuntu' } } : {}),
-            ...(design !== null ? { metadata: { ...createMachineFixture().metadata!, displayName: 'MacBook Pro' } } : {}) }) },
+        machines: { [machineOverrides.id]: createHydratedPlainMachineFixture({ id: machineOverrides.id, accountId, machine: machineOverrides }) },
         workflowRunListWindows: {}, workflowRunsById: {}, workflowRunInvocationsByRunId: {} });
+    if (project) {
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [{
+            id: project.workspaceRefId, serverId, machineId: project.machineId,
+            rootPath: project.directory, createdAtMs: 1,
+        }] });
+    }
     if (seams) {
         const approval = ApprovalRequestV1Schema.parse({ v: 1, status: 'open', createdAtMs: Date.now(), updatedAtMs: Date.now(),
             createdBy: { surface: 'session_agent', sessionId: 'session-opaque-approval-fixture' },
             actionId: 'session.spawn_new', actionArgs: {}, summary: 'session.spawn_new — session-opaque-approval-fixture' });
-        const header = buildApprovalRequestArtifactHeaderV1(approval, { legacyServerId: home.id });
+        const header = buildApprovalRequestArtifactHeaderV1(approval, { legacyServerId: serverId });
         storage.getState().applyArtifacts([{ id: '44444444-4444-4444-8444-444444444444', header, title: header.title,
             body: JSON.stringify(approval), isDecrypted: true, storageMode: 'plain', headerVersion: 1, bodyVersion: 1,
             seq: 1, createdAt: approval.createdAtMs, updatedAt: approval.updatedAtMs }]);
         await prepareSessionDraftPersistenceStorage();
-        configureSessionDraftRepository({ scope: { serverId: home.id, accountId }, syncEnabled: false });
-        writeNewSessionDraft({ scope: { serverId: home.id, accountId }, draftId: '99999999-9999-4999-8999-999999999999',
+        configureSessionDraftRepository({ scope: { serverId, accountId }, syncEnabled: false });
+        writeNewSessionDraft({ scope: { serverId, accountId }, draftId: '99999999-9999-4999-8999-999999999999',
             patch: { text: 'Unsent Session draft' }, materializationIntent: 'seeded' });
     }
     let navigation: WorkspaceNavigationContextValue;
@@ -242,18 +327,23 @@ export async function mount(phone: boolean, theme: 'light' | 'dark', initialStat
             const pathname = tab.target.kind === 'workflowRun' ? `/workflows/runs/${tab.target.params.runId}`
                 : tab.target.params.workspacePathname ?? (tab.target.kind === 'inbox' ? '/inbox' : '/workflows/runs');
             const isRun = tab.target.kind === 'workflowRun';
-            const seamBody = tab.target.kind === 'inbox' ? <InboxPage /> : isRun ? <WorkflowRunScreen /> : <WorkflowsColumn surface="page" />;
+            const seamBody = tab.target.kind === 'inbox' ? <InboxPage /> : isRun ? <WorkflowRunScreen /> : <WorkflowsRunsRoute />;
             return <AppShellMaterialFrame showChrome={!phone} dragEnabled={false} leftOffsetPx={0} sidebarWidth={0}
                 titleStrip={null} rail={null} column={null} peek={null}>
                 {seams ? <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={pathname}
                     focused visible phone={phone} navigation={current.navigationForTab(tab.id)}>{seamBody}</DestinationInstanceHost>
                     : tab.target.kind === 'workflowRun' ? <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={runHref}
-                    focused visible phone={phone} navigation={current.navigationForTab(tab.id)}><WorkflowRunScreen /></DestinationInstanceHost>
+                    focused visible phone={phone} navigation={current.navigationForTab(tab.id)}>
+                        <WorkflowRunScreen />
+                        {phone ? <MobileBottomChromeHost /> : null}
+                    </DestinationInstanceHost>
                     : <button id="open-run" onClick={() => current.openHref(runHref)}>Open Run</button>}
             </AppShellMaterialFrame>;
         }}</WorkspaceProvider>;
     }
-    function RoutedApp() { return <ModalProvider><AppPaneProvider><App /></AppPaneProvider></ModalProvider>; }
+    function RoutedApp() {
+        return <ModalProvider><AppPaneProvider><MainAppTabStateProvider><App /></MainAppTabStateProvider></AppPaneProvider></ModalProvider>;
+    }
     const routes = new Map<string, () => React.ReactElement>([
         ['./index.tsx', RoutedApp], ['./[...workspace].tsx', RoutedApp],
     ]);
@@ -265,10 +355,9 @@ export async function mount(phone: boolean, theme: 'light' | 'dark', initialStat
     }, { keys: () => [...routes.keys()], resolve: (id: string) => id, id: 'run-browser-fixture' });
     installUrlMirror();
     root.render(<WorkspaceBrowserPresentation><SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight },
-        insets: { top: 0, right: 0, bottom: 0, left: 0 } }}><InjectedAuthProvider credentials={null}><UniversalSearchRuntimeProvider value={search}>
+        insets: { top: 0, right: 0, bottom: 0, left: 0 } }}><InjectedAuthProvider credentials={credentials}><UniversalSearchRuntimeProvider value={search}>
         <GlassMaterialRuntime><ExpoRoot context={context} location={new URL(window.location.href)} /></GlassMaterialRuntime></UniversalSearchRuntimeProvider></InjectedAuthProvider></SafeAreaProvider></WorkspaceBrowserPresentation>);
-    return { reviewId: '55550004-5555-4555-8555-555555555555', ready: () => Boolean(navigation?.active)
-        && document.documentElement.style.getPropertyValue('--happier-glass-floating-opacity') !== '', themeName: () => UnistylesRuntime.themeName,
+    return { reviewId: '55550004-5555-4555-8555-555555555555', ready: () => Boolean(navigation?.active), themeName: () => UnistylesRuntime.themeName,
         canvasColor: () => UnistylesRuntime.getTheme().colors.background.canvas,
         open: (href: string) => navigation.openHref(href), runHref, holdId,
         operations: () => [...operations],
@@ -296,24 +385,36 @@ export async function mount(phone: boolean, theme: 'light' | 'dark', initialStat
                     historyRevision: invocations.history.parentRevision, attentionRevision: invocations.attention.parentRevision } : null };
         },
         storedRunState: () => storage.getState().workflowRunsById[workflowRunStoreKey(runId)]?.summary?.state ?? null,
-        setRunState: (state: WorkflowRunStateV1) => { run = { ...run, state, revision: run.revision + 1 };
-            publishHomeAccountChange(home.id, [`workflow-run:${runId}`]); },
+        setRunState: (state: WorkflowRunStateV1) => {
+            const waiting = state === 'waiting_for_review';
+            const failureUnseen = state === 'failed';
+            run = { ...run, state, revision: run.revision + 1, failureUnseen,
+                ...(failureUnseen ? { availability: completedAvailability, workflowCustodyState: 'settled', finishedAt: run.updatedAt } : {}),
+                attentionRequired: waiting || failureUnseen, invocationAttentionRequired: waiting };
+            publishHomeAccountChange(serverId, [`workflow-run:${runId}`]); },
         setCompletedLeaves: () => { const row = rows.get(holdId)!;
             run = { ...run, revision: run.revision + 1 };
             rows.set(holdId, { ...row, index: { ...row.index, lifecycle: 'completed',
                 contentRevision: String(BigInt(row.index.contentRevision) + 1n) }, parentRevision: run.revision });
-            publishHomeAccountChange(home.id, [`workflow-run:${runId}`]); },
+            publishHomeAccountChange(serverId, [`workflow-run:${runId}`]); },
         setCompleted: () => {
-            run = { ...run, state: 'succeeded', attentionRequired: false, revision: run.revision + 1, availability: completedAvailability,
-                ...(design !== null ? { workflowCustodyState: 'settled' as const } : {}) };
+            run = { ...run, state: 'succeeded', attentionRequired: false, invocationAttentionRequired: false, revision: run.revision + 1, availability: completedAvailability,
+                workflowCustodyState: 'settled' };
             // A settled Run has reached its last steps (the design scene stops before them while running).
             for (const row of design?.lateRows ?? []) rows.set(row.index.id, { index: row.index,
                 contentEnvelope: row.progress === null ? null : sealProgress(row.index, row.progress), parentRevision: run.revision });
             for (const row of rows.values()) {
-                rows.set(row.index.id, { ...row, index: { ...row.index, lifecycle: 'completed',
-                    contentRevision: String(BigInt(row.index.contentRevision) + 1n) }, parentRevision: run.revision });
+                const index = { ...row.index, lifecycle: 'completed' as const,
+                    contentRevision: String(BigInt(row.index.contentRevision) + 1n) };
+                const contentEnvelope = design === null && seams && index.id === rootId
+                    ? sealProgress(index, WorkflowProgressEnvelopeV1Schema.parse({
+                        kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+                        blockKind: 'root', attempt: index.attempt, logicalInvocationRecordId: index.id,
+                        stepProgress: { completed: 1, skipped: 0, total: 1 },
+                    })) : row.contentEnvelope;
+                rows.set(index.id, { ...row, index, contentEnvelope, parentRevision: run.revision });
             }
-            publishHomeAccountChange(home.id, [`workflow-run:${runId}`]);
+            publishHomeAccountChange(serverId, [`workflow-run:${runId}`]);
         },
     };
 }

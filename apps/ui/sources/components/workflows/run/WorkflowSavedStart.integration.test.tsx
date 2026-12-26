@@ -1,10 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-    ArtifactAccessRecipientCensusResponseV1Schema} from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import {
-    CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import {
     WorkflowDefinitionGetResultV1Schema,
     WorkflowRunStartRequestV1Schema,
@@ -13,35 +10,38 @@ import {
 import {
     WorkflowRunAdmissionPreparationResultV1Schema,
     WorkflowRunRecipientCensusResponseV1Schema,
-    WorkflowRunRecipientKeyEnvelopesV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import {
-    WorkflowDefinitionV1Schema} from '@happier-dev/protocol/workflows/workflowV1';
-import {
-    createAccountScopedCryptoMaterialSnapshotV1} from '@happier-dev/protocol/crypto/accountScopedCipher';
-import {
-    convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import {
-    createWorkflowAccountRunActionOwner} from '@happier-dev/protocol/actions/executor/workflowRunActions';
-import {
-    resolveWorkflowRunDataKeyV1} from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+    WorkflowRunRecipientKeyEnvelopesV1Schema,
+} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import {
     openWorkflowAcceptedSnapshotStoredEnvelopeV1,
-    parseWorkflowStoredContentEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import {
-    type AvailableAutomationAccountEncryptionV1} from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+    parseWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { type AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { renderScreen } from '@/dev/testkit';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import type { Artifact, ArtifactCreateRequest } from '@/sync/domains/artifacts/artifactTypes';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
-import { createArtifactReadBatchHttpResponse, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { t } from '@/text';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 
@@ -104,24 +104,33 @@ describe('saved editor Start through the real front door and Account admission',
             document: { text: 'Reviewed unsaved prompt', references: [], attachments: [] } }] };
         vi.stubGlobal('React', React);
         installShippedNativeFrameScheduler();
-        const restorePlatform = withPopoverWebGlobals();
+        const restorePlatform = withPopoverWebGlobals({ frameScheduler: globalThis.requestAnimationFrame });
         disposals.push(async () => restorePlatform());
+        vi.stubGlobal('Image', class { src = ''; });
         await loadSyncSingletonForTests();
         const secret = new Uint8Array(32).fill(24);
-        const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } });
-        const encryption: AvailableAutomationAccountEncryptionV1 = mode === 'plain'
-            ? { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: null } }
-            : { kind: 'available', material, witness: { mode, version: 1,
-                contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
         const token = createAccountTokenForTests(accountId, { currentAccount: true });
         const credentials = mode === 'plain' ? { token } : { token, secret: Buffer.from(secret).toString('base64url') };
+        const material = mode === 'e2ee' ? resolveAccountScopedCryptoMaterialFromCredentials(credentials, true) : null;
+        const snapshot = material ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }) : null;
+        const encryption: AvailableAutomationAccountEncryptionV1 = snapshot
+            ? { kind: 'available', material: snapshot, witness: { mode: 'e2ee', version: 1, contentKeyFingerprint:
+                convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint) } }
+            : { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
         const serverUrl = `https://saved-start-${crypto.randomUUID()}.test`;
         const serverIdentityId = 'srv_saved_workflow_start';
+        const recipient = mode === 'e2ee'
+            ? await makeSignedAccountResourceRecipient({ recoverySecret: secret, homeId: serverIdentityId, accountId })
+            : null;
+        const ordinaryCurrentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
+        const sealingCurrentness = { ...ordinaryCurrentness, ...recipient?.projection };
+        const purposes = createConnectedPurposeCatalogHttpBoundary({ mode, material });
         let dispatch: (input: unknown) => Promise<unknown> = async () => { throw new Error('start_fixture_not_ready'); };
         let deliveredRequesterToken: string | undefined;
         const external = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId,
             machineId: 'machine-1', actionId: 'workflow.run.start', tokenEpoch: 0,
-            ...(fixture === 'shared' ? { custodian: { accountId: 'machine-owner', displayName: 'Machine owner' } } : {}),
+            ...(fixture === 'shared' ? { custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+                accessClass: 'full', installationId: 'saved-start-installation' } : {}),
             ...(mode === 'e2ee' ? { encryption: await createEncryptionFromAuthCredentials(credentials) } : {}),
             execute: (input, context) => {
                 deliveredRequesterToken = context.requesterAccountContext.token;
@@ -130,13 +139,20 @@ describe('saved editor Start through the real front door and Account admission',
                 const parsed = ActionExecuteFailureSchema.safeParse(value);
                 return parsed.success ? parsed.data : null;
             } });
-        const artifacts = new Map<string, Artifact>();
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: mode });
         const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
         const account = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials,
             request: async (url, init) => {
-                const handled = await external.handle(new URL(String(url)), init);
-                if (handled) return handled;
-                const path = new URL(String(url)).pathname;
+                const requestUrl = new URL(String(url));
+                const { pathname: path, search } = requestUrl;
+                const handled = await external.handle(requestUrl, init);
+                if (handled) {
+                    if (fixture !== 'shared' || path !== '/v1/machines/machine-1/access' || !handled.ok) return handled;
+                    const access = MachineAccessGrantsListResponseV1Schema.parse(await handled.json());
+                    return json(MachineAccessGrantsListResponseV1Schema.parse({
+                        ...access, access: { ...access.access, effectiveAccessClass: external.machine.accessClass },
+                    }));
+                }
                 if (path === '/health') return json({});
                 if (path === '/v1/features' || path === '/v1/features/authenticated') return json({ features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {
                     accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
@@ -144,40 +160,13 @@ describe('saved editor Start through the real front door and Account admission',
                 } });
                 if (path === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
                 if (path === '/v2/account/settings') return json({ content: null, version: 0 });
-                if (path === '/v1/account/encryption/currentness') return json({ ...encryption.witness, signingKeyFingerprint: null, updatedAt: 0,
-                    recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } });
+                if (path + search === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return json(sealingCurrentness);
+                if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return json(ordinaryCurrentness);
                 if (path === '/v3/automations') return json({ automations: [], nextCursor: null });
-                if (path === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), artifactId => {
-                    const artifact = artifacts.get(artifactId);
-                    if (!artifact) return { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
-                    return { artifactId, ok: true, artifact, recipientCensus: mode === 'plain' ? null
-                        : ArtifactAccessRecipientCensusResponseV1Schema.parse({
-                            artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: mode,
-                            dataEncryptionKey: artifact.dataEncryptionKey, callerDataEncryptionKey: artifact.dataEncryptionKey,
-                            provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null,
-                            callerProvenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null, recipients: [],
-                        }) };
-                });
-                if (path === '/v1/artifacts') {
-                    if (init?.method !== 'POST') return json([...artifacts.values()]);
-                    const input = JSON.parse(String(init.body)) as ArtifactCreateRequest;
-                    const row: Artifact = { ...input, ...projectArtifactStoredKind(input.kind), ownerAccountId: accountId, access: 'owner', publicAudience: 'none', encryptionMode: mode,
-                        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-                    artifacts.set(row.id, row);
-                    return json(row);
-                }
-                // A guest on a shared Machine typically starts a Workflow someone shared with them.
-                if (path === `/v1/artifacts/${definitionId}/access/grants`) return json({ artifactId: definitionId, ownerAccountId: accountId,
-                    access: fixture === 'shared' ? 'edit' : 'owner', grants: [] });
-                const artifact = artifacts.get(definitionId);
-                if (artifact && path === `/v1/artifacts/${definitionId}/access/recipients`) return json(ArtifactAccessRecipientCensusResponseV1Schema.parse({
-                    artifactId: definitionId, ownerAccountId: accountId, access: 'owner', encryptionMode: mode,
-                    dataEncryptionKey: mode === 'plain' ? null : artifact.dataEncryptionKey,
-                    callerDataEncryptionKey: mode === 'plain' ? null : artifact.dataEncryptionKey,
-                    provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null,
-                    callerProvenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null, recipients: [],
-                }));
-                if (artifact && path === `/v1/artifacts/${definitionId}`) return json(artifact);
+                const artifactResponse = await artifacts.handle(path + search, init);
+                if (artifactResponse) return artifactResponse;
+                const purposeResponse = await purposes.handle(url, init);
+                if (purposeResponse) return purposeResponse;
                 return json({}, 404);
             } });
         disposals.push(account.dispose);
@@ -196,6 +185,8 @@ describe('saved editor Start through the real front door and Account admission',
         const readRunCensus = (runId: unknown) => WorkflowRunRecipientCensusResponseV1Schema.parse({
             runId, ownerAccountId: accountId, visibleTeamId: null, encryptionMode: mode, access: 'owner',
             ownerAccountCurrentness: encryption.witness, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+            ...(recipient ? { ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(recipient.verified.publicKey),
+                bindingFingerprint: recipient.verified.bindingFingerprint } } : {}),
         });
         const owner = createWorkflowAccountRunActionOwner({ definitions, resolveAccountId: async () => accountId,
             resolveEncryption: async () => encryption, normalizeAbsolutePath: resolveAbsolutePath,
@@ -231,18 +222,21 @@ describe('saved editor Start through the real front door and Account admission',
         };
         // Native/plugin catalog transport is unavailable; Run admission uses the current HTTP boundary above.
         machineRpc.mockResolvedValue({ error: 'method_not_found' });
-        const machine = createMachineFixture({ access: external.machine.access });
+        const machine = { ...external.machineProjection, access: external.machine.access };
         storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: {} });
         let modals: ReturnType<typeof useModal>['state']['modals'] = [];
         function ObserveModals() { modals = useModal().state.modals; return null; }
         const screen = await renderScreen(<ModalProvider><ObserveModals /><AppPaneProvider>
             <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />
         </AppPaneProvider></ModalProvider>, {
-            createNodeMock: () => ({ getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }), contains: () => false, focus: () => {},
-                scrollTo: () => {},
+            createNodeMock: () => ({
+                getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }),
+                contains: () => false, focus: () => {}, scrollTo: () => {},
                 addEventListener: () => {}, removeEventListener: () => {},
-                ownerDocument: { addEventListener: () => {}, removeEventListener: () => {} },
-                measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+                setAttribute: () => {}, removeAttribute: () => {},
+                ownerDocument: new EventTarget(),
+                measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40),
+            }),
         });
         disposals.push(screen.unmount);
         await vi.waitFor(() => expect(screen.root.findByType(WorkflowEditorBody).props.draftStore.get()).not.toBeNull());
@@ -254,33 +248,37 @@ describe('saved editor Start through the real front door and Account admission',
             onChangeProjectTarget({ machineId: 'machine-1', directory: '/repo' });
         });
         await screen.pressByTestIdAsync('workflow-editor-run-now');
-        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
         if (fixture === 'shared') {
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineRequester.fullSignIn', { machine: 'tester.local', retention: 'run' })));
             expect(screen.getTextContent()).toContain(t('machineRequester.osVisibility', { owner: 'Machine owner', machine: 'tester.local' }));
             // The footnote never contradicts the disclosure: the guest's run is not on their own machines.
             expect(screen.findByTestId('workflow-run-inputs-own-machines')).toBeNull();
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            const approve = 'actions.confirmation-review.decision-approve';
+            await vi.waitFor(() => expect(screen.findHostByTestId(approve)).not.toBeNull());
+            expect(submitted).toBeUndefined();
+            await screen.pressByTestIdAsync(approve);
         } else {
             expect(screen.getTextContent()).not.toContain('machineRequester.fullSignIn');
         }
-        await screen.pressByTestIdAsync('workflow-run-inputs-run');
         await vi.waitFor(() => expect(router.spies.push.mock.calls.length > 0, JSON.stringify({
             submitted: submitted !== undefined,
+            rpcFailureCode: readRpcErrorCode(rpcFailure),
             operations: operations.map(operation => operation.operation),
         })).toBe(true));
         expect(rpcFailure).toBeUndefined();
         expect(modals.filter(entry => entry.type === 'alert')).toEqual([]);
         expect(router.spies.push).toHaveBeenCalled();
-        expect(deliveredRequesterToken).toBe(token);
+        const expectedRequesterToken = fixture === 'shared' ? createOtherComputerSignInTokenForTests(accountId, machine.id) : token;
+        expect(deliveredRequesterToken === expectedRequesterToken, 'The receiver must get the requesting Account’s expected sign-in').toBe(true);
         expect(submitted?.source).toMatchObject({ kind: 'inline', sourceArtifactId: definitionId, definition: reviewedDefinition });
         const admits = operations.filter(operation => operation.operation === 'admit');
         expect(admits).toHaveLength(1);
         const admitted = admits[0]!;
         expect(admitted.sourceArtifactId).toBe(definitionId);
         if (!submitted) throw new Error('missing_start_request');
-        const census = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: submitted.runId, ownerAccountId: accountId,
-            visibleTeamId: null, encryptionMode: mode, access: 'owner', ownerAccountCurrentness: encryption.witness,
-            recipients: [], dataEncryptionKey: null, callerDataEncryptionKey: null });
+        const census = readRunCensus(submitted.runId);
         const keyRows = WorkflowRunRecipientKeyEnvelopesV1Schema.parse(admitted.recipientKeyEnvelopes);
         const ownerKey = keyRows.find(row => row.recipientAccountId === accountId)?.encryptedDataKey ?? null;
         const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census: { ...census, dataEncryptionKey: ownerKey, callerDataEncryptionKey: ownerKey } });
@@ -291,6 +289,6 @@ describe('saved editor Start through the real front door and Account admission',
         expect(opened).toMatchObject({ kind: 'available', content: { authoredDefinition: reviewedDefinition,
             source: { kind: 'inline', sourceArtifactId: definitionId } } });
         expect(router.spies.push).toHaveBeenLastCalledWith(createWorkflowRunRoute(submitted.runId, serverIdentityId));
-        expect(artifacts.get(definitionId)?.bodyVersion).toBe(1);
+        expect(artifacts.read(definitionId)?.bodyVersion).toBe(1);
     });
 });
