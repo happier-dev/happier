@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Linking, Platform } from 'react-native';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { BILLING_PLAN_CHANGE_PATH_V1, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH, BILLING_PLAN_CHANGE_PATH_V1, NATIVE_REFERRAL_OFFER_PATH, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { lookedAfterByChoiceId, type LookedAfterByChoice } from '@happier-dev/plugin-ui/components';
@@ -24,6 +24,17 @@ vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
   return createUnistylesMock();
 });
+const storeSdk = vi.hoisted(() => ({
+  setLogHandler: vi.fn(),
+  configure: vi.fn(),
+  getProducts: vi.fn(),
+  purchaseStoreProduct: vi.fn(),
+}));
+vi.mock('react-native-purchases', () => ({ default: storeSdk }));
+vi.mock('@/config', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/config')>();
+  return { ...actual, config: { ...actual.config, revenueCatAppleKey: 'apple-test-key' } };
+});
 const routerMock = await vi.hoisted(async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
   return createExpoRouterMock();
@@ -33,17 +44,17 @@ vi.mock('expo-router', () => routerMock.module);
 const termsPrompt = vi.hoisted(() => ({ accept: false }));
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-  const show = createModalModuleMock().spies.show.getMockImplementation()!;
-  // The answering show is the spy's own implementation, so afterEach's restoreAllMocks keeps it for every case.
-  const boundary = createModalModuleMock({ spies: { show: config => {
+  const boundary = createModalModuleMock({ renderCustomModals: true });
+  const show = boundary.spies.show.getMockImplementation()!;
+  const showWithTerms: typeof boundary.module.Modal.show = config => {
     const id = show(config);
     const props = 'props' in config ? config.props : undefined;
     if (props && 'onDecision' in props) {
       queueMicrotask(() => props.onDecision(termsPrompt.accept));
     }
     return id;
-  } } });
-  return boundary.module;
+  };
+  return { ...boundary.module, Modal: { ...boundary.module.Modal, show: vi.fn(showWithTerms) } };
 });
 
 // The Home is the HTTP boundary (plan read, Always-On Actions); the hook, the sequence and the Action front door run for real.
@@ -55,7 +66,7 @@ const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/m
 const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-const { Modal } = await import('@/modal');
+const { Modal, ModalProvider } = await import('@/modal');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { t } = await import('@/text');
 await loadSyncSingletonForTests();
@@ -116,7 +127,7 @@ afterEach(() => {
 
 let mounts = 0;
 async function mount(state: HomeState, provider: Readonly<{ name: string; canControlPower: boolean }> | null = null,
-  cloud = false, signedInMode: 'e2ee' | null = null) {
+  cloud = false, signedInMode: 'e2ee' | null = null, billingPlan = plan(state)) {
   // One Home per mount: the request log spans the file, so each test reads only its own Home's requests.
   const mountIndex = ++mounts;
   const serverUrl = cloud ? 'https://api.happier.dev' : `https://always-on-${state.toLowerCase()}-${mountIndex}.example`;
@@ -125,7 +136,7 @@ async function mount(state: HomeState, provider: Readonly<{ name: string; canCon
     serverIdentityId: `srv_${mountIndex.toString(16).padStart(32, 'a')}`, currentAccount: true,
     ...(signedInMode ? { accountEncryptionMode: signedInMode } : {}),
   });
-  homes.answer(serverId, '/v1/account/plan', state === 'noPlans' ? { status: 404, body: { error: 'not_found' } } : { body: plan(state) });
+  homes.answer(serverId, '/v1/account/plan', state === 'noPlans' ? { status: 404, body: { error: 'not_found' } } : { body: billingPlan });
   homes.answer(serverId, 'POST /v1/billing/checkout', { body: { url: CHECKOUT_URL } });
   // The Home keeps the Account's settings: a Machine it looks after already has its offline alert.
   let settings = { version: 1, v: { machineOfflineAlertsV1: { machineIds: state === 'proEnrolled' ? ['vps'] : [] as string[] } } };
@@ -153,8 +164,9 @@ async function mount(state: HomeState, provider: Readonly<{ name: string; canCon
   if (signedInMode && !credentials) throw new Error('The fixture Home has no signed-in Account');
   // The Home fixture has already installed these credentials. Present the same
   // AuthContext without starting an unrelated connection and credential refresh.
-  const screen = await renderScreen(credentials
-    ? <InjectedAuthProvider credentials={credentials}>{section}</InjectedAuthProvider> : section);
+  const screen = await renderScreen(<ModalProvider>{credentials
+    ? <InjectedAuthProvider credentials={credentials}>{section}</InjectedAuthProvider> : section}</ModalProvider>);
+  onTestFinished(async () => { await act(async () => Modal.hideAll()); });
   const settle = <T,>(check: () => T) => waitForHomeGovernance(async () => { await act(async () => {}); return check(); });
   // "Who looks after it" (lab f-f5): the caretakers as choice rows, each saying what it does.
   const field = () => {
@@ -205,40 +217,103 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     expect(view.has('machine-detail.alwaysOn.lookedAfterBy.notice')).toBe(true);
   });
 
-  it('only changes live Polar billing after the person confirms the plan switch', async () => {
+  async function mountYearlyPayer() {
+    const free = plan('free');
+    const plus = {
+      id: 'plus', name: 'Plus', limits: BASE_LIMITS,
+      prices: [{ interval: 'month' as const, amountMinor: 699, currency: 'USD' },
+        { interval: 'year' as const, amountMinor: 6900, currency: 'USD' }],
+    };
+    const view = await mount('free', null, false, null, {
+      ...free, plan: { id: plus.id, name: plus.name, via: 'account', source: 'polar', interval: 'year',
+        endsAt: null, renews: true, graceEndsAt: null, overdue: false },
+      offers: { ...free.offers!, plans: [plus, PRO] },
+    });
+    homes.answer(view.serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'polar_subscription_active' } });
+    let quoteAvailable = true;
+    homes.answer(view.serverId, ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH, { select: (_input, request) => ({
+      body: { estimate: quoteAvailable && new URL(request.url).searchParams.get('product') === 'plan:always-on:month'
+        ? { amountMinor: 1240, currency: 'usd' } : null },
+    }) });
+    return { ...view, setQuoteAvailability: (available: boolean) => { quoteAvailable = available; } };
+  }
+
+  it('shows a yearly payer the estimated charge in Plan review before switching the Machine', async () => {
     Platform.OS = 'web';
     const open = vi.fn();
     vi.stubGlobal('open', open);
-    const view = await mount('free');
-    homes.answer(view.serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'polar_subscription_active' } });
+    const view = await mountYearlyPayer();
     homes.answer(view.serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { body: { status: 'changed' } });
-    const confirm = vi.mocked(Modal.confirm).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const changes = () => homes.requests.filter(({ path, serverUrl }) => path === BILLING_PLAN_CHANGE_PATH_V1 && serverUrl === view.serverUrl);
+
+    view.setQuoteAvailability(false);
+    await view.choose({ kind: 'home' });
+    await act(async () => view.apply().props.onPress());
+    await view.settle(() => expect(view.text('plan-upgrade-error')).toContain(t('planInterval.effectUnavailable')));
+    expect(view.has('plan-upgrade-confirm')).toBe(false);
+    expect(changes()).toHaveLength(0);
+
+    view.setQuoteAvailability(true);
+    await view.screen.pressByTestIdAsync('plan-upgrade-estimate-retry');
+    await view.settle(() => expect(view.text('plan-upgrade-due-today')).toContain('$12.40'));
+    expect(view.text('plan-upgrade-prices')).toContain('$69/yr');
+    expect(changes()).toHaveLength(0);
+    await view.screen.pressByTestIdAsync('plan-upgrade-confirm');
+    await view.settle(() => expect(changes().map(({ input }) => input)).toEqual([{ offerId: 'always-on' }]));
+    expect(open).not.toHaveBeenCalled();
+    expect(view.actionRequests()).toEqual([]);
+  });
+
+  async function mountNativePlan(full = false) {
+    Platform.OS = 'ios';
+    const productId = 'dev.happier.app.always-on.monthly';
+    const free = plan('free');
+    const nativePlan = { ...PRO, full, prices: [{ ...PRO.prices[0], storeProductIds: { appStore: productId, playStore: 'always-on:monthly' } }] };
+    const view = await mount('free', null, false, null, { ...free, offers: { ...free.offers!, plans: [nativePlan] } });
+    return { ...view, productId };
+  }
+
+  it('requires a new confirmation when the native Always-On store price changes', async () => {
+    const view = await mountNativePlan();
+    homes.answer(view.serverId, `POST ${NATIVE_REFERRAL_OFFER_PATH}`, { body: { kind: 'none' } });
+    const product = (price: number, priceString: string) => ({ identifier: view.productId, currencyCode: 'CAD', price, priceString });
+    storeSdk.getProducts.mockResolvedValueOnce([product(24, 'CA$24.00')]).mockResolvedValueOnce([product(26, 'CA$26.00')]);
 
     await view.choose({ kind: 'home' });
     await act(async () => view.apply().props.onPress());
-    await view.settle(() => expect(confirm).toHaveBeenCalledTimes(1));
-    expect(changes()).toHaveLength(0);
-    await act(async () => view.apply().props.onPress());
-    await view.settle(() => expect(changes().map(({ input }) => input)).toEqual([{ offerId: 'always-on' }]));
-    expect(confirm).toHaveBeenCalledTimes(2);
-    expect(open).not.toHaveBeenCalled();
+    await view.settle(() => expect(view.text('plan-upgrade-prices')).toContain('CA$24.00'));
+    expect(storeSdk.purchaseStoreProduct).not.toHaveBeenCalled();
+
+    await view.screen.pressByTestIdAsync('plan-upgrade-confirm');
+    await view.settle(() => expect(view.text('plan-upgrade-prices')).toContain('CA$26.00'));
+    expect(storeSdk.purchaseStoreProduct).not.toHaveBeenCalled();
     expect(view.actionRequests()).toEqual([]);
+  });
+
+  it('shows that the native Always-On offer is full when Plan review opens', async () => {
+    const view = await mountNativePlan(true);
+
+    await view.choose({ kind: 'home' });
+    await act(async () => view.apply().props.onPress());
+
+    expect(view.text('plan-upgrade-error')).toContain(t('planSurface.planFullRefusal'));
+    expect(view.has('plan-upgrade-confirm')).toBe(false);
+    expect(storeSdk.purchaseStoreProduct).not.toHaveBeenCalled();
   });
 
   it.each([
     [402, 'payment_failed', 'planSurface.paymentFailed'],
     [503, 'plan_change_unconfirmed', 'planSurface.planChangeUnconfirmed'],
-  ] as const)('says a %s plan switch (%s) as its own cause', async (status, error, line) => {
+  ] as const)('shows a %s plan switch (%s) in the review sheet', async (status, error, line) => {
     Platform.OS = 'web';
-    const view = await mount('free');
-    homes.answer(view.serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'polar_subscription_active' } });
+    const view = await mountYearlyPayer();
     homes.answer(view.serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { status, body: { error } });
-    vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
 
     await view.choose({ kind: 'home' });
     await act(async () => view.apply().props.onPress());
-    await view.settle(() => expect(view.notice()).toBe(t(line)));
+    await view.settle(() => expect(view.text('plan-upgrade-due-today')).toContain('$12.40'));
+    await view.screen.pressByTestIdAsync('plan-upgrade-confirm');
+    await view.settle(() => expect(view.text('plan-upgrade-error')).toContain(t(line)));
   });
 
   it('Pro with room: the Home says what it uses with this Machine and its press enrolls it', async () => {

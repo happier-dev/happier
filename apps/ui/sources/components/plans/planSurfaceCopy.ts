@@ -4,6 +4,7 @@ import { normalizePlanBillingSource, resolveAccountPlanStandingV1 } from '@happi
 import { PLAN_FACT_LIMIT_KEY, planCompareFactIds, planPrintFactIds, planFactAllowance, type PlanFactId } from '@happier-dev/protocol/plans/planFactIds';
 import { countSupporterMonths } from '@happier-dev/protocol/plans/supporterV1';
 
+import type { StorePriceChanged } from '@/sync/domains/purchases/types';
 import { showsHostedPrices, supportsHostedYearlyPlanCheckout, type CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -34,6 +35,15 @@ export function planCheckoutActionFailure(errorCode: string | undefined): Exclud
     if (errorCode === 'store_subscription_active' || errorCode === 'polar_subscription_active' || errorCode === 'plan_capacity_reached' || errorCode === 'store_price_changed' || errorCode === 'payment_failed'
         || errorCode === 'plan_change_unconfirmed') return errorCode;
     return errorCode === 'checkout_unavailable' || errorCode === 'provider_unavailable' ? 'unavailable' : 'failed';
+}
+
+/** A new store quote belongs in the open review, where it can be confirmed at its new amount. */
+export function planCheckoutReviewFailure(errorCode: string | undefined, details: unknown): Exclude<CheckoutOpenResult, 'opened'> | StorePriceChanged {
+    if (errorCode === 'store_price_changed' && details && typeof details === 'object'
+        && 'price' in details && typeof details.price === 'string' && details.price) {
+        return { kind: errorCode, price: details.price };
+    }
+    return planCheckoutActionFailure(errorCode);
 }
 
 export function formatPlanCheckoutActionError(errorCode: string | undefined): string {

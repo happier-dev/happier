@@ -10,7 +10,7 @@ import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, B
 import { BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, resolveAccountPlanStandingV1, withoutHostedVoiceAllowance, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
-import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planColumnInterval, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planCheckoutReviewFailure, planColumnInterval, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
 import { hasHostedCheckout } from '@/components/plans/offer/OfferSheet';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { checkCheckoutReceipt } from '@/components/plans/offer/checkCheckoutReceipt';
@@ -259,14 +259,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 offerId: chosenId, interval, ...(expectedStorePrice !== undefined ? { expectedStorePrice } : {}),
             }, context);
             if (!scope.isCurrent()) return 'unavailable';
-            if (!result.ok) {
-                const { errorCode, details } = result;
-                if (errorCode === 'store_price_changed' && details && typeof details === 'object'
-                    && 'price' in details && typeof details.price === 'string' && details.price) {
-                    return { kind: errorCode, price: details.price };
-                }
-                return planCheckoutActionFailure(errorCode);
-            }
+            if (!result.ok) return planCheckoutReviewFailure(result.errorCode, result.details);
             const opened = BillingCheckoutOpenResultV1Schema.parse(result.result);
             const nativeStore = opened.storePurchaseCompleted || opened.storeRedemptionPending;
             setPendingCheckout({ kind: 'plan', checkoutId: opened.checkoutId, planId: chosenId, interval, planAtOpen: projectedPlan,

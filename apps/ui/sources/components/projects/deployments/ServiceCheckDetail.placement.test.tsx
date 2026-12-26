@@ -13,7 +13,7 @@ import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/pr
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import type { HealthCheckSourceConfigV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
-import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH, BILLING_PLAN_CHANGE_PATH_V1, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { AlwaysOnPlacement } from '@happier-dev/plugin-ui/components';
 import type { ManagedConfiguredCheckRow } from '@/components/store/inventory/managedOperationalInventory';
 import { createAutomationDefinitionFromDetail, createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
@@ -88,13 +88,14 @@ const PRO = {
   prices: [{ interval: 'month' as const, amountMinor: 1900, currency: 'USD', checkoutUrl: CHECKOUT_URL }],
 };
 
-type HomeState = 'free' | 'pro' | 'proChecksFull' | 'selfHosted';
+type HomeState = 'free' | 'yearly' | 'pro' | 'proChecksFull' | 'selfHosted';
 
 function plan(state: HomeState): AccountPlanResponseV1 {
   const active = state === 'pro' || state === 'proChecksFull';
   const checksUsed = state === 'proChecksFull' ? 25 : 8;
   return {
-    plan: active ? { id: 'always-on', name: 'Pro', via: 'account', source: 'polar', endsAt: null, renews: true,
+    plan: state === 'yearly' ? { id: 'alternate', name: 'Alternate', via: 'account', source: 'polar', interval: 'year',
+      endsAt: null, renews: true, graceEndsAt: null, overdue: false } : active ? { id: 'always-on', name: 'Pro', via: 'account', source: 'polar', endsAt: null, renews: true,
       graceEndsAt: null, overdue: false } : null,
     limits: active ? { ...ALWAYS_ON_LIMITS, managedServers: 3, serverMonitors: 25 } : BASE_LIMITS,
     usage: { pinnedSessions: 0, artifactStorageBytes: null },
@@ -102,7 +103,8 @@ function plan(state: HomeState): AccountPlanResponseV1 {
     supporterRing: false,
     offers: {
       baseLimits: BASE_LIMITS, graceDays: 0, plans: state === 'selfHosted' ? [] : [{ ...PRO, id: 'alternate', name: 'Alternate',
-        prices: [{ interval: 'month', amountMinor: 3900, currency: 'USD' }] }, PRO], teams: null, supporter: null, portalUrl: null,
+        prices: [{ interval: 'month', amountMinor: 1400, currency: 'USD' },
+          { interval: 'year', amountMinor: 11900, currency: 'USD' }] }, PRO], teams: null, supporter: null, portalUrl: null,
       ...(state === 'selfHosted' ? {} : { billingReference: 'account' as const, alwaysOn: {
         homeKind: 'cloud' as const, homeName: HOME,
         alwaysOn: { status: active ? 'active' as const : 'available' as const, monthlyPriceCents: 1900, currency: 'USD', planId: PRO.id },
@@ -212,9 +214,18 @@ async function mount(state: HomeState, savedAs: SavedAs = oneCheck, placementAns
     ...(savedAs.secret ? { '/v1/account/encryption/currentness': {
       body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: savedAs.secret, homeId: HOME_ID, accountId: 'account-a' }) } } : {}),
     '/v1/account/plan': { body: plan(state) },
-    'POST /v1/billing/checkout': { select: input => ({
+    'POST /v1/billing/checkout': { select: input => state === 'yearly'
+      ? { status: 409, body: { error: 'polar_subscription_active' } } : ({
       body: { url: (input as { product: string }).product === 'plan:always-on:month' ? CHECKOUT_URL : 'https://checkout.example/alternate' },
     }) },
+    [ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH]: { select: (_input, request) => ({
+      body: { estimate: new URL(request.url).searchParams.get('product') === 'plan:always-on:month'
+        ? { amountMinor: 0, creditMinor: 1060, currency: 'usd' } : null },
+    }) },
+    [`POST ${BILLING_PLAN_CHANGE_PATH_V1}`]: { select: input => {
+      events.push(`plan:${JSON.stringify(input)}`);
+      return { body: { status: 'changed' } };
+    } },
     [`POST ${PLACEMENT_PATH}`]: { select: (input: unknown) => {
       const request = input as HomeMonitorPlacementSetInputV1;
       placements.push(request);
@@ -657,6 +668,25 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       expect(view.notice()).toBe(t('alwaysOnLookAfter.checkoutOpened', { home: HOME }));
       expect(view.placements).toEqual([]);
     } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('shows the yearly switch estimate before changing a Monitor subscription', async () => {
+    Platform.OS = 'web';
+    const view = await mount('yearly');
+    try {
+      await view.choose('alwaysOn');
+      await view.save();
+      await vi.waitFor(() => expect(view.text('plan-upgrade-due-today')).toContain('$0'));
+      expect(view.text('plan-upgrade-due-today')).toContain('$10.60');
+      expect(view.events).toEqual([]);
+
+      await view.screen.pressByTestIdAsync('plan-upgrade-confirm');
+      await vi.waitFor(() => expect(view.events).toEqual(['plan:{"offerId":"always-on"}']));
+      expect(view.placements).toEqual([]);
+    } finally {
+      await act(async () => Modal.hideAll());
       await view.screen.unmount();
     }
   });

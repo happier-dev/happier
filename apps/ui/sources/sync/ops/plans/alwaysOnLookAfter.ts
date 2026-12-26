@@ -12,22 +12,25 @@ import {
     HomeMonitorPlacementSetResultV1Schema,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
-import { AlwaysOnAddOnSetResultV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema, type AlwaysOnAddOnV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { AlwaysOnAddOnSetResultV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema, resolveAccountPlanStandingV1, type AlwaysOnAddOnV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { resolveCloudCheckUsage, resolveManagedServerBilling, type AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 
-import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
+import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
+import { billedByLabel, buildPlanLadder, HOSTED_CHECKOUT_SELLER, planCheckoutReviewFailure } from '@/components/plans/planSurfaceCopy';
 import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { listWorkflowTriggerSets, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getAccountPlanEntry, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
-import { canPurchasePlanHere, supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
+import { canPurchasePlanHere, readNativePlanPrice, supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
+import { readNativePurchaseStore } from '@/sync/engine/purchases/syncPurchases';
+import { fetchAccountPlanSwitchEstimate } from '@/sync/api/account/apiAccountPlan';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { isTeamActionApprovalPendingError, runTeamAction, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { HAPPIER_CLOUD_TERMS_VERSION, type HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { getPreferredLanguage, t, tLoose } from '@/text';
+import { tLoose } from '@/text';
 
 /**
  * What one Always-On change ("Looked after by", or where a check runs) did. `checkout` means a purchase page opened:
@@ -83,7 +86,7 @@ export function canBuyAlwaysOnHere(offer: AlwaysOnOffer, purchase: 'plan' | 'add
     return definition !== undefined && canPurchasePlanHere(definition, 'month');
 }
 
-/** Open checkout or ask separately to change an existing subscription in place. */
+/** Open hosted checkout or bring a billed switch or store purchase into Plan review. */
 async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: AlwaysOnOffer): Promise<AlwaysOnLookAfterOutcome> {
     const active = captureActiveServerAccountScopeLifetime();
     if (!active || !areServerAccountScopesEqual(active.scope, scope)) return refused({ code: 'action_account_scope_changed' });
@@ -91,21 +94,66 @@ async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: Always
     if (!definition) return refused(null);
     const execute = scopedHomeActionExecutor(scope);
     const context = { surface: 'ui' } as const;
-    const checkout = await execute.confirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId: definition.id, interval: 'month' }, context);
-    if (checkout.ok) return CHECKOUT;
-    if (checkout.errorCode === 'checkout_unavailable') return CHECKOUT_UNAVAILABLE;
-    if (checkout.errorCode !== 'polar_subscription_active' || !supportsHostedCheckout()) return refused({ code: checkout.errorCode });
+    const hosted = supportsHostedCheckout();
+    const checkoutInput = { offerId: definition.id, interval: 'month' } as const;
+    if (hosted) {
+        const checkout = await execute.confirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, checkoutInput, context);
+        if (checkout.ok) return CHECKOUT;
+        if (checkout.errorCode === 'checkout_unavailable') return CHECKOUT_UNAVAILABLE;
+        if (checkout.errorCode !== 'polar_subscription_active') return refused({ code: checkout.errorCode });
+    } else if (!canPurchasePlanHere(definition, 'month')) {
+        return CHECKOUT_UNAVAILABLE;
+    }
 
-    const price = definition.prices.find(candidate => candidate.interval === 'month');
-    if (!price || !active.isCurrent()) return refused({ code: checkout.errorCode });
-    const amount = formatMinorAmount(price.amountMinor, price.currency, getPreferredLanguage(), { exact: true });
-    const confirmed = await Modal.confirm(t('planSurface.upgradeToPlan', { plan: definition.name }),
-        `${t('alwaysOnLookAfter.planSwitchCharge')} ${t('planSurface.thenEveryMonth', { price: amount })}`);
-    if (!confirmed) return { kind: 'cancelled' };
     if (!active.isCurrent()) return refused({ code: 'action_account_scope_changed' });
+    const data = getAccountPlanEntry().data;
+    if (!data?.offers) return refused(null);
+    const standing = resolveAccountPlanStandingV1(data.plan);
+    const currentPlan = standing.state === 'current' ? standing.plan : null;
+    const ladder = buildPlanLadder({
+        baseLimits: data.offers.baseLimits, plans: data.offers.plans, currentPlanId: currentPlan?.id ?? null,
+        canChangeSubscription: hosted,
+    });
+    const target = ladder.find(column => column.id === definition.id);
+    if (!target?.price) return refused(null);
 
-    const change = await execute.confirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId: definition.id }, context);
-    return change.ok ? { kind: 'planChangePending' } : refused({ code: change.errorCode });
+    let modalId: string | undefined;
+    let retirement: ReturnType<typeof active.onRetire> | undefined;
+    try {
+        return await new Promise<AlwaysOnLookAfterOutcome>(resolve => {
+            const cancel = () => resolve({ kind: 'cancelled' });
+            modalId = showPlanUpgradeSheet({
+                current: ladder.find(column => column.current) ?? null,
+                target: { ...target, yearlyPrice: null },
+                interval: 'month',
+                billedInterval: currentPlan?.interval ?? 'month',
+                ending: currentPlan?.renews === false,
+                billedBy: hosted ? HOSTED_CHECKOUT_SELLER : billedByLabel(readNativePurchaseStore() === 'play_store' ? 'play' : 'app_store'),
+                ...(hosted ? {
+                    requireSwitchEstimate: true,
+                    estimateScope: active,
+                    loadSwitchEstimate: (period, signal) => fetchAccountPlanSwitchEstimate(definition.id, period, signal),
+                } : {
+                    loadStorePrice: (period, signal) => readNativePlanPrice(definition.id, period, active, signal),
+                }),
+                onConfirm: async (_period, expectedStorePrice) => {
+                    if (!active.isCurrent()) return 'unavailable';
+                    const result = hosted
+                        ? await execute.confirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId: definition.id }, context)
+                        : await execute.confirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { ...checkoutInput, expectedStorePrice }, context);
+                    if (!result.ok) return planCheckoutReviewFailure(result.errorCode, result.details);
+                    resolve(hosted ? { kind: 'planChangePending' } : CHECKOUT);
+                    return hosted ? 'changed' : 'opened';
+                },
+            }, { onDismissRequest: cancel, onHostUnmount: cancel });
+            retirement = active.onRetire(() => {
+                resolve(refused({ code: 'action_account_scope_changed' }));
+                if (modalId) Modal.hide(modalId);
+            });
+        });
+    } finally {
+        retirement?.dispose();
+    }
 }
 
 /**
