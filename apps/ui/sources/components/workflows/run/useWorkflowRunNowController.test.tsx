@@ -744,32 +744,25 @@ describe('useWorkflowRunNowController', () => {
     const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
     retireActiveServerAccountScopeLifetime();
     storage.setState({ profileScope: { serverId: resolveServerProfileScopeIdForIdentifier(homeA), accountId: 'account-a' } });
-    const { createDelegatedManagedPresetFixture, createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
     const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
-    const { defineProtocolObject } = await import('@happier-dev/protocol/plugins/actions/protocol-composable-schema');
     const { press, made, poolA, hook } = await openHomeThatMakesComputers();
     homes.answer(homeA, 'GET /v1/account/encryption', { body: { mode, updatedAt: 1 } });
     (await import('@/sync/api/account/apiAccountEncryptionMode')).invalidateAccountEncryptionModeCache();
     if (byOthers) {
-      const nothing = defineProtocolObject({}, { policy: 'closed' }).jsonSchema;
-      const descriptor = { id: 'e2b', title: 'Sandbox', icon: 'server', resourceKind: 'Sandbox', schemaVersion: 1 as const, launchSchema: nothing, resourceSchema: nothing,
-        platforms: ['linux' as const], prerequisites: [], billing: { location: 'cloud' as const, stoppedBilling: 'not-billed' as const },
-        retention: { supportedIntents: ['start' as const, 'stop' as const, 'delete' as const] },
-        actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' } };
       const launch = { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1 as const, name: 'setup-a', choices: {} };
-      const { opened } = createPlainManagedMachinePresetFixture({ id: 'setup-a', homeId: 'srv_workflow_a', revision: 3, name: 'setup-a', launch,
-        owner: { kind: 'team', teamId: 'team-1' }, controller: { machineId: 'their-computer', installationId: 'their-installation' }, teamAcquireDelegated: true });
-      const { machine } = await answerExternalActionAccountForHome(homes, homeA, { actionId: 'machines.managed.acquire', tokenEpoch: 0, machineId: 'their-computer',
-        installationId: 'their-installation', custodian: { accountId: 'account-b', displayName: 'B' }, requesterInvocation: 'none', execute: () => null });
-      // That computer passes on what the Home answered it.
-      homes.answer(homeA, 'POST /v1/actions/machines.managed.acquire', { select: value => ({ body: { v: 1, actionId: 'machines.managed.acquire',
-        requestId: (value as { envelope: { requestId: string } }).envelope.requestId,
-        execution: { ok: false, errorCode: 'full_access_required', error: 'full_access_required' } } }) });
+      const controller = { machineId: 'their-computer', installationId: 'their-installation' };
+      // With the Preset's default policy, the controller opens the request and passes on the Home's admission refusal.
+      const preset = createPlainManagedMachinePresetFixture({ id: 'setup-a', homeId: 'srv_workflow_a', revision: 3, name: 'setup-a', launch,
+        owner: { kind: 'team', teamId: 'team-1' }, controller, teamAcquireDelegated: true });
+      const { machine } = await answerExternalActionAccountForHome(homes, homeA, { actionId: 'machines.managed.acquire', tokenEpoch: 0,
+        ...controller, custodian: { accountId: 'account-b', displayName: 'B' }, managedAcquireDelegation: true,
+        requesterInvocation: 'optional', execute: () => null,
+        failure: () => ({ errorCode: 'full_access_required', error: 'full_access_required' }) });
       const installationPublicKey = Buffer.from(machine.installationPublicKey!, 'base64').toString('base64url');
-      homes.answer(homeA, '/v1/machines/presets/get', { body: { kind: 'found', preset: createDelegatedManagedPresetFixture({ preset: { ...opened, launch },
-        descriptor, custodianAccountId: 'account-b', installationPublicKey }) } });
-      homes.answer(homeA, MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1, { body: { kind: 'resolved', controller: opened.controller,
+      homes.answer(homeA, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+      homes.answer(homeA, MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1, { body: { kind: 'resolved', controller,
         controllerAccess: { custodian: { accountId: 'account-b' }, installationPublicKey } } });
     }
     homes.answer(homeA, '/v1/machines/managed/controller/admit', { status: 409, body: { code: 'full_access_required' } });
