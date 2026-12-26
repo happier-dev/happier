@@ -201,7 +201,7 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
         const degraded = !recovered && transition.failureStatus === 'degraded';
         const checkLabel = check.name?.trim() || check.checkId;
         const probeCoverage = transition.vantage === 'sameMachine'
-            ? ' Checked from the server itself. Outside reachability is unverified.'
+            ? ' Checked from the server itself, not from outside.'
             : transition.vantage === 'outside' ? ' Checked from outside.' : '';
         const committed = await writeCheckNotice({
             source: { kind: 'host', topic: 'service_health', subject: check.binding.kind === 'domain'
@@ -210,7 +210,7 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
                     domainId: check.binding.domainId, condition: check.binding.condition }
                 : { kind: 'healthCheck', subject, checkId: check.checkId } }, page,
             title: `${name}: ${checkLabel} ${recovered ? 'recovered' : degraded ? 'degraded' : 'needs attention'}`,
-            body: `Saved health check ${recovered ? 'recovered' : degraded ? 'degraded' : 'failed'}.${probeCoverage}`,
+            body: `The check ${recovered ? 'recovered' : degraded ? 'degraded' : 'failed'}.${probeCoverage}`,
             recovered, protection, controllerMachineId, signal: input.signal,
         }, { kind: 'available', alerts: source.data.alerts });
         return { kind: 'consumed' as const, changed: committed.changed, artifactId: committed.artifactId };

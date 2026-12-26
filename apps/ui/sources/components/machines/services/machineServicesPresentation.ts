@@ -110,7 +110,7 @@ export function machineServiceKindLabel(kind: string): string {
  * the title already shows is not repeated ("Compose", not "Compose · web" under "web").
  */
 export function machineServiceIdentityLine(
-  row: Pick<MachineServiceRowV1, 'authority' | 'environmentId' | 'nativeInstance' | 'native' | 'name' | 'nameResolution'>,
+  row: Pick<MachineServiceRowV1, 'authority' | 'lifecyclePurpose' | 'environmentId' | 'nativeInstance' | 'native' | 'name' | 'nameResolution'>,
   railpack?: true,
 ): string | null {
   const kind = machineServiceKind(row);

@@ -1394,7 +1394,7 @@ it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingB
         expect(artifact).toMatchObject({ ownerAccountId: 'account-owner', access: 'owner', publicAudience: 'none' });
         expect(notice).toMatchObject({ type: mode === 'unknown' ? 'blocked' : 'update', healthPhase: 'open', resolved: false });
         expect(item?.view).toBe(mode === 'unknown' ? 'needs_you' : 'updates');
-        if (mode === 'unknown') expect(notice.body).toContain('outcome_unknown');
+        if (mode === 'unknown') expect(notice.body).toContain('it is not known whether the change took effect');
     }
     if (mode === 'offline' || mode === 'lostAck' || mode === 'buildLostAck') {
         expect(receipt.content.machineResults.find(row => row.machineId === 'machine-b')).toMatchObject({ restoration: 'unreachable' });

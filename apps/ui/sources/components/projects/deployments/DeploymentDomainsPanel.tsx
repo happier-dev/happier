@@ -161,7 +161,7 @@ export function DeploymentDomainsPanel(
   props: Readonly<{
     controller: DeploymentReadControllerV1;
     environmentId: string;
-    environment: Pick<DeploymentEnvironmentHeaderV1, 'runtimeTargetLinkId' | 'ingress' | 'controllerMachineId'>;
+    environment: Pick<DeploymentEnvironmentHeaderV1, 'capabilities' | 'runtimeTargetLinkId' | 'ingress' | 'controllerMachineId'>;
     demand: DeploymentReadDemandV1;
     phone?: boolean;
     /** The Machine the Environment's header names; a Domain route that leads only there doesn't repeat it. */

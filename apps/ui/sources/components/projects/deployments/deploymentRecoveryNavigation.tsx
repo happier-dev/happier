@@ -109,7 +109,6 @@ function ResolvedDeploymentRecoveryButton(props: OperationRecoveryProps & Readon
             }
             openRecovery(action.destination, {
                 machineId: action.machineId,
-                openProject: action.openProject,
                 statefulService: action.statefulService,
                 deploymentId: address.kind === 'deployment' ? address.deploymentId : undefined,
             });

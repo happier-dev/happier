@@ -465,7 +465,7 @@ describe('Source catalog real SQLite owner', () => {
             ] } } });
             const project = await source(owner.id);
             const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-                metadata: '{}', installationId: crypto.randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey } });
+                metadata: '{}', installationId: crypto.randomUUID(), installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey) } });
             await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'team',
                 teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id } });
             const current = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [memberId]))).get(memberId);

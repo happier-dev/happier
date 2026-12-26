@@ -155,7 +155,7 @@ it('uses a check custom name in the inbox notice title when present', async () =
 
 it.each([
     { vantage: 'outside', disclosure: /checked from outside/i },
-    { vantage: 'sameMachine', disclosure: /checked from the server itself\. Outside reachability is unverified\./i },
+    { vantage: 'sameMachine', disclosure: /checked from the server itself, not from outside\./i },
 ] as const)('delivers the committed $vantage from the saved observer after replay', async ({ vantage, disclosure }) => {
     const f = createPlainAccountArtifactHttpBoundary();
     const environment = createDeploymentEnvironmentDetailV1();

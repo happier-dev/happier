@@ -734,7 +734,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         settleCreated(applied.creation, await startSession(applied.creation, lifetime));
         return;
       }
-      const settled = applied.kind === 'failed' && applied.creation
+      const settled = applied.kind === 'failed' && 'creation' in applied && applied.creation
         ? applied.creation
         : readStarterCreateOutcome({ kind: 'failed', code: applied.kind === 'failed' ? applied.code : applied.kind }, actionInput.resume);
       setCreate(settled);

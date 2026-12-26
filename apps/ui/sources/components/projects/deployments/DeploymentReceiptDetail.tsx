@@ -342,6 +342,7 @@ export const DeploymentReceiptDetail = React.memo(
     ) : null;
     const cancelNotice = cancelRequested && value.deployment.settledAtMs === undefined ? (
       <AttentionBanner
+        testID="project-deployments.receipt.cancelRequested"
         tone="neutral"
         title={t('projects.deployments.receipt.cancelRequested')}
         description={awaitingCancelConfirmation ? t('projects.deployments.receipt.cancelAwaitingComputer') : undefined}

@@ -11,7 +11,7 @@ export { ProjectSourceOwnerV1Schema, type ProjectSourceOwnerV1 } from './project
 import { PromptArtifactRefV1Schema, PromptDocArtifactRefV1Schema } from '../../prompts/library/promptArtifactRefsV1.js';
 import { PromptStackEntryV1Schema, PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema } from '../../prompts/library/promptStacksV1.js';
 import { readScmHostingRepositoryIdentity } from '../../scm/hostingRepositoryIdentity.js';
-import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
+import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { ActionOperationIdentifierV1Schema } from '../../actions/operations/identifierV1.js';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '../../account/settings/savedSecretReferenceV1.js';
 import { DeploymentArtifactContentReferenceV1Schema } from '../../deployments/deploymentArtifactContentReferenceV1.js';
@@ -262,7 +262,11 @@ export type ProjectSourcesReadOutputV1 = z.infer<typeof ProjectSourcesReadOutput
 export type ProjectSourcesCreateOutputV1 = z.infer<typeof ProjectSourcesCreateOutputV1Schema>;
 export type ProjectSourcesUpdateOutputV1 = z.infer<typeof ProjectSourcesUpdateOutputV1Schema>;
 export type ProjectSourcesDeleteOutputV1 = z.infer<typeof ProjectSourcesDeleteOutputV1Schema>;
-export type ProjectSourcesMoveToTeamOutputV1 = z.infer<typeof ProjectSourcesMoveToTeamOutputV1Schema>;
+type ProjectSourcesMoveToTeamParsedV1 = z.infer<typeof ProjectSourcesMoveToTeamOutputV1Schema>;
+/** A move reports the Action failure it met as that owner typed it. */
+export type ProjectSourcesMoveToTeamOutputV1 =
+  | Exclude<ProjectSourcesMoveToTeamParsedV1, { kind: 'held' | 'partial' | 'outcome_unknown' }>
+  | (Omit<Extract<ProjectSourcesMoveToTeamParsedV1, { kind: 'held' | 'partial' | 'outcome_unknown' }>, 'failure'> & { failure?: ActionExecuteFailure | undefined });
 
 export type ProjectSourceSelectionV1 = Readonly<{
   selector?: ProjectSourceRepositorySelectorV1;
