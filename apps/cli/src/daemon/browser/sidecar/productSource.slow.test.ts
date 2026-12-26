@@ -176,15 +176,15 @@ describe('managed browser live Session execution', () => {
             }
             expect(await screenshot('live_session_a')).toMatchObject({ kind: 'browserScreenshot', lifecycleState: 'available', media: { mediaKind: 'image' } });
             expect(await screenshot('live_session_b')).toMatchObject({ ok: false, errorCode: 'permission_denied' });
-            async function nativePageCount() {
+            async function nativePageIds() {
                 const handle = capture.resolvePageHandle(view);
                 if (!handle) throw new Error('The ordinary Browser page is missing.');
                 const targets = await capture.transport.dispatchPageCommand({ ...handle, method: 'Target.getTargets' }) as {
-                    targetInfos: { type: string }[];
+                    targetInfos: { type: string; targetId: string }[];
                 };
-                return targets.targetInfos.filter(target => target.type === 'page').length;
+                return targets.targetInfos.filter(target => target.type === 'page').map(target => target.targetId);
             }
-            const baseline = await nativePageCount();
+            const baseline = await nativePageIds();
             for (const outcome of ['extracted', 'stopped'] as const) {
                 const operation = new AbortController();
                 const captureView = { ...view, viewId: `capture_${outcome}` };
@@ -193,13 +193,18 @@ describe('managed browser live Session execution', () => {
                     input: { ...captureView, kind: 'openView', commandId: captureView.viewId, platform: 'web',
                         focus: false, retireOnAbort: true, target: { kind: 'externalUrl', targetId: 'fixture', url } },
                 })).toMatchObject({ status: 'dispatched' });
-                expect(await nativePageCount()).toBe(baseline + 1);
+                const added = (await nativePageIds()).filter(targetId => !baseline.includes(targetId));
+                expect(added).toHaveLength(1);
+                const destroyed = Promise.withResolvers<void>();
+                const unsubscribeCdp = capture.subscribeCdpEvents?.(event => {
+                    if (event.method === 'Target.targetDestroyed' && event.params?.targetId === added[0]) destroyed.resolve();
+                });
                 const retired = Promise.withResolvers<void>();
                 const unsubscribe = capture.subscribeViewLifecycle?.(event => {
                     if (event.type === 'unbound' && event.viewId === captureView.viewId) retired.resolve();
                 });
-                if (!unsubscribe) throw new Error('No Browser lifecycle observer.');
                 try {
+                    if (!unsubscribe || !unsubscribeCdp) throw new Error('No Browser lifecycle observer.');
                     if (outcome === 'extracted') {
                         expect(await execute({ actionId: 'browser.context.captureScreenshot',
                             context: { defaultSessionId: view.browserSessionId, signal: operation.signal },
@@ -208,15 +213,17 @@ describe('managed browser live Session execution', () => {
                         })).toMatchObject({ kind: 'browserScreenshot', lifecycleState: 'available' });
                     }
                     operation.abort();
-                    await retired.promise;
-                    expect(await nativePageCount()).toBe(baseline);
+                    await Promise.all([retired.promise, destroyed.promise]);
+                    expect((await nativePageIds()).sort()).toEqual(baseline.sort());
+                    expect(capture.resolvePageHandle(captureView)).toBeNull();
                 } finally {
                     operation.abort();
-                    unsubscribe();
+                    unsubscribe?.();
+                    unsubscribeCdp?.();
                 }
             }
             await evaluate('live_session_a', 'document.body.insertAdjacentHTML("beforeend", \'<input type="password" value="private">\')');
-            expect(await screenshot('live_session_a')).toMatchObject({ lifecycleState: 'sensitiveFieldsPresent', redactionLevel: 'blocked' });
+            expect(await screenshot('live_session_a')).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
             const profile = profiles.listProfiles().find(candidate => candidate.owner.id === 'live_session_a');
             if (!profile) throw new Error('Live Session profile not registered');
             const profileDirectory = profiles.resolveProfileDirectory(profile.profileId);
