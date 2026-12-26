@@ -147,14 +147,15 @@ describe('fake Claude CLI fixture', () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  it('publishes the causing assistant model and tool use before executing a Session MCP Action', async () => {
+  it('publishes the causing assistant model and tool use when live-work context follows a Session MCP Action', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-mcp-order-'));
     try {
       const fixture = await createIsolatedFakeClaudeControlShim({ testDir: dir,
         invocationId: 'mcp-event-order', captureEnvironmentKeys: [], logFullStdin: false });
       const request = { requestId: 'mcp-order-request', actionId: 'actions.policy.get', input: { profiles: true } };
       const input = JSON.stringify({ type: 'message', message: { role: 'user', content: [
-        { type: 'text', text: `SESSION_MCP_ACTION_JSON:${JSON.stringify(request)}` },
+        { type: 'text', text: `SESSION_MCP_ACTION_JSON:${JSON.stringify(request)}\n\n`
+          + '<happier_live_work>1 background activity is still running.</happier_live_work>' },
       ] } });
       const env = { ...process.env };
       // Installed vendor processes can start without the test runner's preload.

@@ -474,6 +474,99 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       .toMatchObject({ ok: false });
   }, 480_000);
 
+  it('offers the encrypted guest’s lead only Crew rows it can start on the borrowed Machine', async () => {
+    await shareMachineWithRequester();
+    const role = RoleActionOutputSchemasV1['roles.create'].parse(succeeded(await requester.executeReviewed('roles.create', {
+      role: { ...BUILT_IN_ROLES_V1.builder, name: 'Guest release reader' },
+    }), 'roles.create'));
+    const presetId = randomUUID();
+    const now = Date.now();
+    succeeded(await requester.executeReviewed('launch_profiles.create', { expectedRevision: 'absent', profile: {
+      v: 3, id: presetId, name: 'Guest release setup', createdAt: now, updatedAt: now,
+      preferredAgentTargetKey: buildBackendTargetKeyV2(claude),
+    } }), 'launch_profiles.create');
+    const nestedCrewId = await createCrew({ name: 'Guest API Crew', lead, members: [] }, requester);
+    const roleRow = { ...builder, rowId: 'guest-role', label: 'Guest reader', roleId: role.roleId };
+    const presetRow = { ...builder, rowId: 'guest-preset', label: 'Guest reviewer',
+      setup: { kind: 'preset', presetId, presetName: 'Guest release setup' } };
+    const nestedRow = { ...builder, rowId: 'guest-crew', label: 'Guest API lead',
+      setup: { kind: 'crew', crewId: nestedCrewId, crewName: 'Guest API Crew' } };
+    const members = [builder, roleRow, presetRow, nestedRow];
+    const leadInstructions = `Coordinate the guest release ${randomUUID()}.`;
+    const crewId = await createCrew({ name: 'Guest release Crew', lead: { ...lead, instructions: leadInstructions }, members }, requester);
+    const ownKey = await selectOwnAgentKey(requester, SYNTHETIC_CREDENTIAL_MARKER + randomUUID());
+    const { prompt, starts } = await requester.withPersonActionClient(async (execute, compose) => {
+      const [{ createElement }, { renderScreen }, { NewSessionStartAsContent }] = await Promise.all([
+        import('react'),
+        import('../../../../apps/ui/sources/dev/testkit/render/renderScreen'),
+        import('../../../../apps/ui/sources/components/sessions/new/startAs/NewSessionStartAsContent'),
+      ]);
+      let chosenCrewId: string | null = null;
+      const picker = await renderScreen(createElement(NewSessionStartAsContent, {
+        maxHeight: 600, presentation: 'sheet', serverId: machine.target.serverId, requestClose: () => {},
+        profilesListProps: { customProfiles: [], favoriteProfileIds: [], onFavoriteProfileIdsChange: () => {},
+          selectedProfileId: null, machineId: machine.target.machineId },
+        crewSelection: { value: null, onChange: id => { chosenCrewId = id; }, keepRunningAsBot: false,
+          onKeepRunningAsBotChange: () => {}, selectedCrew: null, selectedCrewMark: null,
+          selectedCrewFailed: false, retrySelectedCrew: () => {}, project: null },
+      }));
+      let leadId: string;
+      try {
+        const row = `start-as-row:crew:${crewId}`;
+        await waitFor(() => picker.findByTestId(row) !== null, { context: 'the new Session picker lists the guest Crew' });
+        await picker.pressByTestIdAsync(row);
+        expect(chosenCrewId).toBe(crewId);
+        const started = await execute('session.spawn_new', { ...ownKey, crewId: chosenCrewId,
+          executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+          permissionMode: 'yolo', terminal: { mode: 'plain' } });
+        leadId = readSessionId(succeeded(await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId, started), 'session.spawn_new'));
+      } finally {
+        await picker.unmount();
+      }
+
+      const readLead = () => fetchSessionV2(fixture.server.baseUrl, requester.auth.token, leadId);
+      const leadPrompt = 'Guest release lead: wait for the Crew availability check.';
+      await compose(leadId, leadPrompt);
+      await waitForFakeClaudeUserText(nativeLog, text => text.includes(leadPrompt), { timeoutMs: turnWaitMs });
+      const prompt = (await readFakeClaudeLogEvents(nativeLog)).find(event => event.type === 'startup_instructions'
+        && typeof event.text === 'string' && event.text.includes(leadInstructions))?.text;
+      if (typeof prompt !== 'string') throw new Error('The guest’s lead did not receive startup instructions');
+      await waitFor(async () => (await readLead()).latestTurnStatus === 'completed',
+        { context: 'the guest lead finishes its first turn', timeoutMs: turnWaitMs });
+
+      const starts = [];
+      for (const { rowId } of members) {
+        const previous = await readLead();
+        try {
+          starts.push(await fixture.executeSessionMcpAction(requester, { sessionId: leadId, logPath: nativeLog },
+            'subagents.delegate.start', { crewRowId: rowId, instructions: 'Check the release notes.',
+              notifyParentOnCompletion: false }, { sendPrompt: execute }));
+        } catch (error) {
+          const events = await readFakeClaudeLogEvents(nativeLog);
+          const reachedAgent = events.some(event => event.type === 'sdk_stdin' && typeof event.userText === 'string'
+            && event.userText.includes('SESSION_MCP_ACTION_JSON:') && event.userText.includes(`"crewRowId":"${rowId}"`));
+          throw new Error(`Crew row ${rowId} did not return an Action result (request reached Agent: ${reachedAgent})`, { cause: error });
+        }
+        await waitFor(async () => {
+          const current = await readLead();
+          return current.latestTurnId !== previous.latestTurnId && current.latestTurnStatus === 'completed';
+        }, { context: `the guest lead completes the turn for Crew row ${rowId}`, timeoutMs: turnWaitMs });
+      }
+      return { prompt, starts };
+    });
+    readDelegateRun(starts[0]!);
+    expect(starts.slice(1)).toMatchObject([
+      { ok: false, errorCode: 'role_target_unavailable', effectAttempted: false, details: { roleId: role.roleId } },
+      { ok: false, errorCode: 'target_unavailable', effectAttempted: false, details: { reason: 'profile_unavailable', presetId } },
+      { ok: false, errorCode: 'crew_content_unavailable', effectAttempted: false, details: { crewId: nestedCrewId } },
+    ]);
+    const offered = members.filter(({ rowId }) => prompt.includes(`subagents.delegate.start {"crewRowId":"${rowId}"}`)).map(({ rowId }) => rowId);
+    expect(offered).toEqual(members.filter((_, index) => starts[index]?.ok).map(({ rowId }) => rowId));
+    for (const { label } of [roleRow, presetRow, nestedRow]) {
+      expect(prompt).toContain(`${label} can't be started here: `);
+    }
+  });
+
   it('refuses a deleted Role at the member or lead admission that needs it (Presets and Crews U3, F4)', async () => {
     const authoredRole = RoleActionOutputSchemasV1['roles.create'].parse(succeeded(await owner.executeReviewed('roles.create', {
       role: { ...BUILT_IN_ROLES_V1.builder, name: 'Release notes reader' },

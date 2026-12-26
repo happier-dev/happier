@@ -1397,7 +1397,9 @@ async function runSdkStreamUntilEof() {
     // Execute from the actual vendor process: Agent-visible contexts intentionally
     // carry no bearer, and the real Session MCP owner admits this Agent tree.
     if (sessionActionIndex >= 0) {
-      const request = JSON.parse(promptText.slice(sessionActionIndex + sessionActionMarker.length).trim());
+      // The fixture command is one JSON line. Native dispatch can append live-work context.
+      const commandLine = promptText.slice(sessionActionIndex + sessionActionMarker.length).split('\n', 1)[0];
+      const request = JSON.parse(commandLine);
       const toolUseId = randomUUID();
       const proposal = createAssistantMessage([{ type: 'tool_use', id: toolUseId,
         name: 'mcp__happier__action_execute', input: { actionId: request.actionId, input: request.input } }]);
