@@ -50,6 +50,7 @@ const conversations = Object.values(import.meta.glob<ConversationRecording>('./r
  * scenario must fail; once its fault is fixed it turns that Agent's test red until its line is deleted here.
  */
 const OPEN_FAULTS: Readonly<Record<string, string>> = {
+  'Claude, background Run: shows a background report and answers the next message': '32',
 };
 
 /** The processes that were started for this conversation's folder: the Agent and what holds it. */
@@ -308,6 +309,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     for (const { name, cli, input, steps } of conversations.filter(record => record.agent === agent)) {
       scenario(`${name} (conversation recorded with ${agent} ${cli})`, async ({ vendor }, conversation) => {
         try {
+          const missing: string[] = [];
           for (const step of steps) {
             await vendor.replay!(step.frames, step.onStop);
             if (step.onStop) {
@@ -315,7 +317,10 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
               await conversation.stop();
             }
             if (step.status) expect(await conversation.outcome()).toEqual({ ...COMPLETED, status: step.status });
-            if (step.shown) await waitFor(() => expect(conversation.shown()).toContain(step.shown));
+            if (step.shown) {
+              const { shown } = step;
+              await waitFor(() => expect(conversation.shown()).toContain(shown)).catch(() => { missing.push(shown); });
+            }
             if (step.approve) {
               await waitFor(() => expect(conversation.openAsks).toBe(1));
               await conversation.answer('approved');
@@ -327,6 +332,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
               await waitFor(() => expect(vendor.prompts).toHaveLength(prior + 1));
             }
           }
+          expect(missing, 'recorded output missing from the conversation').toEqual([]);
         } finally {
           vendor.reportUnreadEvents?.();
         }

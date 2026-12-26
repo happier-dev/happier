@@ -1,0 +1,50 @@
+{
+  "agent": "Claude",
+  "cli": "2.1.358",
+  "madeWith": "QA model gateway and isolated native configuration.",
+  "name": "shows a background report and answers the next message",
+  "input": "Start a command in the background.",
+  "steps": [
+    {
+      "frames": [
+        {"type":"command_lifecycle","command_uuid":"$prompt","state":"queued","uuid":"00000000-0000-4000-8000-000000000004","session_id":"$conversation"},
+        {"type":"command_lifecycle","command_uuid":"$prompt","state":"started","uuid":"00000000-0000-4000-8000-000000000005","session_id":"$conversation"},
+        {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Run the Bash tool with command sleep 4 then printf background-finished, in background using run_in_background=true. Reply with Background started immediately without waiting."}]},"session_id":"$conversation","parent_tool_use_id":null,"uuid":"$prompt","timestamp":"2026-12-26T09:41:16.920Z","isReplay":true},
+        {"type":"assistant","message":{"id":"recorded-6","type":"message","role":"assistant","model":"fixture-model","content":[{"type":"tool_use","id":"recorded-7","name":"Bash","input":{"command":"sleep 4 && printf background-finished","description":"Sleep 4 seconds then print background-finished","run_in_background":true}}],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0},"context_management":null},"parent_tool_use_id":null,"session_id":"$conversation","uuid":"00000000-0000-4000-8000-000000000008","timestamp":"2026-12-26T09:41:23.409Z"},
+        {"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"recorded-9","run_id":"recorded-10","task_type":"local_bash","description":"Sleep 4 seconds then print background-finished"}],"uuid":"00000000-0000-4000-8000-000000000011","session_id":"$conversation"},
+        {"type":"system","subtype":"task_started","task_id":"recorded-9","run_id":"recorded-10","tool_use_id":"recorded-7","description":"Sleep 4 seconds then print background-finished","is_backgrounded":true,"task_type":"local_bash","uuid":"00000000-0000-4000-8000-000000000012","session_id":"$conversation"},
+        {"type":"user","message":{"role":"user","content":[{"tool_use_id":"recorded-7","type":"tool_result","content":"Command running in background with ID: recorded-9. Output is being written to: sample-file You will be notified when it completes. To check interim output, use Read on that file path.","is_error":false}]},"parent_tool_use_id":null,"session_id":"$conversation","uuid":"00000000-0000-4000-8000-000000000013","timestamp":"2026-12-26T09:41:23.481Z","tool_use_result":{"stdout":"","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false,"backgroundTaskId":"recorded-9","backgroundOutputPath":"sample-file"},"tool_result_meta":[{"id":"recorded-7","permission_decision":{"decision":"accept","source":"config","reason_type":"rule"}}]},
+        {"type":"assistant","message":{"id":"recorded-14","type":"message","role":"assistant","model":"fixture-model","content":[{"type":"text","text":"Background started."}],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0},"context_management":null},"parent_tool_use_id":null,"session_id":"$conversation","uuid":"00000000-0000-4000-8000-000000000015","timestamp":"2026-12-26T09:41:24.808Z"},
+        {"stop_reason":"end_turn","session_id":"$conversation","usage":{"input_tokens":25300,"cache_creation_input_tokens":0,"cache_read_input_tokens":768,"output_tokens":92,"speed":"standard","fallback_credit":null},"permission_denials":[],"terminal_reason":"completed","safety_stops":0,"is_error":false,"num_turns":2,"subtype":"success","api_error_status":null,"result":"Background started.","type":"result","uuid":"00000000-0000-4000-8000-000000000016","user_message_uuid":"$prompt","user_message_uuids":["$prompt"],"queued_turn_count":0,"result_index":0}
+      ],
+      "status": "completed",
+      "shown": "Background started."
+    },
+    {
+      "frames": [
+        {"type":"command_lifecycle","command_uuid":"$prompt","state":"completed","uuid":"00000000-0000-4000-8000-000000000017","session_id":"$conversation"},
+        {"type":"system","subtype":"task_updated","task_id":"recorded-9","run_id":"recorded-10","patch":{"status":"completed"},"uuid":"00000000-0000-4000-8000-000000000018","session_id":"$conversation"},
+        {"type":"system","subtype":"task_notification","task_id":"recorded-9","run_id":"recorded-10","tool_use_id":"recorded-7","status":"completed","output_file":"$file","summary":"Background command \"Sleep 4 seconds then print background-finished\" completed (exit code 0)","uuid":"00000000-0000-4000-8000-000000000019","session_id":"$conversation"},
+        {"type":"system","subtype":"background_tasks_changed","tasks":[],"uuid":"00000000-0000-4000-8000-000000000020","session_id":"$conversation"},
+        {"type":"assistant","message":{"id":"recorded-21","type":"message","role":"assistant","model":"fixture-model","content":[{"type":"tool_use","id":"recorded-22","name":"Read","input":{"file_path":"$file"}}],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0},"context_management":null},"parent_tool_use_id":null,"session_id":"$conversation","uuid":"00000000-0000-4000-8000-000000000023","timestamp":"2026-12-26T09:41:29.067Z"},
+        {"type":"user","message":{"role":"user","content":[{"tool_use_id":"recorded-22","type":"tool_result","content":"1\tbackground-finished\n2\t[exited with code 0]\n3\t"}]},"parent_tool_use_id":null,"session_id":"$conversation","uuid":"00000000-0000-4000-8000-000000000024","timestamp":"2026-12-26T09:41:29.085Z","tool_use_result":{"type":"text","file":{"filePath":"sample-file","content":"background-finished\n[exited with code 0]\n","numLines":3,"startLine":1,"totalLines":3}},"tool_result_meta":[{"id":"recorded-22","permission_decision":{"decision":"accept","source":"config","reason_type":"other"}}]},
+        {"type":"assistant","message":{"id":"recorded-25","type":"message","role":"assistant","model":"fixture-model","content":[{"type":"text","text":"Background task finished — it printed `background-finished` and exited with code 0."}],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0},"context_management":null},"parent_tool_use_id":null,"session_id":"$conversation","uuid":"00000000-0000-4000-8000-000000000026","timestamp":"2026-12-26T09:41:30.300Z"},
+        {"stop_reason":"end_turn","session_id":"$conversation","usage":{"input_tokens":366,"cache_creation_input_tokens":0,"cache_read_input_tokens":26496,"output_tokens":101,"speed":"standard","fallback_credit":null},"permission_denials":[],"terminal_reason":"completed","origin":{"kind":"task-notification","producer":"session-task","runId":"recorded-10"},"safety_stops":0,"is_error":false,"num_turns":2,"subtype":"success","api_error_status":null,"result":"Background task finished — it printed `background-finished` and exited with code 0.","type":"result","uuid":"00000000-0000-4000-8000-000000000027","queued_turn_count":0,"result_index":1}
+      ],
+      "send": "Respond exactly: The next message was answered.",
+      "shown": "Background task finished"
+    },
+    {
+      "frames": [
+        {"type":"command_lifecycle","command_uuid":"$prompt","state":"queued","uuid":"00000000-0000-4000-8000-000000000028","session_id":"$conversation"},
+        {"type":"command_lifecycle","command_uuid":"$prompt","state":"started","uuid":"00000000-0000-4000-8000-000000000029","session_id":"$conversation"},
+        {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Respond exactly: The next message was answered."}]},"session_id":"$conversation","parent_tool_use_id":null,"uuid":"$prompt","timestamp":"2026-12-26T09:41:30.308Z","isReplay":true},
+        {"type":"assistant","message":{"id":"recorded-30","type":"message","role":"assistant","model":"fixture-model","content":[{"type":"text","text":"The next message was answered."}],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0},"context_management":null},"parent_tool_use_id":null,"session_id":"$conversation","uuid":"00000000-0000-4000-8000-000000000031","timestamp":"2026-12-26T09:41:31.491Z"},
+        {"stop_reason":"end_turn","session_id":"$conversation","usage":{"input_tokens":73,"cache_creation_input_tokens":0,"cache_read_input_tokens":13440,"output_tokens":23,"speed":"standard","fallback_credit":null},"permission_denials":[],"terminal_reason":"completed","safety_stops":0,"is_error":false,"num_turns":1,"subtype":"success","api_error_status":null,"result":"The next message was answered.","type":"result","uuid":"00000000-0000-4000-8000-000000000032","user_message_uuid":"$prompt","user_message_uuids":["$prompt"],"queued_turn_count":0,"result_index":2},
+        {"type":"command_lifecycle","command_uuid":"$prompt","state":"completed","uuid":"00000000-0000-4000-8000-000000000033","session_id":"$conversation"}
+      ],
+      "status": "completed",
+      "shown": "The next message was answered."
+    }
+  ]
+}
