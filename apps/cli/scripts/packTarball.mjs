@@ -567,6 +567,32 @@ function removeBuildOnlyFiles(snapshotRoot) {
   }
 }
 
+/** They carry a program for the computer that packed them, and their install step fails on every other system. */
+const PER_SYSTEM_PACKAGES = ['esbuild', 'cbor-extract'];
+
+/** npm installs the CLI's own `esbuild` for each computer, and `cbor-x` works without `cbor-extract`. */
+function removePerSystemPackages(snapshotRoot) {
+  const nodeModules = resolve(snapshotRoot, 'node_modules');
+  if (!fs.existsSync(nodeModules)) return;
+  const removed = new Set(PER_SYSTEM_PACKAGES.flatMap((name) => [name, `@${name}`]));
+  for (const entry of readdirSync(nodeModules, { recursive: true, withFileTypes: true })) {
+    if (entry.isDirectory() && removed.has(entry.name) && path.basename(entry.parentPath) === 'node_modules') {
+      rmSync(resolve(entry.parentPath, entry.name), { recursive: true, force: true });
+    }
+  }
+  // npm deletes the CLI's own copy when a bundled package still asks for one it doesn't bring.
+  for (const entry of readdirSync(nodeModules, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || entry.name !== 'package.json') continue;
+    const manifestPath = resolve(entry.parentPath, entry.name);
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const requests = [manifest.dependencies, manifest.optionalDependencies].filter((dependencies) =>
+      dependencies && PER_SYSTEM_PACKAGES.some((name) => name in dependencies));
+    if (requests.length === 0) continue;
+    for (const dependencies of requests) for (const name of PER_SYSTEM_PACKAGES) delete dependencies[name];
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  }
+}
+
 function projectNpmCliRuntimeArchives(snapshotRoot) {
   const archivesDir = resolve(snapshotRoot, 'tools', 'archives');
   if (!fs.existsSync(archivesDir)) return;
@@ -595,6 +621,7 @@ export async function projectNpmPackageContents(snapshotRoot) {
   const { projectCliRuntimeEntrypoints, projectRuntimePackageContents } = await import('@happier-dev/cli-common/componentArtifacts');
   removeBuildOnlyFiles(snapshotRoot);
   projectNpmCliRuntimeArchives(snapshotRoot);
+  removePerSystemPackages(snapshotRoot);
   rmSync(resolve(snapshotRoot, 'dist'), { recursive: true, force: true });
   const manifestPath = resolve(snapshotRoot, 'package.json');
   const { types: _types, ...manifest } = JSON.parse(readFileSync(manifestPath, 'utf8'));

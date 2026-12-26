@@ -1357,6 +1357,34 @@ describe('packTarball (npmExecpath)', () => {
     });
   });
 
+  it('leaves packages with a program for one system to npm', async () => {
+    const root = createTempDirSync('happier-cli-pack-per-system-');
+    const put = (path: string, value: unknown) => {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), JSON.stringify(value), 'utf8');
+    };
+    const sdk = 'node_modules/@happier-dev/plugin-sdk';
+    const cbor = 'node_modules/@happier-dev/plugins-machine-modal/node_modules/cbor-x';
+    put('package.json', { name: '@happier-dev/cli', dependencies: { esbuild: '^0.28.2' } });
+    put(`${sdk}/package.json`, { name: '@happier-dev/plugin-sdk', dependencies: { esbuild: '^0.28.2', zod: '4.6.7' } });
+    put(`${sdk}/node_modules/esbuild/package.json`, { name: 'esbuild' });
+    put(`${sdk}/node_modules/esbuild/node_modules/@esbuild/linux-x64/package.json`, { name: '@esbuild/linux-x64' });
+    put(`${sdk}/node_modules/zod/package.json`, { name: 'zod' });
+    put(`${cbor}/package.json`, { name: 'cbor-x', optionalDependencies: { 'cbor-extract': '^2.2.2' } });
+    put(`${cbor}/node_modules/cbor-extract/package.json`, { name: 'cbor-extract' });
+    put(`${cbor}/node_modules/@cbor-extract/cbor-extract-linux-x64/package.json`, { name: '@cbor-extract/cbor-extract-linux-x64' });
+
+    await projectNpmPackageContents(root);
+
+    expect(fs.readdirSync(join(root, sdk, 'node_modules'))).toEqual(['zod']);
+    expect(fs.readdirSync(join(root, cbor, 'node_modules'))).toEqual([]);
+    // A bundled package that still asks for one makes npm drop the CLI's own copy.
+    const read = (path: string) => JSON.parse(readFileSync(join(root, path, 'package.json'), 'utf8'));
+    expect(read(sdk).dependencies).toEqual({ zod: '4.6.7' });
+    expect(read(cbor).optionalDependencies).toEqual({});
+    expect(read('.').dependencies).toEqual({ esbuild: '^0.28.2' });
+  });
+
   it('keeps the host and target Session holders and drops the lifecycle addon from the npm pack', async () => {
     const name = '@happier-dev/iroh-native';
     const { result, spawn } = createArtifactWorkspaceManifestAdmissionAttempt({
