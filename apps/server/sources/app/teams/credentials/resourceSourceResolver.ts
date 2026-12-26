@@ -16,7 +16,7 @@ import {
     type QualifiedConnectedAccountGroupSourceSnapshot,
 } from "@/app/api/routes/connect/qualifiedConnectedAccounts/groupRepository";
 
-import { projectConnectedAccountSourceResolution, projectConnectedPoolSourceResolution, projectProviderConnectionSourceResolution, readConnectedAccountSourceDirectExport,
+import { filterTeamCredentialDirectPoolMembers, projectConnectedAccountSourceResolution, projectConnectedPoolSourceResolution, projectProviderConnectionSourceResolution, readConnectedAccountSourceDirectExport,
     type TeamCredentialResourceSourceResolution } from './sourceResolution';
 export type { TeamCredentialResourceSourceResolution, TeamCredentialResourceSourceCurrentness } from './sourceResolution';
 
@@ -200,8 +200,7 @@ export function projectTeamCredentialDirectSourceCurrentnesses(
         return [projectAccount(currentness.identity, binding.target.account)].filter((value): value is NonNullable<typeof value> => value !== null);
     }
     if (binding.kind !== 'connected_pool' || currentness.kind !== 'connected_pool') return [];
-    return currentness.snapshot.members.flatMap(member => {
-        if (!member.enabled || !('account' in member) || member.credentialRevision === null) return [];
+    return filterTeamCredentialDirectPoolMembers(currentness.snapshot.members).flatMap(member => {
         const projected = projectAccount({
             incarnation: member.credentialIncarnation,
             credentialRevision: member.credentialRevision, configurationRevision: member.configurationRevision,
@@ -248,12 +247,7 @@ export async function listTeamCredentialDirectSourceMembersInTx(
         groupId: source.target.groupId,
     });
     if (!pool || pool.incarnation !== source.poolIncarnation) return null;
-    return pool.members.filter(member => 'account' in member).filter((member) => (
-        member.enabled
-        && member.credentialRevision !== null
-        && member.directExportContract !== null
-        && member.contributionContractVersion !== null
-    )).map((member) => ({
+    return filterTeamCredentialDirectPoolMembers(pool.members).map((member) => ({
         kind: "connected_account" as const,
         service: member.account.service,
         connectedAccountId: member.account.accountId,

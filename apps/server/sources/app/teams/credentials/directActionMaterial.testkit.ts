@@ -3,12 +3,13 @@ import { PluginManifestV2Schema, type ParsedPluginManifestV2, type PluginManifes
 import { computeCanonicalDomainSeparatedDigest, encodePlainMachineStoredContent, decodeBase64,
     MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, computeTeamCredentialConnectedAccountSourceVersionV1,
-    computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialStoredV1 } from '@happier-dev/protocol/teams';
+    computeTeamCredentialPoolMemberSourceVersionV1, computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialStoredV1 } from '@happier-dev/protocol/teams';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
 import { createServiceAccountTokenIdentityFields } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
-import { mutateQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { createQualifiedConnectedAccountGroup, deleteQualifiedConnectedAccountGroupMember } from '@/app/api/routes/connect/qualifiedConnectedAccounts/groupRepository';
 import { readCurrentTeamCredentialRecipientMaterialInTx, upsertTeamCredentialRecipientMaterialInTx } from './recipientMaterial';
 import { createTeamCredentialResourceInTx } from './resourceCreate';
 import { readTeamOperationAuthenticationFromRequest, type TeamOperationAuthenticationContext } from '../actorContext';
@@ -24,6 +25,7 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
     deliveryMode?: 'direct' | 'brokered';
     homeServerIdentityId?: string;
     seedRecipientDeclaration?: boolean;
+    pool?: boolean;
     /** An existing member Account. Its material stays unpublished: an encrypted member's copy is sealed by their own devices. */
     recipientAccountId?: string;
 }> = {}) {
@@ -59,15 +61,30 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
     }
     const sourceAccount = { service: { pluginId: manifest.id, localId: options.serviceId ?? 'cloud' }, accountId: 'custodian-cloud' };
     const contributionContractVersion = 'artifact-example-1';
-    const written = await mutateQualifiedConnectedServiceCredential({ accountId: custodian.id,
-        ref: sourceAccount, authenticationModeId, expectedCredentialRevision: null,
-        content: { t: 'plain', v: { v: 1, values: { token: 'shared-token' } } }, metadata: { scopes: [] },
-        directExportContract: TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
-        contributionContractVersion });
-    if (written.status !== 'written') throw new Error(`Fixture credential creation refused: ${written.status}`);
-    const credentialRevision = written.credentialRevision;
-    const credential = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: custodian.id,
-        ...createServiceAccountTokenIdentityFields({ ref: sourceAccount, authenticationModeId }) } });
+    const writeCredential = async (ref: typeof sourceAccount, token: string, previousRevision: string | null = null) => {
+        const written = await mutateQualifiedConnectedServiceCredential({ accountId: custodian.id,
+            ref, authenticationModeId,
+            ...(previousRevision === null
+                ? { expectedCredentialRevision: null }
+                : { expectedCredentialRevision: previousRevision, expectedConfigurationRevision: null }),
+            content: { t: 'plain', v: { v: 1, values: { token } } }, metadata: { scopes: [] },
+            directExportContract: TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
+            contributionContractVersion });
+        if (written.status !== 'written') throw new Error(`Fixture credential write refused: ${written.status}`);
+        const credential = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: custodian.id,
+            ...createServiceAccountTokenIdentityFields({ ref, authenticationModeId }) } });
+        return { ref, token, credentialRevision: written.credentialRevision, incarnation: credential.id };
+    };
+    const primary = await writeCredential(sourceAccount, 'shared-token');
+    const backup = options.pool ? await writeCredential({ ...sourceAccount, accountId: 'backup-cloud' }, 'backup-token') : null;
+    const groupId = 'cloud-pool';
+    if (backup) {
+        const group = await createQualifiedConnectedAccountGroup({ accountId: custodian.id, service: sourceAccount.service,
+            group: { groupId }, activeConnectedAccountId: primary.ref.accountId,
+            initialMembers: [primary, backup].map(({ ref }) => ({ connectedAccountId: ref.accountId })) });
+        if (group.status !== 'written') throw new Error(`Fixture pool creation refused: ${group.status}`);
+    }
+    const pool = backup ? await db.connectedServiceAuthGroup.findFirstOrThrow({ where: { accountId: custodian.id, groupId } }) : null;
     const broker = deliveryMode === 'brokered' ? await db.machine.create({ data: {
         id: crypto.randomUUID(), accountId: custodian.id, metadata: encodePlainMachineStoredContent(machineContent),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), active: true,
@@ -79,7 +96,9 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
         actorAccountId: custodian.id, authentication: readTeamOperationAuthenticationFromRequest({
             authAuthority: 'present_user', authTokenAuthenticationEvidence: [] }),
         resourceId: crypto.randomUUID(), teamId: team.id, displayName: { content: { t: 'plain', v: 'Shared cloud' }, recipients: [] },
-        source: { v: 1, kind: 'connected_account', target: { kind: 'account', account: sourceAccount }, credentialIncarnation: credential.id },
+        source: pool
+            ? { v: 1, kind: 'connected_pool', target: { kind: 'group', service: sourceAccount.service, groupId }, poolIncarnation: pool.id }
+            : { v: 1, kind: 'connected_account', target: { kind: 'account', account: sourceAccount }, credentialIncarnation: primary.incarnation },
         deliveryPolicy: { preferredAllowedModes: [deliveryMode] },
         brokerPlacement: broker ? { kind: 'machine', machineId: broker.id } : null,
         sessionUsePolicy: 'personal_allowed', requestPolicy: null, allMembersAllowedRoutes: null,
@@ -87,23 +106,31 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
     }));
     if (!shared.ok) throw new Error(`Fixture sharing refused: ${shared.error}`);
     const resource = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: shared.resourceId } });
-    const sourceMember = { kind: 'connected_account' as const, service: sourceAccount.service, connectedAccountId: sourceAccount.accountId };
-    const sourceVersion = computeTeamCredentialConnectedAccountSourceVersionV1({ sourceAccountId: sourceAccount.accountId,
-        credentialIncarnation: credential.id, sourceMember, credentialRevision, configurationRevision: null,
-        authenticationModeId, contributionContractVersion: computeCanonicalDomainSeparatedDigest(
-            TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, [contributionContractVersion]) });
-    const payload = { v: 1 as const, domain: 'happier.team-credential-direct-material' as const,
-        homeServerIdentityId: options.homeServerIdentityId ?? 'home', teamId: team.id, resourceId: resource.id, resourceRevision: resource.revision,
-        recipientAccountId: recipient.id, sourceMember, sourceVersion,
-        material: { kind: 'qualified_connected_account' as const, credential: { v: 1 as const, values: { token: 'shared-token' } },
-            configuration: null, authenticationModeId } };
-    const stored = createTeamCredentialDirectMaterialStoredV1({ payload, recipientMode: 'plain' });
-    const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
-    const published = deliveryMode === 'direct' && !options.recipientAccountId ? await inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, { actorAccountId: custodian.id,
-        resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey, sourceVersion, recipientMode: 'plain',
-        recipientContentPublicKeyFingerprint: null, stored, expectedResourceRevision: resource.revision,
-        expectedStoredSourceVersion: null, expectedPublishedSourceVersion: null })) : { ok: true as const };
-    if (!published.ok) throw new Error(`Fixture publication refused: ${published.reason}`);
+    const publishMember = async ({ ref, token, credentialRevision, incarnation }: typeof primary) => {
+        const sourceMember = { kind: 'connected_account' as const, service: ref.service, connectedAccountId: ref.accountId };
+        const connectedAccountSourceVersion = computeTeamCredentialConnectedAccountSourceVersionV1({ sourceAccountId: ref.accountId,
+            credentialIncarnation: incarnation, sourceMember, credentialRevision, configurationRevision: null,
+            authenticationModeId, contributionContractVersion: computeCanonicalDomainSeparatedDigest(
+                TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, [contributionContractVersion]) });
+        const sourceVersion = pool ? computeTeamCredentialPoolMemberSourceVersionV1({
+            connectedAccountSourceVersion, poolIncarnation: pool.id, memberEnabled: true,
+        }) : connectedAccountSourceVersion;
+        const payload = { v: 1 as const, domain: 'happier.team-credential-direct-material' as const,
+            homeServerIdentityId: options.homeServerIdentityId ?? 'home', teamId: team.id, resourceId: resource.id, resourceRevision: resource.revision,
+            recipientAccountId: recipient.id, sourceMember, sourceVersion,
+            material: { kind: 'qualified_connected_account' as const, credential: { v: 1 as const, values: { token } },
+                configuration: null, authenticationModeId } };
+        const stored = createTeamCredentialDirectMaterialStoredV1({ payload, recipientMode: 'plain' });
+        const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
+        const published = deliveryMode === 'direct' && !options.recipientAccountId ? await inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, { actorAccountId: custodian.id,
+            resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey, sourceVersion, recipientMode: 'plain',
+            recipientContentPublicKeyFingerprint: null, stored, expectedResourceRevision: resource.revision,
+            expectedStoredSourceVersion: null, expectedPublishedSourceVersion: null })) : { ok: true as const };
+        if (!published.ok) throw new Error(`Fixture publication refused: ${published.reason}`);
+        return { sourceMemberKey, sourceVersion, payload, stored };
+    };
+    const { sourceMemberKey, sourceVersion, payload, stored } = await publishMember(primary);
+    if (backup) await publishMember(backup);
     const purpose = { consumer: { pluginId: manifest.id, localId: options.actionId ?? 'options' }, purpose: options.purposeId ?? 'cloud-api' };
     const consumer = { kind: 'action_operation' as const, operationId: 'finite-request',
         actionId: `${manifest.id}/actions/${purpose.consumer.localId}` as const, pluginVersion: manifest.version, purpose };
@@ -125,6 +152,15 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
         return await inTx(tx => readCurrentTeamCredentialRecipientMaterialInTx(tx, { ...current,
             actionAdmission: { ...current.actionAdmission, preparedDeclaration } }));
     };
+    const renewPrimary = () => writeCredential(primary.ref, 'renewed-token', primary.credentialRevision);
+    const removePrimaryFromPool = () => {
+        if (!pool) throw new Error('Expected a pool');
+        return deleteQualifiedConnectedAccountGroupMember({ accountId: custodian.id, expectedIncarnation: pool.id,
+            mutation: { group: { service: sourceAccount.service, groupId },
+                connectedAccountId: primary.ref.accountId, expectedGeneration: pool.generation } });
+    };
+    const disconnectPrimary = () => deleteQualifiedConnectedServiceCredential({ accountId: custodian.id, ref: primary.ref,
+        expectedCredentialRevision: primary.credentialRevision, cleanupGroupReferences: true });
     return { custodian, recipient, team, membership, machine, broker, manifest, resource, sourceAccount, sourceMemberKey,
-        sourceVersion, payload, stored, purpose, consumer, input, readCurrent, setDeclaredService };
+        sourceVersion, payload, stored, purpose, consumer, input, readCurrent, setDeclaredService, primary, backup, renewPrimary, disconnectPrimary, removePrimaryFromPool };
 }

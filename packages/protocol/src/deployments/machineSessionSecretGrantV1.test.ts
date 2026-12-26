@@ -4,9 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '../crypto/sessionDataKeyBundleWebCrypto.js';
 import { createXWingDraft11Recipient } from '../crypto/xWingDraft11.js';
+import { computeTeamCredentialSourceMemberKeyV1 } from '../teams/credentials/directMaterialV1.js';
 import { machineSecretGrantSubjectKey, type MachineSessionSecretGrantSubjectV1 } from './machineSecretGrantV1.js';
 import {
     openMachineSessionSecretGrantV1,
+    readTeamConnectedAccountSessionGrantEnvelopeV1,
     sealMachineSessionSecretGrantV1,
 } from './machineSessionSecretGrantV1.js';
 
@@ -132,6 +134,15 @@ describe('Session-scoped Machine secret grants', () => {
         expect(JSON.stringify(grant)).not.toContain('team-sentinel');
         const reader = { ...recipientIds, sessionId: 'session-a', installationXWingSeed: installation.seed };
         expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, grant })).toEqual(content);
+        const envelope = readTeamConnectedAccountSessionGrantEnvelopeV1(grant.sealedContent);
+        expect(envelope?.sourceMemberKey).toBe(computeTeamCredentialSourceMemberKeyV1(teamPayload.sourceMember));
+        if (!envelope) throw new Error('Expected the Team source member envelope');
+        const otherMemberKey = computeTeamCredentialSourceMemberKeyV1({
+            ...teamPayload.sourceMember, connectedAccountId: 'source-account-2',
+        });
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, grant: {
+            ...grant, sealedContent: JSON.stringify({ ...envelope, sourceMemberKey: otherMemberKey }),
+        } })).toBeNull();
         // A newer revision, another resource or another Team is a different subject the Machine cannot read.
         expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader,
             grant: { ...grant, credential: { ...teamCredential, resourceRevision: 1 } } })).toBeNull();

@@ -112,6 +112,19 @@ export function projectConnectedAccountSourceResolution(
     };
 }
 
+type PoolSourceMember = QualifiedConnectedAccountGroupSourceSnapshot["members"][number];
+type DirectPoolSourceMember = Extract<PoolSourceMember, { account: unknown }> & Readonly<{ credentialRevision: string }>;
+
+export function filterTeamCredentialDirectPoolMembers(members: readonly PoolSourceMember[]): DirectPoolSourceMember[] {
+    return members.filter((member): member is DirectPoolSourceMember => (
+        member.enabled
+        && "account" in member
+        && member.credentialRevision !== null
+        && member.directExportContract !== null
+        && member.contributionContractVersion !== null
+    ));
+}
+
 export function projectConnectedPoolSourceResolution(
     source: ConnectedPoolSourceBinding,
     current: QualifiedConnectedAccountGroupSourceSnapshot | null,
@@ -123,11 +136,7 @@ export function projectConnectedPoolSourceResolution(
         return { status: "unavailable", reason: "source_changed" };
     }
     const enabled = current.members.filter(member => member.enabled);
-    const exporting = enabled.filter(member => "account" in member).filter(member => (
-        member.credentialRevision !== null
-        && member.directExportContract !== null
-        && member.contributionContractVersion !== null
-    ));
+    const exporting = filterTeamCredentialDirectPoolMembers(enabled);
     const supported = exporting.length;
     const directExportSupport: DirectExportSupport = supported === 0
         ? "unsupported"

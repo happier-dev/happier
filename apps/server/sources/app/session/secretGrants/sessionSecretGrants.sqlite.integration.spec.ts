@@ -42,6 +42,7 @@ import { inTx } from "@/storage/inTx";
 import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { encodeSessionTeamCredentialSlotKeyV1, type SessionTeamCredentialSlotV1 } from "@happier-dev/protocol/teams";
+import { readCurrentTeamCredentialRecipientMaterialInTx } from "@/app/teams/credentials/recipientMaterial";
 import { createTeamDirectActionMaterialFixture } from "@/app/teams/credentials/directActionMaterial.testkit";
 import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
 
@@ -717,8 +718,8 @@ describe("Session Team credential grants on a Machine (SQLite integration)", () 
 
     /** A member's Session that picked the Team's direct resource: on their own Restricted installation, or
      *  on the Full Machine of the Team's owner or of a friend outside the Team. */
-    async function teamFixture(machineOwner: "member" | "teamOwner" | "outsider" = "member", deliveryMode: "direct" | "brokered" = "direct") {
-        const team = await createTeamDirectActionMaterialFixture({ deliveryMode });
+    async function teamFixture(machineOwner: "member" | "teamOwner" | "outsider" = "member", deliveryMode: "direct" | "brokered" = "direct", pool = false) {
+        const team = await createTeamDirectActionMaterialFixture({ deliveryMode, pool });
         const member = team.recipient;
         const reader = machineOwner === "member" ? member : machineOwner === "teamOwner" ? team.custodian
             : await db.account.create({ data: { encryptionMode: "plain" } });
@@ -767,8 +768,19 @@ describe("Session Team credential grants on a Machine (SQLite integration)", () 
             privateKey: keys.secretKey }) });
         const read = () => inTx(tx => accessSessionSecretGrantsInTx(tx, { accountId: member.id, presentUserIssuer: false,
             ...(reader.id !== member.id ? { installedReaderAccountId: reader.id } : {}) }, signed({ operation: "read", ...target })));
-        const set = () => inTx(tx => accessSessionSecretGrantsInTx(tx, { accountId: member.id, presentUserIssuer: true },
-            { operation: "set", ...target, grants: [grant] }));
+        const set = (issued = grant) => inTx(tx => accessSessionSecretGrantsInTx(tx, { accountId: member.id, presentUserIssuer: true },
+            { operation: "set", ...target, grants: [issued] }));
+        const sealTeamGrant = async (disclosedMember: typeof team.sourceAccount) => {
+            const material = await inTx(tx => readCurrentTeamCredentialRecipientMaterialInTx(tx, {
+                teamId: team.team.id, resourceId: team.resource.id, recipientAccountId: member.id, slot, disclosedMember,
+                consumer: { kind: "session", sessionId: session.id },
+                sessionAuthentication: team.input.sessionAuthentication, authentication: team.input.authentication,
+            }));
+            if (!material.ok || material.stored.t !== "plain") throw new Error("Expected current plain Team material");
+            return sealMachineSessionSecretGrantV1({ subject, installationXWingPublicKey, randomBytes, sessionCipher: null,
+                issuer: { homeId: await getOrCreateServerIdentityId(), accountId: member.id },
+                content: { kind: "teamCredential", payload: material.stored.v } });
+        };
         /** The member's own signed request records the pick through the Session binding owner. */
         const pick = (deliveryMode: "direct" | "brokered" = "direct", pickedSlot: SessionTeamCredentialSlotV1 = slot) => inTx(tx => accessSessionSecretGrantsInTx(tx, {
             accountId: member.id, presentUserIssuer: true,
@@ -778,7 +790,7 @@ describe("Session Team credential grants on a Machine (SQLite integration)", () 
         const seed = () => db.machineSecretGrant.create({ data: { subjectKey: machineSecretGrantStorageKey(grant), kind: "session",
             ...target, teamId: team.team.id, teamCredentialResourceId: team.resource.id,
             resourceRevision: team.resource.revision, contentEnvelope: grant.sealedContent } });
-        return { team, member, reader, session, target, grant, subject, pick, insertPick, seed, read, set };
+        return { team, member, reader, session, target, grant, subject, pick, insertPick, seed, read, set, sealTeamGrant };
     }
 
     it("releases a stored Team grant only while the member's direct pick is still current, with the owner's reason", async () => {
@@ -795,6 +807,45 @@ describe("Session Team credential grants on a Machine (SQLite integration)", () 
         // A member who left the Team after the start gets nothing on the next read.
         await db.teamMembership.delete({ where: { id: f.team.membership.id } });
         expect(await f.read()).toEqual({ ok: true, grants: [], withheld: [{ subject: f.subject, reason: "access_removed" }] });
+    });
+
+    it("keeps giving the same Team pool copy after its source account is renewed", async () => {
+        const f = await teamFixture("member", "direct", true);
+        const { primary } = f.team;
+        expect(await f.pick()).toEqual({ ok: true, grants: [] });
+        const original = await f.sealTeamGrant(primary.ref);
+        expect(await f.set(original)).toEqual({ ok: true, grants: [original] });
+
+        const renewed = await f.team.renewPrimary();
+        expect(renewed.incarnation).toBe(primary.incarnation);
+        expect(renewed.credentialRevision).not.toBe(primary.credentialRevision);
+
+        expect(await f.read()).toEqual({ ok: true, grants: [original] });
+    });
+
+    it.each(["disconnected", "removed from the pool"] as const)("withholds a Team pool copy when its source is %s and accepts a fresh copy from the remaining member", async (change) => {
+        const f = await teamFixture("member", "direct", true);
+        const { primary, backup } = f.team;
+        if (!backup) throw new Error("Expected a second pool member");
+        expect(await f.pick()).toEqual({ ok: true, grants: [] });
+        const original = await f.sealTeamGrant(primary.ref);
+        expect(await f.set(original)).toEqual({ ok: true, grants: [original] });
+        expect(await f.read()).toEqual({ ok: true, grants: [original] });
+
+        if (change === "disconnected") {
+            expect(await f.team.disconnectPrimary()).toEqual({ status: "deleted" });
+        } else {
+            expect(await f.team.removePrimaryFromPool()).toMatchObject({ status: "written" });
+            const [source] = await inTx(tx => readQualifiedConnectedAccountSourceIdentitiesInTx(tx, [
+                { accountId: f.team.custodian.id, ref: primary.ref },
+            ]));
+            expect(source).toMatchObject({ credentialRevision: primary.credentialRevision });
+        }
+        const replacement = await f.sealTeamGrant(backup.ref);
+        expect(await f.read()).toEqual({ ok: true, grants: [], withheld: [{ subject: f.subject, reason: "source_replaced_or_missing" }] });
+        expect(await f.set(original)).toEqual({ ok: false, error: "grant_invalid", reason: "source_replaced_or_missing" });
+        expect(await f.set(replacement)).toEqual({ ok: true, grants: [replacement] });
+        expect(await f.read()).toEqual({ ok: true, grants: [replacement] });
     });
 
     it("releases a member's Team grant to a Machine whose owner is outside the Team", async () => {

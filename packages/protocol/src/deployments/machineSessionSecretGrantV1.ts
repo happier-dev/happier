@@ -14,7 +14,8 @@ import { SkillSourceFolderNameV1Schema } from '../prompts/library/skills/skillLi
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '../connect/qualifiedConnectedAccountContentEnvelope.js';
-import { TeamCredentialDirectConnectedAccountConfigurationV1Schema, TeamCredentialDirectMaterialPayloadV1Schema } from '../teams/credentials/directMaterialV1.js';
+import { computeTeamCredentialSourceMemberKeyV1, TeamCredentialDirectConnectedAccountConfigurationV1Schema, TeamCredentialDirectMaterialPayloadV1Schema } from '../teams/credentials/directMaterialV1.js';
+import { TeamCredentialDirectMaterialIdentityV1Schema } from '../teams/credentials/directMaterialCensusV1.js';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '../teams/credentials/sessionBindingIntentV1.js';
 import { SessionTeamCredentialBindingRejectionV1Schema } from '../teams/credentials/sessionBindingRejectionV1.js';
 import {
@@ -76,6 +77,28 @@ export const MachineSessionSecretGrantContentV1Schema = lazyZodSchema(() => z.di
 export type MachineSessionSecretGrantContentV1 = z.infer<typeof MachineSessionSecretGrantContentV1Schema>;
 const envelopeSchema = lazyZodSchema(() => z.strictObject({ subject: MachineSessionSecretGrantSubjectV1Schema, content: MachineSessionSecretGrantContentV1Schema }));
 
+const teamConnectedAccountEnvelopeSchema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1),
+    sourceMemberKey: TeamCredentialDirectMaterialIdentityV1Schema,
+    ciphertext: z.string().check(z.minLength(1)),
+}));
+
+/** Home can check pool membership without opening the installation's ciphertext. */
+export function readTeamConnectedAccountSessionGrantEnvelopeV1(sealedContent: string) {
+    if (!sealedContent.startsWith('{')) return null;
+    try {
+        const parsed = teamConnectedAccountEnvelopeSchema.safeParse(JSON.parse(sealedContent));
+        return parsed.success ? parsed.data : null;
+    } catch { return null; }
+}
+
+function connectedAccountSourceMemberKey(content: MachineSessionSecretGrantContentV1): string | undefined {
+    if (content.kind === 'teamCredential' && content.payload.sourceMember.kind === 'connected_account') {
+        return computeTeamCredentialSourceMemberKeyV1(content.payload.sourceMember);
+    }
+    return undefined;
+}
+
 /** Content belongs to its subject: same kind, and Team material names the subject's exact resource revision. */
 function contentMatchesSubject(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): boolean {
     if (subject.credential.kind !== content.kind) return false;
@@ -125,8 +148,10 @@ export async function sealMachineSessionSecretGrantV1(input: Readonly<{
         ? new TextEncoder().encode(await input.sessionCipher.seal(admitEnvelope(input.subject, input.content)))
         : encodeEnvelope(input.subject, input.content);
     try {
-        const sealedContent = await sealMachineSecretGrantBoxV1({ plaintext, recipientXWingPublicKey: input.installationXWingPublicKey,
+        const ciphertext = await sealMachineSecretGrantBoxV1({ plaintext, recipientXWingPublicKey: input.installationXWingPublicKey,
             context: machineSecretGrantXWingContextV1(input.subject, input.issuer), randomBytes: input.randomBytes });
+        const sourceMemberKey = connectedAccountSourceMemberKey(input.content);
+        const sealedContent = sourceMemberKey === undefined ? ciphertext : JSON.stringify({ v: 1, sourceMemberKey, ciphertext });
         return MachineSessionSecretGrantV1Schema.parse({ ...input.subject, sealedContent });
     } finally {
         plaintext.fill(0);
@@ -149,13 +174,20 @@ export async function openMachineSessionSecretGrantV1(input: Readonly<{
     if (!parsed.success || parsed.data.machineId !== input.machineId || parsed.data.installationId !== input.installationId
         || parsed.data.sessionId !== input.sessionId) return null;
     const { sealedContent, ...subject } = parsed.data;
-    const plaintext = await openMachineSecretGrantBoxV1({ sealedContent, recipientXWingSeed: input.installationXWingSeed,
-        context: machineSecretGrantXWingContextV1(subject, input.issuer) });
+    const teamEnvelope = subject.credential.kind === 'teamCredential' ? readTeamConnectedAccountSessionGrantEnvelopeV1(sealedContent) : null;
+    const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: teamEnvelope?.ciphertext ?? sealedContent,
+        recipientXWingSeed: input.installationXWingSeed, context: machineSecretGrantXWingContextV1(subject, input.issuer) });
     if (!plaintext) return null;
     try {
-        if (!input.sessionCipher) return decodeEnvelope(plaintext, subject);
-        const opened = await input.sessionCipher.open(new TextDecoder().decode(plaintext));
-        return opened.status === 'authenticated' ? readEnvelope(opened.value, subject) : null;
+        let content: MachineSessionSecretGrantContentV1 | null;
+        if (input.sessionCipher) {
+            const opened = await input.sessionCipher.open(new TextDecoder().decode(plaintext));
+            content = opened.status === 'authenticated' ? readEnvelope(opened.value, subject) : null;
+        } else {
+            content = decodeEnvelope(plaintext, subject);
+        }
+        // The metadata Home checked must describe the credential the Machine actually opens.
+        return content && teamEnvelope?.sourceMemberKey === connectedAccountSourceMemberKey(content) ? content : null;
     } finally {
         plaintext.fill(0);
     }

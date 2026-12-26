@@ -25,6 +25,8 @@ import { readProjectSourceCustodyInTx, resolveProjectSourceAccessInTx } from '@/
 import { projectTeamCredentialProviderModels } from './providerModelProjection';
 import { type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { type TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { readTeamConnectedAccountSessionGrantEnvelopeV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import type { RequiredSessionTeamCredentialV1, SessionTeamCredentialBindingConsequenceV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
@@ -61,6 +63,7 @@ import {
     TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
     type TeamCredentialEntitlementDecision,
 } from "./resourceAccess";
+import { filterTeamCredentialDirectPoolMembers } from "./sourceResolution";
 import {
     resolveTeamCredentialResourceSourceInTx,
     resolveTeamCredentialResourceSourcesInTx,
@@ -2099,7 +2102,7 @@ export async function validateExistingSessionTeamCredentialResourceInTx(
  */
 export async function validateSessionDirectTeamCredentialGrantInTx(
     tx: Tx,
-    input: Readonly<{ sessionId: string; accountId: string; teamId: string; resourceId: string; resourceRevision: number }>,
+    input: Readonly<{ sessionId: string; accountId: string; teamId: string; resourceId: string; resourceRevision: number; sealedContent: string }>,
 ): Promise<SessionTeamCredentialAdmissionResult> {
     const picked = await tx.sessionTeamCredentialBinding.findFirst({
         where: { sessionId: input.sessionId, resourceId: input.resourceId, resourceRevision: input.resourceRevision,
@@ -2111,7 +2114,19 @@ export async function validateSessionDirectTeamCredentialGrantInTx(
         sessionId: input.sessionId, accountId: input.accountId, resourceId: input.resourceId,
         expectedResourceRevision: input.resourceRevision, deliveryMode: "direct", qualifiedAtAdmission: true,
     });
-    if (admitted.ok && admitted.binding.teamId !== input.teamId) return { ok: false, reason: "binding_missing" };
+    if (!admitted.ok) return admitted;
+    if (admitted.binding.teamId !== input.teamId) return { ok: false, reason: "binding_missing" };
+    if (admitted.sourceBinding.kind === "connected_pool") {
+        const envelope = readTeamConnectedAccountSessionGrantEnvelopeV1(input.sealedContent);
+        const source = admitted.source.requestPolicyCurrentness;
+        // A pool can outlive a member's source. Renewal keeps the same member eligible.
+        const current = envelope && source.kind === "connected_pool"
+            && filterTeamCredentialDirectPoolMembers(source.snapshot.members).some(({ account }) =>
+                computeTeamCredentialSourceMemberKeyV1({
+                    kind: "connected_account", service: account.service, connectedAccountId: account.accountId,
+                }) === envelope.sourceMemberKey);
+        if (!current) return { ok: false, reason: "source_replaced_or_missing" };
+    }
     return admitted;
 }
 

@@ -247,11 +247,11 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             return failure('grant_invalid', CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired);
         }
         if (sources.some(source => !isConnectedServiceCredentialHealthStatusUsable(source?.status))) return failure('grant_invalid');
-        for (const credential of credentials) {
+        for (const { credential, sealedContent } of issued) {
             if (credential.kind !== 'teamCredential') continue;
             const retained = await validateSessionDirectTeamCredentialGrantInTx(tx, { sessionId: target.sessionId,
                 accountId: actorAccountId, teamId: credential.teamId, resourceId: credential.resourceId,
-                resourceRevision: credential.resourceRevision });
+                resourceRevision: credential.resourceRevision, sealedContent });
             if (!retained.ok) return failure('grant_invalid', retained.reason);
         }
 
@@ -387,7 +387,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             // The Session owner's retained check, never the Machine reader's.
             const { teamId, resourceId, resourceRevision } = grant.credential;
             const current = await validateSessionDirectTeamCredentialGrantInTx(tx, { sessionId: target.sessionId,
-                accountId: actorAccountId, teamId, resourceId, resourceRevision });
+                accountId: actorAccountId, teamId, resourceId, resourceRevision, sealedContent: grant.sealedContent });
             if (!current.ok) {
                 const { sealedContent: _sealed, ...subject } = grant;
                 withheld.push({ subject, reason: current.reason });
