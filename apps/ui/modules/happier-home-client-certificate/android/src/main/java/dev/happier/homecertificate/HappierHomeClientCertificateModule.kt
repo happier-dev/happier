@@ -35,7 +35,7 @@ class HappierHomeClientCertificateModule : Module() {
   private val listeners = mutableMapOf<String, Listener>() // Worker only.
   private var managedPolicy: Result<String?>? = null // Worker only.
   private var managedPolicyReceiverContext: Context? = null // Worker only.
-  private val managedBindings = ManagedKeyChainBindings(::retireManagedBinding, ::watchManagedGrants)
+  private val managedBindings = ManagedKeyChainBindings(::retireBinding, ::watchKeyChainGrants)
   private val managedPolicyReceiver = managedBroadcastReceiver { context, _ ->
     if (managedPolicyReceiverContext != null) refreshManagedPolicy(context)
   }
@@ -149,21 +149,26 @@ class HappierHomeClientCertificateModule : Module() {
       AsyncFunction("startEndpoint") { origin: String, bindingId: String, promise: Promise ->
         io(promise) {
           if (parseOrigin(origin) == null) return@io failure("client_certificate_unavailable")
-          val (identity, reason) = readEndpointIdentity(requireContext(), origin, bindingId)
-          if (identity == null) return@io failure(reason ?: "client_certificate_unavailable")
-          if (identity.status == "expired") return@io failure("client_certificate_expired")
-          if (identity.status != "available") return@io failure("client_certificate_unavailable")
-          if (identity.requiresUserAuthentication()) return@io failure("client_certificate_locked")
-          val endpoint = AndroidHomeCertificateTransport.start(origin, identity)
-          listeners[endpoint.id] = Listener(origin, bindingId, identity.fingerprint, endpoint)
-          endpoint.response()
+          managedBindings.observeGrantChanges()
+          try {
+            val (identity, reason, _, personalAlias) = readEndpointIdentity(requireContext(), origin, bindingId)
+            if (identity == null) return@io failure(reason ?: "client_certificate_unavailable")
+            if (identity.status == "expired") return@io failure("client_certificate_expired")
+            if (identity.status != "available") return@io failure("client_certificate_unavailable")
+            if (identity.requiresUserAuthentication()) return@io failure("client_certificate_locked")
+            val endpoint = AndroidHomeCertificateTransport.start(origin, identity)
+            listeners[endpoint.id] = Listener(origin, bindingId, identity.fingerprint, endpoint, personalAlias)
+            endpoint.response()
+          } finally {
+            managedBindings.stopObservingGrantChangesIfUnused(listeners.isNotEmpty())
+          }
         }
       }
     }
 
     AsyncFunction("stopEndpoint") { handle: String, promise: Promise ->
       io(promise) {
-        listeners.remove(handle)?.endpoint?.stop()
+        stopEndpoint(handle)
         null
       }
     }
@@ -186,7 +191,7 @@ class HappierHomeClientCertificateModule : Module() {
           if (identity?.status == "available" && identity.fingerprint == listener.fingerprint) {
             listener.endpoint.retireIdleConnections()
           } else {
-            listeners.remove(handle)?.endpoint?.stop()
+            stopEndpoint(handle)
           }
         }
         null
@@ -263,19 +268,19 @@ class HappierHomeClientCertificateModule : Module() {
   }
 
   @Suppress("DEPRECATION")
-  private fun watchManagedGrants(): () -> Unit {
+  private fun watchKeyChainGrants(): () -> Unit {
     val context = requireContext()
-    var active = true // Worker only. Ignore broadcasts already queued when the policy changes.
+    var active = true // Worker only. Ignore broadcasts queued before the receiver stopped.
     val receiver = managedBroadcastReceiver { broadcastContext, intent ->
       if (!active) return@managedBroadcastReceiver
       when (intent.action) {
         KeyChain.ACTION_KEY_ACCESS_CHANGED -> {
           val alias = intent.getStringExtra(KeyChain.EXTRA_KEY_ALIAS)
           val revoked = alias != null && !intent.getBooleanExtra(KeyChain.EXTRA_KEY_ACCESSIBLE, true)
-          refreshManagedGrants(broadcastContext, alias, revoked)
+          refreshKeyChainGrants(broadcastContext, alias, revoked)
         }
         KeyChain.ACTION_KEYCHAIN_CHANGED, KeyChain.ACTION_STORAGE_CHANGED,
-        Intent.ACTION_USER_PRESENT, Intent.ACTION_USER_UNLOCKED -> refreshManagedGrants(broadcastContext, null)
+        Intent.ACTION_USER_PRESENT, Intent.ACTION_USER_UNLOCKED -> refreshKeyChainGrants(broadcastContext, null)
       }
     }
     val filter = IntentFilter(Intent.ACTION_USER_PRESENT).apply {
@@ -310,7 +315,7 @@ class HappierHomeClientCertificateModule : Module() {
     val previous = managedPolicy
     if (previous != null && previous.isSuccess == next.isSuccess && previous.getOrNull() == next.getOrNull()) return
     managedPolicy = next
-    managedBindings.clear()
+    managedBindings.clear(keepWatchingGrants = listeners.values.any { it.personalAlias != null })
     if (publish) sendEvent("managedOrganizationPolicyChanged", emptyMap<String, Any>())
   }
 
@@ -324,12 +329,23 @@ class HappierHomeClientCertificateModule : Module() {
       null
     }
 
-  private fun refreshManagedGrants(context: Context, reference: String?, revoked: Boolean = false) {
+  private fun refreshKeyChainGrants(context: Context, reference: String?, revoked: Boolean = false) {
     val grants = mutableMapOf<String, KeyChainAccess>()
     managedBindings.references(reference).forEach { (scope, alias) ->
-      val access = grants.getOrPut(alias) { readManagedKeyChainGrant(context, alias) }
+      val access = grants.getOrPut(alias) { readKeyChainGrant(context, alias) }
       observeManagedGrant(scope, alias, access, revoked)
     }
+    val retiredPersonal = listeners.values.mapNotNull { listener ->
+      val alias = listener.personalAlias ?: return@mapNotNull null
+      if (reference != null && alias != reference) return@mapNotNull null
+      val access = grants.getOrPut(alias) { readKeyChainGrant(context, alias) }
+      if (revoked || access.absent || access.identity?.let { it.fingerprint != listener.fingerprint } == true) {
+        listener.origin to listener.bindingId
+      } else {
+        null
+      }
+    }.distinct()
+    retiredPersonal.forEach { (origin, bindingId) -> retireBinding(origin, bindingId) }
   }
 
   private fun observeManagedGrant(
@@ -339,7 +355,7 @@ class HappierHomeClientCertificateModule : Module() {
   ): Pair<ManagedKeyChainBindings.Binding, KeyChainIdentity?> {
     // Watch before the first read so a grant or unlock arriving during that read can be recovered.
     managedBindings.observeGrantChanges()
-    return observeManagedGrant(scope, reference, readManagedKeyChainGrant(context, reference))
+    return observeManagedGrant(scope, reference, readKeyChainGrant(context, reference))
   }
 
   private fun observeManagedGrant(
@@ -366,10 +382,10 @@ class HappierHomeClientCertificateModule : Module() {
     val identity = binding?.let { selected ->
       readIdentity(context, selected.alias)?.takeIf { it.fingerprint == selected.fingerprint }
     }
-    return KeyChainAccess(identity)
+    return KeyChainAccess(identity, personalAlias = binding?.alias)
   }
 
-  private fun retireManagedBinding(origin: String, bindingId: String?) {
+  private fun retireBinding(origin: String, bindingId: String?) {
     if (bindingId != null) {
       stopBindingEndpoints(origin, bindingId).forEach { handle ->
         sendEvent("endpointClosed", mapOf("leaseId" to handle))
@@ -380,8 +396,13 @@ class HappierHomeClientCertificateModule : Module() {
 
   private fun stopBindingEndpoints(origin: String, bindingId: String): List<String> {
     val handles = listeners.filterValues { it.origin == origin && it.bindingId == bindingId }.keys.toList()
-    handles.forEach { handle -> listeners.remove(handle)?.endpoint?.stop() }
+    handles.forEach(::stopEndpoint)
     return handles
+  }
+
+  private fun stopEndpoint(handle: String) {
+    listeners.remove(handle)?.endpoint?.stop()
+    managedBindings.stopObservingGrantChangesIfUnused(listeners.isNotEmpty())
   }
 
   private fun acceptPicker(selection: Picker, alias: String?) {
@@ -451,6 +472,7 @@ class HappierHomeClientCertificateModule : Module() {
     val bindingId: String,
     val fingerprint: String,
     val endpoint: AndroidHomeCertificateTransport.Handle,
+    val personalAlias: String?,
   )
 
   private class Picker(val origin: String, val attempt: String, val promise: Promise) {
@@ -510,9 +532,10 @@ private data class KeyChainAccess(
   val identity: KeyChainIdentity? = null,
   val failure: String? = null,
   val absent: Boolean = false,
+  val personalAlias: String? = null,
 )
 
-private fun readManagedKeyChainGrant(context: Context, alias: String): KeyChainAccess {
+private fun readKeyChainGrant(context: Context, alias: String): KeyChainAccess {
   val unavailable = KeyChainAccess(failure = "client_certificate_unavailable")
   val locked = KeyChainAccess(failure = "client_certificate_locked")
   if (context.getSystemService(UserManager::class.java)?.isUserUnlocked == false) return locked

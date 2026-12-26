@@ -64,8 +64,12 @@ internal class ManagedKeyChainBindings(
     stop?.invoke()
   }
 
-  fun clear() {
-    stopObservingGrantChanges()
+  fun stopObservingGrantChangesIfUnused(hasListeners: Boolean) {
+    if (bindings.isEmpty() && !hasListeners) stopObservingGrantChanges()
+  }
+
+  fun clear(keepWatchingGrants: Boolean = false) {
+    if (!keepWatchingGrants) stopObservingGrantChanges()
     val retired = bindings.toMap()
     bindings.clear()
     retired.forEach { (scope, binding) -> changed(scope.origin, binding.id) }

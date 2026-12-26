@@ -46,6 +46,22 @@ class ManagedKeyChainBindingsTest {
   }
 
   @Test
+  fun clearingManagedPolicyPreservesGrantObservationForAnOpenPersonalListener() {
+    bindings.observeGrantChanges()
+    val managed = bindings.observe(homeScope, reference, "first", null).id
+
+    bindings.clear(keepWatchingGrants = true)
+    assertEquals(listOf(origin to managed), changes)
+    assertEquals(listOf(true), watchChanges)
+    assertEquals(emptyMap<ManagedKeyChainBindings.Scope, String>(), bindings.references(null))
+
+    bindings.stopObservingGrantChangesIfUnused(hasListeners = true)
+    assertEquals(listOf(true), watchChanges)
+    bindings.stopObservingGrantChangesIfUnused(hasListeners = false)
+    assertEquals(listOf(true, false), watchChanges)
+  }
+
+  @Test
   fun revocationAndSameAliasRenewalRetireOnlyThePreviouslyAdmittedEndpoint() {
     val old = bindings.observe(homeScope, reference, "first", null).id
     val other = bindings.observe(alternateScope, reference, "first", null).id
