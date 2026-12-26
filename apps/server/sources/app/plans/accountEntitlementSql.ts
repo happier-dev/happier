@@ -115,17 +115,19 @@ export async function readProjectedEffectiveAccountPlanIdInTx(tx: Tx, input: Rea
     now: Date;
     personal: Readonly<{ planId: string; source: string; endsAt: Date | null }> | null;
 }>): Promise<string | null> {
-    const { sql, identifier: id } = storageSql();
+    const { sql, identifier: id, mysql } = storageSql();
     const { planId } = effectivePlanColumnsSql(input.table, input.now);
+    // MySQL can infer binary output from the bound Team plan and the projected NULL personal plan.
+    const projectedPlanId = mysql ? sql.sql`CAST(${planId} AS CHAR)` : planId;
     const personal = input.personal;
     // The impossible branch supplies the Account column's native database type for the projected date or NULL.
     const planEndsAt = personal?.endsAt ? storedInstant(personal.endsAt) : sql.sql`NULL`;
     const [row] = await tx.$queryRaw<ReadonlyArray<{ planId: string | null }>>(sql.sql`
-        SELECT ${planId} AS ${id('planId')}
-        FROM (SELECT stored.${id('id')}, ${personal?.planId ?? sql.sql`NULL`} AS ${id('plan')},
+        SELECT ${projectedPlanId} AS ${id('planId')}
+        FROM (SELECT persistedAccount.${id('id')}, ${personal?.planId ?? sql.sql`NULL`} AS ${id('plan')},
                 ${personal?.source ?? sql.sql`NULL`} AS ${id('planSource')},
-                CASE WHEN FALSE THEN stored.${id('planEndsAt')} ELSE ${planEndsAt} END AS ${id('planEndsAt')}
-              FROM ${id('Account')} stored WHERE stored.${id('id')} = ${input.accountId}) account
+                CASE WHEN FALSE THEN persistedAccount.${id('planEndsAt')} ELSE ${planEndsAt} END AS ${id('planEndsAt')}
+              FROM ${id('Account')} persistedAccount WHERE persistedAccount.${id('id')} = ${input.accountId}) account
         ${winningTeamJoinSql(input.table, input.now)}
     `);
     return row?.planId ?? null;

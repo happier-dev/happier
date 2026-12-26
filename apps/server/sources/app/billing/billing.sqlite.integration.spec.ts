@@ -1504,23 +1504,30 @@ describe("Polar billing end to end on a real database", () => {
 
     it("reads a fresh provider snapshot after the previous reconciliation for the same ref finishes", async () => {
         const { accountId } = await createAccountWithSessions(0);
+        let providerReached!: () => void;
+        const firstProviderRead = new Promise<void>(resolve => { providerReached = resolve; });
         let release!: () => void;
         const held = new Promise<void>(resolve => { release = resolve; });
+        let planAtSecondRead: string | null | undefined;
         const listSubscriptionsForRef = vi.fn<PolarClient["listSubscriptionsForRef"]>()
             .mockImplementationOnce(async () => {
+                providerReached();
                 await held;
                 return [{ id: "old", status: "active", recurring_interval: "month", product: { metadata: { happier_kind: "entry" } } }];
             })
-            .mockResolvedValue([{ id: "new", status: "active", recurring_interval: "month", product: { metadata: { happier_kind: "plus" } } }]);
+            .mockImplementationOnce(async () => {
+                const account = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { plan: true } });
+                planAtSecondRead = account.plan;
+                return [{ id: "new", status: "active", recurring_interval: "month", product: { metadata: { happier_kind: "plus" } } }];
+            });
         const polar: PolarClient = { listSubscriptionsForRef, listOrdersForRef: async () => [] };
         const deps = { polar, env: CLOUD_ENV };
         const first = reconcileBillingForRef(accountId, deps);
+        await Promise.race([firstProviderRead, first]);
         const second = reconcileBillingForRef(accountId, deps);
-        await new Promise<void>(resolve => setImmediate(resolve));
-        const readsWhileHeld = listSubscriptionsForRef.mock.calls.length;
         release();
         await Promise.all([first, second]);
-        expect(readsWhileHeld).toBe(1);
+        expect(planAtSecondRead).toBe("entry");
         expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { plan: true } })).toEqual({ plan: "plus" });
     });
 

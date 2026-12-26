@@ -226,14 +226,19 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                     subscriptionCustomerId: subscription.customerId, polar })
                 : { status: 'not_requested' as const };
             const providerRecoveryNeeded = await reconcile();
-            await inTx((tx) => recordHomeAdministrationEventInTx(tx, {
-                actor: { kind: 'account', accountId: request.userId },
-                target: { kind: 'account', id: accountId },
-                detail: { action: 'billing.plan.cancel', summary: {
-                    reason: request.body.reason, revoked: 0, subscriptionId: subscription.subscriptionId,
-                    timing: request.body.timing ?? 'now', refundStatus: refund.status,
-                } },
-            }));
+            const duplicateRetry = retrySubscriptionId !== undefined
+                && refund.status === 'refused' && refund.reason === 'attempt_already_started';
+            // The retry that owns the refund writes its outcome. A duplicate cannot reopen the retry.
+            if (!duplicateRetry) {
+                await inTx((tx) => recordHomeAdministrationEventInTx(tx, {
+                    actor: { kind: 'account', accountId: request.userId },
+                    target: { kind: 'account', id: accountId },
+                    detail: { action: 'billing.plan.cancel', summary: {
+                        reason: request.body.reason, revoked: 0, subscriptionId: subscription.subscriptionId,
+                        timing: request.body.timing ?? 'now', refundStatus: refund.status,
+                    } },
+                }));
+            }
             return await reply.send({ kind: 'polar' as const, subscriptionId: subscription.subscriptionId, providerRecoveryNeeded, refund });
         }
         return await reply.send(outcome.result);

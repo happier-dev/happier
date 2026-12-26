@@ -14,6 +14,7 @@ import { applyUsageGrantsInTx, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE } from "@/app/
 import { db, getDbProviderFromEnv } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { createDeferred } from "@/testkit/createDeferred";
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { homeGovernanceRoutes } from "./homeGovernanceRoutes";
 
@@ -330,6 +331,10 @@ describe("Home billing mutations", () => {
         const cancelled: string[] = [];
         const refunds: string[] = [];
         let providerRefunded = 0;
+        const bothRetriesReading = createDeferred<void>();
+        const allowDuplicate = createDeferred<void>();
+        let overlapRetries = false;
+        let retryReads = 0;
         let boughtAgain = false;
         let endedElsewhere = false;
         vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
@@ -345,7 +350,17 @@ describe("Home billing mutations", () => {
             if (path === "/v1/orders/") return list(boughtAgain ? [replacementOrder, order] : [order]);
             if (path === `/v1/orders/${order.id}`) return Response.json(order);
             if (path === `/v1/orders/${replacementOrder.id}`) return Response.json(replacementOrder);
-            if (path === "/v1/refunds/" && init?.method !== "POST") return list([]);
+            if (path === "/v1/refunds/" && init?.method !== "POST") {
+                if (overlapRetries) {
+                    if (++retryReads === 1) {
+                        await bothRetriesReading.promise;
+                    } else {
+                        bothRetriesReading.resolve();
+                        await allowDuplicate.promise;
+                    }
+                }
+                return list([]);
+            }
             if (path === "/v1/refunds/") {
                 const { order_id } = JSON.parse(String(init?.body));
                 refunds.push(order_id);
@@ -430,15 +445,41 @@ describe("Home billing mutations", () => {
                 refund: { status: retryable ? "refused" : "outcome_unknown" } });
             const person = await post("/v1/home/billing/people/get", {});
             expect(person.statusCode, person.body).toBe(200);
+            expect(person.json().polarRefundRetrySubscriptionId).toBe(retryable ? subscription.id : undefined);
             boughtAgain = failure === "bought-again";
-            const retry = await cancel({ retryRefundForSubscriptionId: first.json().subscriptionId });
+            const retryRefund = () => cancel({ retryRefundForSubscriptionId: first.json().subscriptionId });
+            if (failure === "validation") {
+                overlapRetries = true;
+                const retries = [retryRefund(), retryRefund()];
+                try {
+                    const winner = await Promise.race(retries);
+                    expect(winner.statusCode, winner.body).toBe(200);
+                    expect(winner.json().refund).toMatchObject({ status: "submitted", orderId: order.id });
+                    const refreshed = await post("/v1/home/billing/people/get", {});
+                    expect(refreshed.statusCode, refreshed.body).toBe(200);
+                    expect(refreshed.json().polarRefundRetrySubscriptionId).toBeUndefined();
+                } finally {
+                    bothRetriesReading.resolve();
+                    allowDuplicate.resolve();
+                    await Promise.allSettled(retries);
+                }
+                const results = await Promise.all(retries);
+                expect(results.map(response => response.json().refund)).toContainEqual({ status: "refused", reason: "attempt_already_started" });
+                expect(cancelled).toEqual([subscription.id]);
+                expect(refunds).toEqual([order.id, order.id]);
+                expect(providerRefunded).toBe(1);
+                const refreshed = await post("/v1/home/billing/people/get", {});
+                expect(refreshed.statusCode, refreshed.body).toBe(200);
+                expect(refreshed.json().polarRefundRetrySubscriptionId).toBeUndefined();
+                return;
+            }
+            const retry = await retryRefund();
             expect(retry.statusCode, retry.body).toBe(retryable ? 200 : 409);
             if (retryable) expect(retry.json()).toMatchObject({ subscriptionId: subscription.id,
                 refund: { status: "submitted", orderId: order.id } });
             expect(cancelled).toEqual([subscription.id]);
             expect(refunds).toEqual(retryable ? [order.id, order.id] : [order.id]);
             expect(providerRefunded).toBe(failure === "unproven-422" || failure === "unnamed-403" ? 0 : 1);
-            expect(person.json().polarRefundRetrySubscriptionId).toBe(retryable ? subscription.id : undefined);
         } finally {
             vi.unstubAllGlobals();
             vi.unstubAllEnvs();
@@ -825,9 +866,14 @@ describe("Home billing mutations", () => {
     });
 
     it("completes both pages of a resumed bulk grant in its admitted UTC month", async () => {
-        const sqlite = getDbProviderFromEnv(process.env, "sqlite") === "sqlite";
-        const removeInterruption = () => sqlite ? db.$executeRaw`DROP TRIGGER IF EXISTS "interrupt_bulk_second_page"`
-            : db.$executeRaw`ALTER TABLE "UsageGrant" DROP CONSTRAINT IF EXISTS "interrupt_bulk_second_page"`;
+        const provider = getDbProviderFromEnv(process.env, "sqlite");
+        let mysql: import("mariadb").Connection | undefined;
+        const removeInterruption = () => {
+            if (provider === "mysql") return mysql?.query("DROP TRIGGER IF EXISTS interrupt_bulk_second_page");
+            return provider === "postgres"
+                ? db.$executeRaw`ALTER TABLE "UsageGrant" DROP CONSTRAINT IF EXISTS "interrupt_bulk_second_page"`
+                : db.$executeRaw`DROP TRIGGER IF EXISTS interrupt_bulk_second_page`;
+        };
         const saved = process.env.HAPPIER_PLANS__CONFIG;
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
         const app = Fastify({ logger: false });
@@ -850,11 +896,26 @@ describe("Home billing mutations", () => {
             await db.account.createMany({ data: [...firstPage, lastOwner].map(id => ({
                 id, publicKey: id, plan: "plus", planSource: source, encryptionMode: "plain",
             })) });
-            if (sqlite) await db.$executeRaw`CREATE TRIGGER "interrupt_bulk_second_page" BEFORE INSERT ON "UsageGrant"
-                WHEN NEW."ownerId" = 'billing-bulk-month-z'
-                BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END`;
-            else await db.$executeRaw`ALTER TABLE "UsageGrant" ADD CONSTRAINT "interrupt_bulk_second_page"
-                CHECK ("ownerId" <> 'billing-bulk-month-z')`;
+            if (provider === "sqlite") {
+                await db.$executeRaw`CREATE TRIGGER interrupt_bulk_second_page BEFORE INSERT ON "UsageGrant"
+                    WHEN NEW."ownerId" = 'billing-bulk-month-z'
+                    BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END`;
+            } else if (provider === "mysql") {
+                // MySQL needs the text protocol for trigger DDL. The harness has verified this disposable database URL.
+                const { createConnection } = await import("mariadb");
+                const url = new URL(process.env.HAPPIER_TEST_MYSQL_DATABASE_URL ?? "");
+                url.protocol = "mariadb:";
+                mysql = await createConnection(url.toString());
+                await mysql.query(`CREATE TRIGGER interrupt_bulk_second_page BEFORE INSERT ON UsageGrant FOR EACH ROW
+                    BEGIN
+                        IF NEW.ownerId = 'billing-bulk-month-z' THEN
+                            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture interruption';
+                        END IF;
+                    END`);
+            } else {
+                await db.$executeRaw`ALTER TABLE "UsageGrant" ADD CONSTRAINT "interrupt_bulk_second_page"
+                    CHECK ("ownerId" <> 'billing-bulk-month-z')`;
+            }
             const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
                 kind: "account", authority: "present_user",
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -879,8 +940,12 @@ describe("Home billing mutations", () => {
             expect(await db.usageGrant.count({ where: { batchId } })).toBe(firstPage.length + 1);
         } finally {
             vi.useRealTimers();
-            await removeInterruption();
-            await app.close();
+            try {
+                await removeInterruption();
+            } finally {
+                await mysql?.end();
+                await app.close();
+            }
             if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
             else process.env.HAPPIER_PLANS__CONFIG = saved;
         }
