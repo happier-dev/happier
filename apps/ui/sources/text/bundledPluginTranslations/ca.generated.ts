@@ -1539,7 +1539,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "L’actualització de la col·lecció ha excedit el temps d’espera. L’esborrany s’ha conservat. Torna a provar de desar-lo.",
   "plugins.channels.surface.bindingEditLoadingDescription": "S’estan obtenint els paràmetres actuals.",
   "plugins.channels.surface.bindingEditLoadingTitle": "S’està carregant la conversa",
-  "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "La política de l objectiu actual no ha canviat.",
+  "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "La política de l’objectiu actual no ha canviat.",
   "plugins.channels.surface.bindingEditNewSessionUnavailableTitle": "No s'ha pogut configurar una nova Sessió",
   "plugins.channels.surface.bindingEditNotFoundDescription": "Torna a carregar la llista per veure què hi ha vinculat ara.",
   "plugins.channels.surface.bindingEditNotFoundTitle": "Aquesta conversa ja no està vinculada",
