@@ -9,8 +9,8 @@ import java.security.interfaces.RSAPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
 
-/** Check Android key access at admission. Platform TLS still owns the handshake and signing. */
-internal fun KeyChainIdentity.requiresUserAuthentication(): Boolean {
+/** Probe key access for known algorithms at admission. Platform TLS still owns the handshake and signing. */
+internal fun KeyChainIdentity.signingFailure(): String? {
   val algorithms = when (val publicKey = chain.first().publicKey) {
     is RSAPublicKey -> listOf(
       "SHA256withRSA/PSS", "SHA384withRSA/PSS", "SHA512withRSA/PSS",
@@ -20,22 +20,22 @@ internal fun KeyChainIdentity.requiresUserAuthentication(): Boolean {
       isNamedCurve(publicKey.params, "secp256r1") -> listOf("SHA256withECDSA")
       isNamedCurve(publicKey.params, "secp384r1") -> listOf("SHA384withECDSA")
       isNamedCurve(publicKey.params, "secp521r1") -> listOf("SHA512withECDSA")
-      else -> emptyList()
+      else -> return null
     }
-    else -> emptyList()
+    else -> return null
   }
   var requiresAuthentication = false
   for (algorithm in algorithms) {
     try {
       Signature.getInstance(algorithm).initSign(key)
-      return false
+      return null
     } catch (_: UserNotAuthenticatedException) {
       requiresAuthentication = true
     } catch (_: GeneralSecurityException) {
       // A provider can refuse one algorithm while permitting another.
     }
   }
-  return requiresAuthentication
+  return if (requiresAuthentication) "client_certificate_locked" else "client_certificate_unsupported"
 }
 
 private fun isNamedCurve(actual: ECParameterSpec, name: String): Boolean {

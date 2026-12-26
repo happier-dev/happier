@@ -34,11 +34,33 @@ class AndroidHomeCertificateTransportTest {
   @get:Rule val temporaryFolder = TemporaryFolder()
 
   @Test fun retirementDrainsAnAdmittedBodyAndTerminatesTheScopedSocket() {
+    val (keys, password) = loopbackKeys()
+    witnessRetirement(keys, password)
+  }
+
+  @Test fun anUnsupportedSigningKeyIsDistinguishableFromAUsableKey() {
+    val (keys, password) = loopbackKeys()
+    val identity = loopbackIdentity(keys, password)
+    val unsupported = identity.copy(key = object : PrivateKey {
+      override fun getAlgorithm() = "EC"
+      override fun getFormat(): String? = null
+      override fun getEncoded(): ByteArray? = null
+    })
+    assertEquals(null, identity.signingFailure())
+    assertEquals("client_certificate_unsupported", unsupported.signingFailure())
+  }
+
+  @Test fun anUnprobedSigningKeyIsLeftToPlatformTls() {
+    val (keys, password) = loopbackKeys("Ed25519")
+    assertEquals(null, loopbackIdentity(keys, password).signingFailure())
+  }
+
+  private fun loopbackKeys(keyAlgorithm: String = "EC"): Pair<KeyStore, CharArray> {
     val password = "fixture-only"
     val keyStoreFile = temporaryFolder.root.resolve("loopback.p12")
     val keytool = ProcessBuilder(
       "${System.getProperty("java.home")}/bin/keytool",
-      "-genkeypair", "-alias", "loopback", "-keyalg", "EC", "-dname", "CN=localhost",
+      "-genkeypair", "-alias", "loopback", "-keyalg", keyAlgorithm, "-dname", "CN=localhost",
       "-ext", "SAN=ip:127.0.0.1", "-storetype", "PKCS12",
       "-keystore", keyStoreFile.path, "-storepass", password, "-validity", "1",
     ).redirectErrorStream(true).start()
@@ -48,13 +70,19 @@ class AndroidHomeCertificateTransportTest {
       keyStoreFile.inputStream().use { load(it, password.toCharArray()) }
     }
 
-    witnessRetirement(keys, password.toCharArray())
+    return keys to password.toCharArray()
   }
 }
 
+private fun loopbackIdentity(keys: KeyStore, password: CharArray): KeyChainIdentity = KeyChainIdentity(
+  keys.getKey("loopback", password) as PrivateKey,
+  arrayOf(keys.getCertificate("loopback") as X509Certificate),
+  "fixture",
+)
+
 internal fun witnessRetirement(keys: KeyStore, password: CharArray) {
-  val certificate = keys.getCertificate("loopback") as X509Certificate
-  val identity = KeyChainIdentity(keys.getKey("loopback", password) as PrivateKey, arrayOf(certificate), "fixture")
+  val identity = loopbackIdentity(keys, password)
+  val certificate = identity.chain.single()
   val trustStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
     load(null, null)
     setCertificateEntry("loopback", certificate)

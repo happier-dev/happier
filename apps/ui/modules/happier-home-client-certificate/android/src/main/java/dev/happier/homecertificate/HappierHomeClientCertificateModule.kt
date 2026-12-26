@@ -155,7 +155,7 @@ class HappierHomeClientCertificateModule : Module() {
             if (identity == null) return@io failure(reason ?: "client_certificate_unavailable")
             if (identity.status == "expired") return@io failure("client_certificate_expired")
             if (identity.status != "available") return@io failure("client_certificate_unavailable")
-            if (identity.requiresUserAuthentication()) return@io failure("client_certificate_locked")
+            identity.signingFailure()?.let { return@io failure(it) }
             val endpoint = AndroidHomeCertificateTransport.start(origin, identity)
             listeners[endpoint.id] = Listener(origin, bindingId, identity.fingerprint, endpoint, personalAlias)
             endpoint.response()
