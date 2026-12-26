@@ -466,7 +466,7 @@ function readSdkFailureUsageLimit(
     rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
 ): ClaudeSessionRuntimeUsageLimitDetails | null {
     const terminal = mapClaudeProviderFailureToUsageDetails(message);
-    if (!rejectedAllowance || !terminal || terminal.providerLimitId
+    if (!rejectedAllowance || !terminal || terminal.providerLimitId || terminal.recoverability === 'switch_account'
         || (terminal.limitCategory !== 'rate_limit' && terminal.limitCategory !== 'usage_limit')
         || (terminal.quotaScope !== 'unknown' && terminal.quotaScope !== 'account')
         || !isClaudePrimaryNativeActivity(message)) return terminal;

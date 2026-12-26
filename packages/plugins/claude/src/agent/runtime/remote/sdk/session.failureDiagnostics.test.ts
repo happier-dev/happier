@@ -3,6 +3,13 @@ import { openFiniteAgentConversation } from '../../../../../../../plugin-sdk/src
 import { assertAgentExecutionRunConversationContract } from '../../../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { describe, expect, it, vi } from 'vitest';
 
+import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../../../../../../../../apps/cli/src/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate.js';
+import {
+    ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry,
+    type ConnectedServiceAuthGroupSwitchState,
+} from '../../../../../../../../apps/cli/src/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator.js';
+import { handleConnectedServiceRuntimeAuthFailure } from '../../../../../../../../apps/cli/src/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure.js';
+import { classifySelectedConnectedServiceRuntimeFailure } from '../../../../../../../../apps/cli/src/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification.js';
 import {
     createDetachedClaudeExec,
     createEventsFixture,
@@ -199,28 +206,76 @@ describe('Claude SDK turn failure diagnostics', () => {
         }
     });
 
-    it('keeps Claude\'s own billing verdict on a refusal the vendor types as an invalid request', async () => {
+    it.each(['empty-credit', 'empty-credit after allowance', 'other billing'] as const)('handles Claude %s with a two-account pool', async billing => {
         const exec = createSdkExecFixture();
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const sessionId = 'claude-billing-session';
+        const cwd = '/tmp/claude-diagnostics';
+        const policy = { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true } as const;
+        const selection = { kind: 'group', serviceId: 'happier.agent.claude/anthropic', groupId: 'api-pool',
+            activeProfileId: 'primary', fallbackProfileId: 'backup', generation: 1, policy } as const;
+        const launchEnv = { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([selection]) };
         const operations = createClaudeAgentSdkTurnOperations({
-            ctx, directory: '/tmp/claude-diagnostics', launchEnv: {}, happierSessionId: 'claude-billing-session', permissionMode: 'default',
+            ctx, directory: cwd, launchEnv, happierSessionId: sessionId, permissionMode: 'default',
         });
-        const issues: unknown[] = [];
-        operations.subscribeProviderEvents(event => { if (event.kind === 'turn-failed') issues.push(event.issue); });
+        const native = createClaudeNativeSessionRuntimeFromOperations(operations, {
+            kind: 'create', sessionId, cwd, launchEnvironment: { values: launchEnv, unset: [] },
+        }, {
+            session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } },
+        } as unknown as AgentSessionRuntimeContext);
+        const events: AgentSessionRuntimeEvent[] = [];
+        native.watch(event => events.push(event));
+        let state: ConnectedServiceAuthGroupSwitchState = {
+            serviceId: selection.serviceId, groupId: selection.groupId, activeProfileId: selection.activeProfileId,
+            generation: selection.generation, policy,
+            members: [
+                { profileId: 'primary', priority: 1, createdAtMs: 1, enabled: true },
+                { profileId: 'backup', priority: 2, createdAtMs: 2, enabled: true },
+            ],
+            memberStatesByProfileId: new Map(),
+        };
+        const switchCoordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+            leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry<string>(),
+            nowMs: Date.now,
+            loadState: async () => state,
+            commitSwitch: async ({ toProfileId }) => state = { ...state, activeProfileId: toProfileId, generation: 2 },
+            applyGeneration: async () => ({ ok: true }),
+        });
         try {
-            operations.beginProviderTurn('billing-turn');
-            await operations.sendProviderTurnPrompt('prompt');
-            const completion = expect(operations.waitForProviderTurnCompletion()).rejects.toThrow();
+            await native.send({ inputIds: ['input'], input: { text: 'prompt' },
+                delivery: { kind: 'newTurn', turnId: 'billing-turn' } });
+            if (billing === 'empty-credit after allowance') {
+                await exec.emit({ type: 'rate_limit_event', rate_limit_info: {
+                    status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.ceil(Date.now() / 1000) + 60,
+                } });
+            }
             // Recorded from Claude Code for an API account without credit.
             const refusal = { api_error_status: 400, api_error_type: 'invalid_request_error' };
+            const text = billing === 'other billing' ? null : 'Credit balance is too low';
             await exec.emit({ ...refusal, type: 'assistant', error: 'billing_error', is_api_error_message: true, parent_tool_use_id: null,
-                message: { role: 'assistant', content: [{ type: 'text', text: 'Credit balance is too low' }] } });
-            await exec.emit({ ...refusal, type: 'result', subtype: 'success', is_error: true, result: 'Credit balance is too low' });
-            await completion;
-            expect(issues).toEqual([expect.objectContaining({ code: 'claude_billing_error',
-                failureCause: expect.objectContaining({ httpStatus: 400, providerErrorCode: 'invalid_request_error' }) })]);
+                message: { role: 'assistant', content: text ? [{ type: 'text', text }] : [] } });
+            await exec.emit({ ...refusal, type: 'result', subtype: 'success', is_error: true, ...(text ? { result: text } : {}) });
+            const diagnostic = await vi.waitFor(() => {
+                const failure = events.find(event => event.kind === 'turn-failed');
+                expect(failure?.diagnostic).toBeDefined();
+                return failure?.diagnostic;
+            });
+            const classification = classifySelectedConnectedServiceRuntimeFailure(diagnostic, [selection], [selection.serviceId]);
+            const result = await handleConnectedServiceRuntimeAuthFailure({ selection, classification, switchCoordinator });
+            if (billing !== 'other billing') {
+                expect(classification).toMatchObject({ kind: 'usage_limit', quotaScope: 'account', resetsAtMs: null });
+                expect(classification).not.toHaveProperty('providerLimitId');
+                expect(result).toMatchObject({ status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'backup' } });
+                expect(state.activeProfileId).toBe('backup');
+            } else {
+                expect(result.status).toBe('not_classified');
+                expect(state.activeProfileId).toBe('primary');
+                expect(diagnostic).toMatchObject({ code: 'claude_billing_error', details: {
+                    failureCause: { httpStatus: 400, providerErrorCode: 'invalid_request_error' },
+                } });
+            }
         } finally {
-            await operations.disposeProviderSession();
+            await native.dispose();
         }
     });
 

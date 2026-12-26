@@ -12,7 +12,7 @@ export type NormalizedClaudeUsageLimitDetails = Readonly<{
   retryAfterMs: number | null;
   limitCategory?: 'usage_limit' | 'rate_limit' | 'capacity';
   quotaScope: 'account' | 'organization' | 'provider' | 'unknown';
-  recoverability: 'wait';
+  recoverability: 'wait' | 'switch_account';
   providerLimitId?: string;
   planType: string | null;
   utilization: number | null;
@@ -331,6 +331,18 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
   record: Record<string, unknown>,
   knownProviderFailure = false,
 ): NormalizedClaudeUsageLimitDetails | null {
+  const canBeAssistantApiError =
+    (record.type === 'assistant' || record.type === 'assistant_response')
+    && (record.isApiErrorMessage === true || record.is_api_error_message === true || readString(record.error) !== null);
+  // Claude Code reports an exhausted API balance as a billing error, including on HTTP 400.
+  if (canBeAssistantApiError && record.error === 'billing_error' && isRecord(record.message)
+    && Array.isArray(record.message.content) && record.message.content.some((block: unknown) =>
+      isRecord(block) && block.type === 'text' && block.text === 'Credit balance is too low')) {
+    return {
+      v: 1, limitCategory: 'usage_limit', quotaScope: 'account', recoverability: 'switch_account',
+      resetAtMs: null, retryAfterMs: null, planType: null, utilization: null, overage: null, action: null, connectedService: null,
+    };
+  }
   const records = collectSyntheticApiErrorRecords(record);
   const status = readHttpStatus(readFirstField(records, [
     'apiErrorStatus',
@@ -344,9 +356,6 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
   const hasCompatibleStatus = status === null || status === 429 || status === 529;
   if (!hasCompatibleStatus) return null;
 
-  const canBeAssistantApiError =
-    (record.type === 'assistant' || record.type === 'assistant_response')
-    && (record.isApiErrorMessage === true || record.is_api_error_message === true || readString(record.error) !== null);
   const canBeResultApiError =
     (record.type === 'result' || knownProviderFailure)
     && (
