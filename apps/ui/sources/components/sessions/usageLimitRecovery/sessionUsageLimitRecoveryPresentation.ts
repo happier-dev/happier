@@ -443,10 +443,11 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         hasActivityAfterRuntimeIssue: params.hasActivityAfterRuntimeIssue })) return null;
 
     const resetAtMs = readUsageLimitResetAtMs(lastRuntimeIssue, params.recoveryState);
+    const resetElapsed = hasSessionUsageLimitResetElapsed(resetAtMs, params.nowMs);
     const ready = params.operationStatus === 'ready'
         || (
             params.hasInterruptedWorkToResume === true
-            && hasSessionUsageLimitResetElapsed(resetAtMs, params.nowMs)
+            && resetElapsed
         );
     const checking = !ready && params.operationStatus === 'checking';
     const waiting = checking || (!ready && (params.operationStatus === 'waiting' || isActiveRecoveryStatus(params.recoveryState?.status)));
@@ -456,22 +457,28 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         typeof params.nowMs === 'number' && Number.isFinite(params.nowMs) ? params.nowMs : Date.now(),
     );
     const issueFingerprint = params.recoveryState?.issueFingerprint ?? buildUsageLimitIssueFingerprint(lastRuntimeIssue);
-    const mode = resolvePrimaryAction({
+    // The daemon keeps a cancelled wait and can take it up again beside the switch.
+    const keptWait = !ready && !waiting && params.recoveryState?.status === 'cancelled'
+        && params.recoveryState.runtimeAuthRecoveryAttemptId && !params.recoveryState.multiProviderPoolRecoveryV1;
+    const primaryMode = resolvePrimaryAction({
         issue: lastRuntimeIssue,
         recoveryState: params.recoveryState,
         ready,
         waiting: isActiveRecoveryStatus(params.recoveryState?.status),
         checkNowSupported,
     });
-    const mayAct = mayViewerAct(params.guest, mode) && !(params.keepsNoWait && mode === 'enable');
     const poolRecovery = !ready && !waiting ? presentMultiProviderPoolRecovery(params.recoveryState?.multiProviderPoolRecoveryV1,
         params.recoveryState?.lastProbeError, params.nowMs ?? Date.now()) : null;
-    const title = poolRecovery ? params.translate(poolRecovery.titleKey) : ready
+    // After the reset a running Session goes on through its wait, which is then due at once.
+    const lifted = ready || (resetElapsed && !waiting && !poolRecovery && (primaryMode === 'enable' || Boolean(keptWait)));
+    const mode = lifted && !ready ? 'enable' : primaryMode;
+    const mayAct = mayViewerAct(params.guest, mode) && !(params.keepsNoWait && mode === 'enable');
+    const title = poolRecovery ? params.translate(poolRecovery.titleKey) : lifted
         ? params.translate('session.usageLimitRecovery.banner.readyTitle')
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingTitle')
         : params.translate('session.usageLimitRecovery.banner.title');
-    const body = poolRecovery?.body || (ready
+    const body = poolRecovery?.body || (lifted
         ? params.translate(mayViewerAct(params.guest, mode) ? 'session.usageLimitRecovery.banner.readyBody'
             : 'session.usageLimitRecovery.banner.ownerReadyBody')
         : waiting
@@ -479,7 +486,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         : params.translate(params.keepsNoWait ? 'session.usageLimitRecovery.banner.noWaitBody'
             : mayAct ? 'session.usageLimitRecovery.banner.body'
             : 'session.usageLimitRecovery.banner.ownerBody'));
-    const actionLabel = params.translate(actionLabelKeyForMode(mode));
+    const actionLabel = params.translate(actionLabelKeyForMode(lifted ? 'resume_now' : mode));
     const checkNowLabel = params.translate('session.usageLimitRecovery.actions.checkNow');
     const consumeResetCreditLabel = params.translate('session.usageLimitRecovery.actions.consumeResetCredit');
     const bodyWithRecoveryCreditSummary = recoveryCreditSummary
@@ -488,17 +495,14 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             expiresAt: recoveryCreditSummary.nextExpiresAtMs === null ? null : formatMoment(recoveryCreditSummary.nextExpiresAtMs, Date.now()),
         })}`
         : body;
-    // The daemon keeps a cancelled wait and can take it up again beside the switch.
-    const waitLabel = !ready && !waiting && !params.guest && params.recoveryState?.status === 'cancelled'
-        && params.recoveryState.runtimeAuthRecoveryAttemptId && !params.recoveryState.multiProviderPoolRecoveryV1
-        ? params.translate('session.usageLimitRecovery.actions.enable') : null;
+    const waitLabel = params.translate('session.usageLimitRecovery.actions.enable');
     const rememberActionKind = params.settings.mode === 'auto_wait' ? 'forget' : 'remember';
     const rememberLabel = params.translate(
         rememberActionKind === 'forget'
             ? 'session.usageLimitRecovery.actions.forget'
             : 'session.usageLimitRecovery.actions.remember',
     );
-    const statusLabel = ready
+    const statusLabel = lifted
         ? params.translate('session.usageLimitRecovery.status.resumeReady')
         : checking
         ? params.translate('session.usageLimitRecovery.status.checking')
@@ -522,21 +526,21 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             title,
             body: bodyWithRecoveryCreditSummary,
             // A pool says each provider's own time in its rows, and a limit that has lifted has nothing left to wait for.
-            ...(resetAtMs === null && (poolRecovery || ready) ? {} : { resetAtMs }),
+            ...(resetAtMs === null && (poolRecovery || lifted) ? {} : { resetAtMs }),
             ...(poolRecovery ? { multiProviderPoolId: poolRecovery.poolId } : {}),
             ...(mayAct ? { mode, actionLabel, actionAccessibilityLabel: actionLabel } : { mode: null }),
             secondaryActions: [
-                ...(waitLabel && mode !== 'enable' ? [{
+                ...(keptWait && !params.guest && mode !== 'enable' ? [{
                     kind: 'enable' as const, label: waitLabel, accessibilityLabel: waitLabel,
                     testID: actionTestIdForMode('enable'),
                 }] : []),
-                ...(recoveryCreditSummary && !ready && params.canConsumeResetCredit === true && !params.guest ? [{
+                ...(recoveryCreditSummary && !lifted && params.canConsumeResetCredit === true && !params.guest ? [{
                     kind: 'consume_reset_credit' as const,
                     label: consumeResetCreditLabel,
                     accessibilityLabel: consumeResetCreditLabel,
                     testID: 'session-usageLimit-recovery-consumeResetCredit',
                 }] : []),
-                ...(!ready && checkNowSupported && !isSessionUsageLimitRecoveryCheckNowAction(mode)
+                ...(!lifted && checkNowSupported && !isSessionUsageLimitRecoveryCheckNowAction(mode)
                     && (!params.guest || waiting) && mayViewerAct(params.guest, 'check_now') ? [{
                     kind: 'check_now' as const,
                     label: checkNowLabel,

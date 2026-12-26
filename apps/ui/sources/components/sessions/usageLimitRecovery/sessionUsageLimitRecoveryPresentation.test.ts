@@ -515,7 +515,7 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
             checkNowSupported: true,
             canConsumeResetCredit: true,
             settings: { v: 1, mode: 'ask' },
-            nowMs: 1_700_000_060_000,
+            nowMs: 1_700_000_059_999,
             translate: translateUsageLimitRecoveryKeyForTest,
         });
 
@@ -553,7 +553,7 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
             },
             checkNowSupported: true,
             settings: { v: 1, mode: 'ask' },
-            nowMs: 1_700_000_060_000,
+            nowMs: 1_700_000_059_999,
             translate: translateUsageLimitRecoveryKeyForTest,
         });
 
@@ -823,26 +823,35 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         },
     );
 
-    it('does not switch to resume now when reset elapsed but no interrupted work remains', () => {
-        const presentation = buildSessionUsageLimitRecoveryPresentation({
-            featureEnabled: true,
-            lastRuntimeIssue: usageLimitIssue,
-            latestTurnStatus: 'failed',
-            recoveryState: null,
-            checkNowSupported: true,
-            hasInterruptedWorkToResume: false,
-            settings: { v: 1, mode: 'auto_wait' },
-            nowMs: 1_700_000_060_000,
-            translate: translateUsageLimitRecoveryKeyForTest,
+    it.each([
+        ['a limit nobody waited for', usageLimitIssue, null],
+        ['a cancelled wait', usageLimitIssue, 'cancelled'],
+        ['a cancelled wait beside another account', switchAccountUsageLimitIssue, 'cancelled'],
+    ] as const)('says that the limit has lifted and lets a running Session go on after %s', (_name, lastRuntimeIssue, status) => {
+        const present = (nowMs: number, guest?: { mayUseComputer: boolean; sessionActive: boolean }) => buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue, latestTurnStatus: 'failed', checkNowSupported: true, guest,
+            recoveryState: status && readSessionUsageLimitRecoveryFromMetadata({ sessionUsageLimitRecoveryV1: {
+                v: 1, status, issueFingerprint: buildUsageLimitIssueFingerprint(lastRuntimeIssue), armedAtMs: 1,
+                runtimeAuthRecoveryAttemptId: 'attempt-1', resetAtMs: 1_700_000_060_000, nextCheckAtMs: null,
+                attemptCount: 0, maxAttempts: 0, lastProbeError: null, selectedAuth: { kind: 'native' },
+            } }),
+            hasInterruptedWorkToResume: false, nowMs,
+            settings: { v: 1, mode: 'ask' }, translate: translateUsageLimitRecoveryKeyForTest,
         });
 
-        expect(presentation?.banner).toEqual(expect.objectContaining({
-            actionTestID: 'session-usageLimit-recovery-enable',
-            title: 'session.usageLimitRecovery.banner.title',
-            body: 'session.usageLimitRecovery.banner.body',
-            mode: 'enable',
-        }));
-        expect(presentation?.statusBadge.label).toBe('session.usageLimitRecovery.status.ready');
+        expect(present(1_700_000_059_999)?.banner.title).toBe('session.usageLimitRecovery.banner.title');
+        // A running Session goes on through its wait, which is due at once; a check would leave a cancelled one alone.
+        expect(present(1_700_000_060_000)).toMatchObject({
+            banner: {
+                title: 'session.usageLimitRecovery.banner.readyTitle', body: 'session.usageLimitRecovery.banner.readyBody',
+                mode: 'enable', actionLabel: 'session.usageLimitRecovery.actions.resumeNow',
+            },
+            statusBadge: { label: 'session.usageLimitRecovery.status.resumeReady' },
+        });
+        expect(present(1_700_000_060_000)?.banner.secondaryActions.map(action => action.kind)).toEqual(['remember']);
+        expect(present(1_700_000_060_000, { mayUseComputer: true, sessionActive: true })?.banner).toMatchObject({
+            mode: null, body: 'session.usageLimitRecovery.banner.ownerReadyBody',
+        });
     });
 
     it('switches to resume now when the provider reset time has already elapsed and interrupted work remains', () => {

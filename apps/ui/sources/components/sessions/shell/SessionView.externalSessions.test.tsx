@@ -2226,7 +2226,7 @@ describe('SessionView (direct sessions)', () => {
       agentId: 'codex',
       usageLimit: {
         v: 1,
-        resetAtMs: 8_200_000,
+        resetAtMs: 9_999_999_999_999,
         retryAfterMs: null,
         quotaScope: 'account',
         recoverability: 'manual',

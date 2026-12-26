@@ -2231,10 +2231,7 @@ export function useSessionComposerController({
             clearTimeout(timer);
         };
     }, [sessionId, usageLimitRecoveryResetAtMs]);
-    const hasInterruptedWorkToResume = React.useMemo(() => (
-        session.active !== true
-        || pendingMessages.length > 0
-    ), [pendingMessages.length, session.active]);
+    const hasInterruptedWorkToResume = session.active !== true;
     // The Session's provider usage (quota source, recovery credits, gauge) has one owner,
     // shared with the Session Companion; the composer consumes its result.
     const sessionProviderUsage = useSessionProviderUsage({
