@@ -830,7 +830,9 @@ describe('sync.sendMessage wake-after-send', () => {
         await expect(sync.enqueuePendingMessage(sessionId, 'queue', undefined, {
             happierStructuredInputV1: { v: 1, composerAttachments: [attachment] }, displayText: 42,
         }, { localId: 'invalid-meta' })).rejects.toThrow('projection is invalid');
-        expect(request).not.toHaveBeenCalled();
+        // Sync startup can read other Account resources while the submission runs.
+        expect(request.mock.calls.filter(([path]) => path.startsWith(`/v2/sessions/${sessionId}/`))).toEqual([]);
+        expect(storage.getState().sessionPending[sessionId]?.messages ?? []).toEqual([]);
         expect(rpc.mock.calls.find((call) => call[1] === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ABANDONED_V1)?.[2]).toMatchObject({
             sessionId, localId: 'invalid-meta', sessionMediaCleanup: cleanup,
         });
