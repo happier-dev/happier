@@ -98,7 +98,7 @@ export type PreparedManagedPurposeLaunch = Readonly<{
   materialize(
     scope: ManagedPurposeScope,
     exposeEndpoint?: ExposeManagedProviderConsumerEndpoint,
-    isolatedNativeHomeSourceRoot?: string,
+    isolatedNativeHomeSourceRoot?: string | null,
   ): Promise<MaterializedManagedPurposeLaunch | ManagedPurposeRefusal>;
   backgroundTaskRoute: ReturnType<typeof readProviderBrokerGenerationRouteV1>;
   prepareBackgroundTask(scope: ManagedPurposeScope, configOptions?: AcpConfigOptionOverridesV1): Promise<BackgroundManagedPurposeLaunch | ManagedPurposeRefusal>;

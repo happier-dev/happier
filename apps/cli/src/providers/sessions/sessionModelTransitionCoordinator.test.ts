@@ -783,6 +783,41 @@ describe('createSessionModelTransitionCoordinator', () => {
     } finally { await harness.coordinator.dispose(); }
   });
 
+  it('reopens the same Connected Account on the next model and dispatches the waiting prompt', async () => {
+    const current = native('current');
+    const next = native('next');
+    const purpose = { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' };
+    const ref = ConnectedAccountSessionModelRefV2Schema.parse({
+      source: 'connected_account', purpose, endpointTemplateId: 'messages',
+      agentTargetKey: current.agentTargetKey, modelId: current.modelId,
+    });
+    const connectedAccountBinding = {
+      purpose,
+      target: { kind: 'group' as const, service: { pluginId: 'account.test', localId: 'api' }, groupId: 'working' },
+    };
+    const requested = { ...ref, modelId: next.modelId };
+    const harness = createHarness({
+      initialTarget: { ...authorized(current, 'restart_session'), connectedAccountSelection: ref, connectedAccountBinding },
+    });
+    const dispatch = vi.fn(async () => {});
+    try {
+      await expect(harness.coordinator.submit(requested, { source: 'command', applyTiming: 'next_prompt' }))
+        .resolves.toMatchObject({ ok: true, status: 'armed' });
+      await expect(harness.coordinator.submit(requested, {
+        source: 'prompt',
+        restartRuntime: { required: false, run: async () => {
+          expect(harness.coordinator.readReplacementPersonalModelSelection()?.ref).toEqual(requested);
+          await harness.coordinator.admitReplacementTarget({
+            ...authorized(next, 'restart_session'), connectedAccountSelection: requested, connectedAccountBinding,
+          });
+        } },
+        runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch }); },
+      })).resolves.toMatchObject({ ok: true });
+      expect(harness.coordinator.readEffectiveModelSelection()).toEqual(requested);
+      expect(dispatch).toHaveBeenCalledOnce();
+    } finally { await harness.coordinator.dispose(); }
+  });
+
   it('requires an explicit restart for a different exact Pool on the same purpose and model', async () => {
     const selection = native('anthropic/claude-sonnet');
     const purpose = { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' };

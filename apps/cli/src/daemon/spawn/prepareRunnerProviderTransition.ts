@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 
@@ -10,18 +12,14 @@ import { prepareDaemonProviderLaunch } from './prepareDaemonProviderLaunch';
 
 type ProviderLaunchInput = Parameters<typeof prepareDaemonProviderLaunch>[0];
 
-/** A live runner switches only between Provider connections, so its handoff always names one. */
-export type RunnerProviderTransitionPreparation = RunnerDaemonProviderTransitionPreparationV1 & Readonly<{
-    handoff: Extract<RunnerDaemonProviderTransitionPreparationV1['handoff'], { providerBinding?: never }>;
-}>;
-
 /** Prepare the Provider material a retained runner will use for a fresh native client. */
 export async function prepareRunnerProviderTransition(
     input: ProviderLaunchInput & Readonly<{
         memberLaunch: boolean;
         isolatedNativeHomeSourceRoot?: string | null;
+        connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
     }>,
-): Promise<RunnerProviderTransitionPreparation> {
+): Promise<RunnerDaemonProviderTransitionPreparationV1> {
     const prepared = await prepareDaemonProviderLaunch({ ...input, externalDeploymentOnly: true });
     if (!prepared.ok) {
         const { errorCode, errorDetail } = prepared.result;
@@ -35,6 +33,38 @@ export async function prepareRunnerProviderTransition(
             ...(launchError?.failureCause?.actionCause ? { failureCause: launchError.failureCause.actionCause } : {}),
             ...(launchError?.failureCause ? { retryable: launchError.failureCause.retryable } : {}),
         });
+    }
+    if (prepared.managedPurpose) {
+        const purpose = prepared.managedPurpose;
+        if (!input.connectedAccountBinding || !isDeepStrictEqual(purpose.connectedAccountBinding, input.connectedAccountBinding)) {
+            throw createProviderErrorV1('provider_binding_changed');
+        }
+        const materialized = await purpose.materialize(
+            { kind: 'session', sessionId: input.normalizedExistingSessionId },
+            undefined,
+            input.isolatedNativeHomeSourceRoot,
+        );
+        if (!materialized.ok) throw materialized.error;
+        input.launchResourceScope.register(materialized.cleanup);
+        if (input.memberLaunch && materialized.memberNativeConfig) {
+            // Member-owned native file staging belongs to the member launch owner.
+            throw createProviderErrorV1('provider_switch_unsupported');
+        }
+        const current = await materialized.revalidateBeforeCommit(input.signal);
+        if (!current.ok) throw current.error;
+        input.signal?.throwIfAborted();
+        input.launchResourceScope.transfer();
+        return {
+            handoff: {
+                v: 1,
+                materialization: materialized.providerBinding.materialization,
+                providerBinding: materialized.providerBinding,
+                selection: purpose.selection,
+                connectedAccountBinding: purpose.connectedAccountBinding,
+            },
+            environmentOverlay: materialized.environmentOverlay.filter(entry => !isSessionControlEnvKey(entry.name)),
+            additionalRedactionValues: [...materialized.additionalRedactionValues],
+        };
     }
     const attempt = prepared.attempt;
     if (!attempt || !('materializeAfterHooks' in attempt)) {

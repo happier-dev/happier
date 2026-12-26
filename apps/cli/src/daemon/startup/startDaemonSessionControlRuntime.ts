@@ -7801,6 +7801,9 @@ export async function startDaemonSessionControlRuntime(
               observeConnectedAccountSourceModels: params.observeConnectedAccountSourceModels,
               resolveManagedPurposeBindingIntentSelection: requester
                 ? requester.resolveManagedPurposeBindingIntentSelection : params.resolveManagedPurposeBindingIntentSelection,
+              resolveManagedPurposeBindingIntent: requester
+                ? requester.resolveManagedPurposeBindingIntent : params.resolveManagedPurposeBindingIntent,
+              managedProviderAccountAuthority: managedProviderAccountAuthorityFor(requester),
               readModelProjection: requester ? createRequesterLaunchModelProjectionReader(requester, () => isForegroundAccountCurrent())
                 : createAccountScopedProviderModelProjectionReader({
                     serverUrl: params.serverBaseUrl,
@@ -7815,9 +7818,6 @@ export async function startDaemonSessionControlRuntime(
                     connectedAccountsOwner: requester.connectedAccountsOwner,
                     subscribeAccountSettingsSnapshot:
                       requester.subscribeAccountSettingsSnapshot,
-                    resolveManagedPurposeBindingIntent:
-                      requester.resolveManagedPurposeBindingIntent,
-                    managedProviderAccountAuthority: managedProviderAccountAuthorityFor(requester),
                   }
                 : {}),
               ...(activateSessionPurposeBindings
@@ -8187,7 +8187,10 @@ export async function startDaemonSessionControlRuntime(
         const settingsScopeKey = resolveForegroundAccountSettingsScopeKey(credentials);
         const settingsLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
         const savedSecretOperationContext = requester ? withLentProvider(requester.bootstrap.savedSecretOperationContext, tracked) : undefined;
-        if (savedSecretOperationContext) assertLentProviderKey(savedSecretOperationContext, tracked, selection.providerConnectionId);
+        const connectedAccountTransition = 'connectedAccountSelection' in selection ? selection : null;
+        if (savedSecretOperationContext && 'providerConnectionId' in selection) {
+          assertLentProviderKey(savedSecretOperationContext, tracked, selection.providerConnectionId);
+        }
         const readAccountSettingsSnapshot = () => {
           if (savedSecretOperationContext) return savedSecretOperationContext.readSnapshot();
           const snapshot = getActiveAccountSettingsSnapshot();
@@ -8204,12 +8207,24 @@ export async function startDaemonSessionControlRuntime(
         // An isolated requester's native home is selected by its Connected Account
         // owner at Start; this transition has no admitted source, so staging is refused.
         const isolatedNativeHomeSourceRoot = requester && !requester.bootstrap.allowNativeAccountCredentials ? null : undefined;
+        const activatePurposeBindings = requester ? requester.activatePurposeBindings : params.activatePurposeBindings;
         return await prepareRunnerProviderTransition({
           admittedAgentCliLaunch: { ok: true, ...(agentCliLaunch ? { launchSpec: agentCliLaunch.spec } : {}) },
           options: { ...options, machineId: params.machineId },
           agentIsolation: params.agentIsolation,
           effectiveBackendTarget, catalogAgentId: agentId,
-          modelSelection: { v: 1, updatedAt: Date.now(), ref: selection },
+          modelSelection: 'connectedAccountSelection' in selection
+            ? { v: 2, updatedAt: Date.now(), ref: selection.connectedAccountSelection }
+            : { v: 1, updatedAt: Date.now(), ref: selection },
+          ...(connectedAccountTransition ? {
+            connectedAccountBinding: connectedAccountTransition.connectedAccountBinding,
+            resolveManagedPurposeBindingIntentSelection: requester
+              ? requester.resolveManagedPurposeBindingIntentSelection : params.resolveManagedPurposeBindingIntentSelection,
+            managedProviderAccountAuthority: managedProviderAccountAuthorityFor(requester),
+            purposeBindings: activatePurposeBindings ? { activatePurposeBindings } : undefined,
+            connectedAccountRequestAuth: connectedAccountRequestAuthService,
+            observeConnectedAccountSourceModels: requester ? undefined : params.observeConnectedAccountSourceModels,
+          } : {}),
           profileEnvironmentVariables: options.environmentVariables ?? {},
           daemonSpawnHooks: await catalogEntry?.getDaemonSpawnHooks?.() ?? null,
           persistedProviderBinding: options.providerBindingMetadataV1 ?? null,

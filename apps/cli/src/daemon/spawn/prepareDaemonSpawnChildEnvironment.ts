@@ -169,7 +169,8 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
                     return { ok: true as const, providerEnvironmentOverlay: materialized.environmentOverlay,
                         isolatedNativeHome: materialized.isolatedNativeHome,
                         providerBindingLaunchHandoff: { v: 1 as const, materialization: materialized.providerBinding.materialization,
-                            providerBinding: materialized.providerBinding, selection: input.managedPurpose!.selection } };
+                            providerBinding: materialized.providerBinding, selection: input.managedPurpose!.selection,
+                            connectedAccountBinding: input.managedPurpose!.connectedAccountBinding } };
                 },
             }
             : providerBindingLaunchInput

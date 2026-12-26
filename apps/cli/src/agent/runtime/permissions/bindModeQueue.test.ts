@@ -18,6 +18,7 @@ import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/ses
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { buildSessionReactionWakeMessageV1, SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
+import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import { NON_BYPASSING_SESSION_PERMISSION_MODES } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import {
@@ -26,6 +27,7 @@ import {
   buildMentionRefForKindV1,
   MENTION_KIND_V1,
   type ProviderBoundModelRef,
+  type SessionModelRef,
 } from '@happier-dev/protocol';
 
 const LEGACY_UNKNOWN_INPUT_CONTEXT_BLOCK = `<happier_input_context v="1">
@@ -668,7 +670,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     };
   }
 
-  function createHarness(activeSelection: ProviderBoundModelRef = {
+  function createHarness(activeSelection: SessionModelRef = {
     agentTargetKey: 'agent:happier.agent.opencode/opencode',
     providerConnectionId: null,
     modelId: 'default',
@@ -718,6 +720,36 @@ describe('registerPermissionModeMessageQueueBinding', () => {
       rejectPromptBeforeProvider,
     };
   }
+
+  it.each([
+    { name: 'the model the owner took the choice back to', resend: true, owner: true, sameRoute: true, expected: 'working' },
+    { name: 'its carried model when the message only waited', resend: false, owner: true, sameRoute: true, expected: 'refused' },
+    { name: 'its carried model when a collaborator wrote it', resend: true, owner: false, sameRoute: true, expected: 'refused' },
+    { name: 'its carried model when the active gateway differs', resend: true, owner: true, sameRoute: false, expected: 'refused' },
+  ])('queues a held Connected Account message on $name', ({ resend, owner, sameRoute, expected }) => {
+    const ref = {
+      source: 'connected_account',
+      purpose: { consumer: { pluginId: 'example.gateway', localId: 'gateway' }, purpose: 'inference' },
+      endpointTemplateId: 'inference',
+      agentTargetKey: 'agent:happier.agent.opencode/opencode',
+      modelId: 'refused',
+    } as const;
+    const harness = createHarness({ ...ref, endpointTemplateId: sameRoute ? ref.endpointTemplateId : 'other', modelId: 'working' });
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: owner ? 'owner' : 'editor',
+      sessionRelationship: owner ? 'owner' : 'sharedEditor',
+    });
+    const meta = withSessionInputAuthorityV1(withSessionMessageModelSelectionV1({}, { v: 2, updatedAt: 42, ref }), settleSessionInputRequestV1({
+      request: buildTrustedHostSessionInputAdmissionV1('ui').request,
+      currentSessionPermissionCeiling: 'default',
+      inputAdmissionReceipt,
+    }));
+    harness.emit({ role: 'user', content: { type: 'text', text: 'held input' }, localId: 'held',
+      meta, inputAdmissionReceipt, ...(resend ? { sentAgainAfterRefusal: true } : {}) });
+    expect(harness.queueCalls).toMatchObject([
+      { message: { localId: 'held', text: 'held input' }, mode: { modelSelection: { ...ref, modelId: expected } } },
+    ]);
+  });
 
   it('queues regular messages with the current permission mode', () => {
     const harness = createHarness();

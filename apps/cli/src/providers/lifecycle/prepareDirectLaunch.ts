@@ -98,10 +98,23 @@ export type DirectProviderLaunchResult<PrerequisiteFailure extends Readonly<{ ok
     }>
   | Readonly<{
       ok: true;
+      kind: 'runnerManaged';
+      agentTargetKey: string;
+      connectedServices: ConnectedServiceBindingsV2 | null;
+      environment: Readonly<Record<string, string>>;
+      unsetEnvKeys: readonly string[];
+      bindingMetadata: SessionProviderBindingMetadataV1;
+      purposeBindings: Extract<ProviderSpawnAuthorization, { deployment: { kind: 'managedLocal' } }>['deployment']['implementation']['purposeBindings']['bindings'];
+      revalidateBeforeCommit: ProviderSpawnAuthorizationAttempt['revalidateBeforeCommit'];
+      cleanupOnExit: ProviderLaunchCleanup | null;
+    }>
+  | Readonly<{
+      ok: true;
       kind: 'managedPurpose';
       agentTargetKey: string;
       selection: ConnectedAccountSessionModelRefV2;
       connectedAccountBinding: import('./managedPurposeLaunch').PreparedManagedPurposeLaunch['connectedAccountBinding'];
+      retainedConnectedServices: ConnectedServiceBindingsV2;
       connectedServices: ConnectedServiceBindingsV2 | null;
       environment: Readonly<Record<string, string>>;
       unsetEnvKeys: readonly string[];
@@ -148,11 +161,20 @@ type DirectProviderLaunchDependencies<PrerequisiteFailure extends Readonly<{ ok:
   >>;
   initialResources?: readonly ProviderLaunchResource[];
   prepareManagedEndpoint?: DirectManagedProviderEndpointPreparer;
+  deferManagedEndpointToSessionRunner?: true;
   /** The actual runtime retains this scope even if preparation rejects. */
   retainCleanup?: (cleanup: ProviderLaunchCleanup) => void;
 }>;
 
 /** Prepare and retain the launched Provider's resources in the existing runtime scope. */
+export function prepareDirectProviderLaunch<PrerequisiteFailure extends Readonly<{ ok: false }> = never>(
+  input: DirectProviderLaunchInput & Readonly<{ backgroundTaskDirect?: undefined }>,
+  dependencies: DirectProviderLaunchDependencies<PrerequisiteFailure> & Readonly<{ deferManagedEndpointToSessionRunner?: undefined }>,
+): Promise<Exclude<DirectProviderLaunchResult<PrerequisiteFailure>, { kind: 'runnerManaged' }>>;
+export function prepareDirectProviderLaunch<PrerequisiteFailure extends Readonly<{ ok: false }> = never>(
+  input: DirectProviderLaunchInput,
+  dependencies: DirectProviderLaunchDependencies<PrerequisiteFailure> & Readonly<{ deferManagedEndpointToSessionRunner?: undefined }>,
+): Promise<Exclude<DirectProviderLaunchResult<PrerequisiteFailure>, { kind: 'runnerManaged' }> | DirectBackgroundTaskProvider>;
 export function prepareDirectProviderLaunch<PrerequisiteFailure extends Readonly<{ ok: false }> = never>(
   input: DirectProviderLaunchInput & Readonly<{ backgroundTaskDirect?: undefined }>,
   dependencies: DirectProviderLaunchDependencies<PrerequisiteFailure>,
@@ -194,6 +216,17 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
     if (prepared.kind === 'provider') {
       scope.register({ onFailure: prepared.attempt.cleanupOnFailure, onExit: () => {} });
       if ('materializeManagedEndpoint' in prepared.attempt && !dependencies.prepareManagedEndpoint) {
+        if (executionScope.kind === 'session' && dependencies.deferManagedEndpointToSessionRunner) {
+          const { attempt } = prepared;
+          scope.register(attempt.takeCleanupOnExit());
+          return {
+            ok: true, kind: 'runnerManaged', agentTargetKey: prepared.agentTargetKey,
+            connectedServices: prepared.connectedServices, environment: Object.freeze({}), unsetEnvKeys: Object.freeze([]),
+            bindingMetadata: attempt.authorization.sessionBindingMetadata,
+            purposeBindings: attempt.authorization.deployment.implementation.purposeBindings.bindings,
+            revalidateBeforeCommit: attempt.revalidateBeforeCommit, cleanupOnExit: scope.transfer(),
+          };
+        }
         await cleanupAfterRefusal(() => scope.release());
         return {
           ok: false,
@@ -235,6 +268,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
       scope.setSanitizer(redaction.redact);
       return { ok: true, kind: 'managedPurpose', agentTargetKey: prepared.agentTargetKey,
         selection: prepared.selection, connectedAccountBinding: prepared.connectedAccountBinding,
+        retainedConnectedServices: prepared.connectedServices,
         connectedServices: prepared.agentConnectedServices,
         ...projectProviderLaunchEnvironment(materialized.environmentOverlay), providerBinding: materialized.providerBinding,
         launchMaterialization: materialized.providerBinding.materialization,

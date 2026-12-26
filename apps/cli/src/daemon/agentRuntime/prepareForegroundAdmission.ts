@@ -113,6 +113,7 @@ import {
   resolveFirstPartyConnectedAccountServiceId,
 } from '@/daemon/connectedServices/requestAuth/firstPartyConnectedAccountRequestAuthAdapter';
 import {
+  composeConnectedAccountSessionPurposeBindingSnapshot,
   scopeConnectedAccountSessionPurposeBindingLease,
   type ConnectedAccountPurposeAuthorizationScope,
   type ConnectedAccountPurposeBindingOwner,
@@ -521,6 +522,7 @@ async function prepareForegroundProviderLaunch(input: Readonly<{
       connectedAccountRequestAuth: dependencies.connectedAccountRequestAuth,
       observeConnectedAccountSourceModels: dependencies.observeConnectedAccountSourceModels },
   }, {
+    deferManagedEndpointToSessionRunner: true,
     resolvePrerequisites: async (providerBindingContext) => {
       const result = await resolveSpawnChildEnvironment({
         agentIsolation: dependencies.agentIsolation,
@@ -1038,7 +1040,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
       agentId: request.agentId,
     });
     const providerEnvironment: Readonly<Record<string, string>> =
-      activeProviderLaunch
+      activeProviderLaunch && activeProviderLaunch.kind !== 'runnerManaged'
         ? Object.freeze({
             ...activeProviderLaunch.environment,
             [HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY]:
@@ -1467,7 +1469,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               if (!current.ok) {
                 return { ok: false as const, error: current.error };
               }
-              if (activeProviderLaunch.launchMaterialization.kind === 'configFile') {
+              if (activeProviderLaunch.kind !== 'runnerManaged' && activeProviderLaunch.launchMaterialization.kind === 'configFile') {
                 nameProviderNativeHomeAfterSession(activeProviderLaunch.launchMaterialization.rootPath, canonicalSessionId);
               }
             }
@@ -1478,7 +1480,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
               Object.freeze([]);
             let replacedPresetKeyNames: readonly string[] = [];
             // Carry the materializers' admitted secrets through the private foreground claim.
-            let transcriptSecretValues: readonly string[] = activeProviderLaunch?.additionalRedactionValues ?? [];
+            let transcriptSecretValues: readonly string[] = activeProviderLaunch && activeProviderLaunch.kind !== 'runnerManaged'
+              ? activeProviderLaunch.additionalRedactionValues : [];
             if (admittedPreset) {
               const snapshot = readAccountSettingsSnapshot();
               if (!snapshot || snapshot.scopeKey !== initialExactProfileSnapshot?.scopeKey) {
@@ -1545,16 +1548,19 @@ export async function prepareForegroundAgentRuntimeAdmission(
               }
             }
 
-            if (sessionPurposeBindingSnapshot) {
+            const managedPurposeBindings = activeProviderLaunch?.kind === 'runnerManaged' ? activeProviderLaunch.purposeBindings : [];
+            const claimPurposeBindingSnapshot = managedPurposeBindings.length > 0
+              ? composeConnectedAccountSessionPurposeBindingSnapshot([
+                  ...(sessionPurposeBindingSnapshot ? [sessionPurposeBindingSnapshot] : []),
+                  { purposes: managedPurposeBindings.map(binding => binding.purpose), bindings: managedPurposeBindings },
+                ])
+              : sessionPurposeBindingSnapshot;
+            if (claimPurposeBindingSnapshot) {
+              if (!dependencies.activateSessionPurposeBindings) {
+                return { ok: false as const, error: createProviderErrorV1('provider_endpoint_unavailable', { machineId: request.machineId }) };
+              }
               sessionPurposeBindingLease =
-                dependencies.activateSessionPurposeBindings!({
-                  sessionId: canonicalSessionId,
-                  purposes: sessionPurposeBindingSnapshot.purposes,
-                  bindings: sessionPurposeBindingSnapshot.bindings,
-                  ...(sessionPurposeBindingSnapshot.directMaterialOrigins
-                    ? { directMaterialOrigins: sessionPurposeBindingSnapshot.directMaterialOrigins }
-                    : {}),
-                });
+                dependencies.activateSessionPurposeBindings({ sessionId: canonicalSessionId, ...claimPurposeBindingSnapshot });
             }
             const expectedConnectedAccountByPurposeKey =
               new Map<string, QualifiedConnectedAccountRef>();
@@ -1802,7 +1808,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               ownsConnectedServiceLaunchScope = true;
             }
 
-            if (agentLaunchMaterials?.memberIdentity && activeProviderLaunch) {
+            if (agentLaunchMaterials?.memberIdentity && activeProviderLaunch && activeProviderLaunch.kind !== 'runnerManaged') {
               agentLaunchMaterials = projectMemberProviderNativeHome({ descriptor: stateSharingDescriptor,
                 material: agentLaunchMaterials, memberNativeConfig: activeProviderLaunch.memberNativeConfig });
             }
@@ -2097,9 +2103,11 @@ export async function prepareForegroundAgentRuntimeAdmission(
                 directory: request.directory,
                 backendTarget: request.backendTarget,
                 ...(request.selection ? { modelSelection: request.selection } : {}),
-                ...(activeProviderLaunch?.kind === 'provider'
+                ...(activeProviderLaunch?.kind === 'provider' || activeProviderLaunch?.kind === 'runnerManaged'
                   ? { providerBindingMetadataV1: activeProviderLaunch.bindingMetadata } : {}),
-                ...(materializedConnectedServices ? { connectedServices: materializedConnectedServices } : {}),
+                ...(activeProviderLaunch?.kind === 'managedPurpose'
+                  ? { connectedServices: activeProviderLaunch.retainedConnectedServices }
+                  : materializedConnectedServices ? { connectedServices: materializedConnectedServices } : {}),
                 ...(request.profileId ? { profileId: request.profileId } : {}),
                 ...(request.secretReferenceOverlay ? { secretReferenceOverlay: request.secretReferenceOverlay } : {}),
               },

@@ -70,7 +70,7 @@ import { noConnectedAccountsOwner } from '@/daemon/connectedServices/sessionGran
 import { isAnotherAccountsSession, readSessionAccountId, readTrackedRequester, keepsAccountContentClosed } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
-import type { RunnerProviderTransitionPreparation } from '../spawn/prepareRunnerProviderTransition';
+import type { RunnerDaemonProviderTransitionPreparationV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { readScopedSessionStartProject } from '../spawn/readScopedSessionStartProject';
 import { listSecretReferenceOverlayV1BindingNames } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { recordRunningModelBinding } from './runningModelBinding';
@@ -112,7 +112,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
     agentId: CatalogAgentId;
     lease: Awaited<ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>>;
     launchResourceScope: ReturnType<typeof createProviderLaunchResourceScope>;
-  }>) => Promise<RunnerProviderTransitionPreparation>;
+  }>) => Promise<RunnerDaemonProviderTransitionPreparationV1>;
   runnerExecutionRunSnapshots: ReturnType<typeof createRunnerExecutionRunSnapshots>;
   acquireDaemonPluginRuntimeRegistryLease: () => ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>;
   createSessionManagedProviderCustodyDispatch: (scope: RunnerManagedProviderCustodyScopeV1) => Promise<RunnerManagedServicesCustodyDispatchV1>;
@@ -1756,7 +1756,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               },
             };
           } : undefined;
-          const releaseRunningModelBinding = providerTransition && providerTransitionPreparation
+          const releaseRunningModelBinding = providerTransition && 'providerConnectionId' in providerTransition.selection
+            && providerTransitionPreparation?.handoff.sessionBindingMetadata
             ? await recordRunningModelBinding(tracked, providerTransition.selection,
                 providerTransitionPreparation.handoff.sessionBindingMetadata) : undefined;
           if (!invocationRetainsRegistryLease) {

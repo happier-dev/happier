@@ -518,6 +518,7 @@ describe('native prompt loop non-admission recovery', () => {
             ...(scenario.failure === 'provider' ? {
                 // This boundary returns the daemon's exact temporary credential custody.
                 prepareProviderBindingReplacement: async ({ selection }) => {
+                    if (!('providerConnectionId' in selection)) throw new Error('Expected the saved Provider connection');
                     replacementSelections.push(selection);
                     return {
                         handoff: createReplacementProviderHandoff(selection, ['FIXTURE_PROVIDER_MARKER']),

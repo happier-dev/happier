@@ -1307,11 +1307,14 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     const retainedV2Ref = retainedIntent?.v === 2 ? retainedIntent.ref : null;
     const desiredModel = explicitModel?.ref ?? retainedV2Ref;
     const connectedAccountSelection = desiredModel?.source === 'connected_account' ? desiredModel : null;
-    const carriesActiveConnectedAccountSelection = connectedAccountSelection !== null
-      && sameSelection(activeTarget.selection, proposal.selection)
-      && areConnectedAccountSessionModelRefsEqual(activeTarget.connectedAccountSelection, connectedAccountSelection)
+    const activeConnectedAccount = activeTarget.connectedAccountSelection;
+    const sameConnectedAccountRoute = connectedAccountSelection !== null && activeConnectedAccount !== undefined
+      && areConnectedAccountSessionModelRefsEqual({ ...activeConnectedAccount, modelId: connectedAccountSelection.modelId }, connectedAccountSelection)
       && (proposal.connectedAccountBinding === undefined
         || isDeepStrictEqual(activeTarget.connectedAccountBinding, proposal.connectedAccountBinding));
+    const carriesActiveConnectedAccountSelection = sameConnectedAccountRoute && sameSelection(activeTarget.selection, proposal.selection);
+    const reopensConnectedAccount = sameConnectedAccountRoute && !carriesActiveConnectedAccountSelection
+      && activeTarget.connectedAccountBinding !== undefined;
     // A gateway whose pool runs on a shared Team account opened that account, not itself.
     const activeTeam = readTeamRoute(activeTarget);
     // Read before anything closes: a closed Agent no longer says which account it had opened.
@@ -1319,11 +1322,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     const sharedGatewayId = activeTeam != null ? activeTarget.selection.providerConnectionId : null;
     const staysOnSharedGateway = sharedGatewayId !== null && proposal.selection.providerConnectionId === sharedGatewayId;
     const carriesSharedGateway = staysOnSharedGateway && sameSelection(activeTarget.selection, proposal.selection);
-    const requiresConnectedAccountRestart = (connectedAccountSelection !== null && !carriesActiveConnectedAccountSelection)
+    const requiresConnectedAccountRestart = (connectedAccountSelection !== null && !carriesActiveConnectedAccountSelection && !reopensConnectedAccount)
       || (staysOnSharedGateway && !carriesSharedGateway);
-    // Reopening in place keeps the account endpoint and model of the launch, so
-    // the Agent's own model needs the same full start as another account's model.
-    // So does an account or a key the start left out for its Provider: this process never got it.
+    // The Agent's own sign-in needs a full start when the Provider took custody
+    // of the account or the launch omitted its credentials.
     const leavesConnectedAccountForNative = (activeTarget.providerBinding?.source?.kind === 'connected_account'
         || activeTarget.connectedAccountSelection !== undefined || sharedGatewayId !== null
         || (activeTarget.selection.providerConnectionId !== null && params.startLeftAccountOut?.() === true))
@@ -1374,7 +1376,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       && retainedV2Ref.modelId === proposal.selection.modelId
       && sameTeamResourceBinding(retainedV2Ref, activeTeam)
       && resolveRetainedTeamProviderBindingRevisionV1(desiredModel, retainedV2Ref) !== null;
-    const carriesRetainedConnectedAccountIntent = carriesActiveConnectedAccountSelection
+    const carriesRetainedConnectedAccountIntent = (carriesActiveConnectedAccountSelection || reopensConnectedAccount)
       && retainedV2Ref?.source === 'connected_account'
       && areConnectedAccountSessionModelRefsEqual(connectedAccountSelection, retainedV2Ref);
     const carriesRetainedPersonalIntent = retainedIntent !== null
@@ -1409,10 +1411,13 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       && sameSelection(activeTarget.selection, proposal.selection)
       && proposal.callerInputConstraints === undefined;
     try {
-      if (requiresConnectedAccountRestart) {
+      if (requiresConnectedAccountRestart || reopensConnectedAccount) {
         target = {
           selection: proposal.selection, policy: 'restart_session', providerBinding: null,
           sessionBindingMetadata: null, runtimeBindingBasis: null, revalidateBeforeEffect: async () => false,
+          ...(reopensConnectedAccount && connectedAccountSelection ? {
+            connectedAccountSelection, connectedAccountBinding: activeTarget.connectedAccountBinding,
+          } : {}),
         };
       } else {
         target = promptEchoesActiveTarget || carriesSharedGateway
@@ -1532,7 +1537,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return;
     }
 
-    if (target.policy === 'restart_session' && !proposal.restartRuntime) {
+    if (target.policy === 'restart_session' && !proposal.restartRuntime && !reopensConnectedAccount) {
       armedSelection = proposal.modelRef;
       // The admitted selection itself needs a restart only when its Provider
       // binding changed after admission (endpoint/credential/re-consent). Name
@@ -1546,7 +1551,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return;
     }
 
-    if (proposal.applyTiming === 'next_prompt'
+    if (proposal.applyTiming === 'next_prompt' || (reopensConnectedAccount && !proposal.restartRuntime)
       || (proposal.source === 'metadata' && armedSelection && isDeepStrictEqual(armedSelection, proposal.modelRef))) {
       armedSelection = proposal.modelRef;
       await settleBeforeRuntimeEffect(proposal, { ok: true, status: 'armed',
@@ -1672,7 +1677,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         : await safelyApply(target);
       if (applied.status === 'requires_restart' && restart) {
         runtimeReplacement = { target };
-        if (!connectedAccountSelection && (!activeTeam || leavesTeamForProvider) && !requiresTeamReopen) {
+        if (reopensConnectedAccount && connectedAccountSelection) {
+          runtimeReplacement.personalSelection = {
+            v: 2, ref: connectedAccountSelection,
+            updatedAt: proposal.committedIntentUpdatedAt ?? retainedIntent?.updatedAt ?? 0,
+          };
+        } else if (!connectedAccountSelection && (!activeTeam || leavesTeamForProvider) && !requiresTeamReopen) {
           runtimeReplacement.personalSelection = {
             v: 1, ref: target.selection,
             updatedAt: proposal.committedIntentUpdatedAt ?? retainedIntent?.updatedAt ?? 0,
@@ -2621,7 +2631,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       if (runtimeReplacement) return runtimeReplacement.personalSelection;
       // Recovery reopens the admitted route before the prompt applies its
       // model transition. The durable intent may already name a pending route.
-      if (activeTarget.connectedAccountSelection || readTeamRoute(activeTarget)) return undefined;
+      if (activeTarget.connectedAccountSelection) return areConnectedAccountSessionModelRefsEqual(
+        activeTarget.connectedAccountSelection, params.initialActiveTarget.connectedAccountSelection)
+        ? undefined : { v: 2, ref: activeTarget.connectedAccountSelection, updatedAt: params.readModelSelectionIntent()?.updatedAt ?? 0 };
+      if (readTeamRoute(activeTarget)) return undefined;
       return { v: 1, ref: activeTarget.selection, updatedAt: params.readModelSelectionIntent()?.updatedAt ?? 0 };
     },
     readArmedSelection,

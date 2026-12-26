@@ -18,6 +18,8 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugin
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { ProviderRuntimeBindingBasisV1Schema, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { QualifiedConnectedAccountPurposeBindingV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { ConnectedAccountSessionModelRefV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import type {
     ConnectedAccountRequestAuthUseV1,
@@ -55,6 +57,14 @@ const HostPluginContributionIdentityV1Schema = lazyZodSchema(() => asHostProtoco
 const HostQualifiedConnectedAccountRefSchema = lazyZodSchema(() => asHostProtocolZod(
     QualifiedConnectedAccountRefSchema,
 ));
+const RunnerDaemonProviderTransitionSelectionSchema = lazyZodSchema(() => z.union([
+    AgentRuntimeDaemonProviderConnectionModelRefV1Schema,
+    z.strictObject({
+        connectedAccountSelection: asHostProtocolZod(ConnectedAccountSessionModelRefV2Schema),
+        connectedAccountBinding: asHostProtocolZod(QualifiedConnectedAccountPurposeBindingV1Schema),
+    }),
+]));
+export type RunnerDaemonProviderTransitionSelection = z.infer<typeof RunnerDaemonProviderTransitionSelectionSchema>;
 const HostSessionIdSchema = lazyZodSchema(() => asHostProtocolZod(SessionIdSchema));
 const HostExternalSessionRefSchema = lazyZodSchema(() => asHostProtocolZod(ExternalSessionRefSchema));
 const HostExternalSessionOperationReferenceV1Schema = lazyZodSchema(() => asHostProtocolZod(
@@ -578,7 +588,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         executionRunCwd: z.optional(z.string().check(z.minLength(1))),
         managedProviderRetention:
             z.optional(RunnerDaemonManagedProviderRetentionV1Schema),
-        providerTransition: z.optional(AgentRuntimeDaemonProviderConnectionModelRefV1Schema),
+        providerTransition: z.optional(RunnerDaemonProviderTransitionSelectionSchema),
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal(

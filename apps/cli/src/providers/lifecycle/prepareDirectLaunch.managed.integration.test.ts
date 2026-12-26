@@ -18,6 +18,39 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { AgentRuntimeDaemonServiceRequestV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 
 describe('managed execution-run Provider launch', () => {
+  it('admits a terminal Session before its runner opens the managed endpoint', async () => {
+    const fixture = await createManagedRunLaunchFixture({ physicalGateway: true });
+    try {
+      const scope = { kind: 'session' as const, sessionId: 'terminal-session' };
+      const selection = { v: 1 as const, updatedAt: 1, ref: {
+        agentTargetKey: fixture.agentTargetKey,
+        providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'),
+        modelId: 'example',
+      } };
+      const result = await prepareDirectProviderLaunch({
+        selection, scope, machineId: fixture.machineId, agentId: fixture.agentId,
+        backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
+        previousBinding: null, connectedServices: null, featureEnabled: true,
+      }, {
+        deferManagedEndpointToSessionRunner: true,
+        resolvePrerequisites: async () => ({ ok: true }),
+        createAuthorizationAttempt: () => createRuntimeProviderSpawnAuthorizationAttempt({
+          selection, scope, machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey,
+          agentId: fixture.agentId, lease: fixture.lease,
+          getAccountSettingsSnapshot: () => fixture.snapshot,
+          materializationBaseDir: fixture.happyHomeDir,
+          resolveManagedPurposeBindingIntent: fixture.gateway!.purposeBindingOwner.resolveBindingIntent,
+        }),
+      });
+      expect(result).toMatchObject({
+        ok: true, kind: 'runnerManaged', environment: {},
+        bindingMetadata: { runtimeBindingBasis: { deployment: { kind: 'managedLocal' } } },
+      });
+      await expect(access(join(fixture.gateway!.directory, 'gateway-started'))).rejects.toMatchObject({ code: 'ENOENT' });
+      if (result.ok) await result.cleanupOnExit?.();
+    } finally { await fixture.cleanup(); }
+  });
+
   it('revalidates the applied remote binding through the owning hub observation rather than the worker catalog', async () => {
     const fixture = await createManagedRunLaunchFixture({ remote: true, probeCatalog: true });
     try {

@@ -39,7 +39,6 @@ import type {
 } from '@/agent/runtime/session/process/runnerManagedServicesCustody';
 import type {
     PluginSourceCustodyV1,
-    ProviderBoundModelRef,
     SessionEnvOverlayV1,
 } from '@happier-dev/protocol';
 import type {
@@ -98,7 +97,7 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
         signal: AbortSignal;
     }>): Promise<void>;
     prepareProviderBindingReplacement?(params: Readonly<{
-        selection: ProviderBoundModelRef & { providerConnectionId: NonNullable<ProviderBoundModelRef['providerConnectionId']> };
+        selection: import('../../session/process/agentRuntimeDaemonPluginServicesProtocol').RunnerDaemonProviderTransitionSelection;
         signal: AbortSignal;
     }>): Promise<Readonly<{
         handoff: ProviderBindingLaunchHandoffV1;

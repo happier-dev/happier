@@ -2307,18 +2307,22 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     && launchHandoff?.sessionBindingMetadata !== undefined
                     && readSessionModelSelectionProviderConnectionId(modelSelection) === null ? modelSelection : undefined)
                     ?? (startProviderFilesRemoved && selectedProviderConnectionId !== null ? modelSelection : undefined);
+                const connectedAccountReplacement = successorSelection?.v === 2 && successorSelection.ref.source === 'connected_account'
+                    ? successorSelection.ref : undefined;
                 const replaceLaunchBinding = successorSelection !== undefined && (
+                    connectedAccountReplacement !== undefined ||
                     (startProviderFilesRemoved && selectedProviderConnectionId !== null) ||
                     selectedProviderConnectionId !== launchConnectionId
                     || (launchHandoff?.sessionBindingMetadata !== undefined
                         && launchHandoff.sessionBindingMetadata.runtimeBindingBasis?.deployment.kind !== 'managedLocal'
                         && launchHandoff.sessionBindingMetadata.model?.id !== successorSelection.ref.modelId)
                 );
-                // The admitted deployment chooses runner custody. A daemon
-                // child without a handoff gets its existing post-ACK admission.
+                // A foreground claim or daemon child can admit the managed
+                // deployment for the runner to open after startup ACK.
                 useRunnerManagedProviderBinding = !replaceLaunchBinding && selectedProviderConnectionId !== null
                     && (launchHandoff?.sessionBindingMetadata?.runtimeBindingBasis?.deployment.kind === 'managedLocal'
-                        || (!launchHandoff && params.sessionInput.bootstrap.source === 'daemon'
+                        || (!launchHandoff && (params.sessionInput.bootstrap.source === 'daemon'
+                            || (params.sessionInput.bootstrap.source === 'terminal' && resolvedLateEnvironment != null))
                             && params.prepareManagedProviderBinding !== undefined));
                 if (useRunnerManagedProviderBinding && !params.prepareManagedProviderBinding) {
                     throw providerBindingLaunchFailure('provider_materialization_failed', 'Managed Provider binding requires runner custody preparation');
@@ -2419,13 +2423,23 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     const signInNames = sessionInputForOpen.bootstrap.source === 'terminal' ? readProviderNamesOfPickedLaunch([params.agent], {}) : [];
                     const presetNames = resolvedLateEnvironment?.presetEnvironmentVariableNames ?? [];
                     let successor: Awaited<ReturnType<NonNullable<typeof params.prepareProviderBindingReplacement>>> | undefined;
-                    if (selectedProviderConnectionId !== null) {
-                        if (!params.prepareProviderBindingReplacement) {
+                    const connectedAccountBinding = launchHandoff?.connectedAccountBinding;
+                    if (connectedAccountReplacement && !connectedAccountBinding) {
+                        throw providerBindingLaunchFailure('provider_binding_changed', 'Provider replacement requires the admitted Connected Account binding');
+                    }
+                    const transitionSelection = connectedAccountReplacement && connectedAccountBinding
+                        ? { connectedAccountSelection: connectedAccountReplacement, connectedAccountBinding }
+                        : selectedProviderConnectionId !== null
+                            ? { agentTargetKey: successorSelection.ref.agentTargetKey,
+                                providerConnectionId: selectedProviderConnectionId, modelId: successorSelection.ref.modelId }
+                            : undefined;
+                    if (transitionSelection) {
+                        const prepareReplacement = params.prepareProviderBindingReplacement;
+                        if (!prepareReplacement) {
                             throw providerBindingLaunchFailure('provider_materialization_failed', 'Provider replacement requires runner custody');
                         }
-                        successor = await openPhases.measureHostService('provider_binding_replacement', () => params.prepareProviderBindingReplacement!({
-                            selection: { agentTargetKey: successorSelection.ref.agentTargetKey,
-                                providerConnectionId: selectedProviderConnectionId, modelId: successorSelection.ref.modelId },
+                        successor = await openPhases.measureHostService('provider_binding_replacement', () => prepareReplacement({
+                            selection: transitionSelection,
                             signal,
                         }));
                         const cleanupSuccessor = successor.cleanup;
