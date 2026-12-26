@@ -302,38 +302,29 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     return typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined;
   }
 
-  async function openSideChatForSession(sessionId: string, clientId?: string): Promise<string | undefined> {
-    if (!params.getApiMachineForSessions()) return undefined;
+  async function openSideChatForCapture(
+    target: { sessionId: string; clientId?: string } | { browserContext: BrowserContextMessagePayloadV1 },
+  ): Promise<'applied' | 'unmounted' | ActionExecuteFailure> {
+    const unavailable = 'No open Side Chat target is available for capture delivery.';
     const serverId = params.serverId?.trim();
-    if (!serverId) return undefined;
-    const outcome = await extensionBridgeClientActionDispatch({
-      actionId: 'ui.side_chat.open',
-      input: {
-        ...(clientId ? { clientId } : {}),
-        target: {
-          serverId,
-          sessionId,
-        },
-      },
-      context: buildExtensionBridgeReverseContext(sessionId),
-    });
-    if (!outcome.ok) return undefined;
-    const result = AppShellActionOutputSchemas['ui.side_chat.open'].parse(outcome.result);
-    return result.status === 'applied' || result.reason === 'side_chat_unmounted' ? sessionId : undefined;
-  }
-
-  async function openFreshSideChatDraft(browserContext: BrowserContextMessagePayloadV1): Promise<'applied' | 'unmounted'> {
-    const outcome = await extensionBridgeClientActionDispatch({
-      actionId: 'ui.side_chat.open',
-      input: { fresh: true, browserContext },
-      context: buildExtensionBridgeReverseContext(),
-    });
-    if (outcome.ok) {
-      const result = AppShellActionOutputSchemas['ui.side_chat.open'].parse(outcome.result);
-      if (result.status === 'applied') return 'applied';
-      if (result.reason === 'side_chat_unmounted') return 'unmounted';
+    if ('sessionId' in target && !serverId) {
+      return { ok: false, errorCode: 'capture_target_unavailable', error: unavailable };
     }
-    throw new Error('No open Side Chat target is available for capture delivery.');
+    const outcome = await extensionBridgeClientActionDispatch({
+      actionId: 'ui.side_chat.open',
+      input: 'sessionId' in target
+        ? {
+          ...(target.clientId ? { clientId: target.clientId } : {}),
+          target: { serverId, sessionId: target.sessionId },
+        }
+        : { fresh: true, browserContext: target.browserContext },
+      context: buildExtensionBridgeReverseContext('sessionId' in target ? target.sessionId : undefined),
+    });
+    if (!outcome.ok) return outcome;
+    const result = AppShellActionOutputSchemas['ui.side_chat.open'].parse(outcome.result);
+    if (result.status === 'applied') return 'applied';
+    if (result.reason === 'side_chat_unmounted') return 'unmounted';
+    return { ok: false, errorCode: result.reason ?? 'capture_target_unavailable', error: unavailable };
   }
 
   async function deliverCaptureToSessionDraft(
@@ -380,7 +371,9 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       }
       if (capture.destination === 'side_chat' && capture.newSideChat === true && !capture.sessionId?.trim()
         && !params.deliverExtensionBridgeSideChatCapture) {
-        if (await openFreshSideChatDraft(captureBrowserContext(capture)) === 'applied') return;
+        const result = await openSideChatForCapture({ browserContext: captureBrowserContext(capture) });
+        if (result === 'applied') return;
+        if (result !== 'unmounted') return result;
         // A known missing Side Chat host leaves the capture unconsumed. Use the ordinary Session route.
       } else if (capture.destination === 'side_chat') {
         const explicitSessionId = capture.sessionId?.trim();
@@ -389,28 +382,20 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           await params.deliverExtensionBridgeSideChatCapture(capture);
           return;
         }
-        let sideChatSessionId: string | undefined;
-        let admittedSessionId = explicitSessionId;
-        let clientId: string | undefined;
-        if (explicitSessionId) {
-          sideChatSessionId = (await openSideChatForSession(explicitSessionId)) ?? explicitSessionId;
-        } else {
-          sideChatSessionId = await resolveOpenSideChatSessionId();
-          if (!sideChatSessionId) {
-            const target = await resolveActiveCaptureTarget(scope?.signal);
-            if (target) {
-              await requireExtensionCaptureTarget(target.sessionId, scope);
-              admittedSessionId = target.sessionId;
-              clientId = target.clientId;
-              sideChatSessionId = await openSideChatForSession(target.sessionId, clientId);
-            }
-          }
+        const openSessionId = explicitSessionId ? undefined : await resolveOpenSideChatSessionId();
+        if (openSessionId) {
+          await requireExtensionCaptureTarget(openSessionId, scope);
+          return deliverCaptureToSessionDraft(openSessionId, captureBrowserContext(capture), 'Side Chat');
         }
-        if (!sideChatSessionId) {
-          throw new Error('No open Side Chat target is available for capture delivery.');
+
+        const target = explicitSessionId ? { sessionId: explicitSessionId } : await resolveActiveCaptureTarget(scope?.signal);
+        if (!target) {
+          throw new ExtensionBridgeTransportError('capture_target_unavailable', 'No open Side Chat target is available for capture delivery.');
         }
-        if (sideChatSessionId !== admittedSessionId) await requireExtensionCaptureTarget(sideChatSessionId, scope);
-        return deliverCaptureToSessionDraft(sideChatSessionId, captureBrowserContext(capture), 'Side Chat', clientId);
+        if (!explicitSessionId) await requireExtensionCaptureTarget(target.sessionId, scope);
+        const result = await openSideChatForCapture(target);
+        if (result !== 'applied' && result !== 'unmounted') return result;
+        return deliverCaptureToSessionDraft(target.sessionId, captureBrowserContext(capture), 'Side Chat', target.clientId);
       }
 
       const explicitSessionId = capture.sessionId?.trim();

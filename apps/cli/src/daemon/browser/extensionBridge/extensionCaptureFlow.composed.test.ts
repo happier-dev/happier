@@ -54,6 +54,54 @@ describe('BR1 offline popup setup recovery', () => {
   });
 });
 
+it('keeps a named capture destination until the person chooses a different Session', async () => {
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  const status = {
+    connected: true,
+    groups: [{ browserSessionId: 'group-one', sessionId: 'session-one', title: 'First Session', tabCount: 1 }],
+    activeSessionLabel: 'Second Session',
+  };
+  const submit = vi.fn(async (_message: unknown) => ({ ok: true }));
+  let onStatus: (message: unknown) => void = () => {};
+  vi.stubGlobal('chrome', { runtime: {
+    sendMessage: (message: { kind: string }) => message.kind === 'popup_status' ? Promise.resolve(status) : submit(message),
+    connect: () => ({ onMessage: { addListener: (listener: typeof onStatus) => { onStatus = listener; } } }),
+  } });
+  await import('../../../../../browser-extension/popup.js');
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  const select = document.getElementById('destinationTargetSelect') as HTMLSelectElement;
+  const capture = document.getElementById('captureTabBtn') as HTMLButtonElement;
+  await vi.waitFor(() => expect(select.options).toHaveLength(2));
+  select.value = 'group-one';
+  select.dispatchEvent(new Event('change'));
+  document.getElementById('destSideChatBtn')!.click();
+  capture.click();
+  await vi.waitFor(() => expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({
+    kind: 'popup_capture', destination: 'side_chat', sessionId: 'session-one',
+  })));
+  expect(submit.mock.lastCall?.[0]).not.toHaveProperty('newSideChat');
+  await vi.waitFor(() => expect(document.getElementById('feedbackText')?.textContent).toBe('Sent to Happier.'));
+  submit.mockClear();
+
+  onStatus({ kind: 'popup_status_changed', status: { ...status, groups: [] } });
+  capture.click();
+  expect(submit).not.toHaveBeenCalled();
+  expect(capture.disabled).toBe(true);
+  expect(select.disabled).toBe(false);
+
+  onStatus({ kind: 'popup_status_changed', status });
+  expect(select.value).toBe('group-one');
+  expect(capture.disabled).toBe(false);
+
+  select.value = '';
+  select.dispatchEvent(new Event('change'));
+  capture.click();
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledWith({
+    kind: 'popup_capture', mode: 'tab', destination: 'side_chat', newSideChat: true,
+  }));
+});
+
 describe('toolbar element capture handoff', () => {
   it.each([
     { injection: 'normal', ack: { ok: true } },

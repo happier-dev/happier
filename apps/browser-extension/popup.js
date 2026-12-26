@@ -303,7 +303,6 @@ async function initPopup() {
     destination: 'active_session',
     selectedGroupKey: '',
     selectedSessionId: '',
-    selectedSessionLabel: '',
     busyMode: null,
     menuOpen: false,
     lastStatus: null,
@@ -355,22 +354,27 @@ async function initPopup() {
     for (const opt of options) {
       const el = document.createElement('option');
       el.value = opt.value;
-      el.textContent = opt.label;
+      el.textContent = isSide && !opt.sessionId ? 'New Side Chat' : opt.label;
       destinationTargetSelect.appendChild(el);
     }
 
-    const matched =
-      options.find((o) => o.value === uiState.selectedGroupKey) ||
-      (uiState.selectedSessionId ? options.find((o) => o.sessionId === uiState.selectedSessionId) : null) ||
-      options[0];
+    const matched = uiState.selectedSessionId
+      ? options.find((option) => option.sessionId === uiState.selectedSessionId)
+      : options.find((option) => option.value === uiState.selectedGroupKey) ?? options[0];
+    if (!matched) {
+      destinationTargetSelect.selectedIndex = -1;
+      destinationTargetLabel.textContent = 'The selected Session is unavailable.';
+      return false;
+    }
+
     destinationTargetSelect.value = matched.value;
     uiState.selectedGroupKey = matched.value;
     uiState.selectedSessionId = matched.sessionId;
-    uiState.selectedSessionLabel = matched.label;
 
     destinationTargetLabel.textContent = isSide
-      ? `Side chat in ${matched.label}`
+      ? (matched.sessionId ? `Side chat in ${matched.label}` : 'New Side Chat')
       : matched.label;
+    return true;
   }
 
   function render(status) {
@@ -445,11 +449,10 @@ async function initPopup() {
     destSessionBtn.disabled = vm.captureDisabled;
     destSideChatBtn.disabled = vm.captureDisabled;
     destinationTargetSelect.disabled = vm.captureDisabled;
-    captureTabBtn.disabled = vm.captureDisabled;
-    pickElementBtn.disabled = vm.captureDisabled;
-    captureConsoleBtn.disabled = vm.captureDisabled;
-
-    syncDestinationControls(vm);
+    const hasDestination = syncDestinationControls(vm);
+    captureTabBtn.disabled = vm.captureDisabled || !hasDestination;
+    pickElementBtn.disabled = vm.captureDisabled || !hasDestination;
+    captureConsoleBtn.disabled = vm.captureDisabled || !hasDestination;
 
     if (vm.consoleErrorCount > 0) {
       consoleErrorBadge.textContent = String(vm.consoleErrorCount);
@@ -486,7 +489,7 @@ async function initPopup() {
   }
 
   async function runCapture(mode) {
-    if (!uiState.lastStatus?.connected) return;
+    if (!uiState.lastStatus?.connected || destinationTargetSelect.selectedIndex < 0) return;
     uiState.busyMode = mode;
     render(uiState.lastStatus);
     setFeedback(mode === 'element' ? 'Click an element on the page…' : 'Capturing…');
@@ -497,7 +500,7 @@ async function initPopup() {
         mode,
         destination: uiState.destination,
         ...(uiState.selectedSessionId ? { sessionId: uiState.selectedSessionId } : {}),
-        ...(uiState.destination === 'side_chat' ? { newSideChat: true } : {}),
+        ...(uiState.destination === 'side_chat' && !uiState.selectedSessionId ? { newSideChat: true } : {}),
       });
       uiState.busyMode = null;
       if (uiState.lastStatus) render(uiState.lastStatus);

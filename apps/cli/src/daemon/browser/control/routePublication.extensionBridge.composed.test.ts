@@ -1282,7 +1282,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         title: 'No Side Chat',
         payload: { kind: 'tab', textExcerpt: 'hello' },
       });
-      expect(noOpenSideChat).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
+      expect(noOpenSideChat).toMatchObject({ captured: false, errorCode: 'method_not_found' });
       expect(stagedMessages).toHaveLength(0);
 
       currentSessionId = 'sess-other-account';
@@ -1564,7 +1564,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
     const stagedMessages: Array<Record<string, unknown>> = [];
     const clientRpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
     let activeRouteSessionId: string | null = 'sess-active-route';
-    let sideChatOpenStatus: 'applied' | 'unavailable' = 'applied';
+    let sideChatOpenReason: string | undefined;
     const sideChats: Array<{ focused: boolean; target: { serverId: string; sessionId: string } }> = [];
 
     const fakeApiMachine = {
@@ -1595,9 +1595,9 @@ describe('daemon live extension bridge wiring (composed)', () => {
               v: 1,
               execution: {
                 ok: true,
-                result: sideChatOpenStatus === 'applied'
-                  ? { status: 'applied' }
-                  : { status: 'unavailable', reason: 'side_chat_unmounted' },
+                result: sideChatOpenReason
+                  ? { status: 'unavailable', reason: sideChatOpenReason }
+                  : { status: 'applied' },
               },
             },
           };
@@ -1764,7 +1764,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
 
       // 4. A missing Side Chat host falls back to the currently active Session.
       clientRpcCalls.length = 0;
-      sideChatOpenStatus = 'unavailable';
+      sideChatOpenReason = 'side_chat_unmounted';
       const unavailableSideChat = await extensionBridge.handleCaptureSubmit({
         kind: 'capture_submit',
         mode: 'tab',
@@ -1797,6 +1797,21 @@ describe('daemon live extension bridge wiring (composed)', () => {
           input: expect.objectContaining({ sessionId: 'sess-next-active-route' }),
         }),
       }));
+
+      sideChatOpenReason = 'side_chat_scope_retired';
+      for (const destination of [{ sessionId: 'sess-active-route' }, { newSideChat: true as const }, {}]) {
+        clientRpcCalls.length = 0;
+        const refusedSideChat = await extensionBridge.handleCaptureSubmit({
+          kind: 'capture_submit',
+          mode: 'tab',
+          destination: 'side_chat',
+          ...destination,
+          url: 'https://app.example.com/refused',
+          payload: { kind: 'tab', textExcerpt: 'Keep this out of both Session drafts' },
+        });
+        expect(refusedSideChat).toMatchObject({ captured: false, errorCode: 'side_chat_scope_retired' });
+        expect(clientRpcCalls.some((c) => c.params.actionId === 'session.draft.append')).toBe(false);
+      }
 
       // A route without a Session has no capture target.
       activeRouteSessionId = null;
