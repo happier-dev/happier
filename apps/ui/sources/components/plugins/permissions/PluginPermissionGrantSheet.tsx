@@ -6,7 +6,7 @@ import { HappierBrandMark, useHappierHitArea } from '@happier-dev/plugin-ui/pres
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Text } from '@/components/ui/text/Text';
 import type { PluginPermissionPendingGrantRequest } from '@/sync/domains/plugins/permissions/types';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 export type PluginPermissionGrantSheetLabels = Readonly<{
@@ -82,7 +82,7 @@ function describeTimestamp(value: number): string | null {
     try {
         return formatWithCachedDateTimeFormatter(
             timestamp,
-            getPreferredLanguage(),
+            undefined,
             { dateStyle: 'medium', timeStyle: 'short' },
         );
     } catch {

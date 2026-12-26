@@ -10,7 +10,8 @@ import { StatusDot } from '@/components/ui/status/StatusDot';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 
 import { useDeviceType } from '@/utils/platform/responsive';
 import type { SurfaceStateAction } from './SurfaceStateCard';
@@ -101,7 +102,7 @@ export function SurfaceFreshnessLine(props: Readonly<{
         asOf: props.asOf,
         reason: joinHappierFacts(outageCopy?.cause, outageCopy?.lastSeen, props.reason),
         formatAsOf: (time) => t('surfaceState.asOf', { time }),
-        locale: getPreferredLanguage(),
+        locale: getAppFormattingLocale(),
         parts: true,
     });
     const text = parts.text;

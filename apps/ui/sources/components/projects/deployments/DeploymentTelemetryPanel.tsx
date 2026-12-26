@@ -64,7 +64,7 @@ import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/d
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t, usePreferredLanguage } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { getAppFormattingLocale, formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { readDeploymentActionError } from './deploymentActionOutcome';
 import { readDeploymentReadRefusalRecovery } from './deploymentPresentation';
@@ -259,8 +259,8 @@ function HostedProductAnalyticsPanel(
       () => setRefreshRevision(value => (value ?? 0) + 1));
   }, [active, lifetime, serverId, environmentId, observeChanges]);
   const [windowId, setWindowId] = React.useState<WindowId>('day');
-  const locale = usePreferredLanguage();
-  const windowTabs = React.useMemo(() => telemetryWindowTabs(true), [locale]);
+  const language = usePreferredLanguage();
+  const windowTabs = React.useMemo(() => telemetryWindowTabs(true), [language]);
   const reads = React.useMemo(
     () => createHostedAnalyticsReads(
       {
@@ -522,7 +522,8 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
   const record = detail?.environment;
   const canManage = record?.capabilities.manage === true;
   const serverId = lifetime?.scope.serverId ?? null;
-  const locale = usePreferredLanguage();
+  usePreferredLanguage();
+  const locale = getAppFormattingLocale();
   const collectorLabel = useServerScopedMachineLabel(serverId, collectorId);
   const machine = collectorLabel ?? t('projects.deployments.aMachine');
   const { presenceOnline: collectorOnline } = useMachinePresenceSummary(serverId, collectorId, lifetime, sameCollectorPresence);

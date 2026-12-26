@@ -24,7 +24,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
-import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { getAppFormattingLocale, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import {
   TelemetryMenu,
@@ -119,7 +119,8 @@ export function LocalServiceCaptureView(
 ): React.ReactElement {
   const { lifetime, worktree, view, active, machineName, testID } = props;
   const styles = stylesheet;
-  const locale = usePreferredLanguage();
+  usePreferredLanguage();
+  const locale = getAppFormattingLocale();
   const { invoke: fixtureInvoke } = React.useContext(TelemetryCaptureTransportContext);
   const invoke = React.useMemo(() => fixtureInvoke ?? (lifetime ? createTelemetryCaptureTransport(
     createFrontDoorUiActionExecutor(undefined, { serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId }),

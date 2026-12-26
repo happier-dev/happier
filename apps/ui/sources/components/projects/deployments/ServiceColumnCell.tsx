@@ -5,7 +5,7 @@ import type { AdmittedPluginListFilterFieldV1 } from '@happier-dev/plugin-sdk/ui
 import { Text } from '@/components/ui/text/Text';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { Typography } from '@/constants/Typography';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatMomentRange } from '@/utils/datetime/formatMoment';
 import type { DeploymentEnvironmentBylineFact, DeploymentEnvironmentResourceColumn } from './deploymentEnvironmentColumns';
@@ -20,11 +20,11 @@ const numberOptions = {
 } as const satisfies Record<string, Intl.NumberFormatOptions | undefined>;
 type ServiceNumberStyle = keyof typeof numberOptions;
 
-function formatServiceNumber(value: number, locale: string, style: ServiceNumberStyle): string {
+function formatServiceNumber(value: number, locale: string | undefined, style: ServiceNumberStyle): string {
   return formatWithCachedNumberFormatter(value, locale, numberOptions[style]);
 }
 
-function formatServiceFieldValue(field: AdmittedPluginListFilterFieldV1, scalar: ServiceColumnValue['value'] | undefined, locale: string): string | null {
+function formatServiceFieldValue(field: AdmittedPluginListFilterFieldV1, scalar: ServiceColumnValue['value'] | undefined, locale: string | undefined): string | null {
   const declared = field.declaration.value;
   if (scalar === null || scalar === undefined) return null;
   if (typeof scalar !== 'number' || declared.kind !== 'number') {
@@ -41,7 +41,7 @@ function formatServiceFieldValue(field: AdmittedPluginListFilterFieldV1, scalar:
  * producer's full value and unit, where it comes from, its window and producers, and how complete the measurement is.
  */
 export function serviceFieldReadout(fact: Pick<DeploymentEnvironmentBylineFact, 'title' | 'source'> & Readonly<{
-  field: AdmittedPluginListFilterFieldV1 }>, value: ServiceColumnValue | null, locale: string, nowMs: number): string {
+  field: AdmittedPluginListFilterFieldV1 }>, value: ServiceColumnValue | null, locale: string | undefined, nowMs: number): string {
   return formatServiceFieldReadout(fact, value, formatServiceFieldValue(fact.field, value?.value, locale), nowMs);
 }
 
@@ -64,8 +64,7 @@ export function ServiceColumnCell(props: Readonly<{ column: DeploymentEnvironmen
   environmentId: string; collectorMachineId: string | null; onOpen?: () => void }>) {
   const { theme } = useUnistyles();
   const value = useServiceColumnValue({ ...props, pluginId: props.column.pluginId, field: props.column.field });
-  const locale = getPreferredLanguage();
-  const formattedValue = formatServiceFieldValue(props.column.field, value?.value, locale);
+  const formattedValue = formatServiceFieldValue(props.column.field, value?.value, undefined);
   const label = formatServiceFieldReadout(props.column, value, formattedValue, Date.now());
   const points = React.useMemo(() => value?.trend?.map(interval => ({
     id: String(interval.at), x: interval.at, y: interval.value,
@@ -90,17 +89,16 @@ export function ServiceBylineFact(props: Readonly<{ fact: DeploymentEnvironmentB
   environmentId: string; collectorMachineId: string | null; testID?: string; onOpen?: () => void }>) {
   const value = useServiceColumnValue({ ...props, pluginId: props.fact.pluginId, field: props.fact.field, includeTrend: false });
   const { theme } = useUnistyles();
-  const locale = getPreferredLanguage();
   const scalar = value?.value;
   if (scalar == null) return null;
   const declared = props.fact.field.declaration.value;
   const text = typeof scalar === 'number' && declared.kind === 'number'
     ? declared.unit === 'ms' ? formatServiceCheckLatency(scalar)
       : declared.unit === '1' ? formatServiceCheckShare(scalar)
-        : declared.unit === '{issue}' ? formatServiceNumber(scalar, locale, 'compact')
-          : `${formatServiceNumber(scalar, locale, 'compact')} ${declared.unit}`
+        : declared.unit === '{issue}' ? formatServiceNumber(scalar, undefined, 'compact')
+          : `${formatServiceNumber(scalar, undefined, 'compact')} ${declared.unit}`
     : Array.isArray(scalar) ? scalar.join(', ') : String(scalar);
-  const readout = serviceFieldReadout(props.fact, value, locale, Date.now());
+  const readout = serviceFieldReadout(props.fact, value, undefined, Date.now());
   // The fact keeps its own width and gives way last: the deploy text before it ellipsizes first (lab phone row).
   return <Tooltip testID={props.testID} label={readout} accessibilityLabel={readout} onPress={props.onOpen}
     style={{ flexShrink: 0, minWidth: 0, pointerEvents: 'auto' }}>

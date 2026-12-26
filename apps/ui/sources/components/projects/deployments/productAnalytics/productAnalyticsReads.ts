@@ -590,7 +590,7 @@ export async function readProductMarkers(
   reads: TelemetryCaptureReads,
   servingDeploymentId: string | null | undefined,
   signal: AbortSignal,
-  locale: string,
+  locale?: string,
 ): Promise<readonly ProductDeployMarker[]> {
   const receipts = await reads.productReceipts(signal);
   const settled = receipts.flatMap((receipt) =>

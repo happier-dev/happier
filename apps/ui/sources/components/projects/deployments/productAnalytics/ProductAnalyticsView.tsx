@@ -23,8 +23,8 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { Modal } from '@/modal';
-import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
+import { getAppFormattingLocale, formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 
 import { TelemetryCard } from '../TelemetryCard';
@@ -144,7 +144,7 @@ export type ProductAnalyticsViewProps = Readonly<{
 export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const testID = props.testID ?? 'project-deployments.telemetry.product';
   const { theme } = useUnistyles();
-  const locale = getPreferredLanguage();
+  const locale = getAppFormattingLocale();
   const [width, setWidth] = React.useState<number | null>(null);
   const phone = width !== null && width < PRODUCT_PHONE_BELOW_PX;
   const twoUp = width !== null && width >= TWO_UP_FROM_PX;

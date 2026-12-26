@@ -2,6 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { commitPreferredLanguage } from '@/text/preferredLanguage';
+
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import { patchInboxArtifactOrder, projectInboxArtifactItems, readInboxArtifactEntry } from '@/sync/domains/artifacts/inboxArtifacts';
@@ -11,7 +13,6 @@ import { MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1 } from '@happier-dev/protocol/mcp/
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ManagedInventoryFamilies, ManagedInventoryQuery, ManagedInventoryRow } from './inventory/useManagedInventory';
 
-const textState = vi.hoisted(() => ({ language: 'en-US' }));
 const reachCalls = vi.hoisted(() => ({ machineIds: [] as (readonly string[])[] }));
 const agentFactsByMachine = vi.hoisted(() => new Map<string, { agents: readonly any[] }>());
 
@@ -38,10 +39,7 @@ vi.mock('@/components/ui/icons/Icon', () => ({
 }));
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return {
-        ...createTextModuleMock({ translate: (key: string) => key }),
-        getPreferredLanguage: () => textState.language,
-    };
+    return createTextModuleMock({ translate: (key: string) => key });
 });
 const stableReachResult = vi.hoisted(() => ({ scope: { serverId: 'srv-1', accountId: 'acct-1' }, machines: [] as const }));
 const stableFoundSkills = vi.hoisted(() => new Map());
@@ -116,7 +114,7 @@ describe('W31-O UI Algorithms & Intl Pass 6 — O(N^2)->O(N) & Intl Cache Cost C
         await standardCleanup();
         reachCalls.machineIds.length = 0;
         agentFactsByMachine.clear();
-        textState.language = 'en-US';
+        commitPreferredLanguage(null);
     });
 
     it('7. promptStackDocumentChoices scales O(N + M) instead of O(N * M) over attachedRefs', () => {
@@ -362,9 +360,9 @@ describe('W31-O UI Algorithms & Intl Pass 6 — O(N^2)->O(N) & Intl Cache Cost C
             return new OriginalNumberFormat(...args);
         } as unknown as typeof Intl.NumberFormat;
         SpyNumberFormat.supportedLocalesOf = OriginalNumberFormat.supportedLocalesOf;
-        vi.stubGlobal('Intl', { ...Intl, NumberFormat: SpyNumberFormat });
+        vi.stubGlobal('Intl', { ...Intl, NumberFormat: SpyNumberFormat, getCanonicalLocales: Intl.getCanonicalLocales });
 
-        textState.language = 'en-US';
+        commitPreferredLanguage('en');
         let last = { loaded: '', total: '' };
         for (let i = 0; i < 100; i += 1) {
             last = formatPreviewProgressMegabytes({ receivedBytes: i * 100_000, totalBytes: 10_000_000 });
@@ -373,7 +371,7 @@ describe('W31-O UI Algorithms & Intl Pass 6 — O(N^2)->O(N) & Intl Cache Cost C
         expect(constructed).toBe(1);
 
         // Locale change invalidates and creates 1 new formatter for the new locale.
-        textState.language = 'de-DE';
+        commitPreferredLanguage('de');
         const german = formatPreviewProgressMegabytes({ receivedBytes: 2_500_000, totalBytes: 10_000_000 });
         expect(german.loaded).toContain('2,5');
         expect(constructed).toBe(2);

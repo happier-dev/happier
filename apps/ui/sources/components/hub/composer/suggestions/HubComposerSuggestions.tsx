@@ -13,7 +13,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useListPresentation } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatRelativeTimeOrAbsolute } from '@/utils/time/formatShortRelativeTime';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -41,11 +41,10 @@ export type HomeComposerSuggestionFill = Readonly<{
 }>;
 
 function formatSinceDay(since: HomeComposerSuggestionSince): string {
-    const locale = getPreferredLanguage();
     if (since.kind === 'yesterday') {
-        return formatRelativeTimeOrAbsolute(since.atMs, -1, 'day', locale);
+        return formatRelativeTimeOrAbsolute(since.atMs, -1, 'day');
     }
-    return formatWithCachedDateTimeFormatter(since.atMs, locale, SUGGESTION_WEEKDAY_FORMAT_OPTIONS);
+    return formatWithCachedDateTimeFormatter(since.atMs, undefined, SUGGESTION_WEEKDAY_FORMAT_OPTIONS);
 }
 
 function presentSuggestion(suggestion: HomeComposerSuggestion): Readonly<{ title: string; detail: string | undefined }> {

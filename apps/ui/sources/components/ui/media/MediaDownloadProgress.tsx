@@ -9,7 +9,7 @@ import {
   type SurfaceStateAction,
 } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { getCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { FilePreviewProgress } from './useFilePreviewSource';
@@ -19,9 +19,9 @@ const PROGRESS_MEGABYTES_FORMAT_OPTIONS: Intl.NumberFormatOptions = Object.freez
   maximumFractionDigits: 1,
 });
 
-function formatProgressMegabytesValue(value: number, locale: string): string {
+function formatProgressMegabytesValue(value: number): string {
   try {
-    return getCachedNumberFormatter(locale, PROGRESS_MEGABYTES_FORMAT_OPTIONS).format(value);
+    return getCachedNumberFormatter(undefined, PROGRESS_MEGABYTES_FORMAT_OPTIONS).format(value);
   } catch {
     return value.toFixed(1);
   }
@@ -31,14 +31,12 @@ function formatProgressMegabytesValue(value: number, locale: string): string {
 export function formatPreviewProgressMegabytes(
   progress: FilePreviewProgress,
 ): Readonly<{ loaded: string; total: string }> {
-  const locale = getPreferredLanguage();
   const total = Math.max(0, progress.totalBytes);
   return {
     loaded: formatProgressMegabytesValue(
       Math.min(total, Math.max(0, progress.receivedBytes)) / 1_000_000,
-      locale,
     ),
-    total: formatProgressMegabytesValue(total / 1_000_000, locale),
+    total: formatProgressMegabytesValue(total / 1_000_000),
   };
 }
 
