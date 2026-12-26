@@ -237,6 +237,9 @@ export async function answerClaudeNativeQuestion(params: Readonly<{
     if (read().kind !== 'question' || questionIndex !== questions.length - 1) return failed('native_question_navigation_stalled');
   }
   for (let index = questionIndex; index > 0; index -= 1) {
+    // On the free-text and advance rows Shift+Tab moves the cursor up instead of changing the page.
+    const lastChoice = questions[index]!.options.length - 1;
+    if (focusedRow() > lastChoice && !await moveTo(lastChoice, index)) return failed(captureReason!);
     if (!await send('ShiftTab') || !await refresh(() => questionIndex === index - 1, 'native_question_navigation_stalled')) return failed(captureReason!);
     if (read().kind !== 'question' || questionIndex !== index - 1) return failed('native_question_navigation_stalled');
   }

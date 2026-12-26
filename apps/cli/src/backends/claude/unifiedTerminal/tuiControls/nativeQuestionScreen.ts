@@ -31,7 +31,7 @@ const RULE = /^[\s─━]+$/u;
 const HEADER = /^\s*(?:←\s+)?[☐☒]\s+.+?\s*$/u;
 const HINT = /^Enter to select · (?:↑\/↓ to navigate|Tab\/Arrow keys to navigate)(?: · n to add notes)?(?: · Tab to switch questions)?(?: · ctrl\+g to edit in .+)? · Esc to cancel$/u;
 const COMPACT_HEADER = /^\s*Ask(?: · | {2,})(\S.*)$/u;
-const COMPACT_HINT = /^↑\/↓ to navigate · (?:←\/→ to switch · )?(?:enter to (?:select|confirm)|space to toggle)(?: · ctrl\+g to edit in .+)? · esc to cancel$/iu;
+const COMPACT_HINT = /^↑\/↓ to navigate · (?:←\/→ to switch · )?(?:enter to (?:select|confirm|submit)|space to toggle)(?: · ctrl\+g to edit in .+)? · esc to cancel$/iu;
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
