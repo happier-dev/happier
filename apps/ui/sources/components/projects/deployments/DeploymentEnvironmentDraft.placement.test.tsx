@@ -27,7 +27,7 @@ const { createDeploymentActions } = await import('./deploymentActions');
 // COR6-164/ui-23-workers.png: the platform is selected, but the only controller
 // picker belongs to the unselected own-server card. The review then used d227
 // despite the checkout being on 6440 (ui-38-deploy-fail-details.txt).
-it.each(['project', 'dialog'] as const)('lets the %s platform draft choose which computer deploys', async surface => {
+it.each(['project', 'dialog'] as const)('defaults the %s platform draft to an available computer and lets the person change it', async surface => {
   const serverId = await homes.addHome({ name: 'Platform placement', serverUrl: `https://placement-${surface}.test`,
     accountId: 'alice', serverIdentityId: `srv_${'9'.repeat(32)}`, currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
@@ -46,12 +46,16 @@ it.each(['project', 'dialog'] as const)('lets the %s platform draft choose which
         repository: { nameWithOwner: 'alice/app', cloneUrl: 'https://github.com/alice/app.git' }, protocol: 'https' },
       defaultRef: 'main' } } });
     await publishMachineInventoryForTest(account.accountLifetime.scope, [
-      createMachineFixture({ id: 'd227', installationId: 'd227-installation', activeAt: Date.now() }),
-      createMachineFixture({ id: '6440', installationId: '6440-installation', activeAt: Date.now() }),
+      createMachineFixture({ id: 'shared', installationId: 'shared-installation', activeAt: Date.now(),
+        metadata: null, availability: { kind: 'locked', reason: 'recipient_access_refused' }, isShared: true,
+        access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'e2ee',
+          accessState: 'refused', reason: 'recipient_encryption_incompatible' } }),
+      createMachineFixture({ id: 'd227', installationId: 'd227-installation', activeAt: Date.now() - 1_000 }),
+      createMachineFixture({ id: '6440', installationId: '6440-installation', activeAt: Date.now() - 2_000 }),
     ]);
     const frames: DeploymentDraftFrame[] = [];
     const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
-      phone={false} platformAvailable initialTargetKey={targetKey} initialMachineId="d227"
+      phone={false} platformAvailable initialTargetKey={targetKey}
       actions={createDeploymentActions(account.accountLifetime, 'source-app')}
       {...(surface === 'dialog' ? { steps: { onFrame: frame => { frames.push(frame); }, onExit: () => {} } } : {})}
       onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);

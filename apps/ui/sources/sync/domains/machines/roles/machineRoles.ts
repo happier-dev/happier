@@ -1,4 +1,4 @@
-import { projectMachineRolesListV1, readMachineRolesSnapshotFromMetadataV1, readPublishedPluginMachineRolesV1, type MachineRolesGetResultV1, type MachineRolesListResultV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
+import { isMachineRoleActiveV1, projectMachineRolesListV1, readMachineRolesSnapshotFromMetadataV1, readPublishedPluginMachineRolesV1, type CoreMachineRoleIdV1, type MachineRolesGetResultV1, type MachineRolesListResultV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
@@ -6,6 +6,10 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 function readable(machine: Machine | null): machine is Machine & { metadata: NonNullable<Machine['metadata']> } {
     return !!machine && machine.metadata !== null
         && machine.availability?.kind !== 'locked' && !(machine.access && machine.access.accessState !== 'ready');
+}
+
+export function isSyncedCoreMachineRoleActive(machine: Machine, roleId: CoreMachineRoleIdV1): boolean {
+    return readable(machine) && isMachineRoleActiveV1(machine.metadata, roleId);
 }
 
 export function readSyncedMachineRolesList(machine: Machine | null): MachineRolesListResultV1 {

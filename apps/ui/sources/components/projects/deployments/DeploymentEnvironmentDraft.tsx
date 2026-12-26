@@ -3,7 +3,7 @@ import type { DeploymentTargetLinkProvisionedResultV1 } from '@happier-dev/proto
 import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
 import { OWN_SERVER_DEPLOYMENT_TARGET_V1, readCreatedPlatformResourceName, resolvePublishTargetRecommendation, type PublishTargetRecommendationInput } from '@happier-dev/deployments';
-import { isMachineRoleActiveV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
+import { isSyncedCoreMachineRoleActive } from '@/sync/domains/machines/roles/machineRoles';
 import { deploymentRecommendationDescription, deploymentRecommendationReason } from './deploymentRecommendationDescription';
 import { projectDeploymentConfigurePreflightV1 } from './deploymentPreflightWarnings';
 import * as React from 'react';
@@ -783,8 +783,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const presence = React.useMemo(() => new Map(machines.map(machine =>
       [machine.id, resolveMachinePresence(machine, presenceNowMs)])), [machines, presenceNowMs]);
     const answers = (machine: (typeof machines)[number]) => presence.get(machine.id) === 'online';
-    // A Machine whose Deployments role is off refuses deploys, so it is never the default home (Machine roles).
-    const deploysHere = (machine: (typeof machines)[number]) => answers(machine) && isMachineRoleActiveV1(machine.metadata, 'deployments');
+    const deploysHere = (machine: (typeof machines)[number]) => answers(machine) && isSyncedCoreMachineRoleActive(machine, 'deployments');
     // The person's choice wins. Otherwise a copy starts on its source's Machine and a new draft on the first one that
     // answers and accepts Deployments; with no eligible Machine nothing is chosen for the person.
     const preferredId = props.copyFrom ? copySourceMachineId(props.copyFrom) : null;
