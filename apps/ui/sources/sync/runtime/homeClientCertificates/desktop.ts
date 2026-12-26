@@ -14,12 +14,11 @@ import {
 
 type ChosenIdentity = Pick<HomeClientCertificateDisplay, 'label' | 'issuer' | 'expiresAt' | 'status'>;
 
-const unsupported = { status: 'failed', code: 'client_certificate_unsupported' } as const;
 const unavailable = { status: 'failed', code: 'client_certificate_unavailable' } as const;
 
 function asFailure(error: unknown): NativeCertificateFailure {
     const failure = readHomeClientCertificateFailureCode(typeof error === 'string' ? error : undefined);
-    return failure ? { status: 'failed', ...failure } : unsupported;
+    return failure ? { status: 'failed', ...failure } : unavailable;
 }
 
 function personal(chosen: ChosenIdentity): HomeClientCertificateDisplay {

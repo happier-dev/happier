@@ -13,8 +13,8 @@ type CertificateCopy = Readonly<{ title: string; body: string }>;
  */
 export function describeHomeCertificateFailure(failureCode: HomeClientCertificateFailureCode, locked = false): CertificateCopy | null {
     const { code, issuer } = splitHomeClientCertificateFailureCode(failureCode);
-    if (locked && (code === 'client_certificate_unavailable' || code === 'client_certificate_unsupported'
-        || code === 'client_certificate_expired' || code === 'client_certificate_rejected' || code === 'client_certificate_required')) {
+    if (locked && (code === 'client_certificate_unavailable' || code === 'client_certificate_expired'
+        || code === 'client_certificate_rejected' || code === 'client_certificate_required')) {
         return { title: t('homesJourneys.certificate.unavailableTitle'), body: t('homesJourneys.certificate.managedUnavailableBody') };
     }
     switch (code) {

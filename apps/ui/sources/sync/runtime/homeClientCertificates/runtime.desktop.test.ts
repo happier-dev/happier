@@ -12,11 +12,13 @@ const policy = JSON.stringify({
     home: { url: endpoint, locked: true, clientCertificate: { reference: 'os-test-grant', locked: true } },
 });
 
-function installDesktop(organizationPolicyJson = policy, http?: (url: string, method: unknown) => ArrayBuffer, browserWindow?: object) {
+function installDesktop(organizationPolicyJson = policy, http?: (url: string, method: unknown) => ArrayBuffer,
+    browserWindow?: object, prepareError?: string) {
     let currentHandle = 'native-lease';
     const host = createDesktopHostInternals(({ command, args }) => {
         switch (command) {
             case 'desktop_home_certificate_prepare':
+                if (prepareError) throw prepareError;
                 return { handle: currentHandle, port: 49152, host: true };
             case 'desktop_home_certificate_read':
                 return { expiresAt: Date.UTC(2050, 0, 1) };
@@ -118,6 +120,15 @@ describe('Tauri managed Home certificate transport', () => {
         } finally {
             await prepared?.endpoint.release();
         }
+    });
+
+    it.each([
+        ['client_certificate_unsupported', 'client_certificate_unsupported'],
+        ['desktop command failed', 'client_certificate_unavailable'],
+    ])('preserves the certificate reason when desktop preparation rejects with %s', async (failure, code) => {
+        installDesktop(policy, undefined, undefined, failure);
+        const { prepareHomeClientCertificateEndpoint } = await import('./runtime');
+        await expect(prepareHomeClientCertificateEndpoint(endpoint, null)).rejects.toMatchObject({ code });
     });
 
     it('replaces a withdrawn lease on Retry without letting the old endpoint issue again', async () => {
