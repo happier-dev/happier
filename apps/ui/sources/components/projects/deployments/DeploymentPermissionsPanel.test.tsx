@@ -494,6 +494,15 @@ describe('Environment → Permissions: agents with administrator power (lab d2 a
     await screen.unmount();
   });
 
+  it('names the power without a way to change it for somebody who does not manage the Machine', async () => {
+    const authority = presentMachineAuthorityV1({ freshness: 'current', observation: root as never,
+      isolation: { kind: 'disabled' }, platform: 'linux' });
+    const screen = await renderScreen(<EnvironmentAgentPowerNoticeView authority={authority} machine="vps-2" onTurnOn={null} />);
+    expect(screen.findByTestId(notice)).not.toBeNull();
+    expect(screen.findByTestId(`${notice}.turnOn`)).toBeNull();
+    await screen.unmount();
+  });
+
   it.each([
     ['isolated agents', { freshness: 'current', observation: root, isolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, platform: 'linux' }],
     ['an offline Machine', { freshness: 'stale', observation: root, isolation: { kind: 'disabled' }, platform: 'linux' }],

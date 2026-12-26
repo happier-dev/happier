@@ -16,6 +16,7 @@ import type { MachineAuthorityPresentationV1 } from '@happier-dev/protocol/machi
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachineAuthority } from '@/components/machines/security/useMachineAuthority';
 import { useServerScopedMachine } from '@/sync/store/hooks';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
@@ -184,18 +185,20 @@ function EnvironmentAgentPowerNotice(props: Readonly<{ machineId: string; server
   const router = useRouter();
   // Its power is a current fact only while the Machine is online, as on its own Security tab.
   const online = useServerScopedMachine(props.serverId, props.machineId, readMachineOnline);
+  const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
   const authority = useMachineAuthority({ machineId: props.machineId, serverId: props.serverId,
     freshness: online === true ? 'current' : 'stale' });
   return <EnvironmentAgentPowerNoticeView authority={authority} machine={props.machine}
-    onTurnOn={() => router.push(machinePageHref({ door: 'rail',
-      target: { machineId: props.machineId, serverId: props.serverId }, tab: { id: 'security' } }) as never)} />;
+    onTurnOn={canManage ? () => router.push(machinePageHref({ door: 'rail',
+      target: { machineId: props.machineId, serverId: props.serverId }, tab: { id: 'security' } }) as never) : null} />;
 }
 
 /** The notice from the Machine's authority presentation; the Machine's Security tab owns the reviewed change. */
 export function EnvironmentAgentPowerNoticeView(props: Readonly<{
   authority: Pick<MachineAuthorityPresentationV1, 'agentHostAuthority' | 'separateUsers'>;
   machine: string;
-  onTurnOn: () => void;
+  /** Absent for somebody who does not manage the Machine: its Security page would refuse them. */
+  onTurnOn: (() => void) | null;
 }>) {
   if (props.authority.agentHostAuthority !== 'administrator') return null;
   const availability = props.authority.separateUsers.availability.kind;
@@ -205,7 +208,7 @@ export function EnvironmentAgentPowerNoticeView(props: Readonly<{
       tone="warning"
       title={t('projects.deployments.overviewStatus.agentPowerTitle', { machine: props.machine })}
       description={t('projects.deployments.overviewStatus.agentPowerBody', { machine: props.machine })}
-      {...(availability === 'can_turn_on' || availability === 'repairable' ? { action: {
+      {...(props.onTurnOn && (availability === 'can_turn_on' || availability === 'repairable') ? { action: {
         label: t('projects.deployments.overviewStatus.agentPowerAction'),
         testID: 'project-deployments.environment.permissions.agentPower.turnOn',
         onPress: props.onTurnOn,
