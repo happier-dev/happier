@@ -1,7 +1,8 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
-import * as undici from 'undici';
-import { expect, vi } from 'vitest';
+import { expect } from 'vitest';
+import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
+import { readFiniteActionOperationAddress, readFiniteActionOutcome } from '@/cli/actions/finiteOutcome';
 import type { ActionExecuteResult } from '@happier-dev/protocol';
 import {
     DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResultV1Schema,
@@ -9,10 +10,9 @@ import {
     DeploymentReceiptResultV1Schema, DeploymentTargetLinkResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { DeploymentEnvironmentContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentTargetLinkContentV1Schema, type DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentEnvironmentContentV1Schema, DeploymentTargetLinkContentV1Schema, type DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
 import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
-    DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
 } from '@happier-dev/deployment-protocol';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { PluginConnectedAccountAuthenticationV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
@@ -30,7 +30,7 @@ export async function runDeploymentRootProviderCoverage(input: Readonly<{
     projectSourceId: string;
     sourceIntent: Extract<DeploymentSourceIntentV1, { kind: 'repository' }>;
     prepareContent(content: unknown, kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1
-        | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+        | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
     title?: string): Promise<DeploymentArtifactContentReferenceV1>;
 }>) {
     const { home, invoke, sourceIntent, prepareContent } = input;
@@ -59,16 +59,18 @@ export async function runDeploymentRootProviderCoverage(input: Readonly<{
                 providerIdentity: { accountId: null, email: null, organizationId: providerAccountId } },
         } }));
     const requests: { method: string; path: string }[] = [];
-    const nativeFetch = undici.fetch;
-    const providerHttp = vi.spyOn(undici, 'fetch').mockImplementation(async (url, init) => {
+    const nativeFetch = globalThis.fetch;
+    const providerHttp = stubUndiciFetch(async (url: string | URL | Request, init?: RequestInit) => {
         const parsed = new URL(typeof url === 'object' && 'url' in url ? url.url : String(url));
         if (parsed.origin !== 'https://api.vercel.com') return nativeFetch(url, init);
         const method = init?.method ?? 'GET';
-        expect(new undici.Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
-        expect(parsed.searchParams.get('teamId')).toBe(providerAccountId);
         requests.push({ method, path: parsed.pathname });
+        expect(new Headers(init?.headers).get('authorization') === `Bearer ${token}`).toBe(true);
+        expect(parsed.searchParams.get('teamId')).toBe(providerAccountId);
         let body: unknown;
-        if (method === 'GET' && parsed.pathname === `/v9/projects/${projectId}`) {
+        if (method === 'GET' && parsed.pathname === `/v9/projects/${projectId}/custom-environments`) {
+            body = { environments: [] };
+        } else if (method === 'GET' && parsed.pathname === `/v9/projects/${projectId}`) {
             body = { id: projectId, accountId: providerAccountId, name: 'root-coverage',
                 link: { type: 'github', org: 's0', repo: 'app', repoId: '123', productionBranch: 'main' } };
         } else if (method === 'GET' && parsed.pathname === '/v1/integrations/search-repo') {
@@ -81,11 +83,11 @@ export async function runDeploymentRootProviderCoverage(input: Readonly<{
         } else if (method === 'GET' && parsed.pathname === `/v13/deployments/${providerDeploymentId}`) {
             body = { id: providerDeploymentId, projectId, readyState: 'READY', url: 'root-coverage.vercel.app' };
         } else throw new Error(`Unexpected Vercel request: ${method} ${parsed.pathname}`);
-        return new undici.Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+        return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
     });
     const resultOf = async (name: string, operand: unknown) => {
         const result = await invoke(name, operand);
-        if (!result.ok) throw new Error(`${name} refused: ${result.errorCode}`);
+        if (!result.ok) throw new Error(`${name} refused: ${result.errorCode} (${result.failureCause?.phase ?? 'unknown phase'}); Vercel requests: ${requests.map(({ method, path }) => `${method} ${path}`).join(', ')}`);
         return result.result;
     };
     try {
@@ -114,17 +116,21 @@ export async function runDeploymentRootProviderCoverage(input: Readonly<{
         }));
         if (!linked.ok) throw new Error(`Provider target link refused: ${linked.error}`);
         if (!('targetLinkId' in linked)) throw new Error('Provider coverage requires the newly created target link');
-        const candidate = DeploymentPlatformContentV1Schema.parse({ sourceIntent, sourceMethod: 'gitIntegration',
-            machines: [], images: [], machineResults: [], steps: [], platform: { ...prepared,
-                targetLinkRevision: linked.targetLinkRevision, observation: { v: 1, state: 'queued', observedAtMs: Date.now() } } });
-        const deployed = DeploymentReceiptResultV1Schema.parse(await resultOf('deployments.deploy', {
-            ...address, expectedRevision: linked.revision, targetLinkId: linked.targetLinkId,
-            expectedTargetLinkRevision: linked.targetLinkRevision, requestKey: randomUUID(),
-            ...await prepareContent(candidate, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1),
+        const deployInput = {
+            ...address, targetLinkId: linked.targetLinkId, sha: sourceIntent.sha,
+            sourceMethod: 'gitIntegration' as const, requestKey: randomUUID(),
+        };
+        const submitted = await resultOf('deployments.deploy', deployInput);
+        const operation = await readFiniteActionOperationAddress(deployInput, submitted);
+        if (!operation) throw new Error('Pending provider Deploy must return its operation address');
+        const observationInput = { ...operation, environmentId: address.environmentId, waitForTerminal: true };
+        const deployed = DeploymentReceiptResultV1Schema.parse(await readFiniteActionOutcome({
+            actionId: 'action.operations.get', input: observationInput,
+            result: await resultOf('action.operations.get', observationInput),
         }));
         if (!deployed.ok) throw new Error(`Provider deploy refused: ${deployed.error}`);
         if (!('deploymentId' in deployed)) throw new Error('Provider coverage requires the completed deployment admission');
-        expect(deployed.state).toBe('running');
+        expect(deployed.state).toBe('succeeded');
         const observed = DeploymentReceiptResultV1Schema.parse(await resultOf('deployments.receipts.observe', {
             ...address, deploymentId: deployed.deploymentId,
         }));
@@ -139,6 +145,7 @@ export async function runDeploymentRootProviderCoverage(input: Readonly<{
         }));
         expect(retained).toMatchObject({ ok: true, deployment: { state: 'succeeded' } });
         expect(requests).toEqual([
+            { method: 'GET', path: `/v9/projects/${projectId}/custom-environments` },
             { method: 'GET', path: `/v9/projects/${projectId}` },
             { method: 'GET', path: '/v1/integrations/search-repo' },
             { method: 'POST', path: '/v13/deployments' },
@@ -148,5 +155,7 @@ export async function runDeploymentRootProviderCoverage(input: Readonly<{
         const environment = DeploymentEnvironmentGetResultV1Schema.parse(await resultOf('deployments.environments.get', address));
         expect(environment).toMatchObject({ ok: true, environment: { id: created.environmentId },
             targetLinks: [expect.objectContaining({ id: linked.targetLinkId, activeDeploymentId: deployed.deploymentId })] });
-    } finally { providerHttp.mockRestore(); }
+    } finally {
+        providerHttp.mockReset();
+    }
 }

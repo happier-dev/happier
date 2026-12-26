@@ -13,7 +13,7 @@ export async function runEnrollmentGuestBoundary(command: 'request' | 'wait', ar
     const { handleAuthWait } = await import('@/cli/commands/auth/wait');
     await handleAuthWait(args);
     const { readStoredCredentials } = await import('@/persistence');
-    const { readInstallationIdentityIfExistsSync } = await import('@/daemon/identity/store');
+    const { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } = await import('@/daemon/identity/store');
     const { ApiClient } = await import('@/api/api');
     const { ensureMachineRegistered } = await import('@/api/machine/ensureMachineRegistered');
     const { initialMachineMetadata } = await import('@/daemon/machine/metadata');
@@ -28,5 +28,6 @@ export async function runEnrollmentGuestBoundary(command: 'request' | 'wait', ar
         machineId, metadata: initialMachineMetadata, caller: 'startDaemon', publishInstallationKeySelfBinding: true }));
     if (machine.encryptionMode === 'plain') throw new Error('The S0 guest must retain its E2EE Machine content');
     await writeFile(resultPath, JSON.stringify({ machineId, installation, daemonToken: credentials.token,
+        installationXWingSeed: encodeBase64(await readOrCreateInstallationXWingSeed(installation)),
         machineEncryptionKey: encodeBase64(machine.encryptionKey) }), { mode: 0o600 });
 }

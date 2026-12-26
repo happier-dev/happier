@@ -47,6 +47,7 @@ import { configuration } from '@/configuration';
 import { buildManagedSudoersSteps, MANAGED_SUDOERS_PATH } from '@/machines/adminAccess/managedSudoers';
 import type { MachineAdminAccessNativeDependencies } from '@/machines/adminAccess/observeMachineAdminAccess';
 
+import { keepEnrolledInstallationXWingSeed } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import type { AgentIsolationReadinessSystem } from '@/daemon/agentIsolation/agentIsolationReadiness';
 
@@ -55,6 +56,8 @@ export function createEnrollmentJourneyIsolationReadinessSystem(agentUid: number
     if (command === 'getent') return { stdout: args.includes('group')
         ? args.at(-1) === 'happier-agent' ? 'happier-agent:x:988:\n' : 'happier-workspace:x:1001:happier,happier-agent\n'
         : `happier-agent:x:${agentUid}:988::/var/lib/happier-agent:/usr/sbin/nologin\n`, stderr: '' };
+    // Asked only where the computer that runs this test has Tailscale: the guest's own socket directory is closed.
+    if (command === '/usr/bin/ls') return { stdout: `drwxr-x--- 2 0 ${process.getgid?.()} 60 /run/tailscale\nsrw-rw-rw- 1 0 0 0 /run/tailscale/tailscaled.sock\n`, stderr: '' };
     expect(command).toBe('sudo');
     expect(args.slice(0, 5)).toEqual(['-n', '-u', 'happier-agent', '--', '/opt/happier/cli/current/happier']);
     const frame = await readAgentLaunchFrame(Readable.from([options!.inputBytes!], { objectMode: false }));
@@ -316,9 +319,11 @@ lines.close(); process.stdin.destroy();\n`);
                     const result: unknown = JSON.parse(await readFile(resultPath, 'utf8'));
                     if (!result || typeof result !== 'object' || !('machineId' in result) || typeof result.machineId !== 'string'
                         || !('installation' in result) || !('machineEncryptionKey' in result) || typeof result.machineEncryptionKey !== 'string'
+                        || !('installationXWingSeed' in result) || typeof result.installationXWingSeed !== 'string'
                         || !('daemonToken' in result) || typeof result.daemonToken !== 'string')
                         throw new Error('The public guest enrollment did not return its identity');
                     const identity = MachineInstallationIdentityV1Schema.parse(result.installation);
+                    keepEnrolledInstallationXWingSeed(identity, decodeBase64(result.installationXWingSeed));
                     const guest = { ...controller, ...requester, machineId: result.machineId, installationId: identity.installationId, daemonToken: result.daemonToken,
                         keys: { publicKey: decodeBase64(identity.publicKey, 'base64url'), secretKey: decodeBase64(identity.privateKey, 'base64url') },
                         machineEncryptionKey: decodeBase64(result.machineEncryptionKey) };

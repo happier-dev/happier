@@ -6,7 +6,7 @@ import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STO
     encodeBase64, signMachineInstallationProof, readMachineAdminAccessV1, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { getMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MACHINE_ADMIN_ACCESS_ACTION_IDS } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
-import type { MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
+import type { MachineMetadataFieldPortV1, MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import { getMachineSetupDesiredV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { callSocketRpc } from '@happier-dev/sync-client';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -15,6 +15,7 @@ import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/pr
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { DeploymentSocketHomeFixture } from '../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createHostActionOperationRuntime, registerActionOperationRpcHandlers } from '@/daemon/actionOperations';
@@ -103,6 +104,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         operations: ReturnType<typeof createHostActionOperationRuntime>): Pick<ActionExecutorDeps,
         'deploymentAction' | 'deploymentTelemetrySet' | 'prepareDeploymentAction' | 'prepareDeploymentTeardown'
         | 'prepareDeploymentEnvironmentCreate' | 'prepareHostReviewedChildren'
+        | 'deploymentBackupAction' | 'deploymentRestore' | 'deploymentMoveToRepository'
         | 'deploymentTemplateInstantiate' | 'prepareDeploymentTemplateInstantiation'>;
     projectManagedServices?: NonNullable<NonNullable<Parameters<typeof registerDaemonLocalServicesMachineRpcHandlers>[1]>['projectManagedServices']>;
     managedMachineAction?: ActionExecutorDeps['managedMachineAction'];
@@ -129,6 +131,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
     configureRpc?(rpc: RpcHandlerManager, context: Readonly<{
         isolationNative: ReturnType<typeof createAgentIsolationEffectsBoundary> | null;
         readIsolation: () => ReturnType<typeof readAgentIsolationSnapshot> | null;
+        readMetadata: () => MachineMetadataFieldReadV1;
         captureMetadataPort: () => MachineMetadataFieldPortV1;
     }>): readonly string[] | Promise<readonly string[]>;
     /** Whether this Machine keeps people apart, as its daemon reads it for each request. */
@@ -212,6 +215,9 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             runActionOperation: actionOperations.runActionOperation,
             deploymentAction: deployment?.deploymentAction,
             deploymentTelemetrySet: deployment?.deploymentTelemetrySet,
+            deploymentBackupAction: deployment?.deploymentBackupAction,
+            deploymentRestore: deployment?.deploymentRestore,
+            deploymentMoveToRepository: deployment?.deploymentMoveToRepository,
             deploymentTemplateInstantiate: deployment?.deploymentTemplateInstantiate,
             prepareDeploymentTemplateInstantiation: deployment?.prepareDeploymentTemplateInstantiation,
             prepareDeploymentAction: deployment?.prepareDeploymentAction,
@@ -242,6 +248,13 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
                 machineId: home.machineId, serverId: home.serverId, serverBaseUrl: home.baseUrl,
                 resolveCurrentMachineExecutionOriginContext, requesterAccountContext: requester,
                 prepareRequesterAccountContext, daemonWorkSignal: daemonLifetime.signal,
+            }),
+            machineAdmissionTransport: (request, options) => enqueueSessionPendingByMachineOnSocket({
+                socket: machineSocket,
+                machineId: home.machineId,
+                readInstallation: () => ({ installationId: home.installationId, privateKey: home.keys.secretKey }),
+                request,
+                ...(options ? { options } : {}),
             }),
             machineActionDirectTargetTransport: { machineId: home.machineId,
                 ...(input.machineServiceAction ? { machineServiceAction: input.machineServiceAction } : {}),
@@ -338,8 +351,11 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         return machine;
     }) : null;
     const isolationCodec = createMachineContentCodec(machineContent);
+    const readMetadata = (): MachineMetadataFieldReadV1 => isolationMachine
+        ? readOpenedMachineMetadataSnapshot(isolationMachine, true)
+        : { status: 'unavailable' };
     const readIsolation = () => isolationMachine ? readAgentIsolationSnapshot({
-        metadata: readOpenedMachineMetadataSnapshot(isolationMachine, true), daemonState: isolationMachine.daemonState,
+        metadata: readMetadata(), daemonState: isolationMachine.daemonState,
         runtimeId: 's0-daemon', platform: 'linux',
     }) : null;
     const isolationNative = isolationMachine && input.isolationWorkspace ? createAgentIsolationEffectsBoundary({
@@ -352,7 +368,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
     }) : null;
     const captureMetadataPort = () => {
         if (!isolationMachine) throw new Error('Machine isolation metadata is unavailable');
-        return { read: async () => readOpenedMachineMetadataSnapshot(isolationMachine, true),
+        return { read: async () => readMetadata(),
             compareAndSwap: (mutation: Parameters<typeof publishMachineMetadataOnce>[1]) => publishMachineMetadataOnce({ getMachine: () => isolationMachine,
                 socket: machineSocket, codec: isolationCodec, expectedDataEncryptionKey: isolationMachine.dataEncryptionKey ?? null,
                 isContentCurrent: () => true, retireAndRefreshContent: async () => {}, notifyMetadataChanged() {},
@@ -457,7 +473,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         });
         methods.push('machines.agentIsolation.preview', 'machines.agentIsolation.set', 'machines.setup.adminAccess.inspect', 'machines.setup.adminAccess.set');
     }
-    methods.push(...await input.configureRpc?.(rpc, { isolationNative, readIsolation, captureMetadataPort }) ?? []);
+    methods.push(...await input.configureRpc?.(rpc, { isolationNative, readIsolation, readMetadata, captureMetadataPort }) ?? []);
     machineSocket.on('disconnect', reason => rpc.onSocketDisconnect(reason));
     machineSocket.on(SOCKET_RPC_EVENTS.REQUEST, (request: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
         receivedMethods.push(request.method);
@@ -495,7 +511,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         // Advertise only the signed ingress actually installed above, through
         // the same authenticated publisher as the production Machine client.
         await publishMachineOperationProtocolCapabilitiesOnSocket({ socket: machineSocket, machineId: home.machineId,
-            capabilities: { ...input.operationProtocolCapabilities, externalActionExecutionAuthorization:
+            capabilities: { sessionInputAdmission: { protocolVersions: [1] }, ...input.operationProtocolCapabilities, externalActionExecutionAuthorization:
                 CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1.externalActionExecutionAuthorization } });
         // This raw process boundary stands in for ApiMachineClient, including
         // its authenticated alive publication. Registration alone is not an

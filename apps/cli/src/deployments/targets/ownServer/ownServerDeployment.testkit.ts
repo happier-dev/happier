@@ -1077,6 +1077,8 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
             throw new Error('fixture_data_role_password_mismatch');
         }
         state.readRoleBootstrapCount = (state.readRoleBootstrapCount || 0) + 1; save();
+        // The same exec also proves the new login with one read.
+        if (script.includes('HAPPIER_PROOF')) write('1\n');
     } else {
         if (!script.includes('happier_ro')) throw new Error('fixture_data_query_requires_dedicated_role');
         if (state.expectedReadRolePassword && !script.includes(state.expectedReadRolePassword)) throw new Error('fixture_data_query_password_mismatch');

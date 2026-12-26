@@ -69,6 +69,13 @@ export async function machineSecretGrantTestKeysForIdentity(
     return await machineSecretGrantTestKeys(decodeBase64(identity.privateKey, 'base64url'));
 }
 
+const enrolled = new Map<string, Uint8Array>();
+
+/** An installation enrolled for real in its own process keeps the seed it registered there. */
+export function keepEnrolledInstallationXWingSeed(identity: Pick<MachineInstallationIdentityV1, 'publicKey'>, xWingSeed: Uint8Array): void {
+    enrolled.set(identity.publicKey, xWingSeed);
+}
+
 /**
  * Substitute for the installed identity file's X-Wing seed read when a test supplies the identity in memory:
  * the recipient is derived from that identity's public key, matching `machineSecretGrantTestKeys`.
@@ -76,7 +83,7 @@ export async function machineSecretGrantTestKeysForIdentity(
 export async function readMachineSecretGrantTestSeedForIdentity(
     identity: Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'>,
 ): Promise<Uint8Array> {
-    return installationXWingSeedFixture(decodeBase64(identity.publicKey, 'base64url'));
+    return enrolled.get(identity.publicKey)?.slice() ?? installationXWingSeedFixture(decodeBase64(identity.publicKey, 'base64url'));
 }
 
 /** The Home's own answer to which Home it is, for a fixture without a saved server profile. */

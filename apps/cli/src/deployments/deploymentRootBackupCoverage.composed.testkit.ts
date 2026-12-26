@@ -100,9 +100,11 @@ export async function runDeploymentRootBackupCoverage(input: Readonly<{
     }))).toMatchObject({ kind: 'verified', verified: true, backupOperationId: captured.operationId });
 
     const { configRevision: _configRevision, ...restoreTarget } = await target();
+    const capture = captured.restoreCaptures?.find(candidate => candidate.source.snapshot.snapshotId === manifest.snapshot.snapshotId);
+    if (capture?.target.adapter !== 'postgres-v1') throw new Error('The Compose backup must retain its PostgreSQL restore target');
     const restoreInput = { ...restoreTarget,
         source: { kind: 'repository', backupOperationId: captured.operationId, snapshotId: manifest.snapshot.snapshotId },
-        destination: { kind: 'database', service: 'database', database: 'root_coverage_restored' },
+        destination: { kind: 'database', service: capture.target.service, database: capture.target.database },
     };
     const prepared = DeploymentBackupRestoreResultV1Schema.parse(await invoke(DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
         { ...restoreInput, mode: 'prepare' }));
