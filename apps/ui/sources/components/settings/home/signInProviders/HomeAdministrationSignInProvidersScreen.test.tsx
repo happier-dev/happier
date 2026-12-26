@@ -862,6 +862,17 @@ describe('Certificate on Sign-in platforms', () => {
             expect(screen.getTextContent()).toContain('homeSettings.page.conflictBody');
             expect(screen.getTextContent()).toContain('homeGovernance.certificate.notSavedFooter');
         });
+
+        const refreshedEntries = certificateEntries({
+            [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
+        });
+        expect(harness.requestsFor(savePath)).toHaveLength(2);
+        harness.answer(serverId, savePath, { body: homeSettingsProjectionFixture({ revision: 9, entries: refreshedEntries }) });
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor(savePath).at(-1)?.input).toEqual({ expectedRevision: 8, values });
+            expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.notSavedFooter');
+        });
     });
 
     it.each([

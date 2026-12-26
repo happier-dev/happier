@@ -93,8 +93,14 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
     const saving = React.useRef(false);
     const save = React.useCallback(async (focusReturnRef?: FocusReturnRef) => {
         if (saving.current || !settings) return false;
-        const { values: draft, baseline } = store.getState();
-        if (!baseline) return true;
+        const { values: draft, baseline: original, rejectedRevision } = store.getState();
+        if (!original) return true;
+        // A deliberate retry uses the refreshed baseline. An in-flight review keeps its original revision.
+        if (rejectedRevision !== null && settings.revision <= rejectedRevision) {
+            home.reload();
+            return false;
+        }
+        const baseline = rejectedRevision === null ? original : settings;
         const built = buildHomeSettingWrite(baseline.entries, draft);
         if (!built.ok) {
             for (const key of built.invalidKeys) homeCertificateDraftActions.setError(store, key, t('homeSettings.row.invalid'));
@@ -105,7 +111,12 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
             return true;
         }
         homeCertificateDraftActions.setFailure(store, null);
-        const request = { key: null, values: built.values, expectedRevision: baseline.revision };
+        const request = {
+            key: null,
+            values: built.values,
+            expectedRevision: baseline.revision,
+            onRevisionConflict: () => homeCertificateDraftActions.rejectRevision(store, baseline.revision),
+        };
         const reviewChange = async (mtlsMappingCursor?: string): Promise<Readonly<{
             saved: boolean;
             review: HomeMtlsMappingReviewV1 | null;

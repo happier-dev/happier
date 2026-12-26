@@ -66,6 +66,7 @@ export type HomeSettingsWriteRequest = Readonly<{
   expectedRevision?: number;
   mtlsMappingConfirmation?: string;
   mtlsMappingCursor?: string;
+  onRevisionConflict?: () => void;
   onMappingReview?: (review: HomeMtlsMappingReviewV1) => void;
 }>;
 
@@ -125,6 +126,7 @@ export function useHomeSettingsWrite(
           return false;
         }
         if (outcome.failure.code === 'home_settings_revision_conflict') {
+          request.onRevisionConflict?.();
           if (onFailure) onFailure(t('homeSettings.page.conflictBody'));
           else await Modal.alertAsync(
               t('homeSettings.page.conflictTitle'),

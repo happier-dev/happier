@@ -20,6 +20,8 @@ export type HomeCertificateDraftState = Readonly<{
   values: HomeSettingDraft;
   /** The Home settings against which the first edit was made. */
   baseline: HomeCertificateDraftBaseline | null;
+  /** Most recent revision rejected while saving this draft. */
+  rejectedRevision: number | null;
   /** The refusal a key's last write or check gave, said beside its field. */
   errors: Readonly<Record<string, string>>;
   /** A refusal that names no field (governance notice, conflict), said under the card. */
@@ -31,6 +33,7 @@ export type HomeCertificateDraftState = Readonly<{
 const EMPTY: HomeCertificateDraftState = Object.freeze({
   values: Object.freeze({}),
   baseline: null,
+  rejectedRevision: null,
   errors: Object.freeze({}),
   failure: null,
   open: null,
@@ -88,6 +91,7 @@ function updateValues(
     ...state,
     values,
     baseline: Object.keys(values).length > 0 ? state.baseline ?? settings : null,
+    rejectedRevision: Object.keys(values).length > 0 ? state.rejectedRevision : null,
     errors,
     failure: null,
   };
@@ -115,6 +119,9 @@ export const homeCertificateDraftActions = Object.freeze({
   setFailure(store: StoreApi<HomeCertificateDraftState>, failure: string | null): void {
     store.setState((state) => (state.failure === failure ? state : { ...state, failure }));
   },
+  rejectRevision(store: StoreApi<HomeCertificateDraftState>, revision: number): void {
+    store.setState({ rejectedRevision: revision });
+  },
   toggleOpen(store: StoreApi<HomeCertificateDraftState>, section: HomeCertificateSectionId): void {
     store.setState((state) => ({ ...state, open: state.open === section ? null : section }));
   },
@@ -123,7 +130,7 @@ export const homeCertificateDraftActions = Object.freeze({
     store.setState((state) =>
       state.values === EMPTY.values && state.errors === EMPTY.errors && state.failure === null
         ? state
-        : { ...state, values: EMPTY.values, baseline: null, errors: EMPTY.errors, failure: null },
+        : { ...EMPTY, open: state.open },
     );
   },
 });
