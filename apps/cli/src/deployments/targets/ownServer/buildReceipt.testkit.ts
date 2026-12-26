@@ -356,6 +356,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
             const referenceServiceExports = referenceEnvironment.content.ownServer.serviceExports;
             const referenceContainerId = JSON.stringify({ bindAddress: options.referenceBindAddress ?? '100.64.0.7',
                 publishedPort: referencePort, exports: referenceServiceExports });
+            const referenceContainerName = options.referenceContainerName;
             const observeReference = (nativeContainerId: string) => mounted.lease.registry.projectManagedServices.superviseProject({ kind: 'environment',
                 serverId: homeServerIdentityId, machineId: 'builder-c', environmentId: 'source-database',
                 environmentInstanceId: sourceIdentity.environmentInstanceId, deploymentId: 'source-release', release,
@@ -364,8 +365,8 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
                 specIdentity: JSON.stringify(['source-release', [nativeContainerId]]), isCurrent: () => true,
                 releaseObservation: async () => {}, nativeEffects: { keys: [] }, processSpec: { mode: { kind: 'native', builtinLifecycle: {
                     async inspect() { return { phase: 'running', readiness: 'not_reported', endpoint: null }; },
-                    ...(options.referenceContainerName ? { nativeContainers: () => [{ containerId: 'source-container',
-                        containerName: options.referenceContainerName, networkNames: ['source_default'] }] } : {}),
+                    ...(referenceContainerName ? { nativeContainers: () => [{ containerId: 'source-container',
+                        containerName: referenceContainerName, networkNames: ['source_default'] }] } : {}),
                     runtimeFacts(): ProjectNativeRuntimeFacts { return { observedAt: 1, freshness: 'current', configuration: {
                         name: 'db', replicas: null, resources: { cpus: null, memory: null }, restartPolicy: 'unless-stopped',
                         healthcheck: 'absent', mounts: [], ports: [{ target: 5432, published: referencePort,
