@@ -3867,9 +3867,14 @@ jobs:
   e2e-core-slow:
     # Explicit selections, and this workflow's own nightly schedule (a scheduled caller selects explicitly).
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && ((inputs.select_jobs_explicitly && inputs.run_e2e_core_slow) || (!inputs.select_jobs_explicitly && github.event_name == 'schedule')) }}
-    name: Core E2E (slow, packages/tests, server-light, sqlite)
+    name: Core E2E (slow, packages/tests, server-light, sqlite) / part ${{ matrix.part }}/10
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    # About 35 journeys a part, one after the other; the longest one takes half an hour.
+    timeout-minutes: 300
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -3901,11 +3906,13 @@ jobs:
         uses: ./.github/actions/install-ci-chromium
 
       - name: Run exact server-v0.2.1 compatibility gate
+        if: matrix.part == 1
         env:
           HAPPIER_E2E_RELEASED_SERVER_V0_2_1_DIR: ${{ runner.temp }}/happier-server-v0.2.1
         run: pnpm --filter @happier-dev/tests run test:compat:released-server-v0.2.1
 
       - name: Run core e2e suite (slow)
+        if: ${{ !cancelled() }}
         env:
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
@@ -3918,13 +3925,13 @@ jobs:
         run: |
           docker build --tag "$HAPPIER_TEST_SANDBOX_IMAGE" --file packages/tests/fixtures/machines/Dockerfile packages/tests/fixtures/machines
           export HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS="${HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS:+$HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS,}happier.provider.openai"
-          pnpm run test:e2e:core:slow
+          pnpm run test:e2e:core:slow --shard=${{ matrix.part }}/10
 
       - name: Upload e2e artifacts (on failure)
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-e2e-artifacts-slow-sqlite
+          name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-e2e-artifacts-slow-sqlite-${{ matrix.part }}
           path: .project/logs/e2e
 
   release_port_ledger:
