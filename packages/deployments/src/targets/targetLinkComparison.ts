@@ -77,19 +77,25 @@ export async function findExistingDeploymentTargetLinkV1(input: ProviderLinkCand
         const candidates = items.filter(({ environment, targetLink }) =>
             !(environment.id === input.environmentId && targetLink.id === input.replacesLinkId));
         const links = candidates.map(({ targetLink }) => targetLink);
-        const identities = 'providerIdentities' in reads ? await reads.providerIdentities(links)
-            : (await readTargetLinkArtifacts(links, reads)).map((outcome, index) => {
+        const batch = 'providerIdentities' in reads
+            ? { identities: await reads.providerIdentities(links) } as const
+            : { artifacts: await readTargetLinkArtifacts(links, reads) } as const;
+        for (let index = 0; index < candidates.length; index++) {
+            const { environment, targetLink } = candidates[index]!;
+            let identity: DeploymentTargetLinkProviderContentV1['providerIdentity'];
+            if ('identities' in batch) {
+                identity = batch.identities[index]!;
+            } else {
+                const outcome = batch.artifacts[index]!;
                 if (outcome.status === 'rejected') throw outcome.reason;
-                const opened = readDeploymentTargetLinkArtifactV1(links[index]!, outcome.value);
+                const opened = readDeploymentTargetLinkArtifactV1(targetLink, outcome.value);
                 if (!opened.ok || !opened.content.providerIdentity) {
                     const code = opened.ok ? 'deployment_content_unavailable' : opened.error;
                     throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
                 }
-                return opened.content.providerIdentity;
-            });
-        for (let index = 0; index < candidates.length; index++) {
-            const { environment, targetLink } = candidates[index]!;
-            if (sameStrictJsonValue(identities[index], input.provider.providerIdentity)) return {
+                identity = opened.content.providerIdentity;
+            }
+            if (sameStrictJsonValue(identity, input.provider.providerIdentity)) return {
                 ok: false, error: 'provider_scope_already_linked', targetLinkId: targetLink.id,
                 environment: { serverId: input.serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id },
             };
