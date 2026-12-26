@@ -151,7 +151,6 @@ import {
 import type { TargetActionCurrentIntentRequest } from '@/plugins/runtime/invocation/actionExecutor';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
-import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import {
   buildTargetActionInvocationRegistry,
 } from '@/plugins/runtime/invocation/buildTargetActionRegistry';
@@ -954,11 +953,9 @@ describe('createDaemonExternalActionContributedInvoker', () => {
   ] as const)('preserves requester consent through public Account-target action.invoke ($requester, waive=$waive)', async (scenario) => {
     const { requester, waive } = scenario;
     const retiredDuringApproval = 'retiredDuringApproval' in scenario;
-    const previousSettings = getActiveAccountSettingsSnapshot();
-    setActiveAccountSettingsSnapshot({ source: 'cache', settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      settings: accountSettingsParse({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
-        ...(waive ? { approvalWaivedSurfaces: { 'acme.account/actions/inspect': ['agent'] } } : {}),
-      }) }) });
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1,
+      ...(waive ? { approvalWaivedSurfaces: { 'acme.account/actions/inspect': ['agent'] } } : {}),
+    });
     const controller = new AbortController();
     const attribution: ActionExecutorContext['actionRequestAttributionV1'] = requester === 'absent' ? undefined : {
       requestRef: 'account-request', requester: requester === 'bob' ? { serverId: 'server-external', accountId: 'bob' } : null,
@@ -993,7 +990,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       }) });
     const actionInput = { action: { pluginId: 'acme.account', localId: 'inspect' }, input: {} };
     const pending = createExternalActionExecutor(invoke, list).execute('action.invoke', actionInput, {
-      ...source.context, signal: controller.signal,
+      ...source.context, actionsSettings, signal: controller.signal,
       ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
     });
     try {
@@ -1056,8 +1053,6 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       controller.abort();
       await pending.catch(() => undefined);
       await runtime.dispose();
-      if (previousSettings) setActiveAccountSettingsSnapshot(previousSettings);
-      else clearActiveAccountSettingsSnapshot();
     }
   });
 
