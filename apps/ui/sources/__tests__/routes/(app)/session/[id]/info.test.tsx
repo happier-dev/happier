@@ -1709,6 +1709,36 @@ describe('/session/[id]/info', () => {
         }
     });
 
+    it('shows when a background Run needs a setup answer in Session Info', async () => {
+        const { EXECUTION_RUN_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+        const now = Date.now();
+        const sessionId = 'session-setup-answer';
+        mockSession = createSessionFixture({ id: sessionId, active: true, updatedAt: now,
+            agentStateVersion: 1, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
+            runtimeActivityState: 'active', runtimeActivityActiveCount: 1, runtimeActivityObservedAt: now });
+        const screen = await renderInfoScreen();
+        const status = () => screen.findByTestId('session-info-status')?.props.children;
+        const serverId = mockSession.serverId ?? mockServerId ?? resolvedServerId;
+        const run = { version: 1 as const, operationId: 'setup-answer-run', actionId: EXECUTION_RUN_START_ACTION_ID_V1,
+            state: 'running' as const, scope: { accountId: 'viewer-account', machineId: 'machine-1', sessionId },
+            title: 'Start run', createdAt: now, startedAt: now, cancellation: 'supported' as const };
+
+        try {
+            const beforeSetup = status();
+            expect(beforeSetup).toBeDefined();
+            await act(async () => actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ ...run, revision: 1,
+                setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required',
+                    reviewedEffectDigest: 'reviewed', reviewedEffect: { commands: ['install'] } },
+            }] }));
+            expect(status()).toBe('sessionAgentActivity.setupWait.you');
+            await act(async () => actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ ...run, revision: 2 }] }));
+            expect(status()).toBe(beforeSetup);
+        } finally {
+            await act(async () => actionOperationStore.reset());
+        }
+    });
+
     it('says how long the running turn has been working beside its status', async () => {
         const startedAt = Date.now() - 4 * 60_000;
         mockSession = {

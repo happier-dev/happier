@@ -194,12 +194,10 @@ export type SessionInfoBodyProps = Readonly<{
 export const SessionInfoBody = React.memo(function SessionInfoBody(
   props: SessionInfoBodyProps,
 ) {
-  // Info shows the turn's status (working clock, bot mood, developer row): runtime facts read live, the rest
-  // from the shell Session.
-  const session = useSessionRuntimeStatusSource(useSessionViewShellSession(
+  const session = useSessionViewShellSession(
     props.address.sessionId,
     props.address.serverId,
-  ));
+  );
   if (!session) {
     // A record the viewer no longer has (deleted, or access lost): one sized state, never another
     // Home's Session of the same id.
@@ -258,10 +256,11 @@ function SessionInfoContent({
     const current = session ?? shellSession;
     return [current.viewer, current.lastViewedSessionSeq] as const;
   }));
-  const session = React.useMemo(
+  const sessionWithReadState = React.useMemo(
     () => selectSessionViewShellSessionForRouteState(storage.getState(), shellSession.id, sessionServerId) ?? shellSession,
     [shellSession, sessionServerId, readStateInputs],
   );
+  const session = useSessionRuntimeStatusSource(sessionWithReadState);
   const contentUnavailable = isSessionInfoContentUnavailable(session);
   const metadata = contentUnavailable
     ? null
