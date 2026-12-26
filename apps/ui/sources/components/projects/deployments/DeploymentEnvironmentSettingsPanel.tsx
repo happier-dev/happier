@@ -833,7 +833,9 @@ function ChecksRows(props: SectionProps) {
   }, [lifetime, observationKey]);
   const readTimes = checks.feed?.members.flatMap(member => member.finiteReadAtMs === undefined ? [] : [member.finiteReadAtMs]) ?? [];
   const members = checks.result.items.filter((member) => member.status !== 'unavailable');
-  const healthLabel = nativeHealthWhenRead(health.value, readTimes.length ? Math.min(...readTimes) : undefined);
+  // Without a check result there is no reading to date: "Not checked" stands alone.
+  const checked = props.detail.healthAggregate !== undefined && props.detail.healthAggregate.status !== 'unknown';
+  const healthLabel = nativeHealthWhenRead(health.value, checked && readTimes.length ? Math.min(...readTimes) : undefined);
   return (
     <>
       <Item
@@ -875,7 +877,7 @@ function ChecksRows(props: SectionProps) {
               ? t('projects.deployments.checksServices', { count: checkCount })
               : t('projects.deployments.checksNoServices')}
             subtitle={t('projects.deployments.checksOnMachine', {
-              summary: nativeHealthWhenRead(summary, member.finiteReadAtMs), machine: props.machineName(member.machineId),
+              summary: nativeHealthWhenRead(summary, checkCount > 0 ? member.finiteReadAtMs : undefined), machine: props.machineName(member.machineId),
             })}
             // The checks are the Machine's own services (lab r7 `Health checks` →): they are set up there.
             {...(props.onOpenMachineServices

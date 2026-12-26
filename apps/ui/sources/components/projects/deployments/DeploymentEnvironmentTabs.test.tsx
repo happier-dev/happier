@@ -1658,7 +1658,7 @@ describe('Environment → Settings: checks, backups, previews', () => {
     } finally { await screen.unmount(); controller.retire(); }
   });
 
-  it.each(['finite', 'live'] as const)('shows selected service health in Checks (%s)', async (mode) => {
+  it.each(['finite', 'live', 'unchecked'] as const)('shows selected service health in Checks (%s)', async (mode) => {
     const { installHostResourceWatchSocket } = await import('./resourceWatchSocket.testFixture');
     const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
     const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
@@ -1681,9 +1681,10 @@ describe('Environment → Settings: checks, backups, previews', () => {
     });
     const bytes = Buffer.from(JSON.stringify({ kind: 'snapshot', services: [{
       serviceId: 'app/web', name: 'Web', authority: 'project', lifecyclePurpose: 'deployment',
-      generation: 'generation', state: 'healthy', environmentId: detail.environment.id,
+      generation: 'generation', state: mode === 'unchecked' ? 'running' : 'healthy', environmentId: detail.environment.id,
       capabilities: { start: true, stop: true, restart: true, logs: true, accounting: false },
-      health: { status: 'up', freshness: 'current', observedAtMs: 100 },
+      health: mode === 'unchecked' ? { status: 'unknown', freshness: 'current', observedAtMs: 100, reason: 'running_unverified' }
+        : { status: 'up', freshness: 'current', observedAtMs: 100 },
       deployment: { deploymentId: 'deployment-a', installationId, service: { kind: 'deployment',
         machineId, environmentId: detail.environment.id, environmentInstanceId: 'app', composeService: 'web', serviceId: 'app/web' } },
     }] }));
@@ -1706,7 +1707,7 @@ describe('Environment → Settings: checks, backups, previews', () => {
       },
     });
     installHostResourceWatchSocket({ actionId, digest: () => digest,
-      ...(mode === 'finite' ? { openFailure: 'admission_unavailable' } : {}) });
+      ...(mode === 'live' ? {} : { openFailure: 'admission_unavailable' }) });
     const account = await captureLazyActionAccountContext(serverId);
     // The local inventory can hold an earlier offline verdict while the admitted read succeeds.
     await publishMachineInventoryForTest(account.accountLifetime.scope, [mode === 'finite'
@@ -1732,6 +1733,13 @@ describe('Environment → Settings: checks, backups, previews', () => {
       }
     };
     try {
+      if (mode === 'unchecked') {
+        await waitForHomeGovernance(() => expect(reads).toBeGreaterThan(0));
+        await waitForHomeGovernance(() => expect(screen.getTextContent(health()!)).toContain(t('projects.deployments.monitoring.notChecked')));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(screen.getTextContent(health()!)).not.toContain(t('projects.deployments.monitoring.checkedAt', { time: formatServiceCheckMoment(readAt) }));
+        return;
+      }
       await waitForHomeGovernance(assertRead);
       if (mode === 'live') return;
       // The update helper adds its navigation providers on the first update.
