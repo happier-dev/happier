@@ -3230,6 +3230,27 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         return { worker, provisionSandbox, power, look };
     }
 
+    it('runs a historical Workflow without Cloud Terms on the ready computer it already has', async () => {
+        const seeded = await seedUsedAlwaysOnComputer();
+        await seeded.hear(true);
+        process.env.HAPPIER_CANONICAL_SERVER_URL = 'https://api.happier.dev';
+        const runId = await seeded.admitRun();
+        const { worker, provisionSandbox, power, look } = startWorkerForSilentComputer();
+        try {
+            await look();
+            expect(await seeded.readRun(runId)).toMatchObject({ errorCode: null, managedCreationId: seeded.managedId,
+                assignments: [{ machineId: seeded.machineId }] });
+            expect(power).toEqual([]);
+            expect(provisionSandbox).not.toHaveBeenCalled();
+
+            const coldRunId = await seeded.admitRun();
+            await look();
+            expect(await seeded.readRun(coldRunId)).toMatchObject({ state: 'failed', errorCode: 'terms_acceptance_required',
+                managedCreationId: null, assignments: [] });
+            expect(provisionSandbox).not.toHaveBeenCalled();
+        } finally { await worker.stop(); }
+    });
+
     it('waits for its computer through a short silence and never turns it off or makes another one', async () => {
         const seeded = await seedUsedAlwaysOnComputer();
         // Somebody may be working in a Session on it.

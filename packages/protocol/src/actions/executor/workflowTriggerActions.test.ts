@@ -424,9 +424,9 @@ it('prepares an arm from the final preset context only after present-user admiss
   const identity = { automationId: saved.set.automationId, templateVersion: 1 };
   expect(prepareArm).toHaveBeenNthCalledWith(1, expect.objectContaining({
     ...identity, presetTarget, resources: [], context: sealContext.mock.calls[0]?.[0].context,
-  }), undefined);
+  }), undefined, caller);
   expect(prepareArm.mock.invocationCallOrder[0]).toBeLessThan(sealContext.mock.invocationCallOrder[0]);
-  expect(create).toHaveBeenCalledWith(expect.objectContaining({ automationId: identity.automationId, restrictedArmingGrant: makeArm(identity) }), undefined, undefined);
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ automationId: identity.automationId, restrictedArmingGrant: makeArm(identity) }), undefined, undefined, caller);
 
   const update = { automationId: saved.set.automationId, expectedRevision: saved.set.revision,
     patch: { display: { name: 'New name', description: null } }, ...arming };
@@ -439,12 +439,12 @@ it('prepares an arm from the final preset context only after present-user admiss
   const refreshed = { ...identity, templateVersion: 2 };
   expect(prepareArm).toHaveBeenNthCalledWith(2, expect.objectContaining({
     ...refreshed, presetTarget, resources: [], context: sealContext.mock.calls[1]?.[0].context,
-  }), undefined);
+  }), undefined, caller);
   expect(sealContext.mock.calls[1]?.[0].context.display?.name).toBe('New name');
   expect(prepareArm.mock.invocationCallOrder[1]).toBeLessThan(sealContext.mock.invocationCallOrder[1]);
   expect(reconcile).toHaveBeenCalledWith(saved.set.automationId, expect.objectContaining({
     expectedTemplateVersion: saved.set.revision, restrictedArmingGrant: makeArm(refreshed),
-  }), expect.anything(), undefined, undefined);
+  }), expect.anything(), undefined, undefined, caller);
 
   const rearm = { ...update, expectedRevision: refreshed.templateVersion, patch: {} };
   prepareArm.mockResolvedValueOnce(null);
@@ -454,7 +454,7 @@ it('prepares an arm from the final preset context only after present-user admiss
   await actions.update(rearm, caller);
   expect(reconcile).toHaveBeenLastCalledWith(saved.set.automationId, expect.objectContaining({
     restrictedArmingGrant: makeArm({ ...identity, templateVersion: 3 }),
-  }), expect.anything(), undefined, undefined);
+  }), expect.anything(), undefined, undefined, caller);
 
   const merged = await actions.add({ ...add, display: { name: 'Merged name', description: null } }, caller);
   expect(merged.set.automationId).toBe(saved.set.automationId);
@@ -462,7 +462,7 @@ it('prepares an arm from the final preset context only after present-user admiss
   expect(prepareArm).toHaveBeenLastCalledWith(expect.objectContaining({
     automationId: saved.set.automationId, templateVersion: 4, presetTarget,
     context: expect.objectContaining({ display: { name: 'Merged name', description: null } }),
-  }), undefined);
+  }), undefined, caller);
 });
 
 it('keeps Cloud Social placement on the Automation while authoring from a Machine project', async () => {
@@ -472,7 +472,7 @@ it('keeps Cloud Social placement on the Automation while authoring from a Machin
   const cloudGrowth = { siteId: 'site-one', jobKind: 'social_publish', scheduledPostId: 'post-one', teamId: null } as const;
   await actions.add({ target: { kind: 'inline', definition }, project, cloudGrowth,
     trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } } });
-  expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined);
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined, undefined);
 });
 
 it('keeps Cloud Learning schedules separate from Machine Workflows, rejects conflicting Sites and reopens the admitted Site for legacy inputs', async () => {
@@ -1062,7 +1062,7 @@ it('admits a Cloud Search Console interval without a Machine assignment', async 
   const cloudGrowth = { siteId: 'site-one', jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com', connectedAccountId: 'gsc-one',
     secret: { resourceId: 'saved-gsc', revision: 1 } } as const;
   await actions.add({ target: { kind: 'inline', definition }, project, cloudGrowth, trigger });
-  expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined);
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined, undefined);
 });
 
 it.each(['move', 'pause and renew'] as const)('can %s an existing Search Console trigger without replacing its identity', async lifecycle => {
@@ -1101,7 +1101,7 @@ it.each(['move', 'pause and renew'] as const)('can %s an existing Search Console
   expect(reconcile).toHaveBeenCalledWith(initial.set.automationId, expect.objectContaining({
     cloudGrowth, assignments: [], triggers: [expect.objectContaining({ triggerId, enabled: true,
       trigger: { kind: 'schedule', schedule: trigger.schedule, advanceRevision: true }, intervalStartsAt: startsAt })],
-  }), expect.anything(), undefined, undefined);
+  }), expect.anything(), undefined, undefined, installed);
   if (lifecycle === 'move') return;
 
   const paused = await actions.update({ automationId: written.set.automationId, triggerId,
@@ -1161,7 +1161,7 @@ it('requires installed consent and preserves the exact first Search Console occu
   expect(preparePrivateGscSchedule).toHaveBeenCalledWith({ cloudGrowth, automationId: written.set.automationId,
     triggerId, triggerRevision: 0, schedule: trigger.schedule }, undefined);
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [],
-    triggers: [{ triggerId, trigger, intervalStartsAt: firstOccurrence }] }), undefined, undefined);
+    triggers: [{ triggerId, trigger, intervalStartsAt: firstOccurrence }] }), undefined, undefined, installed);
 });
 
 it('accepts a Cloud SEO trigger for the same Environment that supplies the succeeded receipt', () => {

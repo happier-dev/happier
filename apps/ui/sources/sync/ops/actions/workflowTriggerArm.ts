@@ -116,14 +116,14 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
     const { account, runStorage, prepareBrokerArm } = params;
     const observedPreset = params.observedPreset && 'preset' in params.observedPreset ? params.observedPreset : undefined;
     const renewal = params.observedPreset !== undefined && observedPreset === undefined;
-    return async (input, signal) => {
+    return async (input, signal, caller) => {
         if (input.presetTarget) requireStepsStartTheirSessions(input);
         if (renewal && !input.presetTarget) return null;
         if (input.presetTarget && input.armingIssuer === 'private_provision_broker') {
             if (!canArmWorkflowAwayFromOwnComputers()) refuse('automation_hosted_escrow_not_supported');
             // The Broker's keys are held by Happier too: the same Allow decides before anything is sealed to them.
             await requireHeldByHappierAllowed(account, signal);
-            return await prepareBrokerArm(input, signal);
+            return await prepareBrokerArm(input, signal, caller);
         }
         if (!input.presetTarget) {
             const { hostedDeliverySelection, observationOnly, cloudDataView } = input.context;

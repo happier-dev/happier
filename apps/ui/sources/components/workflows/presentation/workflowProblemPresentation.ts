@@ -183,6 +183,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     placement_cannot_install_setup_apps: { repair: 'none', accessibilitySemantics: 'alert' },
     source_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     automation_rearm_required: { repair: 'retry', accessibilitySemantics: 'alert' },
+    terms_acceptance_required: { repair: 'none', accessibilitySemantics: 'alert' },
     automation_controller_online_required: { repair: 'retry', accessibilitySemantics: 'alert' },
     automation_not_turned_off: { repair: 'retry', accessibilitySemantics: 'alert' },
     automation_broker_changed: { repair: 'none', accessibilitySemantics: 'alert' },

@@ -24,7 +24,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'review_reviewer_retry_unavailable',
   'workflow_workspace_restore_unavailable', 'workflow_workspace_restore_failed',
   // Home's arm refusals on an unattended trigger save: renew the arm, or bring its controller online.
-  'automation_rearm_required', 'automation_controller_online_required',
+  'automation_rearm_required', 'automation_controller_online_required', 'terms_acceptance_required',
   // The Broker has not confirmed that it stopped a Workflow, is not the one this Account allowed, or did not take what was asked.
   'automation_not_turned_off', 'automation_broker_changed', 'automation_broker_unavailable',
   // This Home has no Broker at all, so it can start no cloud computer for an encrypted Workflow.

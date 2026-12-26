@@ -1,3 +1,4 @@
+import { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { removeUnusedManagedRepositoryWebhook, type DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
 import { admitManagedRepositoryWebhookSaves, settleManagedWebhookSaves } from "@/app/plugins/webhooks/settleManagedRepositoryWebhookSaves";
@@ -291,6 +292,11 @@ async function refuseUnregisteredArm(reply: FastifyReply, accountId: string, gra
     if (grant?.issuerMode !== 'private_provision_broker') return null;
     const registered = await registerPrivateProvisionArm(reply, accountId, grant.brokerArm);
     return 'state' in registered ? null : registered;
+}
+
+function sendHostedTermsRefusal(reply: FastifyReply, error: HostedTermsOptInRequiredError) {
+    return reply.header(HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER, error.contexts.join(','))
+        .code(409).send({ error: 'terms_acceptance_required' });
 }
 
 export function registerAutomationV3Routes(
@@ -595,7 +601,9 @@ export function registerAutomationV3Routes(
             if (error instanceof AccountScopedWritePolicyChangedError) {
                 return reply.code(409).send({ error: error.code, currentness: error.currentness });
             }
-            if (error instanceof HostedTermsOptInRequiredError) return reply.code(409).send({ error: 'terms_acceptance_required' });
+            if (error instanceof HostedTermsOptInRequiredError) {
+                return sendHostedTermsRefusal(reply, error);
+            }
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);
             }
@@ -654,6 +662,9 @@ export function registerAutomationV3Routes(
                 accountCurrentness,
             ));
         } catch (error) {
+            if (error instanceof HostedTermsOptInRequiredError) {
+                return sendHostedTermsRefusal(reply, error);
+            }
             if (error instanceof AccountScopedWritePolicyChangedError) {
                 return reply.code(409).send({ error: error.code, currentness: error.currentness });
             }
@@ -715,7 +726,9 @@ export function registerAutomationV3Routes(
             if (error instanceof AccountScopedWritePolicyChangedError) {
                 return reply.code(409).send({ error: error.code, currentness: error.currentness });
             }
-            if (error instanceof HostedTermsOptInRequiredError) return reply.code(409).send({ error: 'terms_acceptance_required' });
+            if (error instanceof HostedTermsOptInRequiredError) {
+                return sendHostedTermsRefusal(reply, error);
+            }
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);
             }
@@ -763,6 +776,9 @@ export function registerAutomationV3Routes(
             const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness);
             return reply.send({ ...detail, ...settled.webhookSaves });
         } catch (error) {
+            if (error instanceof HostedTermsOptInRequiredError) {
+                return sendHostedTermsRefusal(reply, error);
+            }
             if (error instanceof AccountScopedWritePolicyChangedError) {
                 return reply.code(409).send({ error: error.code, currentness: error.currentness });
             }
@@ -825,6 +841,9 @@ export function registerAutomationV3Routes(
             const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness);
             return reply.send({ ...detail, ...settled.webhookSaves });
         } catch (error) {
+            if (error instanceof HostedTermsOptInRequiredError) {
+                return sendHostedTermsRefusal(reply, error);
+            }
             if (error instanceof AccountScopedWritePolicyChangedError) {
                 return reply.code(409).send({ error: error.code, currentness: error.currentness });
             }
@@ -931,6 +950,9 @@ export function registerAutomationV3Routes(
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
             return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness));
         } catch (error) {
+            if (error instanceof HostedTermsOptInRequiredError) {
+                return sendHostedTermsRefusal(reply, error);
+            }
             if (!isAutomationDefinitionValidationError(error)) throw error;
             return reply.code(400).send({ error: automationDefinitionValidationMessage(error) });
         }
@@ -1011,6 +1033,9 @@ export function registerAutomationV3Routes(
                     : {}),
             } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
         } catch (error) {
+            if (error instanceof HostedTermsOptInRequiredError) {
+                return sendHostedTermsRefusal(reply, error);
+            }
             if (error instanceof AccountScopedWritePolicyChangedError) {
                 return reply.code(409).send({ error: error.code, currentness: error.currentness });
             }

@@ -1,4 +1,5 @@
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { HostedTermsOptInContext } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { HappyError } from '@/utils/errors/errors';
 
 export type AutomationApiErrorPayload = Readonly<{
@@ -6,9 +7,12 @@ export type AutomationApiErrorPayload = Readonly<{
     status: number;
     message?: string;
     failureCause?: ActionFailureCauseV1;
+    hostedTermsContexts?: readonly HostedTermsOptInContext[];
 }>;
 
 export class AutomationApiError extends HappyError {
+    readonly hostedTermsContexts: readonly HostedTermsOptInContext[];
+
     constructor(payload: AutomationApiErrorPayload) {
         super(
             payload.message ?? payload.code,
@@ -21,6 +25,7 @@ export class AutomationApiError extends HappyError {
             },
         );
         this.name = 'AutomationApiError';
+        this.hostedTermsContexts = payload.hostedTermsContexts ?? [];
         Object.setPrototypeOf(this, AutomationApiError.prototype);
     }
 }

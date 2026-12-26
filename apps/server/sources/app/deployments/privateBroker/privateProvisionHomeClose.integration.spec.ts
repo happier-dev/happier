@@ -9,11 +9,12 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { ManagedBootstrapRegistrationV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { ManagedEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, signPrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { runAutomationNow } from '@/app/automations/automationCrudService';
 import { cancelAutomationRun } from '@/app/automations/automationRunService';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
@@ -73,7 +74,7 @@ it('deletes the Broker computer on cancellation and refuses its first, late Home
         const { accountId, currentRecipient } = await createRotatedE2eeAccount({ seed: 82 });
         const wrapping = await createXWingDraft11Recipient(randomBytes(32));
         const key = { keyId: 'wrap-key', publicKey: wrapping.publicKey, privateKey: wrapping.secretKey };
-        const { arm, runId, managedId, scheduledFor, operationId } = await createSignedArm({
+        const { arm, reference, runId, managedId, scheduledFor, operationId } = await createSignedArm({
             brokerId, homeId, accountId, ...key, recoverySecret: new Uint8Array(32).fill(94),
             funding: { kind: 'home', size: 'small' }, scheduledAt: Date.now() - 1_000, maxLeaseSeconds: 3_600,
         });
@@ -144,6 +145,16 @@ it('deletes the Broker computer on cancellation and refuses its first, late Home
             templateCiphertext: stored.serialized, armedWorkflowGrant: { v: 1, homeId, accountId, automationId, templateVersion, armingGrantId: arm.armId,
                 resources: [], issuerMode: 'private_provision_broker', brokerArm: arm, tokenEpoch: 0,
                 recipientBindingDigest: encodeBase64(randomBytes(32), 'base64url') } } });
+        const beforeCloud = snapshotEnv();
+        try {
+            process.env.HAPPIER_CANONICAL_SERVER_URL = 'https://api.happier.dev';
+            const privateProvisionPress = await signPrivateProvisionBrokerPressV1(reference, Date.now(), randomBytes);
+            await expect(runAutomationNow({ accountId, automationId, invokedByOwner: true, privateProvisionPress }))
+                .rejects.toMatchObject({ message: 'terms_acceptance_required', contexts: ['cloud_machine'] });
+            expect(await db.automationRun.count({ where: { automationId } })).toBe(0);
+        } finally {
+            restoreEnv(beforeCloud);
+        }
         const at = new Date(scheduledFor);
         await db.automationRun.create({ data: { id: runId, accountId, linkedAccountId: accountId, automationId, scheduledAt: at, dueAt: at,
             triggerId, causeTriggerKind: 'schedule', causeTriggerRevision: 1, causeScheduledFor: at, causeOccurredAt: at,

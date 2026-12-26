@@ -1,4 +1,5 @@
 import { installationKeyRefusedMessage, INSTALLATION_KEY_REFUSAL_CODES_V1 } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
+import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '../auth/hostedTermsAcceptance.js';
 import { DiscussionWorkflowProducerV1Schema } from '../discussions/content.js';
 import { FILESYSTEM_WRITE_GUARD_ERROR_CODES } from '../actions/filesystemActionFamily.js';
 import { FilesystemEffectFailureDetailsV1Schema } from '../machines/filesystemFailure.js';
@@ -1291,6 +1292,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   pull_request_link_required: workflowProblemCopy.needsRepair,
   present_user_required: workflowProblemCopy.presentUserRequired,
   automation_rearm_required: workflowProblemCopy.armRenewalRequired,
+  terms_acceptance_required: { key: 'startFailure.cause.terms_acceptance_required', text: HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE },
   automation_controller_online_required: workflowProblemCopy.armControllerOnlineRequired,
   automation_not_turned_off: workflowProblemCopy.notTurnedOff,
   automation_broker_changed: workflowProblemCopy.brokerChanged,

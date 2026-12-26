@@ -14888,6 +14888,8 @@ const nativePasswordTranslations = { ru: {
         createAccount: 'Создать учётную запись',
         cloudTermsSummary: 'Happier предоставляет инструменты, а не управляемый сервис. Если закон не требует иного, ответственность ограничена большей из сумм: $100 или плата, внесённая вами за предыдущие 12 месяцев. Полные условия и исключения — в Условиях.',
         cloudTermsConsent: 'Я принимаю Условия использования Happier Cloud и принимаю к сведению Политику конфиденциальности.',
+        cloudMachineTermsConsent: 'Я принимаю Условия использования Happier Cloud, прежде чем запустить свой первый облачный компьютер.',
+        cloudProviderKeyTermsConsent: 'Я принимаю Условия использования Happier Cloud, прежде чем разрешить Happier Cloud запускать компьютеры с помощью моего ключа провайдера.',
         cloudTeamTermsConsent: 'Я принимаю Условия Happier Cloud перед созданием своей первой команды.',
         cloudAlwaysOnTermsConsent: 'Я принимаю Условия Happier Cloud перед первым включением Always-On.',
         cloudHostedSecretTermsConsent: 'Я принимаю Условия Happier Cloud перед тем, как разрешить облачному исполнителю использовать этот секрет.',

@@ -14904,6 +14904,8 @@ const nativePasswordTranslations = { pt: {
         setupPasswordHint: 'Introduza o e-mail que confirmou e escolha a sua palavra-passe.',
         cloudTermsSummary: 'O Happier oferece ferramentas, não um serviço gerenciado. Salvo quando a lei exigir de outra forma, a responsabilidade é limitada ao maior valor entre US$ 100 e as taxas que você pagou nos 12 meses anteriores. Leia os Termos para ver as condições e exceções completas.',
         cloudTermsConsent: 'Concordo com os Termos de Serviço do Happier Cloud e reconheço a Política de Privacidade.',
+        cloudMachineTermsConsent: 'Concordo com os Termos do Happier Cloud antes de iniciar meu primeiro computador na nuvem.',
+        cloudProviderKeyTermsConsent: 'Concordo com os Termos do Happier Cloud antes de permitir que o Happier Cloud inicie computadores com minha chave do provedor.',
         cloudTeamTermsConsent: 'Concordo com os Termos do Happier Cloud antes de criar minha primeira Equipe.',
         cloudAlwaysOnTermsConsent: 'Concordo com os Termos do Happier Cloud antes de ativar o Always-On pela primeira vez.',
         cloudHostedSecretTermsConsent: 'Concordo com os Termos do Happier Cloud antes de permitir que um worker hospedado use este segredo.',

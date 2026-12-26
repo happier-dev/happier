@@ -10,7 +10,7 @@ import {
 import { isManagedMachineCreationEnded } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import type { MachineReferenceCensusV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isManagedHomeOwnedControlV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { readManagedAcquireSessionStartV1, type ManagedAcquireStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
@@ -552,6 +552,10 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
             aborted: () => ({ kind: 'failed', code: 'continuation_retired' }),
         });
         if (accepted.kind === 'failed') {
+            if (!acquisition.managedId && isActionApprovalDeclinedErrorCode(accepted.code)) {
+                if (current()) input.onProgress({ kind: 'idle' });
+                return { kind: 'failed', code: accepted.code };
+            }
             // A failed installation leaves the computer there to try once more.
             const kept = input.retryInstallation ? await read() : null;
             const withoutKey = accepted.code === 'full_access_required' && input.draft.presetOrigin

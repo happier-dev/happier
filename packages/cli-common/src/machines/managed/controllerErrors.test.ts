@@ -103,6 +103,11 @@ describe('ManagedMachineControllerError.fromActionFailure', () => {
 });
 
 describe('ManagedMachineControllerError native Action projection', () => {
+    it('gives the caller a next step when Cloud Terms are required', () => {
+        const result = new ManagedMachineControllerError('terms_acceptance_required').toActionFailure('machines.managed.acquire');
+        expect(result).toMatchObject({ ok: false, errorCode: 'terms_acceptance_required' });
+        expect(result.error).toContain('Happier Cloud Terms');
+    });
     it('preserves a native controller refusal and its closed diagnostics', () => {
         const phase = 'machines.managed.bootstrap.retry';
         const error = new ManagedMachineControllerError('vercel_resource_stopped', undefined,

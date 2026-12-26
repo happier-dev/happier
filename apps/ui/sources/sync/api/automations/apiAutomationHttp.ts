@@ -1,4 +1,6 @@
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE, HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER,
+    parseHostedTermsOptInContextsHeader } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { AutomationApiError } from './automationApiError';
 import { createServerFetchForActiveServer, StaleServerGenerationError, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
@@ -100,6 +102,11 @@ export async function readAutomationJsonOrThrow(response: Response): Promise<unk
             if (parsedCause.success) failureCause = parsedCause.data;
         } catch {
             // ignore
+        }
+        if (code === 'terms_acceptance_required') {
+            throw new AutomationApiError({ code, status: response.status, message: HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE,
+                hostedTermsContexts: parseHostedTermsOptInContextsHeader(response.headers.get(HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER)),
+                ...(failureCause === undefined ? {} : { failureCause }) });
         }
         throw new AutomationApiError({ code, status: response.status, message,
             ...(failureCause === undefined ? {} : { failureCause }) });

@@ -1,4 +1,4 @@
-import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ManagedMachineActionOutputSchemasV1, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
@@ -30,6 +30,7 @@ export function startManagedMachinePrewarm(
     const seed = { requestId: randomUUID(), selection: draft.selection };
     let accepted: ManagedMachineAcquisitionDraft | null = null;
     let acquireUnacknowledged = false;
+    let declined = false;
     let startedAt: number | undefined;
     let abandoned: Promise<void> | undefined;
     const withAccount: ManagedAcquireResponseRecovery['withAccount'] = async resume => {
@@ -85,6 +86,7 @@ export function startManagedMachinePrewarm(
             onApprovalPending: input.onApprovalPending,
         });
         acquireUnacknowledged = result.kind === 'failed' && isActionOutcomeUnknownErrorCodeV1(result.code);
+        declined = result.kind === 'failed' && isActionApprovalDeclinedErrorCode(result.code);
         return accepted;
     }).catch(() => accepted);
 
@@ -112,7 +114,9 @@ export function startManagedMachinePrewarm(
         throw new Error(outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required');
     };
     const resumeForSend = async () => {
+        const beforeSend = declined;
         const result = await acquisition;
+        if (declined) return { kind: 'declined' as const, beforeSend };
         if (result || !acquireUnacknowledged) return { kind: 'settled' as const, acquisition: result };
         const machine = await recover();
         return machine

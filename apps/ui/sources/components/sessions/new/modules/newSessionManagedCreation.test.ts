@@ -1682,6 +1682,23 @@ describe('ordinary managed creation continuation', () => {
 });
 
 describe('composer Sandbox pre-warm', () => {
+    it('releases Send after the person declines the pre-warmed acquire', async () => {
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        try {
+            const boundary = transport({ createConfirmation: true });
+            const prewarm = startManagedMachinePrewarm({ ...boundary.runInput(), enabled: true })!;
+            expect(await prewarm.resumeForSend()).toEqual({ kind: 'declined', beforeSend: false });
+            expect(boundary.progress.at(-1)).toEqual({ kind: 'idle' });
+            expect(boundary.getAcquisition()?.managedId).toBeUndefined();
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(await prewarm.resumeForSend()).toEqual({ kind: 'declined', beforeSend: true });
+            expect(await boundary.run()).toMatchObject({ kind: 'enrolled', machine: { id: 'paid' } });
+        } finally {
+            confirm.mockRestore();
+        }
+    });
+
     it('does not acquire when the reviewed selection is not opted in', async () => {
         const boundary = transport();
         expect(startManagedMachinePrewarm({ ...boundary.runInput(), enabled: false })).toBeNull();

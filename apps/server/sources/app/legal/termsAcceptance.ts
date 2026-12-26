@@ -5,7 +5,7 @@ import { isHappierCloudDeployment } from '@/app/serverUrls/effectiveServerUrls';
 export type TermsAcceptanceContext = 'signup' | HostedTermsOptInContext;
 
 export class HostedTermsOptInRequiredError extends Error {
-    constructor() {
+    constructor(readonly contexts: readonly HostedTermsOptInContext[]) {
         super('terms_acceptance_required');
         this.name = 'HostedTermsOptInRequiredError';
     }
@@ -39,6 +39,7 @@ export async function recordTermsAcceptanceInTx(tx: Tx, input: Readonly<{
 export async function acceptHostedTermsOptInInTx(tx: Tx, input: Readonly<{
     accountId: string;
     context: Exclude<TermsAcceptanceContext, 'signup'>;
+    additionalContexts?: readonly HostedTermsOptInContext[];
     acceptance?: HostedTermsAcceptance;
     env: NodeJS.ProcessEnv;
 }>): Promise<void> {
@@ -48,7 +49,9 @@ export async function acceptHostedTermsOptInInTx(tx: Tx, input: Readonly<{
         select: { id: true },
     });
     if (recorded) return;
-    if (input.acceptance?.version !== HAPPIER_CLOUD_TERMS_VERSION) throw new HostedTermsOptInRequiredError();
+    if (input.acceptance?.version !== HAPPIER_CLOUD_TERMS_VERSION) {
+        throw new HostedTermsOptInRequiredError([input.context, ...input.additionalContexts ?? []]);
+    }
     await recordTermsAcceptanceInTx(tx, {
         accountId: input.accountId,
         version: HAPPIER_CLOUD_TERMS_VERSION,

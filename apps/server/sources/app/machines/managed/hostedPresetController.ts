@@ -1242,8 +1242,6 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
         }
         verifiedLeaseManagedMachineId = lease.managedMachineId;
     }
-    await acceptHostedTermsOptInInTx(tx, { accountId: input.requesterAccountId, context: 'cloud_machine', env: process.env });
-
     const requestEnvelopeDigest = computeHostedPresetAcquireRequestEnvelopeDigest({
         homeId: input.homeId,
         requesterAccountId: input.requesterAccountId,
@@ -1263,6 +1261,9 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
         if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) continue;
         if (verifiedLeaseManagedMachineId !== null && verifiedLeaseManagedMachineId !== candidate.id) {
             continue;
+        }
+        if (candidate.desired === 'stop') {
+            await acceptHostedTermsOptInInTx(tx, { accountId: input.requesterAccountId, context: 'cloud_machine', env: process.env });
         }
         const {
             currentAdmission: _clearedAdmission,

@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { TEAM_OAUTH_INVITATION_HEADER_V1 } from '@happier-dev/protocol/auth/externalOAuth';
+import { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
@@ -167,6 +168,7 @@ export const API_CORS_ALLOWED_HEADERS = [
     'mcp-session-id',
 ];
 export const API_CORS_EXPOSED_HEADERS = [
+    HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER,
     ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER,
     ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER,
     CHANGES_AFTER_CURSOR_HTTP_HEADER,

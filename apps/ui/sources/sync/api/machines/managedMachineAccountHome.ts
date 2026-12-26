@@ -12,6 +12,16 @@ import type { AcquireResultV1 } from '@happier-dev/protocol/machines/managed/pro
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER, parseHostedTermsOptInContextsHeader, type HostedTermsOptInContext } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { ensureHostedTermsOptIn } from '@/components/account/auth/ensureHostedTermsOptIn';
+
+class ManagedHostedTermsRequired extends ManagedMachineControllerError {
+    constructor(readonly contexts: readonly HostedTermsOptInContext[], status: number) {
+        super('terms_acceptance_required', status);
+    }
+}
 
 /** Opaque preset rows are opened locally, then restored to their exact structural wire shape at output boundaries. */
 export type UiManagedAccountMachineNormalizer = Readonly<{
@@ -46,6 +56,13 @@ export function createUiManagedAccountHomeRequest(params: Readonly<{
         catch { throw new ManagedMachineControllerError(response.ok ? 'managed_response_invalid' : 'managed_request_failed'); }
         if (!response.ok) {
             const refusal = ManagedErrorV1Schema.safeParse(payload);
+            if (refusal.success && refusal.data.code === 'terms_acceptance_required') {
+                const rawContexts = response.headers.get(HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER);
+                const contexts = parseHostedTermsOptInContextsHeader(rawContexts);
+                if (contexts.length > 0) {
+                    throw new ManagedHostedTermsRequired(contexts, response.status);
+                }
+            }
             throw new ManagedMachineControllerError(refusal.success ? refusal.data.code : 'managed_request_failed');
         }
         return schema.parse(payload);
@@ -58,25 +75,37 @@ export async function admitUiManagedAccountHome(params: Readonly<{
     requestId: string;
     signal?: AbortSignal;
     acquireResponseRecovery?: ManagedAcquireResponseRecovery;
-}>, input: ManagedAcquireInputV1, requestEnvelopeDigest: string,
+}> & (Readonly<{ context: ActionExecutorContext; account: LazyActionAccountContext }> | Readonly<{ context?: undefined }>), input: ManagedAcquireInputV1, requestEnvelopeDigest: string,
 qualification?: Pick<ManagedAdmissionInputV1, 'presetPolicy' | 'originalActionEnvelope'>): Promise<ManagedAdmissionOutputV1> {
     const { agentStart, ...computeInput } = input;
     const body = ManagedAdmissionInputV1Schema.parse({ input: computeInput, requestId: params.requestId,
         continuationPresent: agentStart !== undefined, requestEnvelopeDigest, ...qualification });
-    const admit = (request: Parameters<typeof createUiManagedAccountHomeRequest>[0]) =>
+    const postAdmission = (request: Parameters<typeof createUiManagedAccountHomeRequest>[0]) =>
         createUiManagedAccountHomeRequest(request)('admit', body, ManagedAdmissionOutputV1Schema);
     const recovery = params.acquireResponseRecovery;
-    let issued = false;
-    const admitted = await admit(recovery ? { ...params, onIssued: () => { issued = true; } } : params).catch(error => {
-        if (!recovery || !issued || (error instanceof ManagedMachineControllerError
-            && error.code !== 'managed_response_invalid' && error.code !== 'managed_request_failed')) throw error;
-        // Join the exact Home admission. Recovery needs the reservation ID only
-        // and leaves native provisioning with the original invocation.
-        recovery.resume = () => recovery.withAccount(async (account, signal) => {
-            const result = await admit({ account, signal });
-            return { ok: true, result: { managedId: result.machine.id } };
-        });
-        throw new ManagedMachineControllerError('outcome_unknown');
+    async function admit() {
+        let issued = false;
+        const request = recovery ? { ...params, onIssued: () => { issued = true; } } : params;
+        try {
+            return await postAdmission(request);
+        } catch (error) {
+            if (!recovery || !issued || (error instanceof ManagedMachineControllerError
+                && error.code !== 'managed_response_invalid' && error.code !== 'managed_request_failed')) throw error;
+            // Join the exact Home admission. Recovery needs the reservation ID only
+            // and leaves native provisioning with the original invocation.
+            recovery.resume = () => recovery.withAccount(async (account, signal) => {
+                const result = await postAdmission({ account, signal });
+                return { ok: true, result: { managedId: result.machine.id } };
+            });
+            throw new ManagedMachineControllerError('outcome_unknown');
+        }
+    }
+    const admitted = await admit().catch(async (error: unknown) => {
+        if (!(error instanceof ManagedHostedTermsRequired) || !params.context || !isPresentUserHostInvocation(params.context)) throw error;
+        const accepted = await ensureHostedTermsOptIn({ account: params.account, contexts: error.contexts, signal: params.signal })
+            .catch(() => { throw error; });
+        if (!accepted) throw new ManagedMachineControllerError('approval_rejected');
+        return await admit();
     });
     const machine = admitted.machine;
     if (machine.homeId !== input.selection.homeId) throw new ManagedMachineControllerError('managed_response_invalid');

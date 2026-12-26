@@ -2,6 +2,7 @@ import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
 import { enCrews } from './feature_crewsTranslations';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -10926,7 +10927,7 @@ const enSession = {
       account_mode_mismatch: "This preset doesn’t match your account’s encryption. Save it again, then retry.",
       no_trusted_machine_online: "None of your own computers was online to approve this cloud computer. Open Happier on one, then try again.",
       controller_pairing_required: "The Machine that creates your cloud computers can’t approve this one. Pair it again from a device where you signed in with your recovery key, then try again.",
-      terms_acceptance_required: "Accept the Happier Cloud Terms, then try again.",
+      terms_acceptance_required: HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE,
       insufficient_credits: "There are no hours left for this cloud computer this month. New hours come at the start of next month.",
       spend_limit_reached: "This Home has reached its limit for cloud computers. Try again later or ask its admin.",
       plan_lapsed: "The plan that pays for this cloud computer has ended. Renew it, then try again.",

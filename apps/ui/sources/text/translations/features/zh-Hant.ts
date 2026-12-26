@@ -14825,6 +14825,8 @@ const nativePasswordTranslations = { 'zh-Hant': {
         setupPasswordHint: '輸入你已確認的電子郵件，然後設定密碼。',
         cloudTermsSummary: 'Happier 提供的是工具，而非託管服務。除法律另有規定外，責任上限為 100 美元或你在過去 12 個月內支付的費用，以較高者為準。完整條件與例外情況，請閱讀條款。',
         cloudTermsConsent: '我同意 Happier Cloud 服務條款，並已知悉隱私權政策。',
+        cloudMachineTermsConsent: '在啟動我的第一台雲端電腦之前，我同意 Happier Cloud 條款。',
+        cloudProviderKeyTermsConsent: '在允許 Happier Cloud 使用我的服務供應商金鑰啟動電腦之前，我同意 Happier Cloud 條款。',
         cloudTeamTermsConsent: '我同意 Happier Cloud 條款，之後才建立我的第一個團隊。',
         cloudAlwaysOnTermsConsent: '我同意 Happier Cloud 條款，之後才首次啟用 Always-On。',
         cloudHostedSecretTermsConsent: '我同意 Happier Cloud 條款，之後才讓代管的工作程序使用此祕密。',

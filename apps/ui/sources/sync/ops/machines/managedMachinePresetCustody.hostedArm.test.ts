@@ -28,6 +28,7 @@ const harness = createHomeGovernanceHarness();
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 installHomeGovernanceBoundaries(harness);
 
+const { Modal } = await import('@/modal');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
 const custody = await import('./managedMachinePresetCustody');
@@ -91,7 +92,8 @@ describe('Hosted Workflow arming through managed preset custody', () => {
             setup: { scripts: [{ body: 'echo ready', affects: 'none' }] },
             creation: { launch: { provider: { pluginId: ref.service.pluginId, localId: 'e2b' }, schemaVersion: 1, name: 'Scoped hosted sandbox', choices: {} } },
             hostedProviderSecretRef: { resourceId, resourceRevision } });
-        const sealed = await sealManagedMachinePresetContentV1({
+        const contentForBroker = { v: 1 as const, name: 'Broker preset', funding: { kind: 'home' as const, size: 'small' as const } };
+        const sealPreset = (content: Parameters<typeof sealManagedMachinePresetContentV1>[0]['content']) => sealManagedMachinePresetContentV1({
             homeId, presetId, mode: 'e2ee', content, copyDataKey: sourceKey, randomBytes: getRandomBytes,
             actor: { accountId, readXWingPublicKey: async () => requesterXWingPublicKey },
             recipientCensus: [{
@@ -105,6 +107,7 @@ describe('Hosted Workflow arming through managed preset custody', () => {
                 signedXWingRecipient: requesterBinding,
             }],
         });
+        const sealed = await sealPreset(content);
         const account = await captureLazyActionAccountContext(serverId);
         const prepareArm = vi.spyOn(account, 'prepareAutomationArmingGrant');
         try {
@@ -191,6 +194,52 @@ describe('Hosted Workflow arming through managed preset custody', () => {
             await expect(custody.prepareHostedWorkflowAutomationArmV1(input)).resolves.toBeNull();
             expect(prepareArm).not.toHaveBeenCalled();
             answerConsent([consent]);
+            const sealedForBroker = await sealPreset(contentForBroker);
+            const brokerInput = {
+                ...input,
+                preset: { ...input.preset, recipientProjection: projectManagedMachinePresetForRecipientV1({
+                    ...sealedForBroker, recipientAccountId: accountId,
+                }) },
+                authoring: { resources: [], privateBroker: {
+                    broker: { brokerId: 'private-broker', keyId: 'test-key', publicKey: binding.xWingDraft11Pk },
+                    home: { v: 1 as const, homeServerIdentityId: homeId, canonicalServerUrl: 'https://hosted-preset-arm.example',
+                        revision: 1, endpoints: [{ kind: 'https' as const, url: 'https://hosted-preset-arm.example' }] },
+                    triggerId: 'trigger-for-terms',
+                    trigger: { kind: 'schedule' as const, enabled: true, schedule: { kind: 'interval' as const,
+                        everyMs: 900_000, scheduleExpr: null, timezone: null } },
+                    withdrawalPublicKey: binding.mlDsa65Pk,
+                } },
+            };
+            let hasAcceptedTerms = false;
+            harness.answer(serverId, '/v1/account/legal/terms-acceptance', {
+                select: (_input, request) => {
+                    if (request.init?.method === 'POST') hasAcceptedTerms = true;
+                    return { body: { accepted: hasAcceptedTerms } };
+                },
+            });
+            vi.mocked(Modal.show).mockImplementationOnce(config => {
+                queueMicrotask(() => (config.props as { onDecision(accepted: boolean): void }).onDecision(false));
+                return 'terms-dialog';
+            });
+            await expect(custody.prepareHostedWorkflowAutomationArmV1({ ...brokerInput, interactiveTerms: true }))
+                .rejects.toMatchObject({ code: 'cancelled' });
+            expect(prepareArm).not.toHaveBeenCalled();
+            expect(hasAcceptedTerms).toBe(false);
+            await expect(custody.prepareHostedWorkflowAutomationArmV1({ ...brokerInput, renewal: true }))
+                .rejects.toMatchObject({ code: 'terms_acceptance_required' });
+            expect(prepareArm).not.toHaveBeenCalled();
+            vi.mocked(Modal.show).mockImplementationOnce(config => {
+                queueMicrotask(() => (config.props as { onDecision(accepted: boolean): void }).onDecision(true));
+                return 'terms-dialog';
+            });
+            // The account-to-Broker boundary already owns real sealing. Observe what reaches it after consent.
+            prepareArm.mockResolvedValueOnce(null);
+            await custody.prepareHostedWorkflowAutomationArmV1({ ...brokerInput, interactiveTerms: true });
+            expect(hasAcceptedTerms).toBe(true);
+            expect(prepareArm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                privateBroker: brokerInput.authoring.privateBroker,
+            }), undefined);
+            prepareArm.mockClear();
             const grant = await custody.prepareHostedWorkflowAutomationArmV1(input);
             expect(prepareArm).toHaveBeenCalledOnce();
             if (!grant || grant.issuerMode !== 'hosted_escrow') throw new Error('Expected the hosted Workflow arm');

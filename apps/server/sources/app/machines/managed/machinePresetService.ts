@@ -1,3 +1,4 @@
+import { acceptHostedTermsOptInInTx, requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import type { Prisma } from "@prisma/client";
@@ -1461,6 +1462,22 @@ export async function hasMachinePresetAcquireCapacityInTx(tx: Tx, input: Readonl
     return input.maximum === null || await tx.managedMachine.count({
         where: machinePresetOccupiedSlotsWhere({ homeId: input.homeId, presetId: input.id }),
     }) < input.maximum;
+}
+
+/** Require the Terms the Home can determine from an authorized, open compute preset. */
+export async function requirePlainHostedPresetTermsInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    preset: ManagedMachinePresetV1;
+    env: NodeJS.ProcessEnv;
+}>): Promise<void> {
+    if (!requiresHappierCloudTerms(input.env) || input.preset.archivedAt !== undefined || !isHomeManagedPreset(input.preset)) return;
+    const content = ManagedMachinePresetStoredContentV1Schema.parse(input.preset.content);
+    if (content.t !== 'plain' || !canHomeCreateFromPresetContentV1(content.v)) return;
+    if (content.v.hostedProviderSecretRef) {
+        await acceptHostedTermsOptInInTx(tx, { accountId: input.accountId, context: 'provider_key_attachment',
+            additionalContexts: ['cloud_machine'], env: input.env });
+    }
+    await acceptHostedTermsOptInInTx(tx, { accountId: input.accountId, context: 'cloud_machine', env: input.env });
 }
 
 /** C50 calls this inside its admission transaction, before inserting the resource row. */

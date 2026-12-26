@@ -1,3 +1,4 @@
+import { ensureHostedTermsOptIn, hostedTermsDeclined } from '@/components/account/auth/ensureHostedTermsOptIn';
 import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { readHeldWorkflowSetupRefusalV1 } from '@happier-dev/protocol/workflows/workflowSessionContentPlacementV1';
 import {
@@ -242,6 +243,7 @@ export type PrepareHostedWorkflowAutomationArmV1Input = Readonly<{
         { kind: 'hosted-workflow' }>, 'kind' | 'material'>;
     /** Nobody pressed Save. A connection that is gone is stored as such, so the step stops and names it. */
     renewal: boolean;
+    interactiveTerms?: boolean;
     signal?: AbortSignal;
 }>;
 
@@ -389,8 +391,13 @@ export async function prepareHostedWorkflowAutomationArmV1(
     if (!content) return null;
     const refusal = readHeldWorkflowSetupRefusalV1(content.setup);
     if (refusal) throw Object.assign(new Error(refusal), { code: refusal });
+    if (authoring.privateBroker) {
+        if (content.hostedProviderSecretRef) return null;
+        if (!await ensureHostedTermsOptIn({ account, contexts: ['cloud_machine'], signal,
+            interactive: !renewal && input.interactiveTerms === true })) throw hostedTermsDeclined();
+    }
     const wake = authoring.privateBroker
-        ? content.hostedProviderSecretRef ? null : { content, resources: authoring.resources, hostedWakeCredential: undefined }
+        ? { content, resources: authoring.resources, hostedWakeCredential: undefined }
         : await prepareHostedWorkflowWakeCredential({ account, content, resources: authoring.resources, signal }).catch(() => {
         assertCurrent();
         return null;

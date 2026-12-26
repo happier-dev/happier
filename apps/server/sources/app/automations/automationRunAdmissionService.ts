@@ -36,6 +36,7 @@ import { publishWorkflowRunMachineWakeInTx } from '@/app/workflows/workflowRunMa
 import { publishAdmittedAutomationWorkflowRunChangeTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { preparePlainCloudWorkflowRun } from '@/app/workflows/settleCloudWorkflowTemplateOutput';
@@ -947,6 +948,11 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         const homeEffectiveEnv = params.batchCache?.homeEffectiveEnv
             ?? await readHomeEffectiveEnv({ tx: params.tx });
         if (params.batchCache) params.batchCache.homeEffectiveEnv = homeEffectiveEnv;
+        if (privateProvisionPress) {
+            await acceptHostedTermsOptInInTx(params.tx, {
+                accountId: params.accountId, context: 'cloud_machine', env: homeEffectiveEnv,
+            });
+        }
         if (!params.batchCache?.concurrentRunUnlimited) {
             const concurrentAdmission = await admitAutomationConcurrentRunInTx(
                 params.tx, params.accountId, homeEffectiveEnv, request.now,

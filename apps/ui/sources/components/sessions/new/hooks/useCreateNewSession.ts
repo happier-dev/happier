@@ -1142,10 +1142,15 @@ export function useCreateNewSession(params: Readonly<{
                     return;
                 }
                 const prewarm = prewarmRef.current;
-                const warmed = prewarm ? await prewarm.resumeForSend() : null;
+                const prewarmResult = prewarm ? await prewarm.resumeForSend() : null;
                 if (!isCurrent()) return;
                 if (prewarm && prewarmRef.current !== prewarm) return;
-                if (warmed?.kind === 'settled') prewarmRef.current = null;
+                if (prewarmResult && prewarmResult.kind !== 'unresolved') prewarmRef.current = null;
+                if (prewarmResult?.kind === 'declined' && !prewarmResult.beforeSend) {
+                    reportAfterCreatedSettlement({ status: 'rejected' });
+                    return;
+                }
+                const warmed = prewarmResult?.kind === 'declined' ? null : prewarmResult;
                 if (warmed && (warmed.kind !== 'settled' || !warmed.acquisition)) {
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;

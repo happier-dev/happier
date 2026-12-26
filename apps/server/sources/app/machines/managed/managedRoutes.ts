@@ -8,6 +8,8 @@ import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/mana
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
 import { readSessionPresetControllerV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { isSessionSpawnNewActionIdV1, getManagedBoundSetupReportActionIdsV1, SESSION_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRetainedWorkflowRootV1Schema, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ManagedControllerResizeReportV1Schema, ManagedGetBatchInputV1Schema, ManagedGetBatchOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -332,6 +334,10 @@ async function requireSignedManagedPolicyControllerInTx(tx: Tx, input: Pick<
 async function respond(reply: FastifyReply, execute: () => Promise<unknown>) {
     try { return reply.send(await execute()); }
     catch (error) {
+        if (error instanceof HostedTermsOptInRequiredError) {
+            return reply.header(HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER, error.contexts.join(','))
+                .code(403).send({ code: 'terms_acceptance_required' });
+        }
         if (error instanceof ManagedPairingApprovalError) {
             if (error.outcome.status === 'present_user_required') return reply.code(403).send({ error: error.outcome.status });
             const { statusCode, ...body } = terminalAuthCompletionFailure(error.outcome);

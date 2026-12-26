@@ -1218,7 +1218,7 @@ if (trigger.kind === 'sessionLifecycle') {
         const row = await params.automations.get(automationId, options);
         return row ? materializePrivateDetail(row) : null;
       },
-      create: async (input, beforeWrite, signal) => {
+      create: async (input, beforeWrite, signal, caller) => {
         const current = input.triggers.some((item) => isPrivateTrigger(item.trigger)) ? await params.resolveEncryption() : null;
         const observationDisplay = input.observationOnly
           ? { name: input.name, description: input.description ?? null }
@@ -1269,7 +1269,7 @@ if (trigger.kind === 'sessionLifecycle') {
               enabled: true, assignments: [], removedTriggers: [], triggers: existing.triggers.map(trigger => ({
                 kind: 'existing' as const, triggerId: trigger.id, expectedRevision: trigger.revision,
               })),
-            }, existing, false, armedWorkflow), existing)), beforeWrite, signal, { ...existing, recipe: existing.executionRecipe,
+            }, existing, false, armedWorkflow), existing, undefined, signal, caller)), beforeWrite, signal, { ...existing, recipe: existing.executionRecipe,
             templateVersion: existing.templateVersion + 1, triggers: existing.triggers.map(definition => ({ id: definition.id, enabled: definition.enabled, definition })) });
         }
         const nextTriggers = triggers.map(({ triggerId, trigger }) => ({ id: triggerId, enabled: trigger.enabled, definition: trigger }));
@@ -1282,7 +1282,7 @@ if (trigger.kind === 'sessionLifecycle') {
           const written = bindArmedPresetController(await sealCreatePrivateDisplay({ ...input, triggers: privateTriggers }, armedWorkflow));
           let committed: AutomationDefinitionDetail;
           try {
-            committed = await params.automations.create(written, beforeWrite, signal);
+            committed = await params.automations.create(written, beforeWrite, signal, caller);
           } catch (error) {
             // An invalid response after sending the request is already classified by the transport.
             if (error instanceof z.core.$ZodError) throw actionInputValidationFailure(error);
@@ -1306,7 +1306,7 @@ if (trigger.kind === 'sessionLifecycle') {
         }, beforeWrite, signal, { recipe: input.executionRecipe, triggers: nextTriggers, templateVersion: input.executionRecipe?.templateVersion ?? 1,
           workflowDefinitionId: input.workflowDefinitionId ?? null, scopeSessionId: input.scopeSessionId ?? null });
       },
-      reconcile: async (automationId, request, row, beforeWrite, signal) => {
+      reconcile: async (automationId, request, row, beforeWrite, signal, caller) => {
         if (!row || row.id !== automationId || row.templateVersion !== request.expectedTemplateVersion) unavailable('currentness_conflict');
         const input: AutomationDefinitionReconcileRequest = { ...request, triggers: request.triggers.map(item => {
           if (item.kind === 'new') return { ...item, trigger: bindSavedHealthTransitionHome(item.trigger) };
@@ -1444,7 +1444,7 @@ if (trigger.kind === 'sessionLifecycle') {
         const reconciled: AutomationDefinitionReconcileRequest = { ...input, triggers };
         return commitRequesterScopes(requesterScopes(row), nextScopes, async armedWorkflow => materializePrivateDetail(
           await params.automations.reconcile(automationId,
-            bindArmedPresetController(await sealReconcilePrivateDisplay(reconciled, row, observationDisplayStored, armedWorkflow), row), row),
+            bindArmedPresetController(await sealReconcilePrivateDisplay(reconciled, row, observationDisplayStored, armedWorkflow), row), row, undefined, signal, caller),
         ), beforeWrite, signal, { recipe: input.executionRecipe ?? row.executionRecipe, triggers: nextTriggers,
           templateVersion: input.executionRecipe?.templateVersion ?? row.templateVersion + 1,
           workflowDefinitionId: input.workflowDefinitionId === undefined ? row.workflowDefinitionId : input.workflowDefinitionId,

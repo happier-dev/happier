@@ -101,7 +101,7 @@ export function useHostedWorkflowCustody(scope: ServerAccountScope | null, homeS
         setSave('saving');
         try {
             // Happier Cloud refuses the save that arms until these Terms are accepted, so the first Allow asks.
-            if (enabled && !await ensureHostedTermsOptIn(binding.scope.serverId, 'hosted_secret_delegation', signal, binding.scope)) {
+            if (enabled && !await ensureHostedTermsOptIn({ serverId: binding.scope.serverId, expectedScope: binding.scope, contexts: ['hosted_secret_delegation'], signal })) {
                 if (!signal.aborted) setSave('idle');
                 return false;
             }

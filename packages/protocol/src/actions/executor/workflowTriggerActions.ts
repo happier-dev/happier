@@ -172,9 +172,9 @@ export type WorkflowTriggerAutomationOperations = Readonly<{
   readTriggerEventDeclarations?: (input: AutomationTriggerEventDeclarationsRequest) => Promise<AutomationTriggerEventDeclarationsResponse>;
   get: (automationId: string, options?: Readonly<{ dataViewReview: true }>) => Promise<AutomationDefinitionDetail | null>;
   /** Awaited encoding adapters re-run this owner-supplied check immediately before transport. */
-  create: (input: AutomationDefinitionCreateRequest, beforeWrite?: () => Promise<void>, signal?: AbortSignal) => Promise<WorkflowTriggerWrittenRow>;
+  create: (input: AutomationDefinitionCreateRequest, beforeWrite?: () => Promise<void>, signal?: AbortSignal, caller?: Caller) => Promise<WorkflowTriggerWrittenRow>;
   reconcile: (automationId: string, input: AutomationDefinitionReconcileRequest,
-    current?: AutomationDefinitionDetail, beforeWrite?: () => Promise<void>, signal?: AbortSignal) => Promise<WorkflowTriggerWrittenRow>;
+    current?: AutomationDefinitionDetail, beforeWrite?: () => Promise<void>, signal?: AbortSignal, caller?: Caller) => Promise<WorkflowTriggerWrittenRow>;
   delete: (automationId: string, current?: AutomationDefinitionListResponse['automations'][number], signal?: AbortSignal) => Promise<AutomationDeleteResponse>;
   runNow?: (automationId: string, options?: Readonly<Pick<WorkflowTriggerRunNowRequestV1, 'idempotencyKey' | 'scheduledSocialPostId'> & { privateProvisionPress?: PrivateProvisionBrokerPressV1 }>, caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
 }>;
@@ -241,7 +241,7 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   /** This device tried the Account's current key and every earlier one, so content that doesn't open here opens nowhere else either. */
   holdsEveryAccountKey?: () => Promise<boolean>;
   /** Prepares one scoped arm from the exact definition that this Action will write. */
-  prepareArm?: (input: WorkflowTriggerArmInput, signal?: AbortSignal) => Promise<AutomationArmingGrantV1 | null>;
+  prepareArm?: (input: WorkflowTriggerArmInput, signal?: AbortSignal, caller?: Caller) => Promise<AutomationArmingGrantV1 | null>;
   /** Hands a changed Workflow's new version to its Broker, before the earlier one is turned off. */
   registerPrivateProvisionArm?: (arm: Extract<AutomationArmingGrantV1, { issuerMode: 'private_provision_broker' }>['brokerArm'], signal?: AbortSignal) => Promise<void>;
   withdrawPrivateProvisionArm?: (arm: NonNullable<WorkflowTriggerContextV1['privateProvisionArm']>, signal?: AbortSignal) => Promise<void>;
@@ -1192,7 +1192,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     context: WorkflowTriggerContextV1, caller?: Caller, deploymentEnvironment?: Parameters<typeof deps.sealContext>[0]['deploymentEnvironment']) => {
     const executionRecipe = await deps.sealContext({ automationId: input.automationId, templateVersion: 1, context, caller,
       ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }) });
-    return deps.automations.create({ ...input, executionRecipe }, undefined, caller?.signal);
+    return deps.automations.create({ ...input, executionRecipe }, undefined, caller?.signal, caller);
   };
   const approvalInput = (input: Readonly<Record<string, unknown>>) => {
     return z.record(z.string(), StrictJsonValueSchema)
@@ -1209,11 +1209,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     context: WorkflowTriggerContextV1 | Readonly<{
       observationOnly: AutomationObservationOnlyDefinitionV1; cloudDataView?: AutomationCloudDataViewTarget;
       hostedDeliverySelection?: HostedDataViewDeliverySelectionV1;
-    }>, signal?: AbortSignal, reviewed?: Readonly<{
+    }>, caller?: Caller, reviewed?: Readonly<{
       triggerId: z.infer<typeof AutomationTriggerIdSchema>; trigger: unknown;
     }>, workflow?: Readonly<{ target: TriggerTargetV1; source: Awaited<ReturnType<typeof resolveTarget>>;
       resolveWorkflow: WorkflowTriggerActionsDependencies['resolveWorkflow']; replaced?: ArmedWorkflowVersionsV1;
     }>): Promise<Pick<AutomationDefinitionCreateRequest, 'restrictedArmingGrant' | 'termsAcceptance'>> => {
+    const signal = caller?.signal;
     const { armingCustody, armingIssuer, termsAcceptance } = input;
     const terms = termsAcceptance === undefined ? {} : { termsAcceptance };
     if (armingCustody === undefined) return terms;
@@ -1247,7 +1248,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
             withdrawalPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(withdrawalSigningSeed), 'base64url') } } : {}) };
     }
     signal?.throwIfAborted();
-    const grant = await deps.prepareArm(request, signal);
+    const grant = await deps.prepareArm(request, signal, caller);
     signal?.throwIfAborted();
     const expectedIssuer = armingCustody === 'hosted' ? armingIssuer ?? 'hosted_escrow' : undefined;
     if (!grant || grant.automationId !== identity.automationId || grant.templateVersion !== identity.templateVersion
@@ -1740,7 +1741,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ? row.assignments.map(({ machineId, enabled, priority }) => ({ machineId, enabled, priority }))
         : projectAssignments(targetProject, row.assignments[0]),
       ...changes,
-    }, row, undefined, caller?.signal);
+    }, row, undefined, caller?.signal, caller);
 
   const actions = {
     prepareActionMatching: (accountId: string) => createActionAutomationPrivateMatchingV1({ accountId,
@@ -1842,7 +1843,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ...(executionRecipe === undefined ? {} : { executionRecipe }), assignments: [],
         triggers: [{ kind: 'existing', triggerId: trigger.id, expectedRevision: trigger.revision,
           ...(rootMatches ? {} : { enabled, trigger: consentTrigger }) }], removedTriggers: [],
-      }, row, undefined, caller.signal);
+      }, row, undefined, caller.signal, caller);
       const revised = saved.triggers.find(item => item.id === trigger.id);
       if (!revised) refuse('content_unavailable');
       return { current: true, automationId: saved.id, triggerId: revised.id,
@@ -1881,11 +1882,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         saved = await deps.automations.reconcile(row.id, { expectedTemplateVersion: row.templateVersion, name: row.name,
           description: row.description, enabled: true, executionRecipe, assignments: [],
           triggers: [{ kind: 'existing', triggerId: trigger.id, expectedRevision: trigger.revision, enabled, trigger: consentTrigger }],
-          removedTriggers: [] }, row, undefined, caller.signal);
+          removedTriggers: [] }, row, undefined, caller.signal, caller);
       } else {
         saved = await deps.automations.create({ automationId, name: WORKFLOW_TRIGGER_SET_STORAGE_NAME, description: null,
           enabled: true, workflowDefinitionId: input.workflow, executionRecipe, assignments: [],
-          triggers: [{ triggerId: AutomationTriggerIdSchema.parse(triggerId), trigger: input.consentTrigger }] }, undefined, caller.signal);
+          triggers: [{ triggerId: AutomationTriggerIdSchema.parse(triggerId), trigger: input.consentTrigger }] }, undefined, caller.signal, caller);
       }
       const trigger = saved.triggers.find(item => item.id === triggerId);
       if (!trigger) refuse('content_unavailable');
@@ -2238,13 +2239,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const observationOnly = { ...input.observationOnly, templateVersion: 1 };
         const { hostedDeliverySelection } = input;
         const arming = await prepareArming(input, { automationId, templateVersion: 1 },
-          { observationOnly, cloudDataView: input.cloudDataView, hostedDeliverySelection }, caller?.signal);
+          { observationOnly, cloudDataView: input.cloudDataView, hostedDeliverySelection }, caller);
         const { hostedDataViewAlert: _alert, hostedDataViewDigest: _digest, ...publicObservation } = observationOnly;
         const row = await deps.automations.create({ automationId,
           name: input.name ?? 'Event observation',
           description: null, enabled: true, observationOnly: hostedDeliverySelection ? publicObservation : observationOnly,
           ...(input.cloudDataView === undefined ? {} : { cloudDataView: input.cloudDataView }),
-          assignments: [], triggers: [{ triggerId, trigger: input.trigger }], ...arming }, undefined, caller?.signal);
+          assignments: [], triggers: [{ triggerId, trigger: input.trigger }], ...arming }, undefined, caller?.signal, caller);
         return writeResult(row, row.triggers[0]?.id ?? triggerId, input.includeEventDefinition === true);
       }
       const subjectProject = !scope && !input.lifetimeSession && !input.project
@@ -2347,7 +2348,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         if (input.armingCustody !== undefined) mergedContext.display ??= { name: row.name, description: row.description };
         const prepared = await prepareTriggerProjection({ target, context: mergedContext }, scope?.sessionId, admittedSource, resolveSelectedWorkflow(retainedProject, caller));
         const arming = await prepareArming(input, { automationId: row.id, templateVersion: row.templateVersion + 1 },
-          mergedContext, caller?.signal, { triggerId, trigger: input.trigger },
+          mergedContext, caller, { triggerId, trigger: input.trigger },
           { target, source: admittedSource, resolveWorkflow: resolveSelectedWorkflow(retainedProject, caller) });
         const { enabled, ...triggerDefinition } = input.trigger;
         const repository = 'managedGithubRepositoryId' in input && input.managedGithubRepositoryId !== undefined
@@ -2376,7 +2377,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         parent: { actionId: 'workflow.trigger.add', input: approvalInput(input) }, caller });
       if (input.armingCustody !== undefined) context.display ??= { name: WORKFLOW_TRIGGER_SET_STORAGE_NAME, description: null };
       const prepared = await prepareTriggerProjection({ target, context }, scope?.sessionId, admittedSource, resolveSelectedWorkflow(targetProject, caller));
-      const arming = await prepareArming(input, { automationId, templateVersion: 1 }, context, caller?.signal,
+      const arming = await prepareArming(input, { automationId, templateVersion: 1 }, context, caller,
         { triggerId, trigger: input.trigger }, { target, source: admittedSource, resolveWorkflow: resolveSelectedWorkflow(targetProject, caller) });
       let intervalStartsAt: number | undefined;
       if (privateGsc && input.trigger.kind === 'schedule' && input.trigger.schedule.kind === 'interval') {
@@ -2421,12 +2422,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           : enablingDisabledSet && row.triggers[index]?.enabled ? { ...item, enabled: false } : item);
         const templateVersion = row.templateVersion + 1;
         const arming = await prepareArming(input, { automationId: row.id, templateVersion },
-          { observationOnly: { ...row.observationOnly, templateVersion }, cloudDataView }, caller?.signal);
+          { observationOnly: { ...row.observationOnly, templateVersion }, cloudDataView }, caller);
         return writeResult(await deps.automations.reconcile(row.id, { expectedTemplateVersion: row.templateVersion,
           name: row.name, description: row.description,
           enabled: setEnabled,
           ...(cloudDataView === undefined ? {} : { cloudDataView }),
-          assignments: [], triggers, removedTriggers: [], ...arming }, row, undefined, caller?.signal), input.triggerId);
+          assignments: [], triggers, removedTriggers: [], ...arming }, row, undefined, caller?.signal, caller), input.triggerId);
       }
       if (input.patch.cloudDataView !== undefined) refuse('invalid_input');
       await requireStrangerChoice(patch.trigger);
@@ -2589,7 +2590,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           assignments: row.assignments.map(({ machineId, enabled, priority }) => ({ machineId, enabled, priority })),
           triggers, removedTriggers: [], ...dispatchSettings({ priority, maxActiveRuns }),
           ...(input.termsAcceptance === undefined ? {} : { termsAcceptance: input.termsAcceptance }),
-        }, row, undefined, caller?.signal), input.triggerId, false, prepared);
+        }, row, undefined, caller?.signal, caller), input.triggerId, false, prepared);
       }
       if (!scope && current.target.kind === 'workflow' && nextTarget && (nextTarget.kind !== 'workflow' || nextTarget.ref !== current.target.ref)) refuseInput('workflow_trigger_target_mismatch');
       if (nextProject && reviewedProject === undefined) {
@@ -2664,7 +2665,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const armedTriggerId = input.triggerId ?? signedTrigger?.id;
       const armedSchedule = trigger ?? row.triggers.find(item => item.id === armedTriggerId);
       const arming = await prepareArming(armingRequest, { automationId: row.id, templateVersion: row.templateVersion + 1 },
-        context, caller?.signal, armedTriggerId === undefined || !setEnabled || armedSchedule?.kind !== 'schedule' ? undefined
+        context, caller, armedTriggerId === undefined || !setEnabled || armedSchedule?.kind !== 'schedule' ? undefined
           : { triggerId: AutomationTriggerIdSchema.parse(armedTriggerId), trigger: { kind: 'schedule', schedule: armedSchedule.schedule,
             ...('overlapPolicy' in armedSchedule && armedSchedule.overlapPolicy !== undefined ? { overlapPolicy: armedSchedule.overlapPolicy } : {}),
             enabled: enabled ?? true } },
@@ -2720,7 +2721,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         expectedTemplateVersion: row.templateVersion, name: row.name, description: row.description, enabled: row.enabled,
         assignments: row.assignments.map(({ machineId, enabled, priority }) => ({ machineId, enabled, priority })),
         ...changes,
-      }, row, undefined, caller?.signal);
+      }, row, undefined, caller?.signal, caller);
       const saved = current ?? (row.executionRecipe?.v === 2 ? await opened(row, false, caller).catch(() => null) : null);
       let committed: WorkflowTriggerWrittenRow;
       if (saved?.context.actionAsks?.some(id => id === trigger.id)) {
@@ -2760,7 +2761,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           if (row.enabled) await deps.automations.reconcile(row.id, { expectedTemplateVersion: row.templateVersion,
             name: row.name, description: row.description, enabled: false,
             assignments: row.assignments.map(({ machineId, enabled, priority }) => ({ machineId, enabled, priority })),
-            triggers: retainedTriggers(row), removedTriggers: [] }, row, undefined, caller?.signal);
+            triggers: retainedTriggers(row), removedTriggers: [] }, row, undefined, caller?.signal, caller);
           return;
         }
         if (!content?.context.privateProvisionArm) return;

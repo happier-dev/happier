@@ -992,6 +992,48 @@ describe('UI Workflow Action front door', () => {
         } finally { h.account.dispose(); }
     });
 
+    it('continues the same saved Workflow Run only after the person accepts the Home terms', async () => {
+        const h = await createHarness();
+        const { Modal } = await import('@/modal');
+        const { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER } = await import('@happier-dev/protocol/auth/hostedTermsAcceptance');
+        const automationId = 'historical-cloud-trigger';
+        const receipt = savedAutomationReceipt(automationId);
+        const request = runtimeFetch.getMockImplementation()!;
+        const attempts: Array<{ key: string | null; body: BodyInit | null | undefined }> = [];
+        let accepted = false;
+        runtimeFetch.mockImplementation(async (url, init) => {
+            const { pathname } = new URL(String(url));
+            if (pathname === '/v1/account/legal/terms-acceptance') {
+                if (init?.method === 'POST') accepted = true;
+                return json({ accepted });
+            }
+            if (pathname !== `/v3/automations/${automationId}/run-now`) return request(url, init);
+            attempts.push({ key: new Headers(init?.headers).get('idempotency-key'), body: init?.body });
+            if (accepted) return json(receipt);
+            return new Response(JSON.stringify({ error: 'terms_acceptance_required' }), {
+                status: 409, headers: { 'Content-Type': 'application/json', [HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER]: 'cloud_machine' },
+            });
+        });
+        const choose = (value: boolean) => vi.mocked(Modal.show).mockImplementationOnce(config => {
+            queueMicrotask(() => (config.props as { onDecision(accepted: boolean): void }).onDecision(value));
+            return 'terms-dialog';
+        });
+        try {
+            const input = { automationId, idempotencyKey: 'same-workflow-run' };
+            choose(false);
+            expect(await h.execute('workflow.trigger.run_now', input, h.context))
+                .toMatchObject({ ok: false, errorCode: 'cancelled' });
+            expect(accepted).toBe(false);
+            expect(attempts).toHaveLength(1);
+            choose(true);
+            expect(await h.execute('workflow.trigger.run_now', input, h.context)).toEqual({ ok: true, result: receipt });
+            expect(accepted).toBe(true);
+            expect(attempts).toHaveLength(3);
+            expect(attempts[2]).toEqual(attempts[1]);
+            expect(attempts[2]?.key).toBe(input.idempotencyKey);
+        } finally { h.account.dispose(); }
+    });
+
     it.each(['plain', 'e2ee'] as const)('saves person action approval without %s captured-Home deployment content reads through the UI factory', async mode => {
         const h = await createHarness(mode, { identity: true });
         const detail = createDeploymentEnvironmentDetailV1();

@@ -374,7 +374,8 @@ Promise<ManagedAcquireAdmissionResult> {
                     size: homeProvided.size, now: new Date() }) : undefined;
                 const hostedProviderSecretRef = hostedPresetFacts?.hostedProviderSecretRef;
                 if (hostedProviderSecretRef) await acceptHostedTermsOptInInTx(tx, {
-                    accountId: params.requesterAccountId, context: 'provider_key_attachment', env: params.authentication?.env ?? process.env,
+                    accountId: params.requesterAccountId, context: 'provider_key_attachment', additionalContexts: ['cloud_machine'],
+                    env: params.authentication?.env ?? process.env,
                 });
                 const requestedOverride = request.input.presetContentOverride;
                 if (requestedOverride && !escrowCopy && requestedOverride.content.t !== presetContent.content.t) {
