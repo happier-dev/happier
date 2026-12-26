@@ -1,6 +1,6 @@
 import axios, { AxiosHeaders } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
-import { Server, InMemoryTransport } from "@modelcontextprotocol/server";
+import { Server, InMemoryTransport, ProtocolError } from "@modelcontextprotocol/server";
 import { Client } from "@modelcontextprotocol/client";
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -565,6 +565,37 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await vi.waitFor(() => expect(catalogs).toEqual([1, 2, 3]));
     } finally {
       firstListen.resolve({});
+      await manager.dispose();
+      await pair.close();
+    }
+  });
+
+  it('L205: reports the refused peer subscription without ever showing it as observing', async () => {
+    const refusal = 'Provider requires repository access';
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: 'task.created', delivery: ['push'] }],
+      onStreamRequest: ({ arguments: input }) => {
+        if (input?.repo === 'denied') throw new ProtocolError(-32024, refusal);
+      },
+    });
+    const statuses: Sep3415ObserverStatusEvent[] = [];
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore: createInMemoryCheckpointStore(),
+      admitOccurrence: async () => {},
+      onStatus: (status) => { statuses.push(status); },
+    });
+    const allowed = { subscriptionId: 'allowed', serverId: 'tasks', eventName: 'task.created',
+      input: { repo: 'allowed' }, mode: 'stream' } as const;
+    try {
+      await manager.reconcileSubscriptions([allowed, { ...allowed, subscriptionId: 'denied', input: { repo: 'denied' } }]);
+      await vi.waitFor(() => {
+        expect(statuses).toContainEqual(expect.objectContaining({ subscriptionId: 'allowed', state: 'observing' }));
+        expect(statuses).toContainEqual(expect.objectContaining({ subscriptionId: 'denied', state: 'attention', code: 'access_denied' }));
+      });
+      expect(statuses).not.toContainEqual(expect.objectContaining({ subscriptionId: 'denied', state: 'observing' }));
+    } finally {
       await manager.dispose();
       await pair.close();
     }

@@ -186,8 +186,8 @@ export function assembleAutomationRuntime(input: Readonly<{
                     ...mcpEventStatus(adopted), state: 'attention', code: MCP_EVENT_SOURCE_UNAVAILABLE,
                 } : {
                     ...mcpEventStatus(adopted), state: status.state,
-                    code: status.code === 'historyGap' ? 'historyGap'
-                        : status.state === 'observing' ? 'none' : MCP_EVENT_SOURCE_UNAVAILABLE,
+                    code: status.code === 'recoverableEventError' ? MCP_EVENT_SOURCE_UNAVAILABLE
+                        : (status.code ?? (status.state === 'observing' ? 'none' : MCP_EVENT_SOURCE_UNAVAILABLE)),
                     ...(status.observedAt === undefined ? {} : { lastObservedAt: status.observedAt }),
                 }, { signal, admission: status.admissionStatus !== undefined });
             },

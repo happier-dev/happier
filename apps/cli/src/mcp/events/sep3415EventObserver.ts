@@ -1,4 +1,5 @@
-import type { Client } from '@/mcp/sdk/client';
+import { ProtocolError, SdkHttpError, type Client } from '@/mcp/sdk/client';
+import { EventsError } from '@modelcontextprotocol/client/ext/events';
 import { getOutboundMcpListen } from '@/mcp/bridges/outboundMcpListen';
 import type { OutboundMcpHttpTransport } from '@/mcp/bridges/outboundMcpHttpTransport';
 import type { AutomationEventSourceStatusReportV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -8,6 +9,7 @@ import type { PluginEventAutomationHistoryGapResetActionResultV1 } from '@happie
 import {
   MCP_EVENTS_EXTENSION_ID,
   MCP_SUBSCRIPTION_ID_META_KEY,
+  MCP_EVENT_SOURCE_UNAVAILABLE,
   McpEventEnvelopeV1Schema,
   McpEventsActiveNotificationSchema,
   McpEventsErrorNotificationSchema,
@@ -72,7 +74,7 @@ export type Sep3415EventStreamHandlers = Readonly<{
   onListChanged?: () => void;
   onTruncated?: (cursor?: string | null) => void;
   onRecoverableError?: (error: Sep3415EventStreamRecoverableErrorInfo) => void;
-  onTerminated?: (reason?: string) => void;
+  onTerminated?: (reason?: string, error?: ProtocolError) => void;
   onError?: (error: unknown) => void;
 }>;
 
@@ -165,7 +167,7 @@ type RegisteredStreamCallbacks = Readonly<{
   onHeartbeat?: (heartbeat?: Sep3415EventStreamHeartbeatInfo) => Promise<void> | void;
   onTruncated?: (cursor?: string | null) => void;
   onRecoverableError?: (error: Sep3415EventStreamRecoverableErrorInfo) => void;
-  onTerminated?: (reason?: string) => void;
+  onTerminated?: (reason?: string, error?: ProtocolError) => void;
   onError?: (error: unknown) => void;
   cleanup: () => void;
 }>;
@@ -368,7 +370,10 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
           ?? (nested?.code !== undefined ? String(nested.code) : undefined);
         const safeReason = outputRedaction && reason !== undefined ? outputRedaction.redact(reason) : reason;
         if (stream.onTerminated) {
-          stream.onTerminated(safeReason);
+          const error = typeof nested?.code === 'number'
+            ? ProtocolError.fromError(nested.code, safeReason ?? 'MCP event stream terminated')
+            : undefined;
+          stream.onTerminated(safeReason, error);
         } else {
           stream.onError?.(new Error(safeReason ?? 'MCP event stream terminated'));
         }
@@ -510,6 +515,9 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
           // listener open when a legacy immediate-ack explicitly reports
           // `{ status: 'streaming' }`.
           if (record?.status === 'streaming') {
+            if (!closed && !signal.aborted) {
+              void Promise.resolve(handlers.onActive?.({})).catch((error: unknown) => handlers.onError?.(error));
+            }
             return;
           }
           if (!closed && !signal.aborted) {
@@ -612,6 +620,21 @@ export type Sep3415AdmittedOccurrenceInput = Readonly<{
 }>;
 
 type AdmissionSourceStatus = Extract<AutomationEventSourceStatusReportV1, { kind: 'source' }>;
+
+function readPeerRefusal(error: unknown): AdmissionSourceStatus['code'] | undefined {
+  if (error instanceof SdkHttpError) {
+    if (error.status === 401 || error.status === 403) return 'access_denied';
+    if (error.status === 429) return 'rateLimited';
+  }
+  if (!(error instanceof ProtocolError)) return;
+  switch (EventsError.fromProtocolError(error)?.kind) {
+    case 'forbidden': return 'access_denied';
+    case 'notFound': return 'definitionStale';
+    case 'invalidParams':
+    case 'unsupported': return 'sourceContractIncompatible';
+    case 'resourceExhausted': return 'capacityBlocked';
+  }
+}
 
 export type Sep3415ObserverStatusEvent = Readonly<{
   subscriptionId: string;
@@ -977,11 +1000,11 @@ export function createSep3415EventObserverManager(
       }
     }
 
-    function markOpen(): void {
-      if (!streamCountedOpen) {
-        streamCountedOpen = true;
-        openConnections += 1;
-      }
+    function markOpen(): boolean {
+      if (streamCountedOpen) return false;
+      streamCountedOpen = true;
+      openConnections += 1;
+      return true;
     }
 
     function markClosed(): void {
@@ -1016,17 +1039,17 @@ export function createSep3415EventObserverManager(
         while (!signal.aborted) {
           const attemptAbort = new AbortController();
 
-          let resolveStreamEnded!: () => void;
-          const streamEnded = new Promise<void>((resolve) => {
+          let resolveStreamEnded!: (cause?: unknown) => void;
+          const streamEnded = new Promise<unknown>((resolve) => {
             resolveStreamEnded = resolve;
           });
           let ended = false;
-          const endStream = () => {
+          const endStream = (cause?: unknown) => {
             if (ended) return;
             ended = true;
             clearHeartbeatTimer();
             attemptAbort.abort();
-            resolveStreamEnded();
+            resolveStreamEnded(cause);
           };
           const onParentAbort = () => endStream();
           signal.addEventListener('abort', onParentAbort, { once: true });
@@ -1072,6 +1095,11 @@ export function createSep3415EventObserverManager(
             lastCursor = cursor;
           };
 
+          function observing(truncated?: boolean): void {
+            if (!ended && markOpen() && !truncated) void reportStatus({ state: 'observing', cursor: lastCursor });
+          }
+
+          let refusal: ReturnType<typeof readPeerRefusal>;
           try {
             const handle = await openEventStream(
               {
@@ -1081,6 +1109,7 @@ export function createSep3415EventObserverManager(
               },
               {
                 onEvent: (event) => {
+                  observing();
                   armHeartbeatWatchdog();
                   return enqueueStreamWork(async () => {
                     const disposition = await processInboundEvent(event, {
@@ -1100,6 +1129,7 @@ export function createSep3415EventObserverManager(
                   });
                 },
                 onActive: (active) => {
+                  observing(active.truncated);
                   resetBackoff();
                   if (typeof active.heartbeatMs === 'number' && Number.isFinite(active.heartbeatMs) && active.heartbeatMs > 0) {
                     grantedHeartbeatMs = active.heartbeatMs;
@@ -1113,6 +1143,7 @@ export function createSep3415EventObserverManager(
                 onHeartbeat: (heartbeat) => {
                   // Approved 2026-12-09 amendment: heartbeat resets watchdog immediately and persists
                   // non-null replay watermark cursors strictly after prior in-flight event admissions settle.
+                  observing();
                   resetBackoff();
                   armHeartbeatWatchdog();
                   return enqueueStreamWork(() => persistWatermarkCursor(heartbeat?.cursor));
@@ -1136,24 +1167,19 @@ export function createSep3415EventObserverManager(
                     ...(error.data !== undefined ? { details: error.data } : {}),
                   });
                 },
-                onTerminated: () => {
-                  endStream();
-                },
-                onError: () => {
-                  endStream();
-                },
+                onTerminated: (_reason, error) => endStream(error),
+                onError: endStream,
               },
               attemptAbort.signal,
             );
 
             currentStreamHandle = handle;
-            markOpen();
-            void reportStatus({ state: 'observing', cursor: lastCursor });
             signalInitialReady();
             armHeartbeatWatchdog();
 
-            await streamEnded;
-          } catch {
+            refusal = readPeerRefusal(await streamEnded);
+          } catch (error) {
+            refusal = readPeerRefusal(error);
             signalInitialReady();
           } finally {
             clearHeartbeatTimer();
@@ -1171,7 +1197,15 @@ export function createSep3415EventObserverManager(
           }
 
           if (signal.aborted) break;
-          void reportStatus({ state: 'backingOff', code: 'admissionUnavailable', cursor: lastCursor });
+          if (refusal) {
+            if (refusal === 'definitionStale' || refusal === 'sourceContractIncompatible') {
+              triggerServerCatalogRefresh(spec.serverId);
+            }
+            void reportStatus({ state: 'attention', code: refusal, cursor: lastCursor });
+          } else {
+            void reportStatus({ state: 'backingOff', code: retryingAdmission ? 'admissionUnavailable'
+              : MCP_EVENT_SOURCE_UNAVAILABLE, cursor: lastCursor });
+          }
           await abortableDelay(backoffMs, signal);
           backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
         }
