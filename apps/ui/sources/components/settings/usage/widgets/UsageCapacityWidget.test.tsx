@@ -1602,6 +1602,16 @@ it('orders the pooled bar by daemon preference even when the daemon keeps anothe
   expect(screen.getTextContent()).toContain('41%');
 });
 
+it('allows the full tightest-account headline to wrap at phone width in Plans', async () => {
+  const { screen } = await renderPooledLimits(pooledLimitsSlice({ max: { used: 26, limit: 100 }, pro: { used: 75, limit: null } }), 390, 'plans');
+  const figure = screen.findAllByType(ChartDatum).find(node => node.props.testID === 'capacity.tightest-datum');
+  const title = figure?.props.datum.label.split(' · ')[0];
+  const headline = screen.findAll(node => typeof node.type === 'string'
+    && node.props.children === t('usage.board.plans.capacityTightestUnit', { name: title })).at(0);
+  expect(headline).toBeDefined();
+  expect(headline?.props.numberOfLines).toBeUndefined();
+});
+
 it('leads with the tightest account when a pool member has no cap, never with a bare member count', async () => {
   // Pro reports a percentage without a cap, so only Max could be summed: a single segment is no pooled headline.
   const { screen } = await renderPooledLimits(pooledLimitsSlice({ max: { used: 26, limit: 100 }, pro: { used: 75, limit: null } }), 900);

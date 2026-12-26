@@ -671,7 +671,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
               valueFormatter={(value) => `${value}%`}
             /></ChartDatum>
             {/* The meter keeps the account's colour, so a low or blocked allowance is said by its words (C93-2). */}
-            <Text style={[styles.heroUnit, text.title, capacityTone(tightest.window, tightestBlocked) === 'warning' ? styles.warning : null]} numberOfLines={2}>
+            <Text style={[styles.heroUnit, text.title, capacityTone(tightest.window, tightestBlocked) === 'warning' ? styles.warning : null]}
+              numberOfLines={layoutId === 'plans' && next === null && !lone ? undefined : 2}>
               {heroUnit}
             </Text>
           </View>
