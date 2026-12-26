@@ -2646,6 +2646,17 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
     await hook.unmount();
   });
 
+  it('says that the microphone is blocked when its permission is withdrawn during a call', async () => {
+    const hook = await renderControl({
+      adapterId: 'local_conversation', sessionId: 'control-1', status: 'error', mode: 'idle', canStop: false,
+      errorCode: 'mic_permission_revoked', errorMessage: 'mic_permission_revoked',
+      errorPresentation: 'error', errorRecoveryAction: 'open_settings_then_reconnect',
+    });
+    expect(hook.getCurrent()).toMatchObject({ surfaceState: 'error', statusWord: t('voiceAssistant.microphoneBlocked') });
+    expect(hook.getCurrent().captionLabel).toContain(t('settingsVoice.local.machineErrors.mic_permission_denied'));
+    await hook.unmount();
+  });
+
   it('names a browser audio block in a short word and keeps Retry as the gesture that starts audio', async () => {
     const hook = await renderControl({
       adapterId: 'local_conversation', sessionId: 'control-1', status: 'error', mode: 'idle', canStop: false,

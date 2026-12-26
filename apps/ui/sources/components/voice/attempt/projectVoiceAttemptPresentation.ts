@@ -104,7 +104,8 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
         : actionCause?.phase === 'requester.custody_seal' && actionCause.errorCode
             ? t('errors.errorWithCode', { message: t('errors.voiceSessionFailed'), code: actionCause.errorCode })
         : translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey(failureKind, presentationReason ?? undefined), { service: input.serviceTitle }));
-    const failureTitle = provider ? t(provider.titleKey)
+    const failureTitle = microphone ? t('voiceAssistant.microphoneBlocked')
+        : provider ? t(provider.titleKey)
         : failureKind === 'provider_error' && input.errorMessage?.toLowerCase() === 'usage_limit'
             ? translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey(failureKind, input.errorMessage), { service: input.serviceTitle })
         // A short word for the bar and the hero; the full reason reads once, as the caption.
