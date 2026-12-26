@@ -136,7 +136,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             || backupRecovery || joining.length > 0 || reconcileTunnelConnectorsOnly
             || hasNativeDeploymentCommitStartedV1(receipt.content)) return;
         const building = receipt.content.ownServer?.stageLogs?.some(log => log.machineId === machineId
-            && log.steps.some(step => step.ref === 'build' && step.range.end === null));
+            && log.steps?.some(step => step.ref === 'build' && step.range.end === null));
         return { code: 'machine_unavailable', phase: building ? 'build' : 'source', effectAttempted: false,
             failureCause: outcome.failureCause ?? {
                 phase: 'deployment.child', errorClass: 'RpcError', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, httpStatus: null,
