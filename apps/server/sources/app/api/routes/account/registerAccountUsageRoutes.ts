@@ -286,7 +286,8 @@ export function registerAccountUsageRoutes(app: Fastify): void {
         },
         preHandler: app.authenticate,
     }, async (request, reply) => {
-        const outcome = await ingestNativeUsageEvents(request.userId, request.body.events, () => reply.raw.destroyed, request.body.sourceCoverage);
+        const outcome = await ingestNativeUsageEvents(request.userId, request.body.events, () => reply.raw.destroyed, request.body.sourceCoverage,
+            app.machineDaemonPresence && { io: app.machineDaemonPresence });
         if (reply.raw.destroyed) { reply.hijack(); return; }
         return reply.send(outcome);
     });

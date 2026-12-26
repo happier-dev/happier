@@ -12,7 +12,13 @@ import { log } from '@/utils/logging/log';
 import { isSameNativeUsageCoverageSource } from './nativeUsageSourceCoverage';
 import { admitSessionCostAutomationRuns } from '@/app/automations/automationSessionCostAdmission';
 import type { SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
-import { recordNativeUsageEventBatch, recordUsageEvent } from './usageWriteService';
+import { recordNativeUsageEventBatch, recordUsageEvent, type NewLinkedUsageObservation } from './usageWriteService';
+
+function checkRecordedSessionCost(accountId: string, observation: NewLinkedUsageObservation | Readonly<{ sessionId: string; turnId?: string }>,
+    transport?: SessionLifecyclePoolTransport): void {
+    void admitSessionCostAutomationRuns(accountId, observation, transport).catch(error => log(
+        { module: 'automation-session-lifecycle', level: 'error' }, `Session cost triggers failed: ${error}`));
+}
 
 export type UsageEventIngestOutcome =
     | Readonly<{ status: 200; body: Readonly<{ success: true; eventId: string; createdAt: number }> }>
@@ -36,8 +42,10 @@ export async function ingestUsageEvent(accountId: string, input: UsageEventInges
         const result = await recordUsageEvent(accountId, request);
         if (result.ok) {
             // The Agent's computer need not wait for what a reached cost starts.
-            if (request.sessionId) void admitSessionCostAutomationRuns(accountId, { sessionId: request.sessionId, turnId: request.turnId }, poolTransport).catch(error => log(
-                { module: 'automation-session-lifecycle', level: 'error' }, `Session cost triggers failed: ${error}`));
+            if (request.sessionId) checkRecordedSessionCost(accountId, { sessionId: request.sessionId, turnId: request.turnId }, poolTransport);
+            if (result.newLinkedUsage) {
+                for (const observation of result.newLinkedUsage) checkRecordedSessionCost(accountId, observation, poolTransport);
+            }
             return { status: 200, body: { success: true, eventId: result.event.id, createdAt: result.event.createdAt.getTime() } };
         }
         return USAGE_EVENT_INGEST_REFUSALS[result.error];
@@ -48,7 +56,8 @@ export async function ingestUsageEvent(accountId: string, input: UsageEventInges
 }
 
 /** Admit each native event once. A typed refusal stops and acknowledges the committed prefix. */
-export async function ingestNativeUsageEvents(accountId: string, rows: readonly unknown[], isReaderClosed: () => boolean, sourceCoverage?: UsageNativeSourceCoverage) {
+export async function ingestNativeUsageEvents(accountId: string, rows: readonly unknown[], isReaderClosed: () => boolean,
+    sourceCoverage?: UsageNativeSourceCoverage, poolTransport?: SessionLifecyclePoolTransport) {
     const events: Array<Parameters<typeof recordNativeUsageEventBatch>[1][number]> = [];
     let inputRefusal: UsageEventIngestRefusalCode | undefined;
     for (const row of rows) {
@@ -61,7 +70,10 @@ export async function ingestNativeUsageEvents(accountId: string, rows: readonly 
         events.push({ ...parsed.data, subject: parsed.data.subject });
     }
     try {
-        const { acknowledgedCount, refusal, writeError } = await recordNativeUsageEventBatch(accountId, events, isReaderClosed, rows.length, sourceCoverage);
+        const { acknowledgedCount, refusal, writeError, newLinkedUsage } = await recordNativeUsageEventBatch(accountId, events, isReaderClosed, rows.length, sourceCoverage);
+        if (newLinkedUsage) {
+            for (const observation of newLinkedUsage) checkRecordedSessionCost(accountId, observation, poolTransport);
+        }
         if (writeError) {
             log({ module: 'api', level: 'error' }, `Failed to save usage event: ${writeError.cause}`);
             return { acknowledgedCount, failure: { status: 500 as const, error: 'Failed to save usage event' } };

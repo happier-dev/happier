@@ -19,14 +19,16 @@ function buildCostOccurrence(sessionId: string, turnId?: string, facts?: Readonl
 
 /** After newly recorded usage: starts the cost triggers whose amount this Session has now reached. */
 export async function admitSessionCostAutomationRuns(
-    accountId: string, observation: Readonly<{ sessionId: string; turnId?: string }>, transport?: SessionLifecyclePoolTransport,
+    accountId: string, observation: Readonly<{ sessionId: string; turnId?: string; observedAt?: number }>,
+    transport?: SessionLifecyclePoolTransport,
 ): Promise<void> {
-    const { sessionId, turnId } = observation;
+    const { sessionId, turnId, observedAt } = observation;
     const pending = await inReadSnapshot(async tx => {
         if (!await hasEnabledAutomationSessionLifecycleDemandInTx(tx, 'costThresholdReached')) return null;
         const sourceSession = await tx.session.findFirst({
             where: { id: sessionId, accountId },
-            select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true, launchProfileDigest: true },
+            select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true, launchProfileDigest: true,
+                createdAt: true, latestTurnId: true },
         });
         if (!sourceSession) return null;
         const [{ rows }] = await readAutomationSessionLifecycleCandidatesInTx(tx, [sourceSession], ['costThresholdReached']);
@@ -37,7 +39,21 @@ export async function admitSessionCostAutomationRuns(
             occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: row.id, evidence: buildCostOccurrence(sessionId) }),
         })) } });
         if (started === open.length) return null;
-        return { sourceSession, recipientAccountIds: await resolveCurrentSessionRecipientAccountIdsInTx(tx, { sessionId }) };
+        let sourceTurnId = turnId;
+        if (observedAt !== undefined) {
+            const latestTurn = sourceSession.latestTurnId === null ? null : await tx.sessionTurn.findUnique({
+                where: { sessionId_turnId: { sessionId, turnId: sourceSession.latestTurnId } },
+                select: { turnId: true, startedAt: true, terminalAt: true },
+            });
+            // A native upload can be a whole computer's history. Only the current Session's work can start anything.
+            if (observedAt < (latestTurn ? Number(latestTurn.startedAt) : sourceSession.createdAt.getTime())) return null;
+            // Native collectors usually have a reply timestamp, but not a Home turn ID. Use the turn whose recorded
+            // interval contains it. A later reply with no exact turn carries no turn evidence.
+            if (latestTurn && (turnId === latestTurn.turnId || (turnId === undefined
+                && (latestTurn.terminalAt === null || observedAt <= Number(latestTurn.terminalAt))))) sourceTurnId = latestTurn.turnId;
+            else sourceTurnId = undefined;
+        }
+        return { sourceSession, sourceTurnId, recipientAccountIds: await resolveCurrentSessionRecipientAccountIdsInTx(tx, { sessionId }) };
     });
     if (!pending) return;
     // The same amount the person reads on this Session's usage page.
@@ -48,6 +64,6 @@ export async function admitSessionCostAutomationRuns(
     const presetPoolSelections = transport
         ? await prepareSessionLifecyclePoolSelections({ sessionId, event: 'costThresholdReached', transport }) : undefined;
     await rejoinAutomationOccurrenceInsertRace(() => inTx(tx => admitSessionLifecycleAutomationRunsTx({
-        tx, accountId, ...pending, presetPoolSelections, occurrence: buildCostOccurrence(sessionId, turnId, { costUsd: amountUsd }),
+        tx, accountId, ...pending, presetPoolSelections, occurrence: buildCostOccurrence(sessionId, pending.sourceTurnId, { costUsd: amountUsd }),
     })));
 }

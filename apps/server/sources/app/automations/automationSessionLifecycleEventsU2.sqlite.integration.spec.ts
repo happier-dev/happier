@@ -15,7 +15,8 @@ import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/pr
 
 import { expireSessionPublisherCandidates } from "@/app/presence/sessionPublisherPresence";
 import { applySessionTurnMutation, updateSessionAgentState } from "@/app/session/sessionWriteService";
-import { ingestUsageEvent } from "@/app/usage/ingestUsageEvent";
+import { ingestNativeUsageEvents, ingestUsageEvent } from "@/app/usage/ingestUsageEvent";
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from "@happier-dev/agents/agent-ids";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -46,14 +47,16 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
     async function createSourceSession(params: Readonly<{
         initiator?: "user" | "workflow";
         originRunId?: string;
+        accountId?: string;
+        projectKey?: string;
     }> = {}) {
         const suffix = randomUUID();
-        const account = await db.account.create({
+        const account = params.accountId ? { id: params.accountId } : await db.account.create({
             data: { publicKey: `key-${suffix}`, encryptionMode: "plain" },
             select: { id: true },
         });
         const session = await db.session.create({
-            data: { accountId: account.id, tag: `u2-source-${suffix}`, encryptionMode: "plain", metadata: "{}" },
+            data: { accountId: account.id, tag: `u2-source-${suffix}`, encryptionMode: "plain", metadata: "{}", projectKey: params.projectKey },
             select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true, launchProfileDigest: true },
         });
         const turnId = `turn-${suffix}`;
@@ -83,6 +86,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
     async function createLifecycleTrigger(params: Awaited<ReturnType<typeof createSourceSession>> & Readonly<{
         events: AutomationSessionLifecycleEvent[];
         filter?: AutomationSessionLifecycleTrigger["filter"];
+        subject?: AutomationSessionLifecycleTrigger["subject"];
         policy?:
             | { kind: "firstMatch" }
             | { kind: "nextMatches"; count: number }
@@ -123,7 +127,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         });
         const definition: AutomationSessionLifecycleTrigger = {
             kind: "sessionLifecycle",
-            subject: { kind: "session", serverId, sessionId: params.sessionId },
+            subject: params.subject ?? { kind: "session", serverId, sessionId: params.sessionId },
             events: params.events,
             policy: params.policy ?? { kind: "everyMatch" },
             ...(params.filter === undefined ? {} : { filter: params.filter }),
@@ -418,6 +422,72 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         await spend(current, 20);
         await new Promise(resolve => setTimeout(resolve, 500));
         expect(await runs()).toBe(1);
+    });
+
+    async function linkedNativeCostRows(source: Awaited<ReturnType<typeof createSourceSession>>, observedAt: number, prefix = "native") {
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: source.accountId, metadata: "{}" } });
+        const subject = {
+            kind: "native" as const, machineId: machine.id, agent: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude,
+            sourceRootKey: "test-root", nativeSessionKey: source.suffix,
+        };
+        await db.usageEvent.create({
+            data: { accountId: source.accountId, sessionId: source.sessionId, machineId: machine.id,
+                agentId: "claude", source: "claude-runtime", scope: "turn_delta", isCumulative: false,
+                observedAt: new Date(), metadata: { captureOrigin: "runtime", accountingSubject: subject } },
+        });
+        return [0, 1].map(index => ({
+            subject: { ...subject, linkedSessionId: source.sessionId }, externalKey: `${prefix}-${index}`,
+            observedAt, agentId: "claude", modelId: "test-model", source: "claude-native", scope: "turn_delta",
+            isCumulative: false,
+            tokens: { input: 10, output: 10, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 20 },
+            cost: { reportedUsd: 3, estimatedUsd: null, currency: "USD" },
+        }));
+    }
+
+    it.each(["batch", "linked single"] as const)("checks fresh committed %s cost for a proven native link without starting a Run from imported history", async (input) => {
+        for (const history of [true, false]) {
+            const source = await createSourceSession();
+            const trigger = await createLifecycleTrigger({
+                ...source, events: ["costThresholdReached"],
+                filter: { v: 1, all: [{ field: "/costUsd", op: "gte", value: 5 }] },
+            });
+            const observedAt = Date.now() - (history ? 30 * 24 * 60 * 60_000 : 0);
+            const rows = await linkedNativeCostRows(source, observedAt);
+            if (input === "batch") {
+                await expect(ingestNativeUsageEvents(source.accountId, rows, () => false)).resolves.toEqual({ acknowledgedCount: 2 });
+            } else {
+                for (const row of rows) await expect(ingestUsageEvent(source.accountId, row)).resolves.toMatchObject({ status: 200 });
+            }
+            expect(await db.usageEvent.count({ where: { sessionId: source.sessionId, source: "claude-native" } })).toBe(2);
+            const runs = () => db.automationRun.count({ where: { triggerId: trigger.id } });
+            if (history) {
+                await new Promise(resolve => setTimeout(resolve, 500));
+                expect(await runs()).toBe(0);
+            } else {
+                await vi.waitFor(async () => expect(await runs()).toBe(1), { timeout: 3_000 });
+            }
+        }
+    });
+
+    it("does not start the Workflow in a circle when its own turn in another Session reaches the cost limit", async () => {
+        const projectKey = randomUUID();
+        const source = await createSourceSession({ projectKey });
+        const condition: Pick<Parameters<typeof createLifecycleTrigger>[0], "events" | "filter"> = {
+            events: ["costThresholdReached"], filter: { v: 1, all: [{ field: "/costUsd", op: "gte", value: 5 }] },
+        };
+        const recurring = await createLifecycleTrigger({ ...source, ...condition, subject: { kind: "project", serverId, projectKey } });
+        const initial = await linkedNativeCostRows(source, Date.now());
+        await expect(ingestNativeUsageEvents(source.accountId, initial, () => false)).resolves.toEqual({ acknowledgedCount: 2 });
+        const original = () => db.automationRun.findFirst({ where: { triggerId: recurring.id }, select: { id: true } });
+        await vi.waitFor(async () => expect(await original()).not.toBeNull(), { timeout: 3_000 });
+        const child = await createSourceSession({ accountId: source.accountId, projectKey, initiator: "workflow", originRunId: (await original())!.id });
+        const independent = await createLifecycleTrigger({ ...child, ...condition, events: [...condition.events] });
+        const rows = await linkedNativeCostRows(child, Date.now());
+        await expect(ingestNativeUsageEvents(child.accountId, rows, () => false)).resolves.toEqual({ acknowledgedCount: 2 });
+        const childRun = () => db.automationRun.findFirst({ where: { triggerId: independent.id }, select: automationRunCauseSelect });
+        await vi.waitFor(async () => expect(await childRun()).not.toBeNull(), { timeout: 3_000 });
+        expect(decodeAutomationRunCause((await childRun())!)).toMatchObject({ evidence: { sourceTurnId: child.turnId } });
+        expect(await db.automationRun.count({ where: { triggerId: recurring.id } })).toBe(1);
     });
 
     it("admits sessionIdle only for the current publisher fence and deduplicates replay", async () => {

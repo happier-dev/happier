@@ -92,9 +92,12 @@ async function inAccountLegacyUsageWriteLock<T>(
     }
 }
 
+export type NewLinkedUsageObservation = Readonly<{ sessionId: string; observedAt: number; turnId?: string }>;
+
 export type RecordUsageEventResult =
     | {
         ok: true;
+        newLinkedUsage?: readonly NewLinkedUsageObservation[];
         event: {
             id: string;
             createdAt: Date;
@@ -1021,6 +1024,7 @@ type NativeUsageBatchResult = {
     event?: Readonly<{ id: string; createdAt: Date }>;
     refusal?: UsageEventIngestRefusalCode;
     writeError?: { cause: unknown };
+    newLinkedUsage?: readonly NewLinkedUsageObservation[];
 };
 
 function recordNativeBatchWake(
@@ -1102,9 +1106,10 @@ export async function recordWorkflowPaidWorkUsageInTx(tx: Tx, input: Readonly<{
 export async function recordUsageEvent(accountId: string, incoming: UsageEventIngestRequest): Promise<RecordUsageEventResult> {
     if (incoming.source === PAID_AUTOMATIC_WORK_USAGE_SOURCE) return { ok: false, error: 'invalid-params' };
     if (incoming.subject && incoming.externalKey && !incoming.sessionId) {
-        const { event, refusal, writeError } = await recordNativeUsageEventBatch(accountId, [{ ...incoming, subject: incoming.subject }], () => false, 1);
+        const { event, refusal, writeError, newLinkedUsage } = await recordNativeUsageEventBatch(accountId, [{ ...incoming, subject: incoming.subject }], () => false, 1);
         if (writeError) throw writeError.cause;
-        return event ? { ok: true, event } : { ok: false, error: refusal ?? 'event-storage-rejected' };
+        return event ? { ok: true, event, ...(newLinkedUsage && { newLinkedUsage }) }
+            : { ok: false, error: refusal ?? 'event-storage-rejected' };
     }
     try {
         return await inTx(tx => recordUsageEventInTx(tx, accountId, incoming));
@@ -1206,8 +1211,18 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
         };
         const coalescedWakes = new Map<string, UsageEventIngestRequest>();
         const legacySources = new Map<string, UsageNativeAccountingSubject>();
-        const rememberChange = (request: UsageEventIngestRequest) => {
+        let newLinkedUsage: Map<string, NewLinkedUsageObservation> | undefined;
+        const rememberChange = (request: UsageEventIngestRequest, inserted: boolean) => {
             recordNativeBatchWake(coalescedWakes, request);
+            const sessionId = request.sessionId ?? request.subject?.linkedSessionId;
+            if (inserted && sessionId) {
+                const previous = newLinkedUsage?.get(sessionId);
+                if (!previous || request.observedAt > previous.observedAt) {
+                    (newLinkedUsage ??= new Map()).set(sessionId, {
+                        sessionId, observedAt: request.observedAt, turnId: request.turnId,
+                    });
+                }
+            }
             if (!sourceCoverage && request.subject) {
                 legacySources.set(nativeUsageCoverageKey(accountId, request.subject), request.subject);
             }
@@ -1274,7 +1289,7 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
                     addToNativeUsageSums(draft, record);
                 }
                 if (await settleTogether(async writeTx => { sums = await writeNativeUsageSumsInTx(writeTx, draft); })) {
-                    for (const row of prepared.slice(index, cursor)) rememberChange(row!.request);
+                    for (const row of prepared.slice(index, cursor)) rememberChange(row!.request, false);
                     settledEvent = nativeUsageSumRowFor(sums, sumRecords[cursor - 1]!);
                     acknowledgedCount += cursor - index;
                     index = cursor;
@@ -1309,7 +1324,7 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
                                 deferredCounters.sessionIds.add(row.linkedSessionId);
                                 deferredCounters.observedAts.push(new Date(row.request.observedAt));
                             }
-                            rememberChange(row.request);
+                            rememberChange(row.request, true);
                         }
                         acknowledgedCount += bulkRows.length;
                         index = cursor;
@@ -1351,7 +1366,7 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
             }
             settledEvent = result.event;
             if (batch.settled) existing.set(key, batch.settled);
-            if (batch.changed) rememberChange(batch.changed);
+            if (batch.changed) rememberChange(batch.changed, batch.existing === null);
             acknowledgedCount++;
             index++;
         }
@@ -1381,8 +1396,10 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
                 emitUsageEventAfterTransaction(tx, accountId, wakeRequest);
             }
         }
-        return outcome.refusal || outcome.writeError ? outcome
-            : { acknowledgedCount, ...(keyed.length === 1 && settledEvent ? { event: { id: settledEvent.id, createdAt: settledEvent.createdAt } } : {}) };
+        const linked = newLinkedUsage && { newLinkedUsage: [...newLinkedUsage.values()] };
+        return outcome.refusal || outcome.writeError ? { ...outcome, ...linked }
+            : { acknowledgedCount, ...linked,
+                ...(keyed.length === 1 && settledEvent ? { event: { id: settledEvent.id, createdAt: settledEvent.createdAt } } : {}) };
     });
 }
 
