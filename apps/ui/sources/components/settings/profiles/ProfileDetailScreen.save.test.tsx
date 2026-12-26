@@ -850,7 +850,8 @@ describe('Profile editor acknowledged save', () => {
         expect(saved.secretBindings).toEqual({});
 
         vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
-        const remove = screen.findByType(PageHeaderMenu).props.actions.find(action => action.id === 'delete');
+        const actions: React.ComponentProps<typeof PageHeaderMenu>['actions'] = screen.findByType(PageHeaderMenu).props.actions;
+        const remove = actions.find(action => action.id === 'delete');
         if (!remove) throw new Error('Expected the Team manager to have Delete');
         await act(async () => { await remove.onSelect(); });
         expect(artifacts.read(stored.id)).toBeNull();
