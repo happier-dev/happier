@@ -13,7 +13,7 @@ import type { SessionTerminalMemberV1 } from '@happier-dev/protocol/terminal/wor
 import { createDeferred, createMachineFixture, flushHookEffects, registerStandardCleanupTarget, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
-import { TerminalStreamReadResponseSchema, TERMINAL_STREAM_MAX_READ_BYTES, TERMINAL_STREAM_MAX_FRAME_DECODED_BYTES } from '@happier-dev/protocol/terminal/stream';
+import { TerminalStreamReadResponseSchema, TERMINAL_STREAM_MAX_READ_BYTES, TERMINAL_STREAM_MAX_FRAME_DECODED_BYTES, type TerminalStreamReadRequest } from '@happier-dev/protocol/terminal/stream';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { isRecoverableTerminalRpcError, resolveTerminalAutoRetryDelayMs, TERMINAL_AUTO_RETRY_MAX_ATTEMPTS } from '@/components/sessions/terminal/terminalRpcRecovery';
@@ -2095,25 +2095,35 @@ describe('useMachineTerminalSession', () => {
         const peer = await createPf56NativeTerminalPeer(homeIds.primary);
         onTestFinished(() => peer.dispose());
         const terminalId = peer.terminalId;
-        terminalOps.streamReadBytes.mockImplementation((_machineId, request) => peer.request(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, request));
+        let echo: { receipt: EmbeddedTerminalWriteCompleteEvent; atMs: number } | undefined;
+        const idleRead = createDeferred<{ request: TerminalStreamReadRequest; echoAtMs: number }>();
+        terminalOps.streamReadBytes.mockImplementation((_machineId: string, request: TerminalStreamReadRequest) => {
+            if (echo && request.byteOffset === echo.receipt.ackedByteOffset
+                && request.ackedByteOffset === request.byteOffset && request.surfaceEpoch === echo.receipt.writeGeneration) {
+                idleRead.resolve({ request, echoAtMs: echo.atMs });
+            }
+            return peer.request(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, request);
+        });
         terminalOps.streamCreditRead.mockImplementation((_machineId, request) => peer.request(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, request));
         terminalOps.streamSendInput.mockImplementation((_machineId, request) => peer.request(RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT, request));
         const terminal = new Terminal({ cols: 80, rows: 24 });
         onTestFinished(() => terminal.dispose());
-        let complete = (_event: EmbeddedTerminalWriteCompleteEvent) => {};
+        let complete: (event: EmbeddedTerminalWriteCompleteEvent) => void;
         const queue = createXtermWriteQueue({ write: (data, callback) => terminal.write(data, callback),
             schedule: () => {}, maxPendingBytes: TERMINAL_STREAM_MAX_READ_BYTES });
+        const burst = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ12345678';
+        const initialOutputParsed = createDeferred<void>();
         let parsed = '';
-        const generations: number[] = [];
         const renderer: EmbeddedTerminalRendererHandle = {
             write: data => { terminal.write(data); return true; },
             clear: () => { queue.clear(); terminal.clear(); },
             writeBytes: input => {
                 const event = buildXtermWriteCompleteEvent(input);
-                generations.push(input.writeGeneration);
                 queue.enqueue({ data: input.bytes, byteLength: input.bytes.length, onComplete: () => {
                     parsed += new TextDecoder().decode(input.bytes);
+                    if (!echo && parsed.includes(burst)) echo = { receipt: event, atMs: Date.now() };
                     complete(event);
+                    initialOutputParsed.resolve();
                 } });
                 queue.flush();
                 return queuedWriteResult;
@@ -2121,27 +2131,26 @@ describe('useMachineTerminalSession', () => {
         };
         const terminalRef = { current: renderer };
         const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
-        const hook = await renderHook(() => useMachineTerminalSession({ machineId: 'machine', serverId: homeIds.primary,
-            cwd: '/repo', terminalKey: 'pf56-native-burst', terminalRef, attachedTerminalId: terminalId }));
-        complete = event => hook.getCurrent().onWriteComplete(event);
+        const hook = await renderHook(() => {
+            const session = useMachineTerminalSession({ machineId: 'machine', serverId: homeIds.primary,
+                cwd: '/repo', terminalKey: 'pf56-native-burst', terminalRef, attachedTerminalId: terminalId });
+            // Acknowledge the first write even when it finishes before renderHook returns.
+            complete = session.onWriteComplete;
+            return session;
+        });
         terminal.onData(data => hook.getCurrent().onInput(data));
-        await vi.waitFor(() => expect(terminalOps.streamReadBytes).toHaveBeenCalled());
+        await initialOutputParsed.promise;
         expect(hook.getCurrent().error).toBeNull();
-        const burst = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ12345678';
         const started = Date.now();
         await act(async () => { for (const character of burst) terminal.input(character); });
         const inputElapsedMs = Date.now() - started;
         expect(inputElapsedMs).toBeLessThan(1000);
-        await vi.waitFor(() => expect(parsed).toContain(burst));
-        const echoElapsedMs = Date.now() - started;
+        // The idle clock starts once the read that credits the complete echo is pending.
+        const { request: finalRead, echoAtMs } = await idleRead.promise;
+        const echoElapsedMs = echoAtMs - started;
         const sent = terminalOps.streamSendInput.mock.calls.map(([, request]) => request.event.text ?? '').join('');
         expect(sent).toBe(burst);
-        await vi.waitFor(() => expect(terminalOps.streamReadBytes.mock.calls.at(-1)?.[1]).toMatchObject({
-            byteOffset: expect.any(Number), ackedByteOffset: expect.any(Number), surfaceEpoch: generations.at(-1),
-        }));
         const reads = terminalOps.streamReadBytes.mock.calls.length;
-        const finalRead = terminalOps.streamReadBytes.mock.calls.at(-1)?.[1];
-        expect(finalRead.ackedByteOffset).toBe(finalRead.byteOffset);
         vi.useFakeTimers();
         await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
         expect(terminalOps.streamReadBytes).toHaveBeenCalledTimes(reads);
@@ -2154,7 +2163,7 @@ describe('useMachineTerminalSession', () => {
             inputElapsedMs, echoElapsedMs, outputReadsBeforeIdle: reads, additionalReadsDuringIdle: 0,
             idleUiClockMs: 60_000, outputReadsAfterRearm: terminalOps.streamReadBytes.mock.calls.length,
             byteOffset: finalRead.byteOffset, ackedByteOffset: finalRead.ackedByteOffset,
-            surfaceEpoch: finalRead.surfaceEpoch, parserGeneration: generations.at(-1),
+            surfaceEpoch: finalRead.surfaceEpoch, parserGeneration: echo?.receipt.writeGeneration,
             inputRecoveryAvailable: hook.getCurrent().inputRecoveryAvailable,
         }));
         await hook.unmount();
