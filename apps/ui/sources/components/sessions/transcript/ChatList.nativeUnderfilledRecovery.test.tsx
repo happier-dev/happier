@@ -12,7 +12,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import {
-    buildFlashListChatListItems,
     flashListChatListHarnessState,
     renderChatList,
     requireCapturedLegendListProps,
@@ -29,46 +28,12 @@ const loadOlderMessagesSpy = vi.hoisted(() => vi.fn(async () => (
 
 installFlashListChatListCommonModuleMocks();
 
-vi.mock('@/components/sessions/chatListItems', () => ({
-    buildChatListItems: buildFlashListChatListItems,
-    buildChatListItemsCached: (options: Parameters<typeof buildFlashListChatListItems>[0]) => ({
-        cache: null,
-        items: buildFlashListChatListItems(options),
-    }),
-}));
-
 vi.mock('@/sync/sync', async () => (
     (await import('@/dev/testkit/harness/chatListHarness')).createFlashListChatListSyncModuleMock({
         getSessionViewport: () => null,
         loadOlderMessages: loadOlderMessagesSpy,
     })
 ));
-
-vi.mock('./ChatFooter', () => ({
-    ChatFooter: () => React.createElement('ChatFooter'),
-}));
-
-vi.mock('./MessageView', () => ({
-    MessageView: () => React.createElement('MessageView'),
-    MessageViewWithSessionCommon: () => React.createElement('MessageViewWithSessionCommon'),
-}));
-
-vi.mock('@/components/sessions/transcript/turns/TurnView', () => ({
-    TurnView: () => React.createElement('TurnView'),
-    TurnViewWithSessionCommon: () => React.createElement('TurnViewWithSessionCommon'),
-}));
-
-vi.mock('@/components/sessions/pending/PendingMessagesTranscriptBlock', () => ({
-    PendingMessagesTranscriptBlock: () => React.createElement('PendingMessagesTranscriptBlock'),
-}));
-
-vi.mock('@/components/sessions/actions/SessionActionDraftCard', () => ({
-    SessionActionDraftCard: () => React.createElement('SessionActionDraftCard'),
-}));
-
-vi.mock('@/sync/domains/state/agentStateCapabilities', () => ({
-    getPermissionsInUiWhileLocal: () => ({}),
-}));
 
 vi.mock('@/components/markdown/enriched/preloadEnrichedMarkdownRuntime', () => ({
     isEnrichedMarkdownRuntimePreloaded: () => true,
@@ -78,16 +43,34 @@ vi.mock('@/components/markdown/enriched/preloadEnrichedMarkdownRuntime', () => (
 
 const { ChatList } = await import('./ChatList');
 
+/** A run of tool calls, which the real transcript builder collapses into one short group. */
+function createTerminalToolMessage(index: number) {
+    return {
+        kind: 'tool-call',
+        id: `tool-${index}`,
+        localId: null,
+        createdAt: index + 1,
+        seq: index + 1,
+        children: [],
+        tool: {
+            name: 'Bash',
+            state: 'completed',
+            input: { command: 'pwd' },
+            createdAt: index + 1,
+            startedAt: index + 1,
+            completedAt: index + 1,
+            description: null,
+        },
+    };
+}
+
 describe('ChatList native transcript that shrinks below one viewport after opening', () => {
     beforeEach(() => {
         resetLegendChatListHarness({ platformOs: 'ios' });
         loadOlderMessagesSpy.mockClear();
         flashListChatListHarnessState.sessionMessagesState = {
             isLoaded: true,
-            messages: [
-                { kind: 'user-text', id: 'oldest', localId: null, createdAt: 1, text: 'first' },
-                { kind: 'agent-text', id: 'newest', localId: null, createdAt: 2, text: 'second', isThinking: false },
-            ],
+            messages: Array.from({ length: 9 }, (_, index) => createTerminalToolMessage(index)),
         };
     });
 

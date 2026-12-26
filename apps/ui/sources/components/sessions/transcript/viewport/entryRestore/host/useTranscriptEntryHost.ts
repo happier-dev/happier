@@ -1299,6 +1299,8 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
                 let transientRetries = 0;
                 let contentHeightBaselinePx = deps.listContentHeightRef.current;
                 while (!signal.aborted) {
+                    // A jump or target window that took over mid-fill owns its own loading.
+                    if (deps.jumpToSeqActiveRef.current || deps.activeTargetWindowTargetRef.current) break;
                     if (isInitialFillSufficient() && deps.committedMessagesCount > 0) break;
                     if (loadsWithoutProgress >= maxNoProgressLoads) break;
                     if (Date.now() >= absoluteFillDeadlineMs) break;
@@ -1336,9 +1338,11 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
             }
         })(), { tag: 'ChatList.postSettleFillToScrollable' });
     }, [
+        deps.activeTargetWindowTargetRef,
         deps.committedMessagesCount,
         deps.firstListPaintObservedRef,
         deps.initialFillAbortRef,
+        deps.jumpToSeqActiveRef,
         deps.listContentHeightRef,
         deps.loadOlder,
         deps.waitForNextVisualUpdate,

@@ -680,6 +680,36 @@ describe('useTranscriptEntryHost initial fill sufficiency (S-L/S-M)', () => {
         expect(harness.isScrollable()).toBe(true);
     });
 
+    it.each(['ios', 'web'] as const)('stops the post-settle fill when a target window takes over mid-fill (%s)', async (platformOS) => {
+        Object.defineProperty(Platform, 'OS', { value: platformOS, configurable: true });
+        const harness = createFillHarness({
+            layoutHeightPx: 600,
+            initialContentHeightPx: platformOS === 'ios' ? 900 : 200,
+            contentGrowthPerLoadPx: [50, 50, 50, 50],
+            loadDurationMs: 100,
+        });
+        const loadPage = harness.loadOlder.getMockImplementation()!;
+        harness.loadOlder.mockImplementation(async (options) => {
+            // The reader jumps while the first page is loading.
+            harness.deps.activeTargetWindowTargetRef.current = { kind: 'seq', seq: 1 };
+            return loadPage(options);
+        });
+        const hook = await renderHook(
+            (deps: EntryHostDeps) => useTranscriptEntryHost(deps),
+            { initialProps: harness.deps },
+        );
+        if (platformOS === 'ios') {
+            harness.listContentHeightRef.current = 300;
+            await hook.rerender({ ...harness.deps, listContentHeight: 300 });
+        }
+        await vi.waitFor(() => {
+            expect(harness.loadOlder).toHaveBeenCalled();
+        });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        expect(harness.loadOlder).toHaveBeenCalledTimes(1);
+    });
+
     it('does not re-expand a tool group the reader collapsed after a scrollable native open', async () => {
         const harness = createFillHarness({
             layoutHeightPx: 600,
