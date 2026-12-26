@@ -108,6 +108,14 @@ it('says what changes and what does not, and adopts once every captured variable
     ] });
 });
 
+it('says why a Compose project cannot be read and what to do about it', async () => {
+  adoptionTransport.mockResolvedValue({ ok: false, errorCode: 'compose_source_unavailable', error: 'The native Compose source is unavailable' });
+  const screen = await renderScreen(<MachineServiceAdoptionReview serverId={serverId} machineId={machineId}
+    machineName="shop-prod" service={row()} onClose={() => {}} execute={createFrontDoorActionExecute()} />);
+  await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-adopt.read-failed')).not.toBeNull());
+  expect(screen.getTextContent()).toContain(t('machineServices.adopt.reason.composeFiles', { service: 'analytics' }));
+});
+
 it('keeps a partial adoption in its own words and continues it with Try again', async () => {
   let applies = 0;
   adoptionTransport.mockImplementation(async ({ payload }: { payload: { mode: string } }) => {

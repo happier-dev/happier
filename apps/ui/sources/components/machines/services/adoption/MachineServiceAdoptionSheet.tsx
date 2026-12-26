@@ -327,6 +327,7 @@ function AdoptionBody(props: Props & Partial<Pick<CustomModalInjectedProps, 'set
 function failureReason(code: string, service: string, machine: string, fallback?: string): string {
   switch (code) {
     case 'approval_stale': return t('machineServices.adopt.reason.changed', { service });
+    case 'compose_source_unavailable': return t('machineServices.adopt.reason.composeFiles', { service });
     case 'secret_binding_required': return t('machineServices.adopt.reason.variables');
     case 'unsupported_action':
     case 'service_admission_unavailable': return t('machineServices.adopt.reason.unsupported', { machine });
