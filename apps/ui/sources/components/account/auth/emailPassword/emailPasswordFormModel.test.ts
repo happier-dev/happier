@@ -152,8 +152,8 @@ describe('native email/password failure copy', () => {
             .toBe('settingsAccount.nativePassword.cancelled');
         expect(describeEmailPasswordFailure(new HappyError('stale', false, { code: 'identity_changed' })).messageKey)
             .toBe('settingsAccount.nativePassword.revisionConflict');
-        expect(describeEmailPasswordFailure(new HappyError('last method', false, { code: 'last_login_method' })).messageKey)
-            .toBe('settingsAccount.nativePassword.removePasswordConsequence');
+        expect(describeEmailPasswordFailure(new HappyError('last method', false, { code: 'last_login_method', status: 409 })).messageKey)
+            .toBe('homeGovernance.certificate.mappingReview.lastLogin');
         expect(describeEmailPasswordFailure(new HappyError('pending', false, { code: 'approval_pending' })).messageKey)
             .toBe('settingsAccount.nativePassword.approvalPending');
         expect(describeEmailPasswordFailure(new HappyError('wrong origin', false, { code: 'approval_binding_mismatch' })).messageKey)

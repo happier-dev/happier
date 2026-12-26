@@ -199,7 +199,7 @@ export function describeEmailPasswordFailure(
         return { field: 'form', messageKey: 'settingsAccount.nativePassword.revisionConflict' };
     }
     if (code === 'last_login_method') {
-        return { field: 'form', messageKey: 'settingsAccount.nativePassword.removePasswordConsequence' };
+        return { field: 'form', messageKey: 'homeGovernance.certificate.mappingReview.lastLogin' };
     }
     if (code === 'email_delivery_unavailable') {
         return { field: 'form', messageKey: 'settingsAccount.nativePassword.emailNotSetUp' };
