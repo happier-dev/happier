@@ -1363,6 +1363,24 @@ describe("isolated public viewer browser boundary", () => {
         ])).toEqual([[null, "true", "grant"], ["9", "true", "grant"], [null, "true", "grant"], ["3", "true", "grant"], [null, "true", "grant"]]);
     });
 
+    it("says that an empty Session has no messages until the first one arrives", () => {
+        const { root, elements } = createBrowserBoundary();
+        const render = (texts: readonly string[], loadEarlier?: () => void) => renderPublicShareViewer(root as unknown as HTMLElement, {
+            status: 'ready', title: 'Shared Session', text: '',
+            messages: texts.map((text, index) => ({ id: `m${index}`, publishedSessionId: 'session', seq: index + 1, localId: null, createdAt: index + 1,
+                raw: { role: 'user', content: { type: 'text', text } }, reference: null })),
+            nextBeforeSeq: null, messagesAccessToken: null,
+        }, loadEarlier);
+        const empty = () => attachedElements(elements).some(element => element.textContent === 'No messages yet');
+        render([]);
+        expect(empty()).toBe(true);
+        render(['First words']);
+        expect(openedTexts(elements)).toEqual(['First words']);
+        expect(empty()).toBe(false);
+        render([], () => {});
+        expect(empty()).toBe(false);
+    });
+
     it("completes a streaming reply already shown by Show newer messages", async () => {
         const { elements, document, detached } = createBrowserBoundary();
         const page = (reply?: string) => Response.json({

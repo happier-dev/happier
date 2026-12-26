@@ -484,6 +484,13 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
         .sort(([, left], [, right]) => compareTranscriptMessagesOldestFirst(left, right))
         .map(([element]) => element);
     const children = [head, ...elements];
+    if (elements.length === 0 && !action) {
+        const empty = document.createElement('section');
+        const note = document.createElement('p');
+        note.textContent = 'No messages yet';
+        empty.append(note);
+        children.push(empty);
+    }
     if (action) {
         const button = document.createElement('button');
         button.type = 'button'; button.textContent = 'Load earlier messages';
