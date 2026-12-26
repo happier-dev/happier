@@ -14,6 +14,8 @@ import { resolveActionExecutionFailureMessage, resolvePluginOwnFailureText } fro
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
+import { OpenProjectRefusalV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { projectOpenRefusalPresentation } from '@/components/projects/activation/projectOpenRefusalPresentation';
 import { describeAgentIsolationUnavailable } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import { MachineAgentIsolationSetResultV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
@@ -270,11 +272,16 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
     const isolation = snapshot.actionId === MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1
         ? MachineAgentIsolationSetResultV1Schema.safeParse(unwrapResult(snapshot)) : null;
     const isolationStatus = isolation?.success && isolation.data.kind === 'failed' ? isolation.data.status : undefined;
+    // A Project that could not be opened says what the Open dialog says for the same refusal.
+    const refusedOpen = snapshot.actionId === 'projects.open' ? OpenProjectRefusalV1Schema.safeParse(unwrapResult(snapshot)) : null;
+    const openRefusal = refusedOpen?.success ? projectOpenRefusalPresentation(refusedOpen.data.code, null,
+        refusedOpen.data.remediation, null, refusedOpen.data.failureCause) : null;
     const refusedStart = snapshot.actionId === 'session.spawn_new' ? readSessionSpawnNewFailure(snapshot.result) : null;
     const launchCode = refusedStart && 'launchError' in refusedStart ? refusedStart.launchError?.code : undefined;
     return {
         // Unscoped Actions can retain a richer result, such as a session launch failure.
         reason: isolationStatus ? describeAgentIsolationUnavailable(isolationStatus)
+            : openRefusal ? [openRefusal.title, openRefusal.description].filter(Boolean).join('\n')
             : describeMachineRestartBlockedFailure(errorCode, unwrapResult(snapshot)) ?? (scope ? reason : resolveActionExecutionFailureMessage({ ok: true, result: snapshot.result }, reason, { spawnCodePlacement: 'details' }) ?? reason),
         technicalLines: own?.original
             ? [{ key: 'message', label: t('approvals.failureTechnicalLabels.reason'), value: own.original }, ...presented.technicalDetails]

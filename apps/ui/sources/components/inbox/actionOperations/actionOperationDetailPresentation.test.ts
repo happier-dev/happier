@@ -38,6 +38,15 @@ describe('action operation detail presentation', () => {
         expect(failure?.reason).toBe(t('projects.open.githubRateLimited'));
     });
 
+    it('says why a Project could not be opened, in the words of the Open dialog', () => {
+        const failure = presentFailure(ActionOperationSnapshotV1Schema.parse(operation({
+            actionId: 'projects.open', state: 'failed', settledAt: 2_000,
+            error: { errorCode: 'destination_exists', error: 'destination_exists' },
+            result: { kind: 'refused', code: 'destination_exists' },
+        })));
+        expect(failure?.reason).toBe(`${t('projects.open.destinationExists')}\n${t('projects.open.destinationExistsHint')}`);
+    });
+
     it('shows the typed recovery for a settled deployment activation failure', () => {
         // Round 17's failed staging activation, with fixture identities and no raw Compose output.
         const failureCause = {
