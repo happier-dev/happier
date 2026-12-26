@@ -610,6 +610,7 @@ export function buildCommandPaletteCommands(
       const selectedSessionCommand = params.sessionActionTargets?.length
         ? params.sessionCommands?.find(command => command.id === `session.action:${entry.spec.id}`) : undefined;
       if (params.sessionActionTargets?.length && !selectedSessionCommand) continue;
+      if (entry.intent === 'delegate' && !activeSessionId && !selectedSessionCommand) continue;
       cmds.push({
         id: `action:${entry.spec.id}`,
         actionSpecId: entry.spec.id,

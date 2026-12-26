@@ -1234,6 +1234,7 @@ describe('buildCommandPaletteCommands', () => {
     const matching = filterSelectionListSections(buildCommandPaletteSelectionListSections(cmds), 'Start a review');
     expect(matching.flatMap(section => section.kind === 'static' ? section.options.map(option => option.id) : []))
       .toContain('command:action:review.start');
+    expect(cmds.some(command => command.id === 'action:subagents.delegate.start')).toBe(false);
 
     createSessionActionDraftSpy.mockClear();
     await startReview!.action();
