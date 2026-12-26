@@ -147,9 +147,9 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         }
     });
 
-    it('sends the open Browser drawing with a spoken turn and retires it when the drawing changes', async () => {
+    it('sends the open Browser drawing and retires its geometry when the drawing or source page changes', async () => {
         const { feature, selection, attempt } = await mountedBrowser('see');
-        const { stopControl, readView } = await mountBrowserControl(selection);
+        const { stopControl, navigate, readView } = await mountBrowserControl(selection);
         const { adapter, stopAnnotation } = await mountBrowserDraft(selection, readView);
         const pngWithMark = Uint8Array.of(1, 2, 3);
         const stroke = vi.fn();
@@ -192,9 +192,16 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: {
                 id: 'target-2', kind: 'ellipse', rect: { x: 0, y: 0, width: 1, height: 1 }, color: 'blue', size: 'm',
             } }] });
-            await expect(feature.prepareSharedSpokenTurn('edited', 'Happier Voice', attempt.signal))
-                .resolves.toMatchObject({ status: 'sent', result: { images: [{ bytes: pngWithMark }] } });
+            const edited = await feature.prepareSharedSpokenTurn('edited', 'Happier Voice', attempt.signal);
+            expect(edited).toMatchObject({ status: 'sent', result: { images: [{ bytes: pngWithMark }] } });
             expect(observation.result.source.isCurrent?.()).toBe(false);
+            if (edited?.status !== 'sent') throw new Error('Expected the edited Browser picture');
+            navigate();
+            expect(edited.result.source.isCurrent?.()).toBe(false);
+            stroke.mockClear();
+            await expect(feature.prepareSharedSpokenTurn('new-page', 'Happier Voice', attempt.signal))
+                .resolves.toEqual({ status: 'refused', code: 'observation_unavailable' });
+            expect(stroke).not.toHaveBeenCalled();
         } finally {
             vi.unstubAllGlobals();
             stopAnnotation();

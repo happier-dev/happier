@@ -15,7 +15,6 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
 import { t } from '@/text';
-import { findLast } from '@/utils/findLast';
 
 type SendOptions = NonNullable<Parameters<typeof createFrontDoorActionExecute>[1]>;
 
@@ -73,26 +72,27 @@ async function readHeldRecording(share: VoiceVisualComputerBinding, recordingId:
     const { machineId } = share.source;
     const { serverId, accountId } = share.accountScope;
     const execute = createFrontDoorActionExecute();
-    // Its Machine keeps the clips of this share; the last finished one is what the call holds.
-    const readLatest = async () => {
+    // Its Machine keeps the clips of this share. The review stays with the recording it opened.
+    const readReviewedRecording = async () => {
         const listed = await execute(recordingIds.list, { machineId, sourceId: share.sourceId }, {
             surface: 'ui', authority: 'present_user', defaultSessionId: null, serverId, runtimeAccountId: accountId, expectedAccountId: accountId,
             externalActionTarget: { kind: 'machine', machineId }, signal,
         });
         if (!listed.ok) return listed;
-        const recording = findLast(readComputerRecordings(listed.result), isFinishedComputerCapture);
-        return recording?.recordingId === recordingId ? { ok: true as const, recording } : unavailable;
+        const recording = readComputerRecordings(listed.result).find(candidate =>
+            candidate.recordingId === recordingId && isFinishedComputerCapture(candidate));
+        return recording ? { ok: true as const, recording } : unavailable;
     };
-    const latest = await readLatest();
-    if (!latest.ok) return latest;
+    const reviewed = await readReviewedRecording();
+    if (!reviewed.ok) return reviewed;
     const account = await captureLazyActionAccountContext(serverId, signal);
     try {
         const opened = await openComputerRecording({ recording: { machineId, sourceId: share.sourceId, recordingId }, execute,
             accountLifetime: account.accountLifetime, maxBytes: readAttachmentsUploadConfig().maxFileBytes, signal });
         if (!opened.ok) return opened;
-        const { durationMs } = latest.recording;
+        const { durationMs } = reviewed.recording;
         return { ok: true, source: opened.source, label: joinHappierFacts(opened.source.name, durationMs ? formatPlaybackTime(durationMs / 1000) : null),
-            refusal: async () => { const now = await readLatest(); return now.ok ? null : now; } };
+            refusal: async () => { const current = await readReviewedRecording(); return current.ok ? null : current; } };
     } finally { account.dispose(); }
 }
 

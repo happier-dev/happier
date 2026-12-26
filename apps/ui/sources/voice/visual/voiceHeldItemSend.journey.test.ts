@@ -130,9 +130,10 @@ async function startCall({ recordingAsks = false, answerIsLost = false, targetSl
             appendFrame() {},
             async finish() {
                 const path = join(directory, `encoded-${++clips}.mp4`);
-                await writeFile(path, mp4HeaderFixture);
+                const bytes = clips === 1 ? mp4HeaderFixture : Buffer.concat([mp4HeaderFixture, Buffer.from([clips])]);
+                await writeFile(path, bytes);
                 return { source: { kind: 'local-file' as const, path, mimeType: 'video/mp4' as const },
-                    byteSize: mp4HeaderFixture.length, cleanup: () => rm(path, { force: true }) };
+                    byteSize: bytes.length, cleanup: () => rm(path, { force: true }) };
             },
             async discard() {},
         }), { resolveOutputMimeType: async () => 'video/mp4' as const }),
@@ -509,7 +510,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
     });
 
-    it.each([{ replaced: false }, { replaced: true }])('names the recording in the approval and sends only that one, replaced meanwhile: $replaced', async ({ replaced }) => {
+    it.each([{ newer: false }, { newer: true }])('names the recording in the approval and sends that one, a newer one finished meanwhile: $newer', async ({ newer }) => {
         // Messages by voice are allowed here. A misheard name must still not carry the screen to someone else's Session.
         await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'allowed');
         const recordingId = await held.record();
@@ -520,16 +521,11 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(upload).not.toHaveBeenCalled();
         // The model has the words from its tool result; the host doesn't say them a second time.
         expect(held.spoken).toEqual([]);
-        if (replaced) await held.record();
+        if (newer) expect(await held.record()).not.toBe(recordingId);
         await approve();
         const { text } = await held.ending();
-        if (!replaced) {
-            expect(text).toContain('It is the Save button.');
-            return expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
-        }
-        expect(text).toContain('target_unavailable');
-        expect(upload).not.toHaveBeenCalled();
-        expect(held.received).toEqual([]);
+        expect(text).toContain('It is the Save button.');
+        expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
     });
 
     it('shows what goes where beside Mute and End, and sends on the tap', async () => {
