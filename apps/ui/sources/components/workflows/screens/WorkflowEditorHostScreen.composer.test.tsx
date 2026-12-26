@@ -1515,6 +1515,8 @@ describe('editor workflow composer', () => {
             } }] });
             changeWhere({ machineId: 'machine-1', directory: '/repo' });
         });
+        await screen.pressByTestIdAsync('workflow-editor-view:flow');
+        expect(screen.findHostByTestId('workflow-editor-flow-node-review')).not.toBeNull();
         const { router } = await import('expo-router');
         vi.mocked(router.push).mockClear();
         await screen.pressByTestIdAsync('workflow-editor-test-run');
@@ -1532,6 +1534,15 @@ describe('editor workflow composer', () => {
         expect(readWait().document.text).toBe('Unsaved changes');
         expect(router.push).not.toHaveBeenCalled();
         expect(definitionWrites()).toHaveLength(0);
+        await waitForHomeGovernance(() => {
+            expect(home.requestsFor(storageRoute).map(request => request.input)).toContainEqual(
+                expect.objectContaining({ operation: 'invocations.list', cursor: 'second-page' }),
+            );
+        });
+        expect(home.requestsFor(storageRoute).map(request => request.input)).not.toContainEqual(
+            expect.objectContaining({ operation: 'invocations.list', progressEnvelopes: true }),
+        );
+        await screen.pressByTestIdAsync('workflow-editor-view:steps');
         await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-test-review-status')).not.toBeNull());
         await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-test-review-duration')).not.toBeNull());
         expect(screen.findByTestId('workflow-editor-test-review-output-body')).not.toBeNull();

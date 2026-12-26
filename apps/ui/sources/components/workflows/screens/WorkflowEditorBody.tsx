@@ -1138,6 +1138,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     }, []);
     const phoneNavigation = useDeviceType() === 'phone';
     const shownView = resolveShownWorkflowEditorView(props.view, phoneNavigation);
+    const stepsHidden = shownView !== 'steps';
     /** Field-level issues stay silent until an explicit Run or Save is refused (B3). */
     const [issuesRevealed, setIssuesRevealed] = React.useState(false);
     /**
@@ -1592,7 +1593,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     );
     const testRunSelected = props.testRunId != null && props.testRunId === stepIoRunId;
     const runDefinition = inspectedRun.detail?.definition ?? (testRunSelected ? props.testRunDefinition ?? null : null);
-    const testRunPresentation = useWorkflowTestRunPresentation({ runId: testRunSelected ? stepIoRunId : null,
+    const testRunPresentation = useWorkflowTestRunPresentation({ runId: testRunSelected && !stepsHidden ? stepIoRunId : null,
         definition: runDefinition, editable: documentEditable,
         history: inspectedRun.history, lifetime: inspectedRun.lifetime });
     const documentPresentation = testRunSelected ? testRunPresentation : props.documentPresentation;
@@ -2151,7 +2152,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
 
     // Steps stays mounted across a narrow page's List | Flow switch, so its place and open cards hold;
     // Flow holds no editing state and mounts on demand. The same Flow can also be opened beside Steps.
-    const stepsHidden = shownView !== 'steps';
     const desktopCanvasFullBleed = shownView === 'flow' && !compactLayout;
     const stepsPresentation = (
         <View
