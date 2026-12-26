@@ -87,6 +87,7 @@ export function resolveSessionViewRuntimeDisplayState(input: Input): SessionView
     }
 
     const localControlState = getSessionLocalControlState(input.session);
+    const isVoiceHistory = isVoiceConversationHistorySessionMetadata(readSessionOwnerMetadataView(input.session));
     const transcriptInteraction = deriveTranscriptInteractionFromSession({
         access: input.session.access,
         active: input.session.active,
@@ -101,7 +102,9 @@ export function resolveSessionViewRuntimeDisplayState(input: Input): SessionView
         localLaunchStarting: input.localLaunchStarting,
         // Whether an Agent can resume is read from its computer: until the list is read, a no is no verdict yet.
         isResumable: input.isResumable === false && input.machineListing === 'unread' ? null : input.isResumable,
-        isMachineOnline: input.machineReachability === 'unknown' ? null : input.isMachineReachable,
+        isMachineOnline: input.machineReachability === 'unknown'
+            || (input.isResumable === false && (input.machineListing !== 'listed' || isVoiceHistory))
+            ? null : input.isMachineReachable,
         isArchived: input.session.archivedAt != null,
         allowInputWhileInactive: input.allowInputWhileInactive,
         externalWayForward: hasExternalWayForward(input),
@@ -111,7 +114,7 @@ export function resolveSessionViewRuntimeDisplayState(input: Input): SessionView
         ? { title: t('session.machineDeleted'), body: t('session.machineDeletedBody') }
         : inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn'
         ? { title: t('session.accessWithdrawn'), body: t('session.accessWithdrawnBody', { machine: input.machineName }) }
-        : inactiveUi.noticeKind === 'not-resumable' && isVoiceConversationHistorySessionMetadata(readSessionOwnerMetadataView(input.session))
+        : inactiveUi.noticeKind === 'not-resumable' && isVoiceHistory
         // A kept call has no Agent whose context could be restored; it ended, as the Voice card says.
         ? { title: t('voicePresence.ended'), body: '' }
         : inactiveUi.noticeKind === 'not-resumable'

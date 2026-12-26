@@ -7121,7 +7121,7 @@ const externalSessionOperationTranslations = { zhHans: {
         `在这台机器上找不到原始会话记录。云端副本已于 ${date} 删除。`,
     sharingTranscriptUnavailable: '会话记录不可用。此旧版关联会话没有安全保存的记录。',
     sharingSharedUpTo: ({ time }: { time: string }) => `已共享至 ${time}`,
-    sharingSnapshotFrom: ({ time }: { time: string }) => `${time} 的快照`,
+    sharingSnapshotFrom: ({ time }: { time: string }) => `快照 · ${time}`,
     sharingUpdateSharedCopy: '更新共享副本',
     sharingUpdateSharedCopyDescription: '使用来源中的最新会话记录刷新共享快照。',
     sharingSourceMachineMissing: '来源机器不可用。请先将其重新连接到 Happier，然后再试。',

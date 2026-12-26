@@ -32,7 +32,7 @@ it('publishes controlled text to its memoized input leaf in the parent commit', 
 it('computes draft presence once per text update for multiple permission cards', async () => {
     const textSource = createComposerTextStore('');
     const composer: MountedPermissionComposer = { kind: 'mounted', sessionId: 's1', targets: [], textSource,
-        hasNonTextDraft: false, attachmentState: 'ready', uploadingAttachmentCount: 0, recoveringDelivery: false, redirect() {} };
+        readRedirectDraftPresent: textSource.getHasText, attachmentState: 'ready', uploadingAttachmentCount: 0, recoveringDelivery: false, redirect() {} };
     const payload = ` ${'Draft guidance '.repeat(512)} `;
     const originalTrim = String.prototype.trim;
     let payloadTrims = 0;

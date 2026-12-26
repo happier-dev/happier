@@ -7248,7 +7248,7 @@ const externalSessionOperationTranslations = { pl: {
         `Nie znaleziono oryginalnej transkrypcji na tej maszynie. Kopia w chmurze została usunięta ${date}.`,
     sharingTranscriptUnavailable: 'Transkrypcja jest niedostępna. Ta starsza połączona sesja nie ma bezpiecznej, zapisanej transkrypcji.',
     sharingSharedUpTo: ({ time }: { time: string }) => `Udostępniono do ${time}`,
-    sharingSnapshotFrom: ({ time }: { time: string }) => `Migawka z ${time}`,
+    sharingSnapshotFrom: ({ time }: { time: string }) => `Migawka · ${time}`,
     sharingUpdateSharedCopy: 'Zaktualizuj udostępnioną kopię',
     sharingUpdateSharedCopyDescription: 'Odśwież udostępnioną migawkę najnowszą transkrypcją ze źródła.',
     sharingSourceMachineMissing: 'Maszyna źródłowa jest niedostępna. Przed ponowną próbą połącz ją ponownie z Happier.',

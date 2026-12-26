@@ -158,6 +158,15 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
         expect(resolveNotice({ externalControlFooter: importingFooter })).toBeNull();
     });
 
+    it('shows the offline computer notice for an inactive OpenCode transcript', () => {
+        expect(resolveNotice({
+            providerName: 'OpenCode', isMachineReachable: false, machineReachability: 'unreachable',
+        })).toEqual({
+            title: t('session.machineOfflineNoticeTitle'),
+            body: t('session.machineOfflineNoticeBody', { machine: 'NLDW4' }),
+        });
+    });
+
     it('yields to a pending operation card even when the row is withheld', () => {
         expect(resolveNotice({ externalOperationBlocksNewOperation: true })).toBeNull();
     });

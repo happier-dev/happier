@@ -158,9 +158,11 @@ function presentSessionForkFailure(failure: SessionForkStrategyFailure): Readonl
     }
     const action = failure.actionFailure;
     const presented = action ? presentActionFailureOutcome(action, undefined, failure.message ?? undefined) : null;
+    const offline = action?.errorCode === 'machine_offline';
     return {
-        sentence: (failure.errorDetail ? failure.message : null) || presented?.reason || failure.message
-            || t('session.forking.strategy.failure.generic'),
+        sentence: offline ? `${t('newSession.machineOfflineInlineTitle')}\n${t('newSession.machineOfflineInlineBody')}`
+            : (failure.errorDetail ? failure.message : null) || presented?.reason || failure.message
+                || t('session.forking.strategy.failure.generic'),
         technicalDetails: action && presented ? { code: action.errorCode, context: Object.fromEntries(presented.technicalDetails
             .filter(line => line.key !== 'failure-code').map(line => [line.label, line.value])) } : null,
     };

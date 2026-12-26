@@ -119,7 +119,7 @@ export const en = {
         `The original transcript could not be found on this machine. The cloud copy was removed on ${date}.`,
     sharingTranscriptUnavailable: 'Transcript unavailable. This legacy linked session has no safe persisted transcript.',
     sharingSharedUpTo: ({ time }: { time: string }) => `Shared up to ${time}`,
-    sharingSnapshotFrom: ({ time }: { time: string }) => `Snapshot from ${time}`,
+    sharingSnapshotFrom: ({ time }: { time: string }) => `Snapshot · ${time}`,
     sharingUpdateSharedCopy: 'Update shared copy',
     sharingUpdateSharedCopyDescription: 'Refresh the shared snapshot with the latest source transcript.',
     sharingSourceMachineMissing: 'The source machine is unavailable. Reconnect it to Happier before trying again.',

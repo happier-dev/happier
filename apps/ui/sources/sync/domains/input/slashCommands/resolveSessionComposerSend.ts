@@ -1,10 +1,12 @@
 import { parseSessionSlashCommand } from './parseSessionSlashCommand';
 import type { ActionId} from '@happier-dev/protocol/actions/actionIds';
+import { parseCompact } from '@happier-dev/protocol/sessions/messages/special-commands';
 import type { PromptInvocationBehaviorV1, PromptInvocationsV1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
 import { isPromptInvocationAvailable, normalizePromptInvocationTokenV1, RESERVED_PROMPT_INVOCATION_TOKENS_V1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
 import { findBuiltInPrompt } from './builtInPrompts';
 import { renderPromptTemplateTextV1 } from './renderPromptTemplateTextV1';
 import { isExecutionRunsFeatureAction } from '@/sync/domains/actions/isExecutionRunsFeatureAction';
+import { resolvePromptInvocationComposerSendAction } from './promptInvocationBehavior';
 
 export type SessionComposerSendResolution =
     | { kind: 'noop' }
@@ -23,6 +25,11 @@ export type SessionComposerSendResolution =
         allowArgs: boolean;
         rest: string;
     };
+
+export function sendsSessionComposerMessage(resolved: SessionComposerSendResolution): boolean {
+    return (resolved.kind === 'send' && !parseCompact(resolved.text).isCompact)
+        || (resolved.kind === 'template' && resolvePromptInvocationComposerSendAction(resolved.behavior) === 'send');
+}
 
 function resolveGoalCommand(input: string): Extract<SessionComposerSendResolution, { kind: 'goal' }> | null {
     const trimmed = input.trim();

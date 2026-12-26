@@ -7257,7 +7257,7 @@ const externalSessionOperationTranslations = { fr: {
         `La transcription d’origine est introuvable sur cette machine. La copie dans le cloud a été supprimée le ${date}.`,
     sharingTranscriptUnavailable: 'Transcription indisponible. Cette ancienne session liée n’a pas de transcription persistée sûre.',
     sharingSharedUpTo: ({ time }: { time: string }) => `Partagé jusqu’à ${time}`,
-    sharingSnapshotFrom: ({ time }: { time: string }) => `Snapshot du ${time}`,
+    sharingSnapshotFrom: ({ time }: { time: string }) => `Snapshot · ${time}`,
     sharingUpdateSharedCopy: 'Mettre à jour la copie partagée',
     sharingUpdateSharedCopyDescription: 'Actualise le snapshot partagé avec la dernière transcription de la source.',
     sharingSourceMachineMissing: 'La machine source est indisponible. Reconnecte-la à Happier avant de réessayer.',

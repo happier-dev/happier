@@ -14,8 +14,8 @@ export type MountedPermissionComposer = Readonly<{
     kind: 'mounted';
     sessionId: string;
     targets: readonly PermissionRedirectTarget[];
-    textSource: Pick<ComposerTextStore, 'getHasText' | 'subscribe'>;
-    hasNonTextDraft: boolean;
+    textSource: Pick<ComposerTextStore, 'subscribe'>;
+    readRedirectDraftPresent: () => boolean;
     attachmentState: 'ready' | 'uploading' | 'unavailable';
     uploadingAttachmentCount: number;
     /** After a denial has settled, the next submit recovers the draft by sending it. */
@@ -31,10 +31,9 @@ export const PermissionComposerPlacementContext = React.createContext<Permission
 
 const subscribeToEmptyDraft = () => () => {};
 
-/** Cards observe only draft presence, never draft contents or document revisions. */
+/** The button and cards observe only whether the draft can go to the main conversation. */
 export function usePermissionRedirectDraftPresent(composer: MountedPermissionComposer | null): boolean {
-    const read = React.useCallback(() => composer !== null
-        && (composer.hasNonTextDraft || composer.textSource.getHasText()), [composer]);
+    const read = React.useCallback(() => composer?.readRedirectDraftPresent() ?? false, [composer]);
     return React.useSyncExternalStore(composer?.textSource.subscribe ?? subscribeToEmptyDraft, read, read);
 }
 

@@ -67,10 +67,19 @@ export function getInactiveSessionUiState(opts: {
         return { shouldShowInput: false, inactiveStatusTextKey: null, noticeKind: 'none' };
     }
 
+    if (!opts.isResumable && opts.externalWayForward) {
+        return { shouldShowInput: false, inactiveStatusTextKey: null, noticeKind: 'none' };
+    }
+
+    if (opts.isMachineOnline === false) {
+        return {
+            shouldShowInput: opts.isResumable,
+            inactiveStatusTextKey: 'session.inactiveMachineOffline',
+            noticeKind: 'machine-offline',
+        };
+    }
+
     if (!opts.isResumable) {
-        if (opts.externalWayForward) {
-            return { shouldShowInput: false, inactiveStatusTextKey: null, noticeKind: 'none' };
-        }
         return {
             shouldShowInput: false,
             inactiveStatusTextKey: opts.isArchived ? 'session.inactiveArchived' : 'session.inactiveNotResumable',
@@ -81,14 +90,6 @@ export function getInactiveSessionUiState(opts: {
     if (opts.isMachineOnline === null) {
         return { shouldShowInput: true, inactiveStatusTextKey: null, noticeKind: 'none' };
     }
-    if (!opts.isMachineOnline) {
-        return {
-            shouldShowInput: true,
-            inactiveStatusTextKey: 'session.inactiveMachineOffline',
-            noticeKind: 'machine-offline',
-        };
-    }
-
     return {
         shouldShowInput: true,
         inactiveStatusTextKey: opts.isArchived ? 'session.inactiveArchived' : 'session.inactiveResumable',

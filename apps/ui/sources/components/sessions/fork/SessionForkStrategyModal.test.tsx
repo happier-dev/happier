@@ -10,6 +10,7 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 
@@ -53,12 +54,13 @@ vi.mock('expo-router', async (importOriginal) => {
     return { ...actual, router: { ...(actual.router as object), push: routerPushMock } };
 });
 let hydrateChild = true;
+let forkRefusalAcknowledgement: unknown;
 const outgoing = installSessionActionRpcBoundary(async request => {
     const result: unknown = await forkSessionMock(request.params);
     const fork = SessionForkRpcResultSchema.safeParse(result);
     if (hydrateChild && fork.success && fork.data.ok) installChild(fork.data.childSessionId);
     return result;
-});
+}, { transformAcknowledgement: acknowledgement => forkRefusalAcknowledgement ?? acknowledgement });
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 await loadSyncSingletonForTests();
@@ -138,6 +140,7 @@ beforeEach(async () => {
     installSessionActionFixture({ homes, storage, serverId, session: { id: 'parent_1' } });
     outgoing.length = 0;
     hydrateChild = true;
+    forkRefusalAcknowledgement = undefined;
     forkSessionMock.mockReset();
     announceAccessibilityMessageMock.mockReset();
     routerPushMock.mockReset();
@@ -404,6 +407,22 @@ describe('SessionForkStrategyModal', () => {
             await screen.findByTestId('session-fork-strategy-native')?.props.onPress();
         });
         await vi.waitFor(() => expect(announceAccessibilityMessageMock).toHaveBeenCalledWith('boom'));
+    });
+
+    it('explains how to reconnect when forking on a computer that went offline', async () => {
+        const { screen } = await renderModal();
+        forkRefusalAcknowledgement = {
+            ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'Forbidden', effectAttempted: false,
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 },
+            machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+        };
+        await act(async () => {
+            await screen.findByTestId('session-fork-strategy-native')?.props.onPress();
+        });
+        await vi.waitFor(() => expect(announceAccessibilityMessageMock).toHaveBeenCalledWith(
+            'newSession.machineOfflineInlineTitle\nnewSession.machineOfflineInlineBody',
+        ));
+        expect(forkSessionMock).toHaveBeenCalledTimes(1);
     });
 
     it('ignores a duplicate press on the route already in flight', async () => {

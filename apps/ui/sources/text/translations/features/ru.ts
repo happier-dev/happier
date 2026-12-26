@@ -7256,7 +7256,7 @@ const externalSessionOperationTranslations = { ru: {
         `Исходная история не найдена на этой машине. Облачная копия удалена ${date}.`,
     sharingTranscriptUnavailable: 'История недоступна. У этой устаревшей связанной сессии нет безопасно сохранённой истории.',
     sharingSharedUpTo: ({ time }: { time: string }) => `Опубликовано до ${time}`,
-    sharingSnapshotFrom: ({ time }: { time: string }) => `Снимок от ${time}`,
+    sharingSnapshotFrom: ({ time }: { time: string }) => `Снимок · ${time}`,
     sharingUpdateSharedCopy: 'Обновить опубликованную копию',
     sharingUpdateSharedCopyDescription: 'Обновите опубликованный снимок последней историей из источника.',
     sharingSourceMachineMissing: 'Исходная машина недоступна. Перед повторной попыткой подключите её к Happier.',

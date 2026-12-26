@@ -5658,7 +5658,7 @@ describe('SessionView (direct sessions)', () => {
     );
   });
 
-  it('presents the localized Goal Pause refusal and retains the command', async () => {
+  it('routes Goal Pause through its action while leaving a waiting permission alone', async () => {
     featureEnabledState['agents.goals'] = true;
     const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
     storageState.sessions.s1 = {
@@ -5666,14 +5666,19 @@ describe('SessionView (direct sessions)', () => {
       access: createSessionAccessFixture('owner'),
       accessLevel: 'owner',
       metadata: { ...metadata, flavor: 'claude' },
-      agentState: { capabilities: { sessionGoalSetSupported: true } },
+      agentState: {
+        capabilities: { sessionGoalSetSupported: true },
+        requests: { waiting: { tool: 'Bash', arguments: { command: 'pwd' }, turnId: 'goal-test-turn' } },
+      },
     };
     storageState.machines['machine-1'] = { metadata: { daemonSessionGoalControlsSupported: true } };
     goalRpcFailure = { ok: false, error: 'Claude could not change the goal', errorCode: 'claude_goal_mutation_unsupported' };
 
     const screen = await renderSessionViewAndSettle();
     await act(async () => { findAgentInput(screen).props.onChangeText('/goal pause'); });
-    await act(async () => { await findAgentInput(screen).props.onSend(); });
+    const redirect = findAgentInput(screen).props.permissionRedirect;
+    expect(redirect?.targets).toEqual([expect.objectContaining({ requestId: 'waiting' })]);
+    await act(async () => { await findAgentInput(screen).props.onSend({ permissionRedirect: redirect.targets }); });
 
     expect(externalRpcRequests).toContainEqual(expect.objectContaining({
       targetId: 's1',
@@ -5681,6 +5686,7 @@ describe('SessionView (direct sessions)', () => {
       payload: { status: 'paused' },
     }));
     expect(readComposerText(findAgentInput(screen))).toBe('/goal pause');
+    expect(actionExecutions).not.toContainEqual(expect.objectContaining({ actionId: 'session.permission.respond' }));
     expect(modalAlertSpy).toHaveBeenCalledWith('session.workState.notChangedTitle', 'session.workState.notChangedMessage');
   });
 

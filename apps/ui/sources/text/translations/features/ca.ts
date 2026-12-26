@@ -7224,7 +7224,7 @@ const externalSessionOperationTranslations = { ca: {
         `No s’ha trobat la transcripció original en aquesta màquina. La còpia del núvol es va eliminar el ${date}.`,
     sharingTranscriptUnavailable: 'La transcripció no està disponible. Aquesta sessió enllaçada antiga no té cap transcripció persistent segura.',
     sharingSharedUpTo: ({ time }: { time: string }) => `Compartida fins a ${time}`,
-    sharingSnapshotFrom: ({ time }: { time: string }) => `Instantània de ${time}`,
+    sharingSnapshotFrom: ({ time }: { time: string }) => `Instantània · ${time}`,
     sharingUpdateSharedCopy: 'Actualitza la còpia compartida',
     sharingUpdateSharedCopyDescription: 'Actualitza la instantània compartida amb la transcripció més recent de la font.',
     sharingSourceMachineMissing: 'La màquina d’origen no està disponible. Torna-la a connectar a Happier abans de tornar-ho a provar.',

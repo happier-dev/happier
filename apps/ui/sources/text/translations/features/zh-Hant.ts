@@ -7141,7 +7141,7 @@ const externalSessionOperationTranslations = { zhHant: {
         `在這台機器上找不到原始工作階段記錄。雲端副本已於 ${date} 刪除。`,
     sharingTranscriptUnavailable: '工作階段記錄無法使用。此舊版連結工作階段沒有安全保存的記錄。',
     sharingSharedUpTo: ({ time }: { time: string }) => `已分享至 ${time}`,
-    sharingSnapshotFrom: ({ time }: { time: string }) => `${time} 的快照`,
+    sharingSnapshotFrom: ({ time }: { time: string }) => `快照 · ${time}`,
     sharingUpdateSharedCopy: '更新分享副本',
     sharingUpdateSharedCopyDescription: '使用來源中的最新工作階段記錄重新整理分享快照。',
     sharingSourceMachineMissing: '來源機器無法使用。請先將它重新連線到 Happier，然後再試一次。',

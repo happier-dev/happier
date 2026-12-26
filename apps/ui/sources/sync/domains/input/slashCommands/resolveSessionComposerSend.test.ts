@@ -1,8 +1,22 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveSessionComposerSend } from './resolveSessionComposerSend';
+import { resolveSessionComposerSend, sendsSessionComposerMessage } from './resolveSessionComposerSend';
 
 describe('resolveSessionComposerSend', () => {
+    it('combines approval redirection only with input that sends to the main conversation', () => {
+        const promptInvocationsV1 = { v: 1 as const, entries: [{
+            id: 'template', token: '/draft', title: 'Draft', target: { kind: 'doc' as const, artifactId: 'draft' },
+            behavior: 'insert' as const, allowArgs: false, availableIn: 'global' as const,
+        }] };
+        const read = (input: string) => sendsSessionComposerMessage(resolveSessionComposerSend({
+            input, executionRunsEnabled: true, goalControlsAvailable: true, promptInvocationsV1,
+        }));
+
+        expect(['/btw What is still running?', '/goal pause', '/compact', '/draft'].map(read))
+            .toEqual([false, false, false, false]);
+        expect(['Change the command', '//btw send this as text'].map(read)).toEqual([true, true]);
+    });
+
     it('uses the continuation prompt only for blank input, preserving authored text and commands', () => {
         for (const input of ['', ' \n\t ']) {
             expect(resolveSessionComposerSend({ input, executionRunsEnabled: true, emptyInputFallback: 'Continue' }))

@@ -195,7 +195,7 @@ import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '
 import { useComposerFieldTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { resolveArmedComposerContinuation, type ArmedRouteContinuation } from './components/agentContinuationSubmitPresentation';
 import { AgentInputSubmitButton } from './components/AgentInputSubmitButton';
-import type { MountedPermissionComposer } from '@/components/sessions/composer/sessionPermissionComposer';
+import { usePermissionRedirectDraftPresent, type MountedPermissionComposer } from '@/components/sessions/composer/sessionPermissionComposer';
 import { resolveComposerStopPlacement } from './composerStopPlacement';
 import { useAgentInputActionMenuControls } from './controls/useAgentInputActionMenuControls';
 import { AGENT_INPUT_COMPACT_CONTROL_IDS } from './controls/agentInputControlRegistry';
@@ -1615,8 +1615,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const hasSendableNonText = props.hasSendableAttachments === true || props.hasSendableChanges === true;
     const hasSendableContent = hasText || hasSendableNonText;
     const redirect = props.permissionRedirect;
-    const redirectTargets = redirect && !redirect.recoveringDelivery && (hasSendableContent || redirect.hasNonTextDraft)
-        && redirect.targets.length > 0 ? redirect.targets : null;
+    const activeRedirect = redirect && !redirect.recoveringDelivery && redirect.targets.length > 0 ? redirect : null;
+    const redirectDraftPresent = usePermissionRedirectDraftPresent(activeRedirect);
+    const redirectTargets = redirectDraftPresent ? activeRedirect?.targets ?? null : null;
     const redirectShortcuts = React.useMemo(() => redirectTargets ? {
         canQueue: props.sendMenuModes?.includes('server_pending') === true,
         canInterrupt: props.sendMenuModes?.includes('interrupt') === true,

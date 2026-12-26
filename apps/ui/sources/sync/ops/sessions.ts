@@ -99,6 +99,7 @@ import { log } from '@/log';
 import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { readMachineAvailabilityReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 export {
     sessionScmBranchCheckout,
@@ -820,7 +821,9 @@ export async function forkSession(options: ForkSessionOptions): Promise<ForkSess
         // was not sent. An issued fork still requires lineage reconciliation.
         const notSent = readRpcRequestDisposition(error) === 'notSent';
         const setupErrorCode = notSent
-            ? readSessionRpcErrorCode(error) ?? (isMachineRpcTimeoutError(error) ? MACHINE_RPC_TIMEOUT_ERROR_CODE : undefined)
+            ? (isRpcError(error) ? readMachineAvailabilityReason(error.details) : undefined)
+                ?? readSessionRpcErrorCode(error)
+                ?? (isMachineRpcTimeoutError(error) ? MACHINE_RPC_TIMEOUT_ERROR_CODE : undefined)
             : undefined;
         return {
             ok: false,

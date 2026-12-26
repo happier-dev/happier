@@ -7232,7 +7232,7 @@ const externalSessionOperationTranslations = { it: {
         `Impossibile trovare la trascrizione originale su questa macchina. La copia nel cloud è stata rimossa il ${date}.`,
     sharingTranscriptUnavailable: 'Trascrizione non disponibile. Questa sessione collegata precedente non dispone di una trascrizione persistente sicura.',
     sharingSharedUpTo: ({ time }: { time: string }) => `Condivisa fino a ${time}`,
-    sharingSnapshotFrom: ({ time }: { time: string }) => `Istantanea del ${time}`,
+    sharingSnapshotFrom: ({ time }: { time: string }) => `Istantanea · ${time}`,
     sharingUpdateSharedCopy: 'Aggiorna copia condivisa',
     sharingUpdateSharedCopyDescription: 'Aggiorna l’istantanea condivisa con la trascrizione più recente della sorgente.',
     sharingSourceMachineMissing: 'Il computer di origine non è disponibile. Riconnettilo a Happier prima di riprovare.',

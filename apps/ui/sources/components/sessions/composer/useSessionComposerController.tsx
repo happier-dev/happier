@@ -25,6 +25,7 @@ import { SessionModelDiscoveryDetail, type SessionModelDiscoveryContext } from "
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from "@/sync/domains/scope/activeServerAccountScope";
 import { createWorkflowInvocationRoute, createWorkflowRunRoute } from "@/sync/domains/workflows/workflowRunRoute";
 import { readCurrentPromptLibraryCatalogValue } from "@/sync/engine/settings/promptLibraryCatalogEngine";
+import { usePromptLibraryCatalogSelection } from "@/sync/store/usePromptLibraryCatalog";
 import { areServerAccountScopesEqual } from "@/sync/domains/scope/serverAccountScope";
 import { mergeOptionPickerProbes } from "@/components/sessions/pickers/mergeOptionPickerProbes";
 import { buildSessionModelDiscoveryContext } from "@/sync/ops/sessionModelDiscovery";
@@ -193,9 +194,8 @@ import { buildReviewCommentsOutboundMessage } from "@/sync/domains/input/reviewC
 import { buildReviewCommentsV1MetaPayload } from "@happier-dev/protocol/messages/structured/reviewCommentsInput";
 import { parseReviewCommentsV1 } from "@/sync/domains/input/reviewComments/reviewCommentMeta";
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
-import { canInvokePromptTemplate, resolveSessionComposerSend } from "@/sync/domains/input/slashCommands/resolveSessionComposerSend";
+import { canInvokePromptTemplate, resolveSessionComposerSend, sendsSessionComposerMessage } from "@/sync/domains/input/slashCommands/resolveSessionComposerSend";
 import { expandPromptTemplateInvocation } from "@/sync/domains/input/slashCommands/expandPromptTemplateInvocation";
-import { resolvePromptInvocationComposerSendAction } from "@/sync/domains/input/slashCommands/promptInvocationBehavior";
 import type { SessionArmedAgentContinuationSubmission, SessionDraftValueFieldId } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { SESSION_DRAFT_VALUE_SCHEMAS } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { readExecutionRunRequestedAction } from "@/sync/domains/input/participants/executionRunRequestedAction";
@@ -7264,6 +7264,22 @@ export function useSessionComposerController({
     const hasPermissionRedirectTargets = permissionRedirectTargets.length > 0;
     const hasPermissionRedirectNonTextDraft = hasPermissionRedirectTargets && (attachmentDrafts.length > 0 || hasIncludedReviewCommentDrafts
         || composerAttachmentViews.some(attachment => attachment.availability.status === 'ready'));
+    const resolveComposerInput = React.useCallback((input: Pick<Parameters<typeof resolveSessionComposerSend>[0],
+        'input' | 'emptyInputFallback' | 'promptInvocationsV1'>) => resolveSessionComposerSend({
+        ...input, sessionId, executionRunsEnabled, goalControlsAvailable: providerSupportsEditableSessionGoals,
+    }), [sessionId, executionRunsEnabled, providerSupportsEditableSessionGoals]);
+    const redirectPromptInvocations = usePromptLibraryCatalogSelection('invocations',
+        snapshot => snapshot.status === 'ready' && !snapshot.stale ? snapshot.value : null,
+        sessionAccountScope, { enabled: hasPermissionRedirectTargets, rowOnly: true });
+    const readPermissionRedirectDraftPresent = React.useCallback(() => {
+        if (!composerTextStore.getHasText()) return hasPermissionRedirectNonTextDraft;
+        const draft = composerTextStore.getPrompt();
+        return !draft.trimStart().startsWith('/') || sendsSessionComposerMessage(resolveComposerInput({
+            input: prepareComposerSubmissionSnapshot(readSessionComposerSubmissionSnapshot(draft),
+                getAttachmentDraftsSnapshot().map(attachment => attachment.id)).text,
+            promptInvocationsV1: redirectPromptInvocations,
+        }));
+    }, [composerTextStore, getAttachmentDraftsSnapshot, hasPermissionRedirectNonTextDraft, readSessionComposerSubmissionSnapshot, redirectPromptInvocations, resolveComposerInput]);
     const uploadingPermissionAttachmentCount = hasPermissionRedirectTargets
         ? attachmentDrafts.filter(draft => draft.status === 'uploading' || (isUploadingAttachments && draft.status === 'pending')).length
         : 0;
@@ -7273,11 +7289,11 @@ export function useSessionComposerController({
     const permissionRedirectRecovering = currentPermissionRedirectFailure?.retry.length === 0;
     const permissionComposer = React.useMemo<PermissionComposerPlacement>(() => shouldShowInput && draftsAdmitted && !embeddedComposerControlsOnly && !isReadOnly
         ? { kind: 'mounted', sessionId, targets: permissionRedirectTargets, textSource: composerTextStore,
-            hasNonTextDraft: hasPermissionRedirectNonTextDraft, attachmentState: permissionRedirectAttachmentState,
+            readRedirectDraftPresent: readPermissionRedirectDraftPresent, attachmentState: permissionRedirectAttachmentState,
             uploadingAttachmentCount: uploadingPermissionAttachmentCount,
             recoveringDelivery: permissionRedirectRecovering, redirect: redirectPermissions }
         : NO_PERMISSION_COMPOSER, [shouldShowInput, draftsAdmitted, embeddedComposerControlsOnly, isReadOnly, sessionId, permissionRedirectTargets,
-            composerTextStore, hasPermissionRedirectNonTextDraft, permissionRedirectAttachmentState, uploadingPermissionAttachmentCount,
+            composerTextStore, readPermissionRedirectDraftPresent, permissionRedirectAttachmentState, uploadingPermissionAttachmentCount,
             permissionRedirectRecovering, redirectPermissions]);
     const handleAgentInputAbort = useEventCallback(async () => {
         const lifetime = sessionAccountLifetime;
@@ -7347,6 +7363,7 @@ export function useSessionComposerController({
                     time: formatShortRelativeTimeAt(
                         externalTranscriptAuthority.materializedThroughSourceAt,
                         externalTranscriptPresentationNowMs,
+                        'long',
                     ),
                 })}
             />
@@ -7792,9 +7809,9 @@ export function useSessionComposerController({
                     if (externalSessionOperationShell.blocksNewOperation) return submissionResult;
                     if (composerInputEffects.readComposerInputLock() !== null) return submissionResult;
                     reportHomeUnanswered(false);
-                    const redirectTargets = sendOptions?.permissionRedirect;
-                    if (redirectTargets && (!canRedirectPermission || redirectTargets.length === 0)) return submissionResult;
-                    const redirectActionContext = redirectTargets && { expectedAccountId: outboundAccountLifetime.scope.accountId, signal: callerSignal };
+                    const requestedRedirectTargets = sendOptions?.permissionRedirect;
+                    let redirectTargets: readonly PermissionRedirectTarget[] | undefined;
+                    const redirectActionContext = { expectedAccountId: outboundAccountLifetime.scope.accountId, signal: callerSignal };
                     const declinedRedirectTargets: PermissionRedirectTarget[] = [];
                     let canRetryRedirect = true;
                     let nativeFeedback: Readonly<{
@@ -8033,8 +8050,39 @@ export function useSessionComposerController({
                         return;
                     }
 
+                    // Resolve the cleaned authoring text before combining a main message with a permission decision.
+                    const composerForResolution = prepareComposerSubmissionSnapshot(
+                        readSessionComposerSubmissionSnapshot(composerMessage),
+                        getAttachmentDraftsSnapshot().map(draft => draft.id),
+                    );
+                    const messageForResolution = composerForResolution.text;
+                    const noAttachmentsOrReview = getAttachmentDraftsSnapshot().length === 0
+                        && composerForResolution.attachments.length === 0 && !hasIncludedReviewCommentDrafts;
+                    const bypassResolution = sendOptions?.resetStart || (sendOptions?.composerAttachmentsOverride?.length ?? 0) > 0
+                        || recipientState.scmDiffSummaryDiscussion
+                        || (!messageForResolution.trim() && armedContinuationTarget === null && armedRouteContinuation !== null
+                            && noAttachmentsOrReview);
+                    const invocationScope = bypassResolution ? null
+                        : selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), sessionRouteServerId);
+                    const invocationCatalog = invocationScope && canInvokePromptTemplate(messageForResolution)
+                        ? await readCurrentPromptLibraryCatalogValue(invocationScope, 'invocations') : null;
+                    if (invocationScope && !areServerAccountScopesEqual(invocationScope, getActiveServerAccountScope())) return;
+                    const resolved = bypassResolution ? null : resolveComposerInput({
+                        input: messageForResolution,
+                        emptyInputFallback: armedContinuationTarget !== null && noAttachmentsOrReview
+                            ? t('common.continue') : undefined,
+                        promptInvocationsV1: invocationCatalog?.status === 'ready' && !invocationCatalog.stale
+                            ? invocationCatalog.value : null,
+                    });
+                    if (resolved?.kind === 'noop') return;
+                    if (resolved && requestedRedirectTargets && sendsSessionComposerMessage(resolved)) {
+                        if (!canRedirectPermission || requestedRedirectTargets.length === 0) return;
+                        redirectTargets = requestedRedirectTargets;
+                    }
+
                     // The kept, unchanged first message goes out under its original id, exactly as its notice's Send again.
-                    const uneditedFirstTurn = redirectTargets || sendOptions?.resetStart || recipientState.recipient
+                    const uneditedFirstTurn = redirectTargets || (resolved !== null && resolved.kind !== 'send')
+                        || sendOptions?.resetStart || recipientState.recipient
                         || recipientState.sessionMessage || recipientState.scmDiffSummaryDiscussion || hasIncludedReviewCommentDrafts
                         || sendableAttachmentDrafts(getAttachmentDraftsSnapshot()).length > 0 ? null
                         : findUneditedFirstTurn(storage.getState().sessionPending[sessionId]?.messages ?? [],
@@ -9540,45 +9588,8 @@ export function useSessionComposerController({
                         presentBlockedSessionComposerSubmission(sessionAdmissionResult);
                     };
 
-                    // Resolve commands/templates from the cleaned authoring text, before
-                    // expansion moves its ranges. Custody still compares the original draft.
-                    const composerForResolution = prepareComposerSubmissionSnapshot(
-                        readSessionComposerSubmissionSnapshot(composerMessage),
-                        getAttachmentDraftsSnapshot().map(draft => draft.id),
-                    );
-                    const messageForResolution = composerForResolution.text;
-                    if (sendOptions?.resetStart || redirectTargets || (sendOptions?.composerAttachmentsOverride?.length ?? 0) > 0) {
+                    if (!resolved) {
                         await sendComposerText(messageForResolution, composerMessage, sendOptions);
-                        return;
-                    }
-                    if (recipientState.scmDiffSummaryDiscussion) {
-                        await sendComposerText(messageForResolution, composerMessage, sendOptions);
-                        return;
-                    }
-                    if (!messageForResolution.trim() && armedContinuationTarget === null && armedRouteContinuation !== null
-                        && getAttachmentDraftsSnapshot().length === 0
-                        && composerForResolution.attachments.length === 0 && !hasIncludedReviewCommentDrafts) {
-                        await sendComposerText(messageForResolution, composerMessage, sendOptions);
-                        return;
-                    }
-                    const invocationScope = selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), sessionRouteServerId);
-                    // Only a `/token` message reads invocations; the held row serves it until a wake marks it stale.
-                    const invocationCatalog = invocationScope && canInvokePromptTemplate(messageForResolution)
-                        ? await readCurrentPromptLibraryCatalogValue(invocationScope, 'invocations') : null;
-                    if (invocationScope && !areServerAccountScopesEqual(invocationScope, getActiveServerAccountScope())) return;
-                    const promptInvocationsV1 = invocationCatalog?.status === 'ready' && !invocationCatalog.stale ? invocationCatalog.value : null;
-                    const resolved = resolveSessionComposerSend({
-                        input: messageForResolution,
-                        emptyInputFallback: armedContinuationTarget !== null
-                            && getAttachmentDraftsSnapshot().length === 0
-                            && composerForResolution.attachments.length === 0 && !hasIncludedReviewCommentDrafts
-                            ? t('common.continue') : undefined,
-                        sessionId,
-                        executionRunsEnabled,
-                        goalControlsAvailable: providerSupportsEditableSessionGoals,
-                        promptInvocationsV1,
-                    });
-                    if (resolved.kind === 'noop') {
                         return;
                     }
 
@@ -9591,7 +9602,7 @@ export function useSessionComposerController({
                                     serverId: resolved.targetServerId ?? invocationScope?.serverId,
                                 });
 
-                                if (resolvePromptInvocationComposerSendAction(resolved.behavior) === 'insert') {
+                                if (!sendsSessionComposerMessage(resolved)) {
                                     setComposerDraftValue(expanded);
                                     return;
                                 }

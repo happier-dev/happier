@@ -7181,7 +7181,7 @@ const externalSessionOperationTranslations = { ja: {
         `元のトランスクリプトがこのマシンで見つかりませんでした。クラウド上のコピーは ${date} に削除されました。`,
     sharingTranscriptUnavailable: 'トランスクリプトを利用できません。この古いリンク済みセッションには安全に保存されたトランスクリプトがありません。',
     sharingSharedUpTo: ({ time }: { time: string }) => `${time} まで共有済み`,
-    sharingSnapshotFrom: ({ time }: { time: string }) => `${time} 時点のスナップショット`,
+    sharingSnapshotFrom: ({ time }: { time: string }) => `スナップショット · ${time}`,
     sharingUpdateSharedCopy: '共有コピーを更新',
     sharingUpdateSharedCopyDescription: '共有スナップショットをソースの最新のトランスクリプトで更新します。',
     sharingSourceMachineMissing: 'ソースマシンを利用できません。もう一度試す前に Happier に再接続してください。',

@@ -7233,7 +7233,7 @@ const externalSessionOperationTranslations = { de: {
         `Das ursprüngliche Transkript wurde auf diesem Rechner nicht gefunden. Die Cloud-Kopie wurde am ${date} entfernt.`,
     sharingTranscriptUnavailable: 'Transkript nicht verfügbar. Diese alte verknüpfte Session hat kein sicher gespeichertes Transkript.',
     sharingSharedUpTo: ({ time }: { time: string }) => `Geteilt bis ${time}`,
-    sharingSnapshotFrom: ({ time }: { time: string }) => `Snapshot von ${time}`,
+    sharingSnapshotFrom: ({ time }: { time: string }) => `Snapshot · ${time}`,
     sharingUpdateSharedCopy: 'Geteilte Kopie aktualisieren',
     sharingUpdateSharedCopyDescription: 'Den geteilten Snapshot mit dem aktuellen Quell-Transkript aktualisieren.',
     sharingSourceMachineMissing: 'Der Quellrechner ist nicht verfügbar. Verbinde ihn wieder mit Happier, bevor du es erneut versuchst.',
