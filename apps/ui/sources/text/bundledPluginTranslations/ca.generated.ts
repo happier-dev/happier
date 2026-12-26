@@ -4487,6 +4487,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.registry": "Registre · {value}",
   "plugins.design.ui.registry2": "Registre",
   "plugins.design.ui.registry3": "Registre · {sourceId}",
+  "plugins.design.ui.registryRateLimited": "{title}: massa sol·licituds ara mateix. Torna-ho a provar més tard.",
+  "plugins.design.ui.registryUnreachable": "Ara mateix no es pot accedir a {title}.",
   "plugins.design.ui.registryUrl": "URL del registre",
   "plugins.design.ui.releaseMask": "Allibera la màscara",
   "plugins.design.ui.remove": "Treu {part}",

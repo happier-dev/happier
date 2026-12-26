@@ -4487,6 +4487,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.registry": "Реестр · {value}",
   "plugins.design.ui.registry2": "Реестр",
   "plugins.design.ui.registry3": "Реестр · {sourceId}",
+  "plugins.design.ui.registryRateLimited": "{title}: сейчас слишком много запросов. Повторите попытку позже.",
+  "plugins.design.ui.registryUnreachable": "{title}: сейчас нет доступа.",
   "plugins.design.ui.registryUrl": "URL реестра",
   "plugins.design.ui.releaseMask": "Снять маску",
   "plugins.design.ui.remove": "Удалить: {part}",

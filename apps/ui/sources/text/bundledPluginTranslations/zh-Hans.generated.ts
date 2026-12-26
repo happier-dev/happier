@@ -4487,6 +4487,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.registry": "注册表 · {value}",
   "plugins.design.ui.registry2": "注册表",
   "plugins.design.ui.registry3": "注册表 · {sourceId}",
+  "plugins.design.ui.registryRateLimited": "{title}：目前请求过多。请稍后重试。",
+  "plugins.design.ui.registryUnreachable": "目前无法访问 {title}。",
   "plugins.design.ui.registryUrl": "注册表 URL",
   "plugins.design.ui.releaseMask": "释放蒙版",
   "plugins.design.ui.remove": "移除{part}",

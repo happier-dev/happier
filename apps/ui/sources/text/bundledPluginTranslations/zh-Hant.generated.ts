@@ -4487,6 +4487,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.registry": "登錄庫 · {value}",
   "plugins.design.ui.registry2": "登錄庫",
   "plugins.design.ui.registry3": "登錄庫 · {sourceId}",
+  "plugins.design.ui.registryRateLimited": "{title}：目前請求過多。請稍後再試。",
+  "plugins.design.ui.registryUnreachable": "目前無法連線至 {title}。",
   "plugins.design.ui.registryUrl": "登錄庫 URL",
   "plugins.design.ui.releaseMask": "解除遮罩",
   "plugins.design.ui.remove": "移除{part}",
