@@ -8,6 +8,7 @@ import {
     type SessionPendingMessageComposerAdmissionPrepareRequestV1,
     type SessionPendingMessageComposerAdmissionPrepareResponseV1,
 } from '@happier-dev/protocol/sessions/userMessageRpc';
+import { hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -17,6 +18,11 @@ import {
 } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
 import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+
+/** The Session host resolves Composer attachments and issued Session uploads before Home can store them. */
+export function requiresPendingMessageComposerAdmission(meta: unknown): boolean {
+    return hasRawComposerAttachmentSelectionV1(meta) || hasRawSessionAttachmentSelectionV1(meta);
+}
 
 type PendingMessageComposerAdmissionOptions = Readonly<{
     serverId?: string | null;

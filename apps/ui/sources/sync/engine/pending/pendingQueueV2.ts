@@ -60,7 +60,7 @@ import { AutonomousExchangeRootV1Schema } from '@happier-dev/protocol/sessions/m
 import { SESSION_FOLLOW_INPUT_LOCAL_ID_PREFIX_V1, SessionFollowReceiptDeliveryV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, SessionPendingMessageComposerAdmissionAcceptedRequestV1Schema, type SessionPendingMessageComposerAdmissionAcceptedRequestV1, type SessionPendingMessageComposerAdmissionPrepareResponseV1 } from '@happier-dev/protocol/sessions/userMessageRpc';
-import { HAPPIER_SKILL_MENTIONS_METADATA_KEY, HAPPIER_VENDOR_PLUGIN_MENTIONS_METADATA_KEY, hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1, HappierStructuredInputV1Schema, HappierStructuredInputV1StoredSchema, RawIngressStructuredInputV1Schema, RawIngressStructuredInputV1StoredSchema, readIngressComposerAttachmentSelectionV1, type RawIngressStructuredInputV1, type HappierStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { HAPPIER_SKILL_MENTIONS_METADATA_KEY, HAPPIER_VENDOR_PLUGIN_MENTIONS_METADATA_KEY, HappierStructuredInputV1Schema, HappierStructuredInputV1StoredSchema, RawIngressStructuredInputV1Schema, RawIngressStructuredInputV1StoredSchema, readIngressComposerAttachmentSelectionV1, type RawIngressStructuredInputV1, type HappierStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
 import { readSessionInputContextDisplayTextV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import {
@@ -99,6 +99,7 @@ import {
     preparePendingMessageComposerAdmission,
     acceptPendingMessageComposerAdmission,
     abandonPendingMessageComposerAdmission,
+    requiresPendingMessageComposerAdmission,
 } from '@/sync/ops/pendingMessageComposerAdmission';
 import { log } from '@/log';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -139,6 +140,16 @@ type PendingStatus = 'queued' | 'delivering' | 'external_handoff' | 'blocked' | 
 export type PendingMessageComposerAdmissionAcceptedFactV1 =
     SessionPendingMessageComposerAdmissionAcceptedRequestV1;
 
+export type PendingMessageEditAcceptedFactV1 = PendingMessageComposerAdmissionAcceptedFactV1
+    | Readonly<{ localId: string; structuredInput: HappierStructuredInputV1 }>;
+
+function readPendingComposerStructuredInput(meta: unknown): HappierStructuredInputV1 {
+    const admitted = readAdmittedHappierStructuredInputV1FromMeta(meta);
+    if (admitted.status === 'admitted') return admitted.structuredInput;
+    if (admitted.status === 'absent') return { v: 1 };
+    throw new Error('Pending Composer admission is not canonical');
+}
+
 type PreparedPendingComposerAdmission = Pick<Extract<SessionPendingMessageComposerAdmissionPrepareResponseV1, { ok: true }>,
     'stagedMediaHandles' | 'stagedMediaReleaseIntents' | 'sessionMediaMetadata' | 'sessionAttachmentMetadata'>;
 
@@ -175,12 +186,7 @@ function buildPreparedPendingComposerRecord<T extends RawRecord>(
         sessionMediaMetadata = { key, envelope };
         meta[key] = envelope;
     }
-    const admitted = readAdmittedHappierStructuredInputV1FromMeta(meta);
-    const structuredInput = admitted.status === 'admitted'
-        ? admitted.structuredInput
-        : admitted.status === 'absent'
-            ? HappierStructuredInputV1Schema.parse({ v: 1 })
-            : (() => { throw new Error('Pending Composer admission is not canonical'); })();
+    const structuredInput = readPendingComposerStructuredInput(meta);
     const accepted = SessionPendingMessageComposerAdmissionAcceptedRequestV1Schema.parse({
         sessionId, localId, structuredInput,
         stagedMediaHandles: prepared.stagedMediaHandles,
@@ -2750,7 +2756,7 @@ async function enqueuePendingMessageV2Owned(params: {
             log.log(`Pending Composer preparation cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
         }
     };
-    if (!existingOutboxRow && (hasRawComposerAttachmentSelectionV1(metaOverrides) || hasRawSessionAttachmentSelectionV1(metaOverrides))) {
+    if (!existingOutboxRow && requiresPendingMessageComposerAdmission(metaOverrides)) {
         const response = await preparePendingMessageComposerAdmission(sessionId, {
             localId, text,
             structuredInput: RawIngressStructuredInputV1Schema.parse(metaOverrides?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]),
@@ -3333,7 +3339,7 @@ export async function updatePendingMessageV2(params: {
     session?: Session;
     /** Captured owner currentness, checked across every asynchronous mutation boundary. */
     isCurrent?: () => boolean | Promise<boolean>;
-}): Promise<PendingMessageComposerAdmissionAcceptedFactV1 | undefined> {
+}): Promise<PendingMessageEditAcceptedFactV1 | undefined> {
     const { sessionId, pendingId, text, encryption, request } = params;
     const isOwnerCurrent = async (): Promise<boolean> => (
         !params.isCurrent || await params.isCurrent()
@@ -3432,6 +3438,9 @@ export async function updatePendingMessageV2(params: {
         rawRecord = admitted.rawRecord;
         acceptedComposerAdmissionTemplate = admitted.accepted;
     }
+    const homeStructuredInput = !acceptedComposerAdmissionTemplate && params.structuredInput !== undefined
+        ? readPendingComposerStructuredInput(rawRecord.meta)
+        : undefined;
 
     const replacementMutationFingerprint = params.replacementLocalId
         ? derivePendingMessageMutationFingerprintV1({
@@ -3504,12 +3513,12 @@ export async function updatePendingMessageV2(params: {
             }
             confirmedLocalId = responseLocalId;
         }
-        const acceptedComposerAdmission = acceptedComposerAdmissionTemplate
+        const acceptedEdit = acceptedComposerAdmissionTemplate
             ? SessionPendingMessageComposerAdmissionAcceptedRequestV1Schema.parse({
                 ...acceptedComposerAdmissionTemplate,
                 localId: confirmedLocalId,
             })
-            : undefined;
+            : homeStructuredInput && { localId: confirmedLocalId, structuredInput: homeStructuredInput };
         // The PATCH is ITSELF an acknowledgement: a 2xx proves the server holds a pending row for
         // this localId, so a snapshot read issued BEFORE it cannot list that row and must not be
         // applied over it. BOTH facts are recorded here — at the RESPONSE — because both are facts
@@ -3521,13 +3530,13 @@ export async function updatePendingMessageV2(params: {
         // Past that acceptance boundary a retired owner scope may only stop the
         // LOCAL projection — the write is already durable, and rejecting here
         // loses the Composer's one post-accept settlement and its prepared media.
-        if (!await isOwnerCurrent()) return acceptedComposerAdmission;
+        if (!await isOwnerCurrent()) return acceptedEdit;
         const afterPatch = (await findPendingOutboxMessage(sessionId, localId, params.outboxScope));
         // A 2xx is the durable acceptance boundary. A cancellation that began
         // while this PATCH was in flight still owns projection removal, but it
         // must not turn an accepted write into a rejection: callers need the
         // resolved outcome to run Composer post-accept settlement exactly once.
-        if (afterPatch?.operation === 'cancel') return acceptedComposerAdmission;
+        if (afterPatch?.operation === 'cancel') return acceptedEdit;
         const currentProjection = revalidateResolvedPendingMutationTarget(
             sessionId,
             resolvedTarget,
@@ -3538,12 +3547,12 @@ export async function updatePendingMessageV2(params: {
             !currentProjection
             || currentProjection.pendingOutboxOperation === 'cancel'
             || isPendingCancellationRequested(params.outboxScope, sessionId, localId)
-        ) return acceptedComposerAdmission;
+        ) return acceptedEdit;
 
         if (afterPatch?.operation === 'enqueue') {
             (await removePendingOutboxMessage(sessionId, localId, params.outboxScope, 'enqueue'));
         }
-        if (!await isOwnerCurrent()) return acceptedComposerAdmission;
+        if (!await isOwnerCurrent()) return acceptedEdit;
         storage.getState().upsertPendingMessage(sessionId, {
             ...currentProjection,
             ...(afterPatch?.operation === 'enqueue'
@@ -3561,7 +3570,7 @@ export async function updatePendingMessageV2(params: {
             rawRecord,
             displayText: currentProjection.pendingDecryptFailure || currentProjection.pendingDecryption ? undefined : currentProjection.displayText,
         });
-        return acceptedComposerAdmission;
+        return acceptedEdit;
     });
 }
 

@@ -1,4 +1,5 @@
 import { SessionPendingEditResultV1Schema, type SessionPendingEditInputV1, type SessionPendingEditResultV1 } from '@happier-dev/protocol/actions/specs/session/pendingEdit';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
@@ -11,7 +12,7 @@ export async function executePendingMessageEditWithActionApproval(params: Readon
   isCurrent(): boolean;
   registerApproval(continuation: ActionApprovalContinuation): void;
   signal: AbortSignal;
-}>): Promise<SessionPendingEditResultV1 | Readonly<{ status: 'rejected' }>> {
+}>): Promise<SessionPendingEditResultV1 | Readonly<{ status: 'rejected'; failure?: ActionExecuteFailure }>> {
   const rejected = { status: 'rejected' } as const;
   if (!params.isCurrent() || params.signal.aborted) return rejected;
   const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
@@ -28,7 +29,7 @@ export async function executePendingMessageEditWithActionApproval(params: Readon
   const result = await execute('session.pending.edit', params.input, {
     ...params.context, signal: params.signal,
   });
-  if (!result.ok) return rejected;
+  if (!result.ok) return { ...rejected, failure: result };
   const accepted = SessionPendingEditResultV1Schema.safeParse(result.result);
   return accepted.success ? accepted.data : rejected;
 }

@@ -39,7 +39,8 @@ import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/app
 import { PendingResetStartBindingV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceVisibleReplaceV1Schema } from '@happier-dev/protocol/sessions';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PENDING_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec, SessionSendMessageInputSchema, type SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/actionSpecs';
@@ -213,13 +214,15 @@ vi.doUnmock('@/hooks/session/useDraft');
 vi.doUnmock('@/agents/registry/registryUiBehavior');
 
 vi.mock('@/components/sessions/transcript/AgentContentView', () => ({
-    AgentContentView: (props: any) => React.createElement('AgentContentView', props, props.input ?? null),
+    AgentContentView: (props: React.ComponentProps<typeof import('@/components/sessions/transcript/AgentContentView').AgentContentView>) =>
+        React.createElement('AgentContentView', props, queueComputerOffline ? props.content : null, props.input ?? null),
 }));
 vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({
     SessionPaneHeader: () => null,
 }));
 vi.mock('@/components/sessions/transcript/ChatList', () => ({
-    ChatList: () => null,
+    ChatList: (props: Pick<React.ComponentProps<typeof import('@/components/sessions/transcript/ChatList').ChatList>, 'onEditPendingMessage'>) =>
+        React.createElement('QueueTestTranscript', props),
 }));
 vi.mock('@/components/ui/empty/EmptyMessages', () => ({
     EmptyMessages: () => null,
@@ -265,6 +268,7 @@ const offlineHomeSendRefusal = {
 };
 type HomeSendResult = SessionMessageSendResultV1 | ActionExecuteFailure;
 let homeShowsMachine = true;
+let queueComputerOffline = false;
 let homeSendResult: (localId: string) => HomeSendResult | Promise<HomeSendResult>;
 let resumeResponse: (call: RpcCall) => Promise<ResumeSessionResult>;
 let guestResumeHttp: Readonly<{ machine: ReturnType<typeof createPlainMachineRowFixture>;
@@ -296,6 +300,13 @@ function configureSocket(socket: Socket) {
     // boundary; no Engine.IO connection is created by the fixture.
     vi.spyOn(socket, 'emit').mockReturnValue(socket);
     vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string, payload: unknown) => {
+        if (queueComputerOffline && event === SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT) {
+            const request = SessionHumanPresenceVisibleReplaceV1Schema.parse(payload);
+            return { v: 1, ok: true, admittedSessionIds: request.sessionIds,
+                ...(request.locations ? { admittedLocations: request.locations } : {}),
+                ...(request.pendingMessageEdits ? { admittedPendingMessageEdits: request.pendingMessageEdits } : {}),
+            };
+        }
         if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
         if (!payload || typeof payload !== 'object' || !('method' in payload)
             || typeof payload.method !== 'string' || !('params' in payload)) throw new Error('Malformed Socket RPC fixture request');
@@ -325,6 +336,9 @@ function configureSocket(socket: Socket) {
         if (call.method === RPC_METHODS.STOP_SESSION) return { ok: true, result: { status: 'stopped' } };
         if (call.method === RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS && providerBindingAnswer) return providerBindingAnswer();
         if (call.method === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1) {
+            if (queueComputerOffline) {
+                return { ok: false, error: 'RPC method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+            }
             const request = SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse(call.payload);
             return { ok: true, result: { ok: true, text: request.text, structuredInput: request.structuredInput, stagedMediaHandles: [] } };
         }
@@ -693,6 +707,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         (globalThis as { __DEV__?: boolean }).__DEV__ = false;
         httpWrites.length = 0;
         pendingReads.length = 0;
+        queueComputerOffline = false;
         rpcCalls.length = 0;
         providerBindingAnswer = null;
         sessionOpenDisabled = false;
@@ -2040,6 +2055,94 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await act(async () => { updateSession(patch); });
             expect(queueLine(screen)?.text).toBe(text);
             expect(findAgentInput(screen).props.placeholder).not.toBe('machineGuard.session.wakePlaceholder');
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['edit', 'remove', 'reorder'] as const)('can %s Home Pending while the computer is offline', async operation => {
+        setMachineOnline(false);
+        queueComputerOffline = true;
+        homeSendResult = () => offlineHomeSendRefusal;
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            for (const text of ['Keep this', 'Move or remove this']) {
+                await changeText(screen, text);
+                await send(screen);
+                await waitForSubmittedDraft(screen);
+            }
+            const { sync } = await import('@/sync/sync');
+            const [firstWrite, secondWrite] = pendingWrites();
+            const firstId = String(firstWrite.body.localId);
+            const secondId = String(secondWrite.body.localId);
+            let rows = [firstWrite, secondWrite].map(({ body }) => ({
+                localId: String(body.localId), messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+                content: body.content, status: 'queued', deliveryStatus: { status: 'queued' },
+                createdAt: 200, updatedAt: 200,
+            }));
+            pendingReadOverride = () => Response.json({
+                pending: rows.map((row, position) => ({ ...row, position })),
+            });
+            guestResumeHttp = { machine: ownerMachineRow('m-target'), request: async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if (operation === 'edit' && path === `/v2/sessions/s1/pending/${secondId}` && init?.method === 'PATCH') {
+                    const { content } = JSON.parse(String(init.body));
+                    expect(content).toMatchObject({ t: 'plain', v: { content: { type: 'text', text: 'Edited offline' } } });
+                    rows = rows.map(row => row.localId === secondId ? { ...row, content, updatedAt: row.updatedAt + 1 } : row);
+                    return Response.json({ ok: true, localId: secondId });
+                }
+                if (operation === 'remove' && path === `/v2/sessions/s1/pending/${secondId}/withdraw` && init?.method === 'POST') {
+                    rows = rows.filter(row => row.localId !== secondId);
+                    return Response.json({ ok: true, outcome: 'removed' });
+                }
+                if (operation === 'reorder' && path === '/v2/sessions/s1/pending/reorder' && init?.method === 'POST') {
+                    expect(JSON.parse(String(init.body))).toEqual({ orderedLocalIds: [secondId, firstId] });
+                    rows = [rows[1], rows[0]];
+                    return Response.json({ ok: true });
+                }
+                return null;
+            } };
+            const reload = async () => {
+                await act(async () => { await sync.fetchPendingMessages('s1', scope(), undefined, { invalidateSnapshot: true }); });
+            };
+            await reload();
+            const [first, second] = storage.getState().sessionPending.s1.messages;
+            expect([first?.text, second?.text]).toEqual(['Keep this', 'Move or remove this']);
+            const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+            const execute = createFrontDoorActionExecute();
+            const context = { surface: 'ui', authority: 'present_user', serverId: runtime.serverId,
+                expectedAccountId: scope().accountId } as const;
+
+            if (operation === 'edit') {
+                const transcript = screen.tree.findByType('QueueTestTranscript' as React.ElementType);
+                await act(async () => {
+                    await transcript.props.onEditPendingMessage({ id: second.id, text: second.text, message: second });
+                });
+                expect(readComposerText(findAgentInput(screen))).toBe('Move or remove this');
+                await changeText(screen, 'Edited offline');
+                await send(screen);
+                await waitForSubmittedDraft(screen);
+                expect(readComposerText(findAgentInput(screen))).toBe('');
+                await reload();
+                expect(storage.getState().sessionPending.s1.messages).toMatchObject([
+                    { localId: firstId, text: 'Keep this' },
+                    { localId: secondId, text: 'Edited offline' },
+                ]);
+            } else if (operation === 'remove') {
+                const result = await execute(SESSION_PENDING_WITHDRAW_ACTION_ID_V1,
+                    { sessionId: 's1', localId: secondId }, context);
+                expect(result).toMatchObject({ ok: true, result: { outcome: 'removed' } });
+                await reload();
+                expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ localId: firstId }]);
+            } else {
+                const result = await execute('session.pending.reorder', {
+                    scope: scope(), sessionId: 's1', recipient: null, sourceId: secondId,
+                    position: { anchorId: firstId, placement: 'before' },
+                }, context);
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'applied' } });
+                await reload();
+                expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ localId: secondId }, { localId: firstId }]);
+            }
+            expect(rpcCalls.some(call => call.method === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1)).toBe(false);
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
         } finally { await screen.unmount(); }
     });
 

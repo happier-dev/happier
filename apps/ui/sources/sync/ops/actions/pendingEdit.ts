@@ -1,10 +1,11 @@
 import { randomUUID } from '@/platform/randomUUID';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { SessionPendingEditResultV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import type { SessionPendingMessageComposerAdmissionPrepareResponseV1 } from '@happier-dev/protocol/sessions/userMessageRpc';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, type SessionPendingMessageComposerAdmissionPrepareResponseV1 } from '@happier-dev/protocol/sessions/userMessageRpc';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
-import { acceptPendingMessageComposerAdmission, abandonPendingMessageComposerAdmission, preparePendingMessageComposerAdmission } from '@/sync/ops/pendingMessageComposerAdmission';
+import { acceptPendingMessageComposerAdmission, abandonPendingMessageComposerAdmission, preparePendingMessageComposerAdmission, requiresPendingMessageComposerAdmission } from '@/sync/ops/pendingMessageComposerAdmission';
 import { HappyError } from '@/utils/errors/errors';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
@@ -40,23 +41,27 @@ export function createUiPendingEditAction(account: LazyActionAccountContext, edi
       abandoned = true;
     };
     try {
-      const preparation = await preparePendingMessageComposerAdmission(input.sessionId, {
-        localId, text: input.text, structuredInput: input.structuredInput, sourceComposerRef,
-      }, { ...options, signal });
-      if (!preparation.ok) return failure(preparation.errorCode);
-      prepared = preparation;
+      if (requiresPendingMessageComposerAdmission({ [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: input.structuredInput })) {
+        const preparation = await preparePendingMessageComposerAdmission(input.sessionId, {
+          localId, text: input.text, structuredInput: input.structuredInput, sourceComposerRef,
+        }, { ...options, signal });
+        if (!preparation.ok) return failure(preparation.errorCode);
+        prepared = preparation;
+      }
       if (!current()) { await abandon(); return failure('pending_message_edit_stale'); }
-      const admission = await sync.updatePendingMessage(input.sessionId, input.localId, prepared.text, prepared.structuredInput, {
+      const admission = await sync.updatePendingMessage(input.sessionId, input.localId, prepared?.text ?? input.text, prepared?.structuredInput ?? input.structuredInput, {
         ...options, session,
         ...(replacementLocalId ? { replacementLocalId } : {}),
-        preparedComposerAdmission: prepared,
+        ...(prepared ? { preparedComposerAdmission: prepared } : {}),
       });
-      if (!admission) throw new Error('Pending Composer PATCH accepted without its canonical admission fact');
+      if (!admission) throw new Error('Pending edit did not return its Home acceptance');
       accepted = true;
       let settlement: SessionPendingEditResultV1['settlement'] = 'complete';
       try {
         // A durable PATCH stays accepted when its presentation or Account retires.
-        if (account.accountLifetime.isCurrent()) await acceptPendingMessageComposerAdmission(input.sessionId, admission, options);
+        if ('stagedMediaHandles' in admission && account.accountLifetime.isCurrent()) {
+          await acceptPendingMessageComposerAdmission(input.sessionId, admission, options);
+        }
       } catch { settlement = 'failed'; }
       return { status: 'accepted', localId: admission.localId, structuredInput: admission.structuredInput, settlement } satisfies SessionPendingEditResultV1;
     } catch (error) {
@@ -64,7 +69,8 @@ export function createUiPendingEditAction(account: LazyActionAccountContext, edi
       // The Pending writer's typed refusal is already the public Action
       // contract. Do not let the generic executor classify it as an unknown
       // exception after this adapter has established no PATCH occurred.
-      if (error instanceof HappyError && error.code) return failure(error.code);
+      const code = error instanceof HappyError ? error.code : readRpcErrorCode(error);
+      if (code) return failure(code);
       throw error;
     }
   });

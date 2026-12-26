@@ -842,7 +842,7 @@ import {
     setPendingMessageSendState,
     restoreDiscardedPendingMessageV2,
     updatePendingMessageV2,
-    type PendingMessageComposerAdmissionAcceptedFactV1,
+    type PendingMessageEditAcceptedFactV1,
     type PendingSnapshotReadBinding,
     updatePendingRequestedActionV2,
 } from './engine/pending/pendingQueueV2';
@@ -7729,7 +7729,7 @@ class Sync {
             accountLifetime?: ServerAccountScopeLifetime;
             session?: Session;
         }>,
-    ): Promise<PendingMessageComposerAdmissionAcceptedFactV1 | undefined> {
+    ): Promise<PendingMessageEditAcceptedFactV1 | undefined> {
         return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, encryption, wakeProofCredentials }) => await updatePendingMessageV2({
             sessionId,
             pendingId,

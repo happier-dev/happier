@@ -72,8 +72,11 @@ describe('pendingQueueV2 updatePendingMessageV2', () => {
         await enqueue('first');
         expect(open('first')).toEqual(scmGitIdentity);
         expect(JSON.stringify(bodies)).not.toContain('guest@example.test');
-        const edit = (replacementLocalId: string, pendingId: string) => updatePendingMessageV2({ sessionId, pendingId, replacementLocalId, text: 'commit that', encryption: null, request });
-        await edit('second', 'first');
+        const edited = await updatePendingMessageV2({
+            sessionId, pendingId: 'first', replacementLocalId: 'second', text: 'commit that',
+            structuredInput: { v: 1 }, encryption: null, request,
+        });
+        expect(edited).toMatchObject({ localId: 'second', structuredInput: { v: 1 } });
         expect(open('second')).toEqual(scmGitIdentity);
         setSession(guestSession, null);
         await enqueue('third');
@@ -176,10 +179,11 @@ describe('pendingQueueV2 updatePendingMessageV2', () => {
         });
 
         const bodies: unknown[] = [];
-        await updatePendingMessageV2({
+        const accepted = await updatePendingMessageV2({
             sessionId,
             pendingId: 'p1',
             text: 'new text',
+            structuredInput: { v: 1 },
             encryption,
             request: async (_path, init) => {
                 bodies.push(JSON.parse(String(init?.body ?? 'null')));
@@ -195,7 +199,9 @@ describe('pendingQueueV2 updatePendingMessageV2', () => {
         const payload = bodies[0];
         if (!payload || typeof payload !== 'object' || !('ciphertext' in payload)
             || typeof payload.ciphertext !== 'string') throw new Error('Expected encrypted Pending update');
-        const opened = await getSessionEncryptionOrThrow({ encryption, sessionId }).decryptRaw(payload.ciphertext);
+        expect(accepted).toMatchObject({ localId: 'p1', structuredInput: { v: 1 } });
+        const secondReader = await createPendingQueueEncryption({ sessionId });
+        const opened = await getSessionEncryptionOrThrow({ encryption: secondReader, sessionId }).decryptRaw(payload.ciphertext);
         expect(opened).toMatchObject({
             role: 'user', content: { text: 'new text' }, meta: { claudeRemoteMaxThinkingTokens: 4096 },
         });

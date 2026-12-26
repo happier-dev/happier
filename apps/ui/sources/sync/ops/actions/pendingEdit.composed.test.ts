@@ -5,7 +5,6 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
-import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { t } from '@/text';
 import { createDeferred, createSessionFixture, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -36,7 +35,6 @@ let prepareGate: ReturnType<typeof createDeferred<void>> | undefined;
 let prepareStarted: ReturnType<typeof createDeferred<void>>;
 let preparedLocalId: string;
 let rejectPreparation = false;
-let denyGuestPreparation = false;
 let includeCleanup = false;
 let failSettlement = false;
 let preparedMedia: Pick<Extract<SessionPendingMessageComposerAdmissionPrepareResponseV1, { ok: true }>, 'stagedMediaHandles' | 'stagedMediaReleaseIntents' | 'sessionMediaMetadata' | 'sessionAttachmentMetadata'> | undefined;
@@ -58,13 +56,9 @@ installDisconnectedServerSocketBoundary(socket => {
             preparedLocalId = String(Reflect.get(input, 'localId'));
             prepareStarted.resolve(undefined);
             await prepareGate?.promise;
-            // Home refuses submitAgentInput before forwarding the RPC for a view-only guest.
-            if (denyGuestPreparation) {
-                return { ok: false, error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN };
-            }
             return { ok: true, result: SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse(rejectPreparation
                 ? { ok: false, errorCode: 'composer_attachment_unavailable', error: 'composer_attachment_unavailable' }
-                : { ok: true, text: Reflect.get(input, 'text'), structuredInput: Reflect.get(input, 'structuredInput'),
+                : { ok: true, text: Reflect.get(input, 'text'), structuredInput: preparedMedia?.sessionAttachmentMetadata ? { v: 1 } : Reflect.get(input, 'structuredInput'),
                     stagedMediaHandles: [], ...preparedMedia, ...(includeCleanup ? { sessionMediaCleanup: {
                         workingDirectory: '/repo', createdWorkspaceRelativePaths: ['.happier/uploads/pending.png'],
                     } } : {}) }) };
@@ -94,6 +88,9 @@ const { createClientActionReverseDispatcher } = await import('../../../../../cli
 let serverId: string;
 let serverIdentityId: string;
 const path = '/v2/sessions/pending-edit-session/pending/queued-input';
+const issuedAttachmentSelection = { v: 1 as const, sessionAttachments: [
+    { v: 1 as const, sessionId: 'pending-edit-session', id: 'issued-file' },
+] };
 
 beforeEach(async () => {
     await homes.reset();
@@ -114,7 +111,6 @@ beforeEach(async () => {
     prepareStarted = createDeferred<void>();
     preparedLocalId = '';
     rejectPreparation = false;
-    denyGuestPreparation = false;
     includeCleanup = false;
     failSettlement = false;
     preparedMedia = undefined;
@@ -277,7 +273,7 @@ describe('Pending content edit Action composition', () => {
             } },
         });
         const result = await createDefaultActionExecutor().execute(ActionIdSchema.parse('session.pending.edit'), {
-            sessionId: 'pending-edit-session', localId: 'queued-input', text: '[notes](happier-ref:attachment:tray-file)', structuredInput: { v: 1 },
+            sessionId: 'pending-edit-session', localId: 'queued-input', text: '[notes](happier-ref:attachment:tray-file)', structuredInput: issuedAttachmentSelection,
         }, { surface: 'ui', authority: 'present_user', serverId });
         expect(result).toMatchObject({ ok: true, result: { status: 'accepted' } });
         expect(patchBodies).toMatchObject([{ content: { t: 'plain', v: { meta: retained
@@ -501,7 +497,7 @@ describe('Pending content edit Action composition', () => {
         expect(result.ok, result.ok ? '' : result.errorCode).toBe(true);
         expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'queued-input' } });
         expect(homes.requestsFor(path)).toMatchObject([{ serverId: targetServerId }]);
-        expect(settlement).toEqual(['queued-input']);
+        expect(settlement).toEqual([]);
     });
 
     it('shows a permission refusal when an approved queued edit belongs to a view-only guest', async () => {
@@ -523,18 +519,18 @@ describe('Pending content edit Action composition', () => {
             expect(row, JSON.stringify(outcome)).toBeDefined();
             const stored = () => ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(row!.id)!));
             expect(stored()).toMatchObject({ status: 'open', actionId });
-            denyGuestPreparation = true;
+            homes.answer(serverId, `PATCH ${path}`, { status: 403, body: { error: 'forbidden' } });
             const decision = await app.execute('approval.request.decide', { artifactId: row!.id, decision: 'approve' }, {
                 surface: 'ui', authority: 'present_user', serverId,
             });
             const failed = stored();
             expect(failed, JSON.stringify(decision)).toMatchObject({ status: 'failed', execution: {
-                ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+                ok: false, errorCode: 'forbidden',
             } });
-            expect(homes.requestsFor(path)).toEqual([]);
+            expect(homes.requestsFor(path)).toHaveLength(1);
             expect(storage.getState().sessionPending['pending-edit-session']?.messages[0]?.text).toBe('Before');
             expect(presentApprovalFailureOutcome(failed, readApprovalExecutionFailure(failed)!)).toMatchObject({
-                reason: t('errors.permissionDenied'), code: RPC_ERROR_CODES.FORBIDDEN,
+                reason: t('errors.permissionDenied'), code: 'forbidden',
             });
         } finally { agent.abort(); await pending; }
     });
@@ -542,7 +538,7 @@ describe('Pending content edit Action composition', () => {
     it('retains the original queued input when the daemon refuses structured-input admission', async () => {
         rejectPreparation = true;
         const result = await createDefaultActionExecutor().execute(ActionIdSchema.parse('session.pending.edit'), {
-            sessionId: 'pending-edit-session', localId: 'queued-input', text: 'After', structuredInput: { v: 1 },
+            sessionId: 'pending-edit-session', localId: 'queued-input', text: 'After', structuredInput: issuedAttachmentSelection,
         }, { surface: 'ui', authority: 'present_user', serverId });
         expect(result).toMatchObject({ ok: false, errorCode: 'composer_attachment_unavailable' });
         expect(homes.requestsFor(path)).toEqual([]);
@@ -552,7 +548,7 @@ describe('Pending content edit Action composition', () => {
     it('keeps a durable PATCH accepted when post-accept custody notification fails', async () => {
         failSettlement = true;
         const result = await createDefaultActionExecutor().execute(ActionIdSchema.parse('session.pending.edit'), {
-            sessionId: 'pending-edit-session', localId: 'queued-input', text: 'After', structuredInput: { v: 1 },
+            sessionId: 'pending-edit-session', localId: 'queued-input', text: 'After', structuredInput: issuedAttachmentSelection,
         }, { surface: 'ui', authority: 'present_user', serverId });
         expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'queued-input', settlement: 'failed' } });
         expect(homes.requestsFor(path)).toHaveLength(1);
@@ -569,7 +565,7 @@ describe('Pending content edit Action composition', () => {
         try {
             const revision = owner.read().revision;
             const action = executePendingMessageEditWithActionApproval({
-                input: { sessionId: ref.sessionId, localId: ref.localId, text: 'After', structuredInput: { v: 1 } },
+                input: { sessionId: ref.sessionId, localId: ref.localId, text: 'After', structuredInput: issuedAttachmentSelection },
                 context: { surface: 'ui', authority: 'present_user', serverId }, scope: { serverId, accountId: 'pending-owner' },
                 isCurrent: () => owner.read().revision === revision, registerApproval: () => { throw new Error('Unexpected approval'); },
                 signal: new AbortController().signal,
@@ -588,7 +584,7 @@ describe('Pending content edit Action composition', () => {
         includeCleanup = true;
         let originalEditorCurrent = true;
         const action = executePendingMessageEditWithActionApproval({
-            input: { sessionId: 'pending-edit-session', localId: 'queued-input', text: 'Abandoned content', structuredInput: { v: 1 } },
+            input: { sessionId: 'pending-edit-session', localId: 'queued-input', text: 'Abandoned content', structuredInput: issuedAttachmentSelection },
             context: { surface: 'ui', authority: 'present_user', serverId }, scope: { serverId, accountId: 'pending-owner' },
             isCurrent: () => originalEditorCurrent, registerApproval: () => { throw new Error('Unexpected approval'); },
             signal: new AbortController().signal,

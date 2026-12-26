@@ -7868,6 +7868,7 @@ export function useSessionComposerController({
                                 let acceptedReplacementLocalId: string | null = null;
                                 let acceptedPreparedAttachments: readonly ComposerAttachmentInputV1[] | null = null;
                                 let postAcceptanceError: unknown = null;
+                                let editFailureMessage = t('session.pendingMessages.errors.updateFailed');
                                 const result = await submitComposerSnapshot({
                                     snapshot: pendingComposerSnapshot,
                                     signal: composerPluginActionScopeSignal,
@@ -7924,7 +7925,14 @@ export function useSessionComposerController({
                                                 registerApproval: pendingRecoveryApproval.requestApproval,
                                                 signal: composerPluginActionScopeSignal,
                                             });
-                                            if (edited.status !== 'accepted') return { status: 'rejected' };
+                                            if (edited.status !== 'accepted') {
+                                                if (edited.failure) {
+                                                    editFailureMessage = edited.failure.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
+                                                        ? t('projects.checkouts.outOfReach', { machine: machineName })
+                                                        : resolveActionExecutionFailureMessage(edited.failure, editFailureMessage) ?? editFailureMessage;
+                                                }
+                                                return { status: 'rejected' };
+                                            }
                                             acceptedReplacementLocalId = edited.localId === activePendingEdit.localId ? null : edited.localId;
                                             acceptedPreparedAttachments = edited.structuredInput.composerAttachments ?? [];
                                             if (edited.settlement === 'failed') postAcceptanceError = new Error(t('session.pendingMessages.errors.updateFailed'));
@@ -7983,7 +7991,7 @@ export function useSessionComposerController({
                                             : tLoose('session.pendingMessages.errors.editStructuredInputUnsupported'),
                                     );
                                 } else if (result.status === 'rejected') {
-                                    Modal.alert(t('common.error'), t('session.pendingMessages.errors.updateFailed'));
+                                    Modal.alert(t('common.error'), editFailureMessage);
                                 } else if (postAcceptanceError) {
                                     Modal.alert(
                                         t('common.error'),

@@ -174,6 +174,7 @@ const daemonMergedProjectionState = vi.hoisted(() => ({
     value: { phase: 'idle', inputs: null } as any,
 }));
 const preparePendingMessageComposerAdmissionMock = vi.hoisted(() => vi.fn());
+let pendingComposerAdmissionComputerOffline = false;
 const acceptPendingMessageComposerAdmissionMock = vi.hoisted(() => vi.fn());
 const reviewCommentDraftsState = vi.hoisted(() => ({
     current: [] as any[],
@@ -460,6 +461,9 @@ function configureAttachmentSocket(socket: Socket, serverUrl?: string) {
                 }) };
             }
             if (method === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1) {
+                if (pendingComposerAdmissionComputerOffline) {
+                    return { ok: false, error: 'RPC method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+                }
                 const request = SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse(payload.params);
                 return { ok: true, result: SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse(
                     await preparePendingMessageComposerAdmissionMock(targetId, request),
@@ -852,6 +856,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         pendingEditMetadataWrites.version = 0;
         pendingEditDeclarations.length = 0;
         pendingEditAdmissionGate = undefined;
+        pendingComposerAdmissionComputerOffline = false;
         preparePendingMessageComposerAdmissionMock.mockReset().mockImplementation(async (
             _sessionId: string,
             request: { text: string; structuredInput: unknown },
@@ -2564,7 +2569,6 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     composerAttachments: [],
                 }, {
                     ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: expect.objectContaining({ stagedMediaHandles: [] }),
                 },
             );
             expect(sendMessageSpy).not.toHaveBeenCalled();
@@ -2634,7 +2638,6 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     composerAttachments: [],
                 }, {
                     ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: expect.objectContaining({ stagedMediaHandles: [] }),
                 },
             );
 
@@ -2709,7 +2712,6 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     composerAttachments: [],
                 }, {
                     ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: expect.objectContaining({ stagedMediaHandles: [] }),
                 },
             );
             expect(pendingFireAndForget).toHaveLength(1);
@@ -2797,7 +2799,6 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     composerAttachments: [],
                 }, {
                     ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: expect.objectContaining({ stagedMediaHandles: [] }),
                 },
             );
             expect(pendingFireAndForget).toHaveLength(1);
@@ -2891,7 +2892,6 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     composerAttachments: [],
                 }, {
                     ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: expect.objectContaining({ stagedMediaHandles: [] }),
                 },
             );
             expect(pendingFireAndForget).toHaveLength(1);
@@ -3254,7 +3254,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
-    it('keeps the pending edit when canonical attachment admission rejects', async () => {
+    it('keeps the queued input and edited draft when attachment preparation cannot reach the computer', async () => {
         const attachment = {
             v: 1,
             instanceId: 'issue-42',
@@ -3279,6 +3279,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         };
         sessionPendingMessagesState.current = [queuedMessage];
         setCurrentComposerAttachmentProjection();
+        pendingComposerAdmissionComputerOffline = true;
 
         let tree: renderer.ReactTestRenderer | undefined;
         try {
@@ -3333,16 +3334,9 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     },
                 }).status).toBe('applied');
             });
-            // The canonical Session admission owner rejects any transform or
-            // finalization failure before the Pending writer sees a payload.
-            preparePendingMessageComposerAdmissionMock.mockResolvedValueOnce({
-                ok: false,
-                error: 'composer_attachment_admission_failed',
-                errorCode: 'composer_attachment_admission_failed',
-            });
-
             const agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
             await act(async () => {
+                invokeTestInstanceHandler(agentInput, 'onChangeText', 'Keep this edited text', 'AgentInput');
                 invokeTestInstanceHandler(agentInput, 'onSend', undefined, 'AgentInput');
             });
 
@@ -3350,10 +3344,12 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             await act(async () => {
                 await pendingFireAndForget[0];
             });
-            // Nothing is persisted, and the refusal is reported instead of the
-            // message being dropped silently at the queue.
             expect(updatePendingMessageSpy).not.toHaveBeenCalled();
-            expect(modalAlertSpy).toHaveBeenCalled();
+            expect(sessionPendingMessagesState.current).toMatchObject([{ text: 'Queued edit text' }]);
+            const retainedInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput', {});
+            if (!retainedInput) throw new Error('Expected the pending editor to stay open');
+            expect(readComposerText(retainedInput)).toBe('Keep this edited text');
+            expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'projects.checkouts.outOfReach');
         } finally {
             act(() => {
                 tree?.unmount();
