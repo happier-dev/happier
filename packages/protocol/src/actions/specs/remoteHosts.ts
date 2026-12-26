@@ -1,3 +1,6 @@
+import { z } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { parseSshTarget, splitSshHostPort } from '../../ssh/sshTarget.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { REMOTE_HOST_ACTION_INPUT_SCHEMAS_V1 as inputs, REMOTE_HOST_ACTION_OUTPUT_SCHEMAS_V1 as outputs, RemoteHostCredentialSelectionV1Schema,
   type RemoteHostActionIdV1 } from '../../remoteHosts/remoteHostActionsV1.js';
@@ -28,6 +31,29 @@ function projectRemoteHostObservation(value: unknown): unknown {
     ...(typeof record.revision === 'number' ? { revision: record.revision } : {}),
     ...(operation.kind === 'disable' ? { operation: { kind: 'disable' } }
       : operation.kind === 'configure' ? { operation: { kind: 'configure', config: projectRelayAccessConfigV1(operation.config) } } : {}),
+  };
+}
+
+const remoteHostSaveReviewSchema = lazyZodSchema(() => z.strictObject({
+  hostId: z.string(),
+  name: z.optional(z.string()),
+  hostname: z.optional(z.string()),
+  port: z.optional(z.number()),
+  username: z.optional(z.string()),
+}));
+
+function projectRemoteHostSaveReview(input: unknown): unknown {
+  const { host: { id, name, ssh } } = inputs['remote_hosts.save'].parse(input);
+  const target = parseSshTarget(ssh.target);
+  const { host, port: writtenPort } = splitSshHostPort(target.host);
+  const port = ssh.port ?? (writtenPort ? Number(writtenPort) : undefined);
+  // A pasted SSH URI can contain userinfo. Only review literal address operands.
+  return {
+    hostId: id,
+    name,
+    ...(/^[^\s/@\\?#]+$/u.test(host) ? { hostname: host } : {}),
+    ...(port === undefined ? {} : { port }),
+    ...(/^[^\s:/@\\%?#]+$/u.test(target.username) ? { username: target.username } : {}),
   };
 }
 
@@ -80,7 +106,17 @@ function remoteHostSpec<Id extends RemoteHostActionIdV1>(id: Id, title: string, 
     bindings: { mcpToolName: id.replaceAll('.', '_'), ...(!options.client ? { rpcMethod: id } : {}) },
     inputSchema: inputs[id], outputSchema: outputs[id],
     projectObservationInput: projectRemoteHostObservation, projectObservationOutput: projectRemoteHostObservation,
-    ...(!liveOnly ? { approvalPresentation: { summary: () => summary, projectInput: (input: unknown) => {
+    ...(id === 'remote_hosts.save' ? { approvalPresentation: {
+      inputSchema: remoteHostSaveReviewSchema,
+      projectInput: projectRemoteHostSaveReview,
+      technicalInputPaths: ['hostId'],
+      inputHints: { fields: [
+        { path: 'name', title: 'Name', widget: 'text', required: false },
+        { path: 'hostname', title: 'Hostname', widget: 'text', required: false },
+        { path: 'port', title: 'Port', widget: 'number', required: false },
+        { path: 'username', title: 'Username', widget: 'text', required: false },
+      ] },
+    } } : !liveOnly ? { approvalPresentation: { summary: () => summary, projectInput: (input: unknown) => {
       const value = readRecord(input);
       return { ...readRecord(projectRemoteHostObservation(input)),
         ...(typeof value.expectedRevision === 'number' || value.expectedRevision === 'absent'

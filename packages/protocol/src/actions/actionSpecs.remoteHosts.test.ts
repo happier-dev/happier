@@ -4,6 +4,9 @@ import { ActionIdSchema } from './actionIds.js';
 import { getActionRequiredServerFeatureId } from './actionRequiredServerFeature.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
+import { prepareApprovalRequest } from './executor/approvalPreparation.js';
+import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { RemoteHostSaveActionInputV1Schema } from '../remoteHosts/remoteHostActionsV1.js';
 
 describe('Remote host Action parity', () => {
   it('exposes configured SSH discovery as a closed client read for agents', () => {
@@ -159,6 +162,39 @@ describe('Remote host Action parity', () => {
       settings: { v: 1, approvalWaivedSurfaces: { 'remote_hosts.personal_home.erase': ['ui'] } },
       context: { surface: 'ui', authority: 'present_user' },
     }).required).toBe(false);
+  });
+
+  it.each([
+    { revision: 'absent', target: 'builder@build.example', port: 2222, review: { hostname: 'build.example', port: 2222, username: 'builder' } },
+    { revision: 4, target: 'builder@[2001:db8::7]:2200', port: null, review: { hostname: '2001:db8::7', port: 2200, username: 'builder' } },
+    { revision: 5, target: 'ssh://builder:private-uri-password@build.example', port: null, review: { hostname: 'build.example' } },
+  ])('shows the pending SSH destination privately at revision $revision', async ({ revision, target, port, review }) => {
+    const input = RemoteHostSaveActionInputV1Schema.parse({
+      expectedRevision: revision,
+      host: { id: 'host-a', name: 'Build computer', createdAt: 1, updatedAt: 2, lastUsedAt: null, ssh: {
+        target, port, authMode: 'password',
+        passwordSecretRef: formatSharedSavedSecretRefV1('private-resource'),
+        identityPrivateKeySecretRef: formatSharedSavedSecretRefV1('private-key-resource'),
+      } },
+      savedSecretResources: [{
+        resourceId: 'private-resource', displayName: 'SSH password', encryptionMode: 'plain', kind: 'password',
+        storedContent: { t: 'plain', v: { v: 1, name: 'SSH password', kind: 'password', value: 'private-password' } },
+      }],
+    });
+    const actionId = 'remote_hosts.save';
+    const prepared = await prepareApprovalRequest({ deps: {}, actionId, input, actionArgs: input, context: { surface: 'cli' } });
+    if (!prepared || !('preview' in prepared)) throw new Error('Expected a pending approval preview');
+    expect(prepared.actionArgs).toEqual({ hostId: 'host-a' });
+    expect(prepared.preview).toHaveProperty('actionArgs', { hostId: 'host-a', name: 'Build computer', ...review });
+    expect(JSON.stringify(prepared)).not.toMatch(/private-resource|private-key-resource|private-password|private-uri-password/);
+    const fields = describeApprovalActionFields({ actionId, ...prepared });
+    expect(fields.unrepresentable).toBeNull();
+    expect(fields.rows.map(({ title, value }) => ({ title, value }))).toEqual([
+      { title: 'Name', value: 'Build computer' },
+      { title: 'Hostname', value: review.hostname },
+      ...(review.port === undefined ? [] : [{ title: 'Port', value: String(review.port) }]),
+      ...(review.username === undefined ? [] : [{ title: 'Username', value: review.username }]),
+    ]);
   });
 
   it('redacts credential selections and remote addresses from shared observations', () => {
