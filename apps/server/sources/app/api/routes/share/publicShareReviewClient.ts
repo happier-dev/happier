@@ -46,7 +46,7 @@ export type PublicShareGuestCommentReaction = Readonly<{
 /** Only guests carry an identity of their own; the server sends other people as their role. */
 export type PublicShareGuestReactor = Readonly<{ actorId: string; author: 'guest' | 'owner' | 'account'; mine: boolean }>;
 export type PublicShareGuestReactionChange = Readonly<
-    | { operation: 'add'; reaction: MessageReactionV1 }
+    | { operation: 'add'; reaction: Extract<MessageReactionV1, { kind: 'unicode' }> }
     | { operation: 'remove'; equalityToken: string }
 >;
 type GuestReviewCommentWire = ReturnType<typeof PublicShareReviewGuestCommentsV1Schema.parse>['comments'][number];

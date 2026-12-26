@@ -389,6 +389,64 @@ it("lists who reacted by the names people signed with, and lets only the guest's
   }
 });
 
+it.each(["plain", "e2ee"] as const)("opens a signed custom reaction as details on a writable %s guest review", async mode => {
+  const encrypted = mode === "e2ee";
+  if (encrypted) {
+    vi.stubGlobal("crypto", webcrypto);
+    vi.stubGlobal("Uint8Array", new TextEncoder().encode("").constructor);
+    onTestFinished(() => vi.unstubAllGlobals());
+  }
+  const { showModal, close } = HTMLDialogElement.prototype;
+  HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) { this.dispatchEvent(new Event("close")); };
+  const fragmentSecret = "A".repeat(43);
+  const reviewKey = new Uint8Array(32).fill(9);
+  const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+  const review = {
+    ...openReview,
+    sealedDiscussionKey: encrypted ? sealPublicShareDataKeyV1({ dataKey: reviewKey, secret: fragmentSecret, randomBytes }) : null,
+  };
+  const envelope = async (value: unknown) => encrypted
+    ? { t: "encrypted", c: encodeBase64(await sealSessionDataKeyBundleV0(value, reviewKey)) }
+    : { t: "plain", v: value };
+  const unicode = { kind: "unicode", emoji: "👍" };
+  const reactions = await Promise.all([
+    { kind: "pack_asset", packId: "release-pack", assetId: "ship-it", version: "2", label: "Ship it" },
+    unicode,
+  ].map(async reaction => ({
+    targetKind: "discussion_message", targetId: "comment", author: "owner", actorId: "owner", mine: false,
+    encryptedPayload: await envelope(reaction),
+  })));
+  const content = await envelope({ v: 1, parts: [{ t: "text", text: "Ready?" }], publicReview: { name: "Owner" } });
+  const writes = vi.fn(async () => Response.json({ facts: reactions }));
+  const client = createPublicShareReviewClient({
+    origin: "https://viewer.example.test", lookupId: "link", guestSecret: "guest-secret", fragmentSecret,
+    encrypted, review, randomBytes, consent: false,
+    fetch: async (_target, options) => options?.method === "PUT" ? writes() : Response.json({
+      ...review, guestActorId: "visitor", nextBeforeSeq: null,
+      comments: [{ id: "comment", author: "owner", mine: false, createdAt: 1, content, reactions }],
+    }),
+  });
+  const panel = document.createElement("aside");
+  document.body.append(panel);
+  const controller = new AbortController();
+  try {
+    mountPublicShareReviewPanel(panel, { client, review, encrypted, storage: null, signal: controller.signal });
+    const pills = () => [...panel.querySelectorAll<HTMLButtonElement>("[data-reaction-pill]")];
+    await vi.waitFor(() => expect(pills()).toHaveLength(2));
+    pills().find(pill => pill.textContent === "👍")!.click();
+    await vi.waitFor(() => expect(writes).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(pills().every(pill => !pill.disabled)).toBe(true));
+    pills().find(pill => pill.textContent !== "👍")!.click();
+    expect(panel.querySelector("dialog[open] [data-reactor]")?.textContent ?? "").toContain("Owner");
+    expect(writes).toHaveBeenCalledTimes(1);
+  } finally {
+    controller.abort();
+    panel.remove();
+    Object.assign(HTMLDialogElement.prototype, { showModal, close });
+  }
+});
+
 const openReview = {
   commentMode: "open" as const,
   commentVisibility: "everyone" as const,

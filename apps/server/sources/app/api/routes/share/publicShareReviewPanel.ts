@@ -3,7 +3,7 @@
 import type { ArtifactReviewAnchorsV1, ArtifactReviewLayerV1, ArtifactReviewPinV1 } from '@happier-dev/plugin-sdk/ui';
 import { DISCUSSION_QUICK_REACTIONS, type MessageReactionV1, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/public-viewer';
 import { openPublicShareReactorList, readReactionGlyph } from './publicShareReactorList';
-import type { PublicShareGuestComment, PublicShareGuestCommentReaction, PublicShareGuestReactor, PublicShareReviewClient, PublicShareReviewFailure, PublicShareReviewPage, PublicShareReviewPin } from './publicShareReviewClient';
+import type { PublicShareGuestComment, PublicShareGuestCommentReaction, PublicShareGuestReactionChange, PublicShareGuestReactor, PublicShareReviewClient, PublicShareReviewFailure, PublicShareReviewPage, PublicShareReviewPin } from './publicShareReviewClient';
 
 const GUEST_NAME_KEY = 'happier.publicShare.guestName';
 export const PUBLIC_SHARE_UNAVAILABLE_COPY = 'This link is no longer available.';
@@ -241,16 +241,15 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         });
         if (posted) await refresh();
     }
-    function toggleReaction(comment: PublicShareGuestComment, reaction: MessageReactionV1, existing?: PublicShareGuestCommentReaction) {
+    function guestReactionChange(reaction: MessageReactionV1, existing?: PublicShareGuestCommentReaction): PublicShareGuestReactionChange | null {
+        if (existing?.mine && existing.viewerToken) return { operation: 'remove', equalityToken: existing.viewerToken };
+        return reaction.kind === 'unicode' ? { operation: 'add', reaction } : null;
+    }
+    function toggleReaction(comment: PublicShareGuestComment, change: PublicShareGuestReactionChange) {
         if (!canPost()) return;
         reacting = null;
         void act(async () => {
-            const result = await client.react(
-                comment.id,
-                existing?.mine && existing.viewerToken
-                    ? { operation: 'remove', equalityToken: existing.viewerToken }
-                    : { operation: 'add', reaction },
-            );
+            const result = await client.react(comment.id, change);
             if (!result.ok) { await failWrite(result.failure); return false; }
             comments = comments.map(entry => entry.id === comment.id ? { ...entry, reactions: result.value } : entry);
             return true;
@@ -266,17 +265,20 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     }
     function showReactors(comment: PublicShareGuestComment, anchor: Element, key?: string) {
         openPublicShareReactorList(panel, { anchor, reactions: comment.reactions, selected: key, nameOf: reactorName, signal,
-            ...(canPost() ? { remove: (reaction: PublicShareGuestCommentReaction) => toggleReaction(comment, reaction.reaction, reaction) } : {}) });
+            ...(canPost() ? { remove: (reaction: PublicShareGuestCommentReaction) => {
+                if (reaction.viewerToken) toggleReaction(comment, { operation: 'remove', equalityToken: reaction.viewerToken });
+            } } : {}) });
     }
-    /** One pill per emoji: press yours to remove it or another to join it; who reacted opens from the pill's own menu. */
+    /** A pill toggles an available guest reaction or opens its reactor list. */
     function reactionPills(comment: PublicShareGuestComment): HTMLElement | null {
         if (comment.reactions.length === 0) return null;
         const pills = element('div', { 'data-comment-reactions': '' });
         for (const pill of comment.reactions) {
+            const change = canPost() ? guestReactionChange(pill.reaction, pill) : null;
             const node = listButton(readReactionGlyph(pill.reaction), () => {
-                if (canPost()) toggleReaction(comment, pill.reaction, pill);
+                if (change) toggleReaction(comment, change);
                 else showReactors(comment, node, pill.key);
-            }, { 'data-reaction-pill': pill.key, ...(canPost() ? { 'aria-pressed': String(pill.mine) } : { 'aria-haspopup': 'dialog' }) });
+            }, { 'data-reaction-pill': pill.key, ...(change ? { 'aria-pressed': String(pill.mine) } : { 'aria-haspopup': 'dialog' }) });
             if (pill.count > 1) node.append(element('em', {}, String(pill.count)));
             onList(node, 'contextmenu', event => { event.preventDefault(); showReactors(comment, node, pill.key); });
             pills.append(node);
@@ -301,7 +303,10 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const bar = element('span', { 'data-comment-quick': '', role: 'group', 'aria-label': 'Reactions' });
         for (const emoji of DISCUSSION_QUICK_REACTIONS) {
             const mine = comment.reactions.find(pill => pill.mine && pill.reaction.kind === 'unicode' && pill.reaction.emoji === emoji);
-            bar.append(listButton(emoji, () => toggleReaction(comment, { kind: 'unicode', emoji }, mine), {
+            bar.append(listButton(emoji, () => {
+                const change = guestReactionChange({ kind: 'unicode', emoji }, mine);
+                if (change) toggleReaction(comment, change);
+            }, {
                 'data-reaction-add': emoji, 'aria-label': `React with ${emoji}`, 'aria-pressed': String(mine !== undefined),
             }));
         }
