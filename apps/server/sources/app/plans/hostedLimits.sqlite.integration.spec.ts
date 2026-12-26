@@ -901,7 +901,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             process.env.HAPPIER_PLANS__CONFIG = "{broken";
             const broken = await mint();
             expect(broken.statusCode).toBe(503);
-            expect(broken.json()).toEqual({ allowed: false, reason: "misconfigured" });
+            expect(broken.json()).toEqual({ allowed: false, reason: "plan_config_unavailable" });
             expect(await db.voiceSessionLease.count({ where: { accountId: account.id } })).toBe(2);
         } finally {
             await app.close();
