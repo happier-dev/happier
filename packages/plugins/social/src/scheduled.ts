@@ -10,7 +10,7 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js
 import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
 import { hashContent } from './postHash.js';
 import {
-    campaignFields, cloudCredential, closed, collection, historyError, jsonValue, parts, postRefs, publicationFields, readScheduledCalendar, readScheduledPostHistoryPage, recordedPosts,
+    campaignFields, cloudCredential, closed, collection, historyError, isReconciledFailure, jsonValue, parts, postRefs, publicationFields, readScheduledCalendar, readScheduledPostHistoryPage, recordedPosts,
     recordPublication, retainedScheduledPublication, savedPost, scheduledDraftContent, scheduledPosts, scheduledProject, scheduledPublicationClaim,
     selectedScheduledDraft, selectedScheduledOutcome, providerOperand, selection, sha256, text, timestamp, withScheduledDraft, type ScheduledCalendarRange,
 } from './postRecords.js';
@@ -633,10 +633,6 @@ export async function publish(request: ReturnType<typeof publishInput.parse>, co
     return sendSaved(saved, localExecution(context, row), previous, contentHash, true);
 }
 
-function isReconciledFailure(outcome: Record<string, unknown>) {
-    return outcome.code === 'verified_unsent' || asObject(outcome.cause).code === 'verified_unsent';
-}
-
 export function canReconcileScheduledPostOutcome(outcome: JsonValue | null): boolean {
     if (outcome === null) return false;
     const current = asObject(outcome);
@@ -695,8 +691,9 @@ async function countScheduledAttention(campaign: string | undefined, context: Pl
                 }
                 continue;
             }
-            const { status } = asObject(value.outcome);
-            if (status === 'failed' || status === 'partial' || status === 'outcome_unknown') needYou++;
+            const outcome = asObject(value.outcome);
+            if (outcome.status === 'outcome_unknown' ||
+                ((outcome.status === 'failed' || outcome.status === 'partial') && !isReconciledFailure(outcome))) needYou++;
         }
         cursor = page.nextCursor ?? undefined;
     } while (cursor);

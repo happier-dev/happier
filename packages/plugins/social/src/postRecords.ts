@@ -10,6 +10,11 @@ import type { PublishOutcome } from './providers.js';
 import { SOCIAL_COLLECTION_MIGRATIONS, SOCIAL_POSTS_MIGRATIONS_ARTIFACT_ID } from './collectionMigrations.js';
 import { socialCalendarDate } from './postDates.js';
 
+/** A confirmed unsent remainder is settled and cannot be retried from Queue. */
+export function isReconciledFailure(outcome: Record<string, unknown> | null) {
+    return outcome?.code === 'verified_unsent' || asObject(outcome?.cause).code === 'verified_unsent';
+}
+
 export const text = defineProtocolString({ minLength: 1 });
 export const timestamp = defineProtocolNumber({ integer: true, minimum: 0 });
 export const closed = { policy: 'closed' } as const;

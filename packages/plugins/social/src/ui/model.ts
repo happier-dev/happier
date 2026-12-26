@@ -3,7 +3,7 @@ import { normalizePublicMediaDeliveryUrl, type Article } from '../providers/cont
 import { nativeProvider } from '../providerRegistry.js';
 import { missingPostRequirement } from '../providers/partRequirements.js';
 import { SOCIAL_PLUGIN_ID } from '../actionIds.js';
-import type { scheduledPublicationClaim, StoredAttachment } from '../postRecords.js';
+import { isReconciledFailure, type scheduledPublicationClaim, type StoredAttachment } from '../postRecords.js';
 import { getDateTimeFormatter, socialCalendarDate, zonedDate } from '../postDates.js';
 
 export { formatSocialDateTime, socialCalendarDate } from '../postDates.js';
@@ -421,8 +421,7 @@ export function projectSocialQueue(
     if (
       post.outcome?.status === 'published' ||
       post.outcome?.status === 'cancelled' ||
-      (post.outcome?.status === 'failed' && post.outcome.code === 'verified_unsent') ||
-      (post.outcome?.status === 'partial' && post.outcome.cause.code === 'verified_unsent')
+      isReconciledFailure(post.outcome)
     ) continue;
     if (post.outcome === null && !post.automationEnabled) continue;
     const attention = attentionOf(post, account);

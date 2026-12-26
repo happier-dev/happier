@@ -1477,8 +1477,16 @@ describe('Social scheduled publication', () => {
         try {
             await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account },
                 fixture.context(2000, true))).rejects.toThrow('Daemon exited');
+            if (resolution.status === 'failed') {
+                await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledList, { summary: true }, fixture.context(3000)))
+                    .resolves.toEqual({ needYou: 1 });
+            }
             await host.invokeAction('scheduled-reconcile', { scheduledPostId, account, resolution }, fixture.context(3000));
             expect((await fixture.store.get(scheduledPostId))?.value.outcome).toMatchObject(outcome);
+            if (resolution.status === 'failed') {
+                await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledList, { summary: true }, fixture.context(3000)))
+                    .resolves.toEqual({ needYou: 0 });
+            }
             expect(fixture.calls).toHaveLength(0);
         } finally { await host.dispose(); }
     });
