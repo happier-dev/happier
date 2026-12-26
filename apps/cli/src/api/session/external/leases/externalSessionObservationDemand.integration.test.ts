@@ -12,6 +12,7 @@ import {
 
 import type {
     AgentExternalSessionObservationContribution,
+    AgentExternalSessionsManagedEndpointRead,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
     AgentExternalSessionsResolvedIdentity,
@@ -26,17 +27,9 @@ import type {
     ExternalSessionObservationLinkedSession,
 } from './resolveExternalSessionObservationLinkInput';
 import type { Credentials } from '@/persistence';
-import type {
-    LoadedLinkedExternalSession,
-} from '@/api/session/external/takeover/loadLinkedExternalSession';
-import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
-import type {
-    tryDecryptSessionOwnerMetadataView,
-} from '@/session/transport/encryption/sessionEncryptionContext';
-import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
-import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import { admitExternalSessionViewerLink, type LoadedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import {
     acquireCanonicalExternalSessionFollowLease,
 } from './acquireCanonicalExternalSessionFollowLease';
@@ -65,10 +58,6 @@ type Publication = Readonly<{
     value: ExternalAgentObservationSnapshotV1;
 }>;
 
-type OwnerMetadataRawSession = Parameters<
-    typeof tryDecryptSessionOwnerMetadataView
->[0]['rawSession'];
-
 const seams = vi.hoisted(() => ({
     nowMs: 1_000,
     projection: null as unknown,
@@ -76,44 +65,10 @@ const seams = vi.hoisted(() => ({
     contributionsByResourceKey: new Map<string, unknown>(),
     currentLinksBySessionId: new Map<string, unknown>(),
     resolvedInputsBySessionId: new Map<string, unknown>(),
-    rawSessionsBySessionId: new Map<string, RawSessionRecord>(),
-    ownerMetadataByRawSession: new Map<
-        OwnerMetadataRawSession,
-        Record<string, unknown>
-    >(),
     publications: [] as unknown[],
     nextTimerId: 0,
     timers: new Map<number, unknown>(),
 }));
-
-vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => {
-    const actual = await importOriginal<
-        typeof import('@/session/transport/http/sessionsHttp')
-    >();
-    return {
-        ...actual,
-        fetchSessionById: async (
-            input: Parameters<typeof actual.fetchSessionById>[0],
-        ) =>
-            seams.rawSessionsBySessionId.get(input.sessionId) ?? null,
-    };
-});
-
-vi.mock('@/session/transport/encryption/sessionEncryptionContext', async (
-    importOriginal,
-) => {
-    const actual = await importOriginal<
-        typeof import('@/session/transport/encryption/sessionEncryptionContext')
-    >();
-    return {
-        ...actual,
-        tryDecryptSessionOwnerMetadataView: (
-            input: Parameters<
-                typeof actual.tryDecryptSessionOwnerMetadataView
-            >[0],
-        ) => seams.ownerMetadataByRawSession.get(input.rawSession) ?? null,
-    };
-});
 
 vi.mock('./createExternalSessionObservationDaemonProjection', async (importOriginal) => {
     const actual = await importOriginal<
@@ -225,7 +180,6 @@ type OpenCodeSubscription = Readonly<{
 
 type CreateOpenCodeObservationContribution = (params: Readonly<{
     env: Readonly<Record<string, string | undefined>>;
-    fetchFn(input: string, init?: RequestInit): Promise<Response>;
     now(): number;
     subscribeGlobalEvents(params: OpenCodeSubscription): Promise<void>;
 }>) => AgentExternalSessionObservationContribution;
@@ -306,22 +260,17 @@ function demandMessage(
 }
 
 describe('composed External Session observation demand', () => {
-    let runtimeRegistryLease: PluginRuntimeRegistryLease | null = null;
+    let runtimeFixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
 
     beforeAll(async () => {
-        runtimeRegistryLease = await pluginReloadController.acquireRuntimeRegistry({
-            resolveRuntimeRegistry: async () =>
-                await resolveExecutablePluginRuntimeRegistry({
-                    contributes: getResolvedContributionRegistry(),
-                    pluginIds: ['happier.agent.opencode'],
-                }),
+        runtimeFixture = await createAdmittedPluginRuntimeFixture({
+            controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.agent.opencode'] },
         });
     });
 
     afterAll(async () => {
-        await runtimeRegistryLease?.release();
-        runtimeRegistryLease = null;
-        await pluginReloadController.shutdown({ timeoutMs: 5_000 });
+        await runtimeFixture?.dispose();
     });
 
     afterEach(() => {
@@ -332,8 +281,6 @@ describe('composed External Session observation demand', () => {
         seams.contributionsByResourceKey.clear();
         seams.currentLinksBySessionId.clear();
         seams.resolvedInputsBySessionId.clear();
-        seams.rawSessionsBySessionId.clear();
-        seams.ownerMetadataByRawSession.clear();
         seams.publications.length = 0;
         seams.nextTimerId = 0;
         seams.timers.clear();
@@ -343,32 +290,33 @@ describe('composed External Session observation demand', () => {
         const createOpenCodeObservation = await loadOpenCodeObservationFactory();
         const statusFetches: string[] = [];
         const transcriptOrFollowFetches: string[] = [];
-        const fetchFn = vi.fn(async (input: string) => {
-            const url = new URL(input);
+        const readManagedEndpoint = (origin: string): AgentExternalSessionsManagedEndpointRead => async ({ pathAndQuery }) => {
+            const url = new URL(pathAndQuery, origin);
             if (url.pathname === '/session/status') {
-                statusFetches.push(input);
+                statusFetches.push(url.href);
                 throw new Error('bounded status fixture unavailable');
             }
-            transcriptOrFollowFetches.push(input);
-            throw new Error(`unexpected transcript/follow request: ${input}`);
-        });
+            transcriptOrFollowFetches.push(url.href);
+            throw new Error(`unexpected transcript/follow request: ${url.href}`);
+        };
         const subscribeGlobalEvents = vi.fn(async (_input: OpenCodeSubscription) => {});
         const endpointA = 'http://127.0.0.1:49196';
         const endpointB = 'http://127.0.0.1:49197';
         const realA = createOpenCodeObservation({
             env: { HAPPIER_OPENCODE_SERVER_URL: endpointA },
-            fetchFn,
             now: () => seams.nowMs,
             subscribeGlobalEvents,
         });
         const realB = createOpenCodeObservation({
             env: { HAPPIER_OPENCODE_SERVER_URL: endpointB },
-            fetchFn,
             now: () => seams.nowMs,
             subscribeGlobalEvents,
         });
-        const reconcileA = vi.fn(realA.reconcileResource.bind(realA));
-        const reconcileB = vi.fn(realB.reconcileResource.bind(realB));
+        // The acquired facade normally stamps the endpoint reader for this occurrence.
+        const reconcileA = vi.fn((request: Parameters<typeof realA.reconcileResource>[0]) =>
+            realA.reconcileResource({ ...request, managedEndpointRead: readManagedEndpoint(endpointA) }));
+        const reconcileB = vi.fn((request: Parameters<typeof realB.reconcileResource>[0]) =>
+            realB.reconcileResource({ ...request, managedEndpointRead: readManagedEndpoint(endpointB) }));
         const contributionA: AgentExternalSessionObservationContribution = {
             ...realA,
             reconcileResource: reconcileA,
@@ -764,32 +712,18 @@ describe('composed External Session observation demand', () => {
                     linkGeneration,
                 },
             };
+            const identity = { agentId: 'opencode', machineId: 'machine-resource-proof', remoteSessionId, source } as const;
             const linked: LoadedLinkedExternalSession = {
                 rawSession: {
                     id: sessionId,
                     currentStorageState: 'machine_only',
                 } as LoadedLinkedExternalSession['rawSession'],
-                metadata: {},
+                metadata: { externalSessionV1: { v: 1, ...identity, linkData: {}, linkedAtMs } },
                 sessionPath: null,
-                agentId: 'opencode',
-                machineId: 'machine-resource-proof',
-                remoteSessionId,
+                ...identity,
                 linkGeneration,
-                source,
                 linkData: {},
             };
-            seams.rawSessionsBySessionId.set(sessionId, linked.rawSession);
-            seams.ownerMetadataByRawSession.set(linked.rawSession, {
-                externalSessionV1: {
-                    v: 1,
-                    agentId: linked.agentId,
-                    machineId: linked.machineId,
-                    remoteSessionId: linked.remoteSessionId,
-                    source: linked.source,
-                    linkData: linked.linkData,
-                    linkedAtMs,
-                },
-            });
             const cursor = `cursor-${index}`;
             const observationProjection = {
                 reconcileTranscriptDemand: async (input: Readonly<{
@@ -814,6 +748,7 @@ describe('composed External Session observation demand', () => {
             };
             const acquireFollowLease = vi.fn(async (
                 reacquisitionCursor?: string | null,
+                admittedForAttach?: true,
             ) => await acquireCanonicalExternalSessionFollowLease({
                 sessionId,
                 machineId: linked.machineId,
@@ -825,6 +760,7 @@ describe('composed External Session observation demand', () => {
                     readAfterTranscript,
                 },
                 initialCursor: reacquisitionCursor ?? cursor,
+                admittedForAttach,
                 maxBytes: 64_000,
                 maxItems: 200,
                 observationProjection,
@@ -840,6 +776,8 @@ describe('composed External Session observation demand', () => {
                     leaseId,
                     ttlMs: 30_000,
                     acceptedTailCursor: cursor,
+                    admission: { link: admitExternalSessionViewerLink(linked), expectedIdentity: identity },
+                    admittedSession: { credentials, rawSession: linked.rawSession },
                     resource,
                     acquireFollowLease,
                 });
