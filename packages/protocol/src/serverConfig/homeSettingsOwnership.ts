@@ -72,7 +72,8 @@ const certificateKeys: ReadonlySet<string> = new Set(Object.values(HOME_CERTIFIC
 
 /** Whether the certificate setup on Sign-in providers is the one place that edits `key`. */
 export function isHomeCertificateSetupSetting(key: string): boolean {
-    return certificateKeys.has(key);
+    // Only gateway mode works. Deployments can still set the mode.
+    return key === 'HAPPIER_FEATURE_AUTH_MTLS__MODE' || certificateKeys.has(key);
 }
 
 /** AM-12: these registry groups (and the certificate setup's keys) are rehosted on Sign-in providers, with the same settings writer. */

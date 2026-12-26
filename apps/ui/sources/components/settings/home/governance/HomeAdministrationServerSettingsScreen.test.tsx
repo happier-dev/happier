@@ -164,6 +164,21 @@ afterEach(() => {
 });
 
 describe('HomeAdministrationServerSettingsScreen', { timeout: 180_000 }, () => {
+    it('omits the deployment certificate mode from Server settings', async () => {
+        const home = await addHome();
+        const key = 'HAPPIER_FEATURE_AUTH_MTLS__MODE';
+        const mode = homeSettingEntryFixture(key, {
+            value: 'direct', source: 'home',
+            declaration: { type: 'enum', section: 'policies', group: 'mtls', default: 'forwarded', bounds: { values: ['forwarded', 'direct'] } },
+        });
+        harness.answer(home, SETTINGS_GET, { body: serverProjection({ entries: [metricsPort(), mode] }) });
+        const screen = await renderServerSettings(home);
+        const header = 'home-server-settings-more:mtls.header';
+        if (screen.findByTestId(header)) await screen.pressByTestIdAsync(header);
+        expect(screen.findByTestId(`home-server-setting:${key}`)).toBeNull();
+    });
+
+
     it('presents the projected effective default in the facts and unset segmented selection', async () => {
         const home = await addHome();
         const backend = homeSettingEntryFixture('HAPPIER_FILES_BACKEND', {
