@@ -160,7 +160,12 @@ describe('pluginEventAutomationEditSeed', () => {
         expect(readPluginEventAutomationEditSeed(definition, triggerId, { mode: 'plain' })?.source.sourceConfig).toEqual(sourceConfig);
     });
     it('reopens the retained private trigger for both saved observations and the editor after rotation', async () => {
-        const fixture = eventDefinition();
+        const fixture = eventDefinition(4, 'checkpointedPull', {
+            strangersCanWrite: false, defaultApprovalProfileId: null,
+        });
+        expect(readPluginEventAutomationEditSeed(fixture, triggerId, { mode: 'plain' })).toMatchObject({
+            source: { strangersCanWrite: false }, defaultApprovalProfileId: null,
+        });
         if (fixture.detail.kind !== 'available') throw new Error('Expected private detail fixture');
         const [trigger] = fixture.detail.value.triggers;
         const original = readPluginEventAutomationPrivateDetail(fixture, triggerId, { mode: 'plain' });
@@ -190,7 +195,8 @@ describe('pluginEventAutomationEditSeed', () => {
         const reader = createPluginEventAutomationPrivateDetailReader({ mode: access.mode, material: access.material, readPredecessorHistory });
         try {
             await expect(reader.readEditSeed(definition, triggerId)).resolves.toMatchObject({
-                source: { sourceConfig: original.storedDefinition.sourceConfig },
+                source: { sourceConfig: original.storedDefinition.sourceConfig, strangersCanWrite: false },
+                defaultApprovalProfileId: null,
             });
             await expect(reader.read(definition, triggerId)).resolves.toMatchObject({ storedDefinition: original.storedDefinition });
             expect(readPredecessorHistory).toHaveBeenCalledTimes(1);

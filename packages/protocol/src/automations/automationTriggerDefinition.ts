@@ -29,6 +29,7 @@ import {
 } from './automationEventJsonBoundsV1.js';
 import { AutomationEventFilterV1Schema } from './automationEventFilterV1.js';
 import { AutomationDefinitionDisplayV1Schema } from './automationDefinitionDisplayV1.js';
+import { PluginEventAutomationSetupResultV1Schema } from './automationEventSetupResultV1.js';
 import {
   ENCRYPTED_STORED_CONTENT_SCHEMA,
   AutomationStoredContentEnvelopeV1Schema,
@@ -197,6 +198,7 @@ export const AutomationPluginEventDefinitionTriggerSchema = lazyZodSchema(() => 
   overlapPolicy: z.optional(AutomationOverlapPolicyV1Schema),
   maximumObservationAgeMs: z.nullable(z.number().check(z.int(), z.nonnegative(), z.int())),
   defaultApprovalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  strangersCanWrite: PluginEventAutomationSetupResultV1Schema.shape.strangersCanWrite,
 }));
 export type AutomationPluginEventDefinitionTrigger = z.infer<
   typeof AutomationPluginEventDefinitionTriggerSchema

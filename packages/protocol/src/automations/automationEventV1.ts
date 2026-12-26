@@ -11,7 +11,7 @@ import { AutomationOverlapPolicyV1Schema } from './automationTriggerDefinition.j
 import { AUTOMATION_EVENT_DECIMAL_V1_PATTERN, readAutomationJsonPointerArrayIndexV1 } from './automationEventFilterV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { AutomationObservationOnlyIntentV1Schema } from './automationEventSetupResultV1.js';
+import { AutomationObservationOnlyIntentV1Schema, PluginEventAutomationSetupResultV1Schema } from './automationEventSetupResultV1.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 
 import {
@@ -698,6 +698,7 @@ export const AutomationEventTriggerDefinitionStoredPayloadV1Schema = lazyZodSche
   overlapPolicy: zMini.optional(AutomationOverlapPolicyV1Schema),
   maximumObservationAgeMs: zMini.nullable(NONNEGATIVE_SAFE_INTEGER_SCHEMA),
   defaultApprovalProfileId: zMini.optional(zMini.nullable(ApprovalProfileIdV1Schema)),
+  strangersCanWrite: PluginEventAutomationSetupResultV1Schema.shape.strangersCanWrite,
   /** Preview Environment chosen for this Event. The Home's readable copy must name the same one. */
   deploymentPreview: z.optional(DeploymentPreviewTemplateRefV1Schema),
 }));

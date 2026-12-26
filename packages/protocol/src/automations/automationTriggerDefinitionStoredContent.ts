@@ -92,6 +92,7 @@ export function createAutomationPluginEventTriggerDefinitionV1(
     ...(definition.overlapPolicy === undefined ? {} : { overlapPolicy: definition.overlapPolicy }),
     maximumObservationAgeMs: definition.maximumObservationAgeMs,
     ...(definition.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: definition.defaultApprovalProfileId }),
+    ...(definition.strangersCanWrite === false ? { strangersCanWrite: definition.strangersCanWrite } : {}),
     ...(deploymentPreview === undefined ? {} : { deploymentPreview }),
   };
 }

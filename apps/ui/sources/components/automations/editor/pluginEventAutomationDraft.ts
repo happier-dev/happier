@@ -279,6 +279,7 @@ export function buildConfiguredPluginEventAutomationTriggerInput(params: Pick<Pl
         sourceContractVersion: params.source.sourceContractVersion,
         sourceConfig: params.source.sourceConfig,
         displayLabel: params.source.displayLabel,
+        ...(params.source.strangersCanWrite === false ? { strangersCanWrite: params.source.strangersCanWrite } : {}),
         observationTransport: params.observationTransport,
         filter: params.filter,
         maximumObservationAgeMs: params.maximumObservationAgeMs,

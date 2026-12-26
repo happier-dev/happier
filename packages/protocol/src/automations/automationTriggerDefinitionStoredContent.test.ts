@@ -138,6 +138,25 @@ describe('Automation trigger-definition stored content', () => {
     expect(AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse(opened.definition).defaultApprovalProfileId)
       .toBe(defaultApprovalProfileId);
   });
+  it.each(['plain', 'e2ee'] as const)('round trips a private source with its inherited Run choice (%s)', mode => {
+    const authored = AutomationPluginEventDefinitionTriggerSchema.parse({
+      kind: 'pluginEvent', eventRef: binding.eventRef, sourceInstanceId: definition.sourceInstanceId,
+      sourceContractVersion: 1, sourceConfig: definition.sourceConfig, displayLabel: definition.displayLabel,
+      observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+        machineId: 'observer-1', pluginId: binding.eventRef.pluginId, materializationId: 'observer-materialization',
+      } }, filter: null, maximumObservationAgeMs: null, defaultApprovalProfileId: null, strangersCanWrite: false,
+    });
+    const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+      binding, definition: createAutomationPluginEventTriggerDefinitionV1(authored), mode, material,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      randomBytes: length => new Uint8Array(length).fill(8),
+    });
+    const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ mode, binding, envelope, material });
+    if (opened.kind !== 'available') throw new Error(opened.kind);
+    expect(AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse(opened.definition))
+      .toMatchObject({ defaultApprovalProfileId: null, strangersCanWrite: false });
+  });
+
   it('opens unknown stored binding fields without giving them routing authority', () => {
     const envelope = { t: 'plain', extra: true, v: { v: 1, extra: true,
       binding: { ...binding, extra: true, eventRef: { ...binding.eventRef, extra: true } }, definition } };

@@ -815,6 +815,28 @@ describe('Plugin Event Automation setup orchestration', () => {
             releaseContent: 'matched', validation: { kind: 'rejected', reason: 'stale' },
         }, event)).toMatchObject({ code: 'event_observer_unavailable', reason: 'stale', retryable: false });
     });
+    it.each([
+        { previousVisibility: {}, expectedProfile: null },
+        { previousVisibility: { strangersCanWrite: false as const }, expectedProfile: undefined },
+    ])('resolves Run for the same source in open public setup with retained visibility $previousVisibility',
+        async ({ previousVisibility, expectedProfile }) => {
+            const base = eligibleEvent();
+            const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+                ...base, event: { ...base.event, automation: { ...base.event.automation,
+                    source: { ...base.event.automation.source, strangersCanWrite: true } } },
+            });
+            const configured = await configurePluginEventAutomationSetup({
+                ...durablePushSetupParams(event),
+                observationTransport: 'checkpointedPull',
+                initialSource: { v: 1, sourceInstanceId: 'repository:42', sourceContractVersion: 3,
+                    sourceConfig: { repositoryId: '42' }, displayLabel: 'acme/widgets', ...previousVisibility },
+                defaultApprovalProfileId: null,
+            });
+            expect(configured.kind).toBe('configured');
+            if (configured.kind !== 'configured') throw new Error('Expected configured source');
+            expect(configured.draft.draft.defaultApprovalProfileId).toBe(expectedProfile);
+        });
+
     it('carries observation-only setup intent through the canonical Event draft without execution inputs', async () => {
         const event = eligibleEvent();
         const params = durablePushSetupParams(event);

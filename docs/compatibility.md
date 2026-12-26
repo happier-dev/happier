@@ -2377,6 +2377,13 @@ reject these new fields. No epoch, migration, gate or compatibility adapter is
 added. The scoped-clean 0.2 frontier at
 `253d4138e2a19c777fd7df027e5b35be3a769002` has no Workflow reference owner.
 
+A plugin Event trigger authored from a private source can retain
+`strangersCanWrite: false` in its Account-owned definition. The Event editor
+uses this fact when setup next reports that strangers can write to the source.
+Definitions without the field keep their existing approval choice. Encrypted
+definitions store the fact inside the ciphertext. Matched 0.3 Protocol readers
+and writers are required for new definitions using the field at strict boundaries.
+
 ## Workflow observation checkpoints (unreleased 0.3)
 
 A successful check-first Run records its observation fingerprint with the

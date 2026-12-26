@@ -528,6 +528,40 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         await reopened.pressByTestIdAsync(`${choice}:run`);
         await reopened.pressByTestIdAsync('automation-plugin-event-done');
         expect(completed[1]?.defaultApprovalProfileId).toBeNull();
+        await act(async () => reopened.unmount());
+        const runReopened = await renderScreen(<Composer event={open} seed={pluginEventAutomationEditSeedFromCurrentInput(seed,
+            { ...completed[1]!, enabled: seed.enabled })} />);
+        await waitForHomeGovernance(() => expect(runReopened.findByType(InlinePluginEventEditor).props.model.createDraft?.draft.defaultApprovalProfileId)
+            .toBeNull());
+    });
+
+    it('reopens an unchanged private source with Run and no approval question', async () => {
+        const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
+        const { pluginEventAutomationEditSeedFromCurrentInput } = await import('@/sync/domains/automations/pluginEventAutomationEditSeed');
+        const original = eligibleEvent();
+        const event = { ...original, event: { ...original.event, automation: { ...original.event.automation,
+            source: { ...original.event.automation.source, strangersCanWrite: true as const } } } };
+        harness.answer(serverId, endpointReadPath, { body: endpointReadResult() });
+        const completed: AutomationPluginEventDefinitionTrigger[] = [];
+        function Composer({ seed }: Readonly<{ seed: PluginEventAutomationEditSeed }>) {
+            const [inputs] = React.useState(() => projectionInputs(event));
+            const model = usePluginEventAutomationComposer({ machineId: WATCHER_MACHINE_ID, serverId,
+                projectionPhase: 'ready', projectionInputs: inputs, initialEditSeed: seed });
+            return <InlinePluginEventEditor model={model} onCancel={() => {}} onComplete={value => completed.push(value)} />;
+        }
+        const seed = editSeed(event);
+        const privateScreen = await renderScreen(<Composer seed={{ ...seed, source: { ...seed.source, strangersCanWrite: false } }} />);
+        await waitForHomeGovernance(() => expect(privateScreen.findByType(InlinePluginEventEditor).props.model.createDraft).not.toBeNull());
+        expect(privateScreen.findByTestId('automation-event-approval-profile')).toBeNull();
+        await privateScreen.pressByTestIdAsync('automation-plugin-event-done');
+        expect(completed[0]?.defaultApprovalProfileId).toBeNull();
+        await act(async () => privateScreen.unmount());
+        const reopened = await renderScreen(<Composer seed={pluginEventAutomationEditSeedFromCurrentInput(seed,
+            { ...completed[0]!, enabled: seed.enabled })} />);
+        const model = () => reopened.findByType(InlinePluginEventEditor).props.model;
+        await waitForHomeGovernance(() => expect(model().createDraft).not.toBeNull());
+        expect(reopened.findByTestId('automation-event-approval-profile')).toBeNull();
+        expect(model().createDraft?.draft.defaultApprovalProfileId).toBeNull();
     });
 
     it('edits numeric comparisons through the Event controls and reopens the completed filter unchanged', async () => {

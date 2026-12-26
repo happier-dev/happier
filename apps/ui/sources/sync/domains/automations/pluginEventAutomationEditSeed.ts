@@ -332,6 +332,7 @@ function projectPluginEventAutomationEditSeed(
         sourceContractVersion: trigger.sourceContractVersion,
         sourceConfig: storedDefinition.sourceConfig,
         displayLabel: storedDefinition.displayLabel,
+        strangersCanWrite: storedDefinition.strangersCanWrite,
         ...(detail.observationOnly ? { observationOnly: { kind: 'observationOnly' } } : {}),
     });
     if (!source.success) return null;
@@ -395,6 +396,7 @@ export function pluginEventAutomationEditSeedFromCurrentInput(
             sourceContractVersion: value.sourceContractVersion,
             sourceConfig: value.sourceConfig,
             displayLabel: value.displayLabel,
+            strangersCanWrite: value.strangersCanWrite,
             ...(seed.source.observationOnly ? { observationOnly: seed.source.observationOnly } : {}),
         }), observation),
         observation,
