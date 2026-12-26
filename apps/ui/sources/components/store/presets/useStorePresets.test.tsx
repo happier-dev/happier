@@ -19,7 +19,7 @@ it('reads a shelf once, counts saved items, reads one editor without history, an
     const item = { kind: 'softwareRecipe' as const, selection: { ref: { pluginId: 'tools.example', recipeId: 'editor', revision: '1' }, inputs: {} } };
     let wire = createPlainManagedMachinePresetFixture({ homeId: 'srv_store_presets', id: 'tools', revision: 3, name: 'Tools',
         owner: { kind: 'account', accountId: 'owner' }, setup: { items: [item], scripts: [{ body: 'echo ready' }] } });
-    let preset = wire.opened;
+    let preset: NonNullable<ReturnType<typeof useStorePresetEditor>['state']['value']> = wire.opened;
     home.answer(serverId, '/v1/machines/presets/list', { select: () => ({ body: { kind: 'listed', presets: [wire] } }) });
     home.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: wire } }) });
     home.answer(serverId, '/v1/machines/presets/recipient-census', { body: { kind: 'ready', contentEncryptionMode: 'plain', recipients: [] } });

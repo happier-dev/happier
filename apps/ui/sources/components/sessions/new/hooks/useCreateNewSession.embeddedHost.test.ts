@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { isTeamCredentialProviderModelPickerValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import 'fake-indexeddb/auto';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import React from 'react';
@@ -476,9 +477,12 @@ describe('useCreateNewSession (embedded new chat)', () => {
     expect(picker?.probe?.failed).not.toBe(true);
     const { buildSessionModelPickerSections } = await import('@/components/sessions/modelPicker/buildSessionModelPickerSections');
     if (!picker?.declarationContext) throw new Error('Expected the creation model picker declaration context');
+    const selected = picker.selected;
+    const selectedTeamModel = isTeamCredentialProviderModelPickerValue(selected) ? selected : undefined;
     const grantedOption = buildSessionModelPickerSections({
       ...picker,
-      selectedTeamCredentialModel: picker.selectedTeamCredentialModel ?? undefined,
+      selected: isTeamCredentialProviderModelPickerValue(selected) ? null : selected,
+      selectedTeamCredentialModel: selectedTeamModel ?? picker.selectedTeamCredentialModel ?? undefined,
       declarationContext: picker.declarationContext,
       nativeModels: picker.nativeModels ?? [],
       providerGroups: picker.providerGroups ?? [],

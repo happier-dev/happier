@@ -1,3 +1,4 @@
+import { isTeamCredentialProviderModelPickerValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it } from 'vitest';
@@ -81,9 +82,12 @@ describe('new-session creation-profile choices', () => {
             return { panel, selected };
         });
         const picker = hook.getCurrent().panel.modelPickerProps!;
+        const selectedModel = picker.selected;
+        const selectedTeamModel = isTeamCredentialProviderModelPickerValue(selectedModel) ? selectedModel : undefined;
         const choices = buildSessionModelPickerSections({
             ...picker,
-            selectedTeamCredentialModel: picker.selectedTeamCredentialModel ?? undefined,
+            selected: isTeamCredentialProviderModelPickerValue(selectedModel) ? null : selectedModel,
+            selectedTeamCredentialModel: selectedTeamModel ?? picker.selectedTeamCredentialModel ?? undefined,
             declarationContext: picker.declarationContext ?? { kind: 'account' },
             nativeModels: picker.nativeModels ?? [],
             providerGroups: picker.providerGroups ?? [],

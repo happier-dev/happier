@@ -125,7 +125,7 @@ export function createUiSessionAwarenessInput(
     const lifecycle = { ...components.lifecycle,
         latestReadyEventAtMs: source?.lifecycle.latestReadyEventAt ?? session.latestReadyEventAt,
         lifecycleStateReason: source ? source.lifecycle.lifecycleStateReason : session.lifecycleStateReason,
-        metadataLifecycleState: metadata?.lifecycleState };
+        metadataLifecycleState: typeof metadata?.lifecycleState === 'string' ? metadata.lifecycleState : undefined };
     return {
         sessionId: session.id,
         origin: session.origin,

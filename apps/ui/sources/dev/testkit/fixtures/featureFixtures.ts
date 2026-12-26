@@ -96,6 +96,7 @@ const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
         deployments: { enabled: true },
         bots: FeatureGatesSchema.shape.bots.parse(undefined),
         plans: FeatureGatesSchema.shape.plans.parse(undefined),
+        supporter: FeatureGatesSchema.shape.supporter.parse(undefined),
         teams: FeatureGatesSchema.shape.teams.parse(undefined),
         bugReports: { enabled: true },
         e2ee: {

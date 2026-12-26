@@ -20,7 +20,7 @@ describe('UI Session awareness acquisition adapter', () => {
         const status = (session: typeof initial) => readUiSessionAwarenessWorkStatus({
             awareness: projectUiSessionAwareness(buildSessionListRenderableFromSession(session, undefined, []), now),
         }).state;
-        const disconnected = { ...initial, active: false, presence: 'offline' as const };
+        const disconnected = { ...initial, active: false, presence: now };
         expect(status(initial)).toBe('waiting');
         expect(status(disconnected)).toBe('disconnected');
         expect(status({ ...disconnected, metadata: { ...metadata, lifecycleState: 'stopped' } })).toBe('stopped');

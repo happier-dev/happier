@@ -156,7 +156,7 @@ describe('SessionAgentsLaunchMenu — the Session’s crew', () => {
         let tree: renderer.ReactTestRenderer | undefined;
         act(() => {
             tree = renderer.create(<SessionAgentsLaunchMenu launcher={{ ...launcher(), ...change } as SessionAgentLauncher}
-                crew={{ title: 'Crew', rows, serverId: 'server-a', onStart }} />);
+                crew={{ title: 'Crew', rows, serverId: 'server-a', sessionAgentId: null, onStart }} />);
         });
         const menu = readMenu(tree!);
         expect(menu.props.items.map(item => item.id).filter(id => id.startsWith('crew-row:'))).toEqual(expected);

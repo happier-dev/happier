@@ -711,7 +711,7 @@ describe('default Action executor mode and catalog contracts', () => {
     if (ended || kind === 'text while starting') {
       installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId,
         active: false, metadata: afterStop ? writeSessionExplicitStopV1ToMetadata(kind === 'resume, managed folder'
-          ? { path: '', host: 'tester.local', machineId: 'machine-a', flavor: 'claude', sessionDirectoryV1: { v: 1, kind: 'managed' } } : metadata,
+          ? { ...metadata, path: '', sessionDirectoryV1: { v: 1, kind: 'managed' } as const } : metadata,
           { v: 1, cause: 'explicit_stop', requestId: 'stop-before-send', requestedAtMs: 1 }) : metadata }));
     } else {
       installSession(sessionId, { ...metadata,
