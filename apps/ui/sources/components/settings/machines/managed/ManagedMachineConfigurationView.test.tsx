@@ -116,7 +116,6 @@ vi.mock(
   },
 );
 installApprovalCommonModuleMocks({
-  text: async () => vi.importActual<typeof import('@/text')>('@/text'),
   reactNative: async () => {
     const [{ createCapturingFlatListMock }, { createReactNativeWebMock, createMeasuredViewMock }] = await Promise.all([
       import('@/dev/testkit/mocks/virtualizedList'),
@@ -138,6 +137,7 @@ installApprovalCommonModuleMocks({
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 // Install configurable platform boundaries before these modules capture them.
+vi.doUnmock('@/text');
 const { t } = await import('@/text');
 const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
 const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
