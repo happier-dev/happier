@@ -6,7 +6,8 @@ import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 
-import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol';
+import { DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema } from '@happier-dev/protocol';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   databaseActionLocalIdV1,
   TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1,
@@ -196,7 +197,7 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
       controllerMachineId: machineId, buildMachineId: machineId,
     }, { ...onMachine, presentUserConfirmation: { actionId: 'deployments.environments.create' } });
     if (!created.ok) throw new Error(`F16 Environment create refused (${created.errorCode})`);
-    const environment = DeploymentActionOutputSchemasV1['deployments.environments.create'].parse(created.result);
+    const environment = DeploymentEnvironmentCreateResultV1Schema.parse(created.result);
     if (!environment.ok) throw new Error(`F16 Environment unavailable (${environment.error})`);
     const environmentId = environment.environmentId;
     const address = { serverId: fixture.serverId, environmentId };
@@ -206,8 +207,9 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
       machines: [{ machineId, installationId: identity.installationId }],
     }, { ...onMachine, presentUserConfirmation: { actionId: 'deployments.targets.link' } });
     if (!linked.ok) throw new Error(`F16 target link refused (${linked.errorCode})`);
-    const target = DeploymentActionOutputSchemasV1['deployments.targets.link'].parse(linked.result);
-    if (!target.ok) throw new Error(`F16 target unavailable (${target.error})`);
+    const linkResult = DeploymentActionOutputSchemasV1['deployments.targets.link'].parse(linked.result);
+    if (!linkResult.ok) throw new Error(`F16 target unavailable (${linkResult.error})`);
+    const target = linkResult;
     expect(await account.executeReviewed('deployments.environments.telemetry.set', { ...address, expectedRevision: target.revision,
       collector: { machineId }, capabilities: { metrics: true, appLlmCost: true, exceptions: false },
     }, { ...onMachine, presentUserConfirmation: { actionId: 'deployments.environments.telemetry.set' } }))
@@ -589,7 +591,7 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
       execute: account.execute,
       decide: artifactId => account.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' }),
     });
-    const resultOf = (actionId: string, result: Awaited<ReturnType<typeof session.execute>>) => {
+    const resultOf = (actionId: string, result: ActionExecuteResult) => {
       if (!result.ok) {
         const issues = result.details && typeof result.details === 'object' && 'issues' in result.details ? result.details.issues : undefined;
         const diagnostics = JSON.stringify({ issues, failureCause: result.failureCause });

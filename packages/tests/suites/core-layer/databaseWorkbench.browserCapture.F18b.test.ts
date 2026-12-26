@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
-import { createExceptionIssueWriter } from '../../../plugins/telemetry/src/exceptions/issueWriter';
+import { createExceptionIssueWriter, type ExceptionIssueCollection } from '../../../plugins/telemetry/src/exceptions/issueWriter';
 import { TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 } from '../../../plugins/telemetry/src/exceptions/issueRecord';
 import { chromium } from '@playwright/test';
 import { createServer } from 'node:http';
@@ -26,9 +26,11 @@ it('F18b app-owned reference captures actual throws and rejections outside spans
     const runtime = await createCaptureRuntime({ database: sqlite.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
     // Account persistence is the sole substituted boundary; writer/lifecycle stay real.
     const account = createInMemoryAccountCollection({ definition: TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1, pluginId: 'happier.telemetry' });
+    // The double stores this definition's rows but is typed for any JSON row.
+    const issues = account.collection as unknown as ExceptionIssueCollection;
     const transitions: string[] = [];
     const writer = createExceptionIssueWriter({
-        issues: account.collection,
+        issues,
         store: runtime.store,
         publicationBatch: () => async event => { transitions.push(event.phase); },
     });
