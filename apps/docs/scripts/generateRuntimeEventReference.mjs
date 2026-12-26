@@ -10,7 +10,7 @@
  * `runtime-activity-snapshot` and `runtime-ended`. A prose summary of a
  * discriminated union is a summary that goes stale on the next union member.
  *
- * The schema is read rather than parsed: importing the built module and walking
+ * The schema is read rather than parsed: importing the module and walking
  * the union means a renamed or removed kind changes this page, and a shape this
  * generator no longer understands fails loudly instead of publishing a guess.
  *
@@ -22,11 +22,12 @@
  * Regenerate with `pnpm --dir apps/docs run generate:reference`.
  */
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..', '..');
-const SCHEMA = join(REPO, 'packages', 'protocol', 'dist', 'runtime', 'agentSessionV1.js');
+const SOURCE_RUNTIME = join(REPO, 'packages', 'cli-common', 'registerSourceRuntime.mjs');
+const SCHEMA = join(REPO, 'packages', 'protocol', 'src', 'runtime', 'agentSessionV1.ts');
 export const OUTPUT_PATH = join(HERE, '..', 'content', 'docs', 'development', 'architecture', 'runtime', 'runtime-events.mdx');
 
 /** Families in the order the schema composes them, with a reader-facing gloss. */
@@ -86,7 +87,8 @@ function table(headers, rows) {
 }
 
 export async function renderRuntimeEventReferenceMarkdown({ schemaPath = SCHEMA } = {}) {
-  const module = await import(`file://${schemaPath}`);
+  await import(pathToFileURL(SOURCE_RUNTIME).href);
+  const module = await import(pathToFileURL(schemaPath).href);
   const root = module.AgentSessionRuntimeEventV1Schema;
   const parts = root._zod.def.options ?? [];
   if (parts.length !== 2) {

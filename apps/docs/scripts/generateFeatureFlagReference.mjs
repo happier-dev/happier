@@ -11,10 +11,10 @@
  * Sources:
  *   - `@happier-dev/protocol`'s `FEATURE_CATALOG` — the canonical ids, their
  *     descriptions, whether the server or the client owns them, and their
- *     dependencies. Imported from the built package.
+ *     dependencies. Imported from its source.
  *   - Protocol's `UI_FEATURE_REGISTRY` — which of those the app exposes as a
  *     user-facing toggle, and whether it is experimental and on by default.
- *     Imported from the same built package the client re-exports; missing
+ *     Imported from the same source the client re-exports; missing
  *     metadata fails here rather than silently publishing a short list.
  *
  * Regenerate with `pnpm --dir apps/docs run generate:reference`.
@@ -26,8 +26,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..', '..');
 
-const CATALOG_DIST = join(REPO, 'packages', 'protocol', 'dist', 'features', 'catalog.js');
-const UI_REGISTRY_DIST = join(REPO, 'packages', 'protocol', 'dist', 'actions', 'settings', 'featurePreferenceMutations.js');
+const SOURCE_RUNTIME = join(REPO, 'packages', 'cli-common', 'registerSourceRuntime.mjs');
+const CATALOG = join(REPO, 'packages', 'protocol', 'src', 'features', 'catalog.ts');
+const UI_REGISTRY = join(REPO, 'packages', 'protocol', 'src', 'actions', 'settings', 'featurePreferenceMutations.ts');
 const TRANSLATIONS = join(REPO, 'apps', 'ui', 'sources', 'text', 'translations', 'en.ts');
 const ENV_SCHEMA = join(REPO, 'apps', 'server', 'sources', 'app', 'features', 'catalog', 'featureEnvSchema.ts');
 export const OUTPUT_PATH = join(HERE, '..', 'content', 'docs', 'extras', 'feature-flags.mdx');
@@ -96,11 +97,12 @@ export function deriveEnabledEnvKey(id) {
 }
 
 export async function renderFeatureFlagReferenceMarkdown({
-  catalogModulePath = CATALOG_DIST,
-  uiRegistryModulePath = UI_REGISTRY_DIST,
+  catalogModulePath = CATALOG,
+  uiRegistryModulePath = UI_REGISTRY,
   translationsPath = TRANSLATIONS,
   envSchemaPath = ENV_SCHEMA,
 } = {}) {
+  await import(pathToFileURL(SOURCE_RUNTIME).href);
   const [{ FEATURE_CATALOG }, { UI_FEATURE_REGISTRY }] = await Promise.all([
     import(pathToFileURL(catalogModulePath).href),
     import(pathToFileURL(uiRegistryModulePath).href),

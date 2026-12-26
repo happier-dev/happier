@@ -67,6 +67,10 @@ export const generators = [
     { run: ['apps/website/scripts/i18n-extract.mjs'], writes: [website + 'en.json', website + 'dnt.json'] },
     { run: ['apps/website/scripts/generate-actions-catalog.mjs'],
       writes: ['apps/website/src/r11/generated/actions-catalog', 'apps/website/src/r11/generated/bundled-plugins.ts'] },
+    { run: ['apps/docs/scripts/generateReference.mjs'],
+      writes: ['agents/capabilities', 'apps/keyboard-shortcuts', 'development/architecture/runtime/runtime-events', 'extras/feature-flags',
+        'getting-started/get-the-apps', 'plugins/api/host-actions', 'plugins/api/surface', 'plugins/bundled', 'plugins/manifest/availability',
+        'self-hosting/env', 'self-hosting/feature-env', 'self-hosting/rate-limits'].map(page => `apps/docs/content/docs/${page}.mdx`) },
   ],
 ];
 

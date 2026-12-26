@@ -4,9 +4,11 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
-import { FEATURE_CATALOG } from '../../../packages/protocol/dist/features/catalog.js';
-import { UI_FEATURE_REGISTRY } from '../../../packages/protocol/dist/actions/settings/featurePreferenceMutations.js';
+import '../../../packages/cli-common/registerSourceRuntime.mjs';
 import { collectUiToggles, renderFeatureFlagReferenceMarkdown } from './generateFeatureFlagReference.mjs';
+
+const { FEATURE_CATALOG } = await import('../../../packages/protocol/src/features/catalog.ts');
+const { UI_FEATURE_REGISTRY } = await import('../../../packages/protocol/src/actions/settings/featurePreferenceMutations.ts');
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..', '..');

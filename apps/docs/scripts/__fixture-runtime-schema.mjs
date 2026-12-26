@@ -1,5 +1,5 @@
 import * as z from 'zod/mini';
-import { AGENT_SESSION_RUNTIME_EVENT_KINDS_V1 } from '../../../packages/protocol/dist/runtime/agentSessionV1.js';
+import { AGENT_SESSION_RUNTIME_EVENT_KINDS_V1 } from '../../../packages/protocol/src/runtime/agentSessionV1.ts';
 
 // Exercise the same native Core union/literal boundary as Protocol, including
 // one newly introduced kind that the reference must refuse to silently omit.

@@ -10,8 +10,8 @@
  * reason these pages are generated.
  *
  * `packages/agents/src/generated/bundledAgentDefinitions.ts` is now a single
- * generated artifact holding every agent's definition, so this reads its built
- * form and projects it. Nothing here is retyped.
+ * generated artifact holding every agent's definition, so this reads it
+ * and projects it. Nothing here is retyped.
  *
  * The wording comes from `settingsAgents.*` in the app's own translations, so
  * the page uses the same words as the agent's page in Settings. That matters:
@@ -29,11 +29,12 @@
  * Regenerate with `pnpm --dir apps/docs run generate:reference`.
  */
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..', '..');
-const DEFINITIONS = join(REPO, 'packages', 'agents', 'dist', 'generated', 'bundledAgentDefinitions.js');
+const SOURCE_RUNTIME = join(REPO, 'packages', 'cli-common', 'registerSourceRuntime.mjs');
+const DEFINITIONS = join(REPO, 'packages', 'agents', 'src', 'generated', 'bundledAgentDefinitions.ts');
 export const OUTPUT_PATH = join(HERE, '..', 'content', 'docs', 'agents', 'capabilities.mdx');
 
 /** `settingsAgents.sessionMode*` in en.ts. */
@@ -99,7 +100,8 @@ function table(headers, rows) {
 }
 
 export async function renderAgentReferenceMarkdown({ definitionsPath = DEFINITIONS } = {}) {
-  const { BUNDLED_AGENT_DEFINITIONS_BY_ID } = await import(`file://${definitionsPath}`);
+  await import(pathToFileURL(SOURCE_RUNTIME).href);
+  const { BUNDLED_AGENT_DEFINITIONS_BY_ID } = await import(pathToFileURL(definitionsPath).href);
   const agents = Object.values(BUNDLED_AGENT_DEFINITIONS_BY_ID)
     .slice()
     .sort((a, b) => (a.cli?.displayName ?? a.id).localeCompare(b.cli?.displayName ?? b.id));

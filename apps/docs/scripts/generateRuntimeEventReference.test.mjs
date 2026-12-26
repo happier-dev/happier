@@ -3,10 +3,11 @@ import { test } from 'node:test';
 import * as classic from 'zod';
 import * as mini from 'zod/mini';
 
+import '../../../packages/cli-common/registerSourceRuntime.mjs';
 import { readDiscriminatedMembers, renderRuntimeEventReferenceMarkdown } from './generateRuntimeEventReference.mjs';
 
 test('places every current runtime event in the generated reference', async () => {
-  const { AGENT_SESSION_RUNTIME_EVENT_KINDS_V1 } = await import('../../../packages/protocol/dist/runtime/agentSessionV1.js');
+  const { AGENT_SESSION_RUNTIME_EVENT_KINDS_V1 } = await import('../../../packages/protocol/src/runtime/agentSessionV1.ts');
   const markdown = await renderRuntimeEventReferenceMarkdown();
   for (const kind of AGENT_SESSION_RUNTIME_EVENT_KINDS_V1.filter(kind => kind !== 'context-compaction')) {
     assert.ok(markdown.includes(`\`${kind}\``), `missing runtime event ${kind}`);
