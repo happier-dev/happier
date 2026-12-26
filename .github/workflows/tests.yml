@@ -3484,6 +3484,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
+      # As in the CLI tests: without it, compiling the whole CLI used up this 16 GB machine and the job was lost.
+      GOMEMLIMIT: 9GiB
       PORT: "3005"
       HAPPIER_SERVER_URL: http://localhost:3005
       HAPPIER_WEBAPP_URL: http://localhost:3005
