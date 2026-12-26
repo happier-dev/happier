@@ -2,7 +2,7 @@ import { sameStrictJsonValue as isDeepStrictEqual } from '@happier-dev/protocol/
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { readHostReviewedChildOperationV1, isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildRoleV1,
     readHostAdmittedReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, DEPLOYMENT_ROOT_ACTION_ROLES_V1,
     isDeploymentRootActionRoleAdmittedV1, isDeploymentTargetLinkActionIdV1, deploymentOperationForRootActionV1,
     deploymentTargetDomainRoleForActionV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -259,9 +259,10 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
     }
     if (!preparation && variablesRole === 'variables.sync') return refuse('action_forbidden');
     const parentOperation = admittedParent && deploymentOperationForRootActionV1(admittedParent.actionId);
+    const acceptance = request.context.operationAcceptance;
     // A compact Rollback approves the retained receipt. Preparation resolves its
     // current runtime Link, which is still checked against the accepted receipt below.
-    const admittedOperation = !preparation && 'deploymentId' in input
+    let admittedOperation = !preparation && 'deploymentId' in input
         && admittedParent?.input.serverId === input.serverId
         && admittedParent.input.environmentId === input.environmentId
         && (admittedParent.input.targetLinkId === input.targetLinkId
@@ -269,6 +270,12 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
                 && 'priorDeployment' in input && input.priorDeployment.environmentId === input.environmentId
                 && admittedParent.input.deploymentId === input.priorDeployment.deploymentId))
         ? parentOperation ?? undefined : undefined;
+    // A direct Deploy can reserve its receipt without an interactive review.
+    // Match the host operation here; the accepted receipt still binds the effect below.
+    if (!admittedParent && !preparation && 'deploymentId' in input
+        && acceptance?.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && acceptance.operationId === input.actionOperationId) {
+        admittedOperation = 'deploy';
+    }
     const reviewedTeardownRole = matched.every(entry => entry.binding.role === 'branches.delete') ? 'branches.delete'
         : matched.every(entry => entry.binding.role === 'projects.delete') ? 'projects.delete'
             : matched.every(entry => entry.binding.role === 'projects.observe') ? 'projects.observe' : null;

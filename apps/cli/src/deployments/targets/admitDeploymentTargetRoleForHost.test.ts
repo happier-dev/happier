@@ -530,6 +530,29 @@ describe('deployment role host admission', () => {
             .rejects.toMatchObject({ code: 'deployment_access_denied' });
     });
 
+    it('continues the exact accepted Deploy without a reviewed parent', async () => {
+        const fixture = createDeploymentTargetRoleAdmissionFixture('deploy');
+        fixture.state.environment.environment.capabilities.deploy = false;
+        const context = {
+            ...fixture.request.context,
+            operationAcceptance: {
+                actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1,
+                operationId: fixture.state.receipt.deployment.actionOperationId,
+                accept() {},
+            },
+        };
+        const request = { ...fixture.request, context };
+        await expect(admitDeploymentTargetRoleForHost({ ...request, context: { ...context,
+            operationAcceptance: { ...context.operationAcceptance, operationId: 'other-operation' },
+        } }, fixture.host)).rejects.toMatchObject({ code: 'deployment_access_denied' });
+        await expect(admitDeploymentTargetRoleForHost({ ...request, context: { ...context,
+            operationAcceptance: { ...context.operationAcceptance, actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1 },
+        } }, fixture.host)).rejects.toMatchObject({ code: 'deployment_access_denied' });
+        await expect(admitDeploymentTargetRoleForHost(request, fixture.host)).resolves.toMatchObject({ role: 'deploy' });
+        fixture.state.receipt.deployment.actionOperationId = 'other-operation';
+        await expect(admitDeploymentTargetRoleForHost(request, fixture.host)).rejects.toMatchObject({ code: 'target_mismatch' });
+    });
+
     it('continues the admitted Promote without re-admitting the prior Environment', async () => {
         const fixture = createDeploymentTargetRoleAdmissionFixture('promote');
         const priorEnvironment = structuredClone(fixture.state.environment);
