@@ -662,7 +662,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     addsVariables: '变量名称',
     addsVariablesDetail: '列出应用读取的变量，从不包含其值',
     askAgent: '让代理来配置',
-    askAgentBody: "没有 Compose 文件？代理会根据此仓库编写一个并打开 pull request。",
+    askAgentBody: "没有 Compose 文件？代理会根据此仓库编写一个并打开拉取请求。",
     noRepository: "此项目需要仓库。请先在项目来源中添加仓库，再准备部署。",
     askAgentNeedsRepository: "智能体会以拉取请求的形式提交文件，因此该项目需要先添加仓库。",
     addRepository: "添加仓库",

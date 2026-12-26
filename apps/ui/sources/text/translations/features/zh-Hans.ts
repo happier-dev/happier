@@ -14110,7 +14110,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                     group_and_port: "进程组和端口",
                 },
                 reasons: {
-                    linux_scope: "它在 Happier 为它创建的 scope 中运行",
+                    linux_scope: "它在 Happier 为它创建的作用域中运行",
                     linux_container: "它在服务的容器中运行",
                     windows_job: "它在所有者的作业对象中运行",
                     macos_no_fence: "macOS 无法隔离会话启动的内容",
@@ -18055,7 +18055,7 @@ const zhHans: typeof en = {
             failed: "无法撤销该提交",
         },
         lease: {
-            push: "强制推送（with lease）…",
+            push: "强制推送（仅当远程分支未变更时）…",
             description: "替换已获取到的远程历史记录",
             fetchFirst: "请先获取，以查看远程分支的状态",
         },

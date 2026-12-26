@@ -329,7 +329,7 @@
   "plugins.triage.publication.canceled.description": "未向 {forge} 发送任何内容。",
   "plugins.triage.publication.rejected": "未发布任何内容，因为该评审不再通过其预检",
   "plugins.triage.publication.rejected.anchor": "{forge} 无法安全地放置其中一条评论",
-  "plugins.triage.publication.rejected.changed": "未发布任何内容，因为 pull request 已更改",
+  "plugins.triage.publication.rejected.changed": "未发布任何内容，因为拉取请求已更改",
   "plugins.triage.publication.result.published": "评审已发布",
   "plugins.triage.publication.result.partial": "评审已部分发布",
   "plugins.triage.publication.result.unknown": "发布结果未知",

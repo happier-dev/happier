@@ -5997,7 +5997,7 @@ export const zhHans: TranslationStructure = {
       connectSetupTokenTitle: "通过 setup-token 连接",
       connectSetupTokenSubtitle: "粘贴 Claude 的 setup-token（来自 claude setup-token）",
       connectAccessTokenTitle: "通过访问令牌连接",
-      connectAccessTokenSubtitle: "粘贴 GitHub personal access token",
+      connectAccessTokenSubtitle: "粘贴 GitHub 个人访问令牌",
       openGithubTokenTemplateTitle: "创建 GitHub 令牌",
       openGithubTokenTemplateSubtitle: "打开 GitHub，并预填 Happier 需要的权限",
       disconnectConfirmBody: ({ service, profileId }: { service: string; profileId: string }) =>
@@ -6015,7 +6015,7 @@ export const zhHans: TranslationStructure = {
         setupTokenBody: "粘贴你的 Claude setup-token（来自 claude setup-token）。",
         setupTokenPlaceholder: "例如 sk-ant-oat01-…",
         accessTokenTitle: "访问令牌",
-        accessTokenBody: "粘贴你的 GitHub personal access token。使用将 Contents、Pull requests 和 Administration 设置为读写的 fine-grained token，以便 PR 和仓库发布流程可以运行。",
+        accessTokenBody: "粘贴你的 GitHub 个人访问令牌。使用将 Contents、Pull requests 和 Administration 设置为读写的细粒度令牌，以便 PR 和仓库发布流程可以运行。",
         accessTokenPlaceholder: "github_pat_…",
         profileLabelTitle: "配置标签",
         profileLabelBody: "可选。在认证选择器中显示。",
@@ -6502,7 +6502,7 @@ export const zhHans: TranslationStructure = {
     commitMessageGenerator: {
       title: "提交信息生成器",
       footer:
-        "可选：通过一次性 LLM 任务生成提交信息建议。需要 daemon 支持 execution runs。",
+        "可选：通过一次性 LLM 任务生成提交信息建议。需要 守护进程支持后台运行。",
       backendItemTitle: ({ backendId }: { backendId: string }) =>
         `生成后端：${backendId}`,
       backendItemSubtitle: "用于一次性生成提交信息的后端 ID。",
@@ -9444,7 +9444,7 @@ export const zhHans: TranslationStructure = {
       updateTitle: "更新 GitHub CLI？",
       reinstallTitle: "重新安装 GitHub CLI？",
       description:
-        "这会安装 GitHub CLI，以便 Happier 在 pull request 流程中使用你的本地 GitHub 身份验证。",
+        "这会安装 GitHub CLI，以便 Happier 在拉取请求流程中使用你的本地 GitHub 身份验证。",
     },
 
     ghCliBanner: {
@@ -12584,16 +12584,16 @@ export const zhHans: TranslationStructure = {
         pruneFailed: "清理工作树失败。",
       },
       pullRequests: {
-        checkoutLocalTitle: "检出 pull request",
-        checkoutLocalSubtitle: "粘贴 PR 或 merge request URL、编号或 checkout 命令。",
-        openWorktreeTitle: "在工作树中打开 pull request",
-        openWorktreeSubtitle: "在单独的工作树中准备 pull request，并在那里启动会话。",
+        checkoutLocalTitle: "检出拉取请求",
+        checkoutLocalSubtitle: "粘贴 PR 或合并请求 URL、编号或 checkout 命令。",
+        openWorktreeTitle: "在工作树中打开拉取请求",
+        openWorktreeSubtitle: "在单独的工作树中准备拉取请求，并在那里启动会话。",
         promptTitle: "Pull request 引用",
-        promptBody: "粘贴 pull request 或 merge request URL、编号或 checkout 命令。",
+        promptBody: "粘贴拉取请求或合并请求 URL、编号或 checkout 命令。",
         promptPlaceholder: "https://github.com/owner/repo/pull/123",
-        invalidReferenceBody: "请输入有效的 pull request 或 merge request 引用。",
-        checkoutFailed: "检出 pull request 失败。",
-        worktreeFailed: "准备 pull request 工作树失败。",
+        invalidReferenceBody: "请输入有效的拉取请求或合并请求引用。",
+        checkoutFailed: "检出拉取请求失败。",
+        worktreeFailed: "准备拉取请求工作树失败。",
       },
       indexLock: {
         title: "移除过期的 Git 锁？",
@@ -13204,7 +13204,7 @@ export const zhHans: TranslationStructure = {
       },},
 
     indexLockRecovery: {
-      title: "移除过期的 Git index lock？",
+      title: "移除过期的 Git 索引锁？",
       body: "Happier 可以移除 Git 为此仓库解析出的 index.lock 文件，并且只重试一次失败的源代码控制操作。这不会运行 reset、clean、restore 或任何宽泛修复。",
       confirm: "移除锁并重试",
       failed: ({ error }: { error: string }) => `index lock 恢复失败：${error}`,
@@ -14567,7 +14567,7 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
                 allowModelOverride: { title: "模型", subtitle: "允许选择模型，而不是继承父会话模型。" },
                 allowPermissionModeOverride: { title: "权限模式", subtitle: "允许相同或更低权限的覆盖。权限提升仍会被拒绝。" },
                 allowAgentModeOverride: { title: "代理模式", subtitle: "允许选择代理或会话模式。" },
-                allowConfigOptionOverrides: { title: "配置选项", subtitle: "允许思考强度和 workflow 等提供方选项。" },
+                allowConfigOptionOverrides: { title: "配置选项", subtitle: "设置思考强度等选项。" },
                 allowProfileOverride: { title: "预设", subtitle: "允许按 id 选择预设，且不暴露秘密。" },
                 allowEnvironmentVariables: { title: "环境变量", subtitle: "允许在新会话中显式设置环境变量。" },
                 allowConnectedServicesOverride: { title: "已连接服务", subtitle: "允许按引用选择已连接服务绑定。" },
@@ -14944,7 +14944,7 @@ settingsSession: {
         },
         composer: { title: '输入与发送', entrySubtitle: 'Enter 发送、历史记录、输入栏外观，以及智能体忙碌时的发送行为。' },
         providerLimits: { title: '限制和用量', entrySubtitle: '用量限制恢复和输入栏旁边的用量指示器。' },
-        resume: { title: '恢复和交接', entrySubtitle: '通过 transcript 重放恢复，以及在机器之间移动会话的默认设置。' },
+        resume: { title: '恢复和交接', entrySubtitle: '设置重放对话记录以恢复会话和在机器之间移动会话时使用的默认选项。' },
         runtime: { title: '运行时和终端', entrySubtitle: '在你的机器上用 tmux 启动会话。' },
     banners: {
         title: '横幅',
@@ -17072,7 +17072,7 @@ settingsSession: {
             },
             cockpit: {
                 wideTitle: "你的编程驾驶舱。\n一点即达。",
-                body: "无需离开会话，就能从对话切换到文件、diff、分支或实时 Shell。每个工具都有专注的界面，大小适配你手中的设备。",
+                body: "无需离开会话，就能从对话切换到文件、差异、分支或实时 Shell。每个工具都有专注的界面，大小适配你手中的设备。",
             },
             sessionTeam: {
                 wideTitle: "像团队一样\n协作的会话。",
@@ -17087,7 +17087,7 @@ settingsSession: {
                 body: "等待批准的请求和问题会浮到最前，正在工作的会话则归在一起。同时运行许多代理，也不用反复打开每个对话记录查看状态。",
             },
             review: {
-                wideTitle: "审查 diff。\n发送精准意见。",
+                wideTitle: "审查差异。\n发送精准意见。",
                 body: "在具体的更改行上附加反馈，选择要包含的评论，再把结构化的审查内容发回当前代理，或用它开启一个有针对性的后续会话。",
             },
             agentSwitching: {
@@ -17128,7 +17128,7 @@ settingsSession: {
             },
             automations: {
                 wideTitle: "你的代理，\n按计划工作。",
-                body: "把重复的任务变成定时会话：监控拉取请求、检查 Issue 队列，或运行维护提示词。结果会和你的其他工作一起显示。",
+                body: "把重复的任务变成定时会话：监控拉取请求、检查议题队列，或运行维护提示词。结果会和你的其他工作一起显示。",
             },
             prompts: {
                 wideTitle: "留住\n好用的提示词。",
@@ -17152,24 +17152,24 @@ settingsSession: {
                         "existingBody": "任何在你机器上运行的 Claude、Codex 或 OpenCode 会话，都可以在 Happier 中实时打开。",
                         "voiceTitle": "可以一起头脑风暴的语音助手",
                         "voiceBody": "询问会话情况并通过语音发送消息。让语音代理代你批准请求，或在语音设置中关闭此选项。",
-                        "reviewTitle": "审查 diff 并留下评论",
-                        "reviewBody": "在文件或 diff 的具体行上做标记，选择要发送的备注，并直接交给代理。",
-                        "subagentsTitle": "跨 provider 的 subagents",
-                        "subagentsBody": "从 Claude 会话启动 Codex subagents。把工作拆给多个代理。让消息在会话之间流转。",
+                        "reviewTitle": "审查差异并留下评论",
+                        "reviewBody": "在文件或差异的具体行上做标记，选择要发送的备注，并直接交给代理。",
+                        "subagentsTitle": "跨提供商的子代理",
+                        "subagentsBody": "从 Claude 会话启动 Codex 子代理。把工作拆给多个代理。让消息在会话之间流转。",
                         "tuisTitle": "使用你喜欢的 TUI",
                         "tuisBody": "在原生终端 UI 中运行 Claude Code、Codex 或 OpenCode。Happier 会捕获它，并同步到每台设备。",
-                        "inboxTitle": "一个 inbox。所有会话。",
+                        "inboxTitle": "一个收件箱。所有会话。",
                         "inboxBody": "所有待批准事项、权限请求和未读活动，跨所有会话和机器，集中在一个地方。",
-                        "mcpTitle": "一个 MCP 配置。所有 provider。",
-                        "mcpBody": "MCP 服务器只需定义一次。它们可用于所有 backend，包括不原生支持 MCP 的 provider。",
-                        "controlTitle": "排队、steer、fork、rollback",
-                        "controlBody": "代理忙碌时先排队消息。Steer 正在运行的 turn。从任意消息 fork。需要时回滚。",
+                        "mcpTitle": "一个 MCP 配置。所有提供商。",
+                        "mcpBody": "MCP 服务器只需定义一次。它们可用于所有后端，包括不原生支持 MCP 的提供商。",
+                        "controlTitle": "排队、调整指令、创建分支、回退",
+                        "controlBody": "智能体忙碌时，可以将消息加入队列。你可以调整当前轮次的指令，从任意消息创建会话分支，也可以在需要时回退。",
                         "automationsTitle": "自动化",
-                        "automationsBody": "定期调度代理会话，用于监控 PR、检查 issue，或按固定频率运行任何任务。",
+                        "automationsBody": "定期调度代理会话，用于监控 PR、检查议题，或按固定频率运行任何任务。",
                         "accountsTitle": "多账号与配额追踪",
                         "accountsBody": "连接多个 Claude 或 OpenAI 账号：个人、工作、团队。直接在应用中监控每个账号的使用量。",
-                        "promptsTitle": "Prompts、skills 和 profiles",
-                        "promptsBody": "可复用的 prompts、skill bundles 和 backend profiles，在每个会话与设备之间同步。",
+                        "promptsTitle": "提示词、技能和配置文件",
+                        "promptsBody": "可复用的提示词、技能包和后端配置文件会在所有会话和设备之间同步。",
                         "privacyTitle": "开源。端到端加密。可自托管。",
                         "privacyBody": "你的会话保持私密。源代码开放。一个命令即可自托管。",
                         "petsTitle": "认识 Pets",
@@ -17196,7 +17196,7 @@ settingsSession: {
                     "cockpit": {
                         "title": "你需要的一切。一点即达。",
                         "wideTitle": "你需要的一切。\n一点即达",
-                        "body": "聊天、文件、Git、编辑器、终端。和代理互动，浏览并编辑文件，审查 diff，管理 Git 分支，打开 PR，并打开实时终端。",
+                        "body": "聊天、文件、Git、编辑器、终端。和代理互动，浏览并编辑文件，审查差异，管理 Git 分支，打开 PR，并打开实时终端。",
                         "alt": "移动 cockpit 的抽象占位图。"
                     ,
                         row1Title: "Cockpit 模式",
@@ -17208,7 +17208,7 @@ settingsSession: {
                     "existingSessions": {
                         "title": "已有 Claude、Codex、OpenCode 会话？已经在那里。",
                         "body": "浏览任何 Claude、Codex 或 OpenCode 会话，无论当前是否运行。",
-                        "alt": "已有 provider 会话的抽象占位图。"
+                        "alt": "已有提供商会话的抽象占位图。"
                     },
                     "voiceAssistant": {
                         "title": "一个可以交谈的同事",
@@ -17218,39 +17218,39 @@ settingsSession: {
                     },
                     "reviewComments": {
                         "title": "审查代码并留下评论",
-                        "body": "浏览代理的修改和 diff。标记你想处理的精确行。把它们发送给当前会话中的代理，或发送到一个新会话。",
+                        "body": "浏览代理的修改和差异。标记你想处理的精确行。把它们发送给当前会话中的代理，或发送到一个新会话。",
                         "alt": "审查评论的抽象占位图。"
                     ,
                         row1Title: "评论精确行",
-                        row1Body: "直接在文件和 diff 行上留下反馈。",
+                        row1Body: "直接在文件和差异行上留下反馈。",
                         row2Title: "选择要发送的内容",
                         row2Body: "在提示代理前，审查、编辑、移除或包含评论。",
                         row3Title: "保留结构化上下文",
-                        row3Body: "把结构化 review 上下文发送到当前会话或新的会话。",},
+                        row3Body: "把结构化审查上下文发送到当前会话或新的会话。",},
                     "subagents": {
-                        "title": "一个会话，多 provider subagents",
-                        "body": "在任何会话中启动 Codex、Claude 或其他 subagents。利用每一个的优势，让它们一起在同一个会话中工作。",
-                        "alt": "跨 provider subagents 的抽象占位图。"
+                        "title": "一个会话，多提供商子代理",
+                        "body": "在任何会话中启动 Codex、Claude 或其他子代理。利用每一个的优势，让它们一起在同一个会话中工作。",
+                        "alt": "跨提供商子代理的抽象占位图。"
                     },
                     "inbox": {
                         "title": "再也不会丢失上下文",
-                        "body": "同时运行 10 个会话，不知道哪里需要你关注？Inbox 会显示所有会话和机器上的全部活动。",
-                        "alt": "全局 inbox 的抽象占位图。"
+                        "body": "同时运行 10 个会话，不知道哪里需要你关注？收件箱会显示所有会话和机器上的全部活动。",
+                        "alt": "全局收件箱的抽象占位图。"
                     },
                     "mcp": {
-                        "title": "一个配置。所有 provider。",
-                        "wideTitle": "一个配置。\n所有 provider。",
-                        "body": "在 Happier 中定义一次 MCP，它们即可跨所有 backend 工作，甚至包括不原生支持 MCP 的 backend。管理 skills、prompts 等等！",
+                        "title": "一个配置。所有提供商。",
+                        "wideTitle": "一个配置。\n所有提供商。",
+                        "body": "在 Happier 中定义一次 MCP，它们即可跨所有后端工作，甚至包括不原生支持 MCP 的后端。管理技能、提示词等等！",
                         "alt": "共享 MCP 配置的抽象占位图。"
                     },
                     "queue": {
-                        "title": "排队、steer、fork、rollback",
-                        "body": "代理忙碌时先排队消息。Steer 正在运行的会话。从任意消息 fork。情况不对就 rollback。",
+                        "title": "排队、调整指令、创建分支、回退",
+                        "body": "智能体忙碌时，可以将消息加入队列。你可以调整正在运行的会话的指令，从任意消息创建分支，也可以在出现问题时回退。",
                         "alt": "会话控制工具的抽象占位图。"
                     },
                     "automations": {
                         "title": "你的代理，按计划运行",
-                        "body": "调度周期性会话来监控 pull request、检查 issue，或定期运行任何任务。",
+                        "body": "调度周期性会话来监控拉取请求、检查议题，或定期运行任何任务。",
                         "alt": "计划代理自动化的抽象占位图。"
                     },
                     "accounts": {
@@ -17261,14 +17261,14 @@ settingsSession: {
                     "privacy": {
                         "title": "开源。端到端加密。",
                         "wideTitle": "开源。\n端到端加密。",
-                        "body": "你的代码、prompts 和会话内容会在设备上加密，然后才到达任何服务器。Private by design. Open by default.",
+                        "body": "你的代码、提示词和会话内容会在设备上加密，然后才到达任何服务器。从设计上保护隐私，默认开放源代码。",
                         "alt": "隐私与自托管的抽象占位图。"
                     },
                     "worktrees": {
-                        "title": "每个会话一个 worktree。或者不用。",
-                        "wideTitle": "每个会话一个 worktree。\n或者不用。",
-                        "body": "在专属的 Git worktree 中启动会话，让多个智能体在同一个仓库中工作而互不干扰；也可以直接在当前文件夹中开始。",
-                        "alt": "Git worktree 的抽象占位图。"
+                        "title": "每个会话一个工作树。或者不用。",
+                        "wideTitle": "每个会话一个工作树。\n或者不用。",
+                        "body": "在专属的 Git 工作树中启动会话，让多个智能体在同一个仓库中工作而互不干扰；也可以直接在当前文件夹中开始。",
+                        "alt": "Git 工作树的抽象占位图。"
                     },
                     "handoff": {
                         "title": "在机器之间迁移会话。",
@@ -17291,11 +17291,11 @@ settingsSession: {
                 ,
                     sourceControl: {
             title: "构建，然后发布",
-            body: "无需离开 Happier，即可创建和发布分支、管理远端、审查变更文件并打开 pull request。",
+            body: "无需离开 Happier，即可创建和发布分支、管理远端、审查变更文件并打开拉取请求。",
             alt: "源码控制抽象占位图。",
             row1Title: "分支和发布",
             row1Body: "无需离开 Happier，即可创建分支、管理远端并推送修改。",
-            row2Title: "打开 pull request",
+            row2Title: "打开拉取请求",
             row2Body: "复用已有 PR，或从会话里创建新的 PR。",
             row3Title: "审查变更文件",
             row3Body: "当变更集很大时，专注查看选中的文件。",
@@ -17320,18 +17320,18 @@ settingsSession: {
             row2Title: "内联预览",
             row2Body: "生成的图片直接出现在 Happier 对话中。",
             row3Title: "随会话保存",
-            row3Body: "媒体和你的工作使用同一套会话 pipeline。",
+            row3Body: "媒体和你的工作使用同一套会话处理流程。",
         },
                     desktop: {
             title: "更精致的桌面应用",
-            body: "更干净的桌面外壳，更精致的 chrome，更安全的间距，以及放在合适位置的更新状态。",
+            body: "更简洁的桌面界面采用更精致的窗口边框和更安全的间距，更新状态也会显示在合适的位置。",
             alt: "桌面应用抽象占位图。",
             row1Title: "更干净的界面",
             row1Body: "侧边栏控制和更新状态更自然。",
             row2Title: "更专注",
             row2Body: "窗口和会话界面更少打扰工作。",
             row3Title: "更安全的布局",
-            row3Body: "桌面间距更好处理平台 chrome 和刘海屏。",
+            row3Body: "桌面版的间距能更好地适配各平台的窗口装饰和刘海屏。",
         },}
             },
   },
