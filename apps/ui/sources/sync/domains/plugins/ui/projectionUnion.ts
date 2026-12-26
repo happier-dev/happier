@@ -1,9 +1,10 @@
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { APP_SHELL_PRESENTATION_FIELDS_BY_SECTION, PRESENTED_PLUGIN_SLICE_SECTIONS, type AppShellPresentationSection } from './projectionSections';
 
 import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import {
     EMPTY_PLUGIN_UI_PROJECTION,
+    createPluginUiProjectedActionResolver,
     samePluginUiMaterializationFacts,
     arePluginUiMaterializationsEquivalent,
     resolvePluginUiClientExecutablePlatform,
@@ -2161,6 +2162,23 @@ export function unionPluginUiProjections(
     selectedOriginsByPluginId: PluginUiProjectionUnionOriginSelections = new Map(),
 ): PluginUiProjectionUnion {
     return derivePluginUiProjectionUnion(members, selectedOriginsByPluginId, createDeclarationComparisons());
+}
+
+/** Project an addressed Action from its Machine's own declaration and executable artifacts. */
+export function projectMachinePluginUiAction(
+    member: PluginUiProjectionUnionMember,
+    identity: PluginContributionIdentityV1,
+): PluginUiProjectionModel | null {
+    const projection = member.projection;
+    if (!projection) return null;
+    const action = createPluginUiProjectedActionResolver(projection.actionsById)(identity);
+    if (action?.execution.target !== 'client') return null;
+    const origin = resolveMemberEntryExecutionOrigin({ ...member, projection }, action);
+    if (!origin || getPluginMachineExecutionOriginRef(origin).machineId !== member.machineId) return null;
+    const slice = (readPublishedProjectionPluginIndex(projection) ?? prepareProjectionPluginIndex(projection)).slices[identity.pluginId];
+    if (!slice) return null;
+    const scoped = { ...slice.model, generation: projection.generation, diagnostics: projection.diagnostics };
+    return unionPluginUiProjections([{ ...member, projection: scoped }], new Map([[identity.pluginId, origin]])).pluginUiProjection;
 }
 
 type EstablishingTargetsByPluginId = Readonly<Record<string, readonly MachineAdministrationTargetV1[]>>;

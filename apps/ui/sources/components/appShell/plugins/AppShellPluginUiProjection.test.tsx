@@ -1062,6 +1062,7 @@ async function createAppShellClientActionFixture(input: Readonly<{
     pluginId: string;
     machineId: string;
     accountId?: string;
+    replicaMachineIds?: readonly string[];
 }>) {
     if (!getServerProfileById(APP_SCOPE_FIXTURE.serverIdentityId)) {
         await activateFixtureHome(APP_SCOPE_FIXTURE.serverIdentityId, 'https://app-shell-fixture.example.test');
@@ -1115,6 +1116,7 @@ async function createAppShellClientActionFixture(input: Readonly<{
         machineId: input.machineId,
         pluginId,
         accountId: input.accountId,
+        replicaMachineIds: input.replicaMachineIds,
         artifacts: [{
             contributionId: actionId,
             artifactId: actionArtifactId,
@@ -2557,7 +2559,9 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(deferredProjectionDescribe).not.toHaveBeenCalled();
         const execute = vi.fn(async () => {
             // The mounted dispatcher reads this published value, so declaration and origin stay held while the Action runs.
-            const published = screen.tree.findByType('ProjectionProbe' as never).props.value.pluginUiProjection;
+            const scope = captureActiveServerAccountScopeLifetime()!.scope;
+            const published = readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true,
+                machineAction: { identity, machineId: 'machine-1' } });
             expect(resolveCurrentContributedAction(() => published, identity)).not.toBeNull();
             return { ok: true as const, result: 'opened' };
         });
@@ -2571,6 +2575,95 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const request = { v: 1, action: identity, input: {}, surface: 'agent', expectedContributorOccurrenceId: action.occurrenceId };
         return { fixture, request, receive, execute, demands };
     }
+
+    it.each([
+        [['machine-1'], 'machine-2'],
+        [['machine-2'], 'machine-1'],
+        [['machine-1', 'machine-2'], 'machine-2'],
+    ] as const)('runs the requesting Machine client Action with pages %j open and a call from %s', async (openMachines, requester) => {
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const { createCurrentUiContributedActionRpcHandler } =
+            await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+        const { registerCurrentUiContextActionPort } =
+            await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+        const { createCurrentUiContextVoiceToolPort } =
+            await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const other = requester === 'machine-1' ? 'machine-2' : 'machine-1';
+        storageState.machines = [createLiveMachine('machine-1'), createLiveMachine('machine-2')];
+        persistentStorage.setState({ settingsScope: { serverId: APP_SCOPE_FIXTURE.serverIdentityId, accountId: APP_SCOPE_FIXTURE.accountId } });
+        const fixture = await createAppShellClientActionFixture({ pluginId: 'acme.agent-replica', machineId: other, replicaMachineIds: [requester] });
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const identity = { pluginId: fixture.pluginId, localId: fixture.actionId };
+        const key = `${fixture.pluginId}/${fixture.actionId}`;
+        const bundleKey = `reactNativeBundle:${fixture.pluginId}:${fixture.actionId}`;
+        const action = fixture.appProjection.actionsById[key]!;
+        const frames = new Map([other, requester].map((machineId, index) => {
+            const occurrenceId = `${machineId}:${fixture.pluginId}:install`;
+            const executionOrigin = { ...fixture.origin, materializationRef: { ...fixture.origin.materializationRef, machineId, materializationId: occurrenceId } };
+            const projection = PluginProjectionV2Schema.parse({ ...fixture.appProjection,
+                actionsById: { [key]: {
+                    ...action, occurrenceId, executionOrigin, scopes: ['global'], surfaces: ['ui', 'agent'],
+                    authorization: { ...action.authorization!, generation: {
+                        targetGeneration: occurrenceId, desiredGeneration: occurrenceId, appliedGeneration: null,
+                    } },
+                } },
+                installedPackagesById: { [fixture.pluginId]: { ...fixture.appProjection.installedPackagesById[fixture.pluginId], executionOrigin } },
+                familiesById: { pluginUi: { family: 'pluginUi', entriesById: {
+                    [bundleKey]: { ...fixture.appProjection.familiesById.pluginUi?.entriesById[bundleKey], occurrenceId, executionOrigin },
+                } } },
+            });
+            return [machineId, buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: String(index + 1).repeat(64), projection })] as const;
+        }));
+        deferredProjectionDescribe.mockImplementation(params => {
+            const asked = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(params.payload);
+            const frame = frames.get(params.machineId)!;
+            if (asked.selection !== undefined) return frame.manifest;
+            return asked.sectionRead ? frame.read(asked.sectionRead.digest, asked.sectionRead.offset, asked.sectionRead.includeDigests)
+                : frame.describe(asked.sectionDemand);
+        });
+        const handle = vi.fn(async () => 'opened');
+        appShellClientExecutableRuntimeState.loaderBackend = { backendId: 'commonJs', available: true,
+            loadInstalledBundle: vi.fn(async () => (api: PluginClientApi) => { api.actions.register(fixture.actionId, handle); }) };
+        pluginExecutableHostState.override = getInstalledPluginUiExecutableModuleHost();
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider>
+            <ProjectionProbe />
+            {openMachines.map(machineId => <PresentedFixtureMachineTarget key={machineId} machineId={machineId} serverId={lifetime.scope.serverId} />)}
+            <PresentedFixturePluginOrigin pluginId={fixture.pluginId} />
+        </AppShellPluginUiProjectionProvider>);
+        onTestFinished(() => screen.unmount());
+        await vi.waitFor(() => {
+            const published = readCurrentAppShellPluginUiProjection()?.actionsById[key];
+            expect(readPluginUiContributionOrigin(published)?.machineId).toBe(other);
+            expect(published?.occurrenceId).toBe(`${other}:${fixture.pluginId}:install`);
+        });
+        const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
+            invocationSurface, hostAction, readProjection: readCurrentAppShellPluginUiProjection,
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+            readNavigationBinding: () => null,
+        }));
+        onTestFinished(unregister);
+        const { execute } = createDefaultActionExecutor();
+        const receive = createCurrentUiContributedActionRpcHandler({ machineId: requester, ...lifetime.scope,
+            readProjection: readCurrentAppShellPluginUiProjection, isCurrent: () => lifetime.isCurrent(), execute });
+        const cancel = new AbortController();
+        onTestFinished(() => cancel.abort());
+        const request = { v: 1, action: identity, input: {}, surface: 'agent' };
+        const invoke = async (machineId: string) => {
+            let reply: unknown;
+            await act(async () => {
+                void receive({ ...request, expectedContributorOccurrenceId: `${machineId}:${fixture.pluginId}:install` }, cancel)
+                    .then(answer => { reply = answer; });
+            });
+            await vi.waitFor(() => expect(reply).toBeDefined());
+            return reply;
+        };
+        expect(await invoke(requester)).toMatchObject({ ok: true, result: 'opened' });
+        expect(await invoke(other)).toMatchObject({
+            ok: false, errorCode: 'contributed_action_unavailable', actionHandlerInvocation: 'notStarted',
+        });
+        expect(handle).toHaveBeenCalledTimes(1);
+    });
 
     it('runs a Machine client Action an agent calls while no surface presents its plugin', async () => {
         const { fixture, request, receive, execute, demands } = await mountAgentClientAction('acme.agent-open');
@@ -2622,7 +2715,8 @@ describe('AppShellPluginUiProjectionProvider', () => {
             hostBundledUiEnabled: false, activeServerId: lifetime.scope.serverId, serverProfilesGeneration: 0, activeInventoryLoaded: true,
             onlineMachineIds: machines, selectableMachineIds: machines });
         const settled = vi.fn();
-        void prepareAppShellMachineAction(publication, lifetime, { scope: lifetime.scope, machineId: 'machine-1', pluginId: fixture.pluginId },
+        void prepareAppShellMachineAction(publication, lifetime, { scope: lifetime.scope, machineId: 'machine-1',
+            identity: { pluginId: fixture.pluginId, localId: fixture.actionId } },
             cancel.signal).then(settled);
         await vi.waitFor(() => expect(demands).toHaveLength(1));
         await flushHookEffects({ cycles: 6 });

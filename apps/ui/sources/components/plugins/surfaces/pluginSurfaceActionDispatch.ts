@@ -321,6 +321,7 @@ export type PluginSurfaceActionExecutorContext = ActionExecutorContext & Admitte
     contributedActionInvocation?: Readonly<{
         /** Exact live declaration and continuation; private to this host preparation. */
         listContributedActionDefinitions?: NonNullable<ActionExecutorDeps['listContributedActionDefinitions']>;
+        readProjection?: () => PluginUiProjectionModel | null;
         resume?: (request: Parameters<NonNullable<ActionExecutorDeps['invokeContributedAction']>>[0],
             hostAction: PluginSurfaceHostActionBinding) => Promise<ActionExecuteResult>;
         caller: Pick<DispatchPluginSurfaceActionInput, 'callerPluginId' | 'callerContributionLocalId'

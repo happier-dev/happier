@@ -2440,6 +2440,12 @@ describe('current UI context Voice tool port', () => {
             expect(await answer(() => expect(handler).toHaveBeenCalledTimes(1)))
                 .toMatchObject({ ok: true, result: { status: 'unavailable' } });
             expect(applied).toHaveBeenCalledTimes(1);
+            if (operation?.kind === 'selectSavedView') {
+                mounted = true;
+                const receiveFromSecondMachine = createCurrentUiContributedActionRpcHandler({ ...binding, machineId: 'second-machine' });
+                expect(await receiveFromSecondMachine(request)).toEqual({ ok: true, result: { status } });
+                expect(applied).toHaveBeenCalledTimes(2);
+            }
         } finally {
             await sheet?.dispose();
             unregister(); unpublish(); await fixture.composition.unload(); await connection.dispose();

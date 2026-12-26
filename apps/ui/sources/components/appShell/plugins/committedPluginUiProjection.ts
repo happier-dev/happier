@@ -1,4 +1,5 @@
 import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/hostedConversation';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { PluginUiTranslationRuntime } from '@/sync/domains/plugins/ui/i18n';
@@ -8,11 +9,12 @@ import type { PluginUiExecutionOriginCandidateFacts } from '@/sync/domains/plugi
 import type { PluginUiClientActionAdmissionSource } from '@/components/plugins/reactNative/clientActionAdmission';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 
-export type AppShellPluginUiProjectionRead = Readonly<{ scope: ServerAccountScope; declarationsOnly: true }>;
+export type AppShellMachineActionAddress = Readonly<{ machineId: string; identity: PluginContributionIdentityV1 }>;
+export type AppShellPluginUiProjectionRead = Readonly<{ scope: ServerAccountScope; declarationsOnly: true; machineAction?: AppShellMachineActionAddress }>;
 export type AppShellWidgetDeclarationRequest = Readonly<{ scope: ServerAccountScope; pluginId?: string; signal?: AbortSignal }>;
-export type AppShellMachineActionRequest = Readonly<{ scope: ServerAccountScope; machineId: string; pluginId: string; signal?: AbortSignal }>;
+export type AppShellMachineActionRequest = AppShellMachineActionAddress & Readonly<{ scope: ServerAccountScope; signal?: AbortSignal }>;
 /** Hold `release` until the call settles, or carry the Machine's own reason to the caller. */
-export type AppShellMachineActionPreparation = Readonly<{ release: () => void } | { reasonCode: string }>;
+export type AppShellMachineActionPreparation = Readonly<{ projection: PluginUiProjectionModel; release: () => void } | { reasonCode: string }>;
 
 // The app shell's committed plugin UI projection, readable outside React (Actions, settings normalization).
 // AppShellPluginUiProjectionValueProvider publishes it. Declaration and Action modules can

@@ -5,8 +5,8 @@ import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugi
 import { shallow } from 'zustand/shallow';
 
 import type { PluginAccountUiProjectionInputs } from '@/sync/domains/plugins/availability/reader';
-import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
-import { retainPluginUiProjectionValue } from '@/sync/domains/plugins/ui/projectionOrigins';
+import { createPluginUiProjectedActionResolver, EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { readPluginUiContributionOrigin, retainPluginUiProjectionValue } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { selectPresentedPluginUiProjection } from '@/sync/domains/plugins/ui/presentedPluginUiProjection';
 import { selectPluginDestinationSurfacePlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import {
@@ -14,6 +14,7 @@ import {
     createInstalledPluginUiProjectionPublication,
     createPluginUiExecutionOriginCandidatePublication,
     createPluginUiProjectionUnionPublication,
+    projectMachinePluginUiAction,
     type PluginUiExecutionOriginCandidateFacts,
     type PluginUiProjectionUnion,
     type PluginUiProjectionUnionMember,
@@ -23,6 +24,8 @@ import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/us
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginUiClientExecutableProjectionSource } from '@/components/plugins/reactNative/clientExecutableProjection';
+import { readPluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
+import type { AppShellMachineActionAddress } from './committedPluginUiProjection';
 import { settleAppShellProjectionAvailability } from './projectionAvailability';
 import { createPluginSkillSourceIdentityPublication, EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY,
     type PluginSkillSourceIdentity } from '@/sync/domains/skills/pluginSkillSourceIdentity';
@@ -211,6 +214,7 @@ export type AppShellPluginUiProjectionPublication = Readonly<{
         release: () => void;
     }> | null>;
     readExecutionOriginCandidates(pluginId: string): PluginUiExecutionOriginCandidateFacts | null;
+    readMachineActionProjection(address: AppShellMachineActionAddress): PluginUiProjectionModel | null;
     isAccountUiProjectionPending(projection: PluginUiProjectionModel): boolean;
     getSnapshot(): AppShellPluginUiProjectionSnapshot;
     /** The published Home, read without deriving pending origin reports. */
@@ -942,6 +946,14 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
             if (!sources || !isCurrent(sources.accountLifetime)) return null;
             derivePendingReports(true);
             return snapshot.executionOriginPluginIds.includes(pluginId) ? candidates.read(pluginId) : null;
+        },
+        readMachineActionProjection({ machineId, identity }) {
+            const current = publication.getSnapshot().pluginUiProjection;
+            const action = createPluginUiProjectedActionResolver(current?.actionsById)(identity);
+            if (action && (readPluginUiAccountExecutableOrigin(action)
+                || readPluginUiContributionOrigin(action)?.machineId === machineId)) return current;
+            const member = membersByMachineId.get(machineId);
+            return member ? projectMachinePluginUiAction(member, identity) : null;
         },
         isAccountUiProjectionPending: projection =>
             sources?.hostBundledUiEnabled === true && snapshot.accountUiProjection !== projection,

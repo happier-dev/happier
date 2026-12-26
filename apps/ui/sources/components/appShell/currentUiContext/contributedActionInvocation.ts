@@ -50,6 +50,8 @@ function resolveDeclaredContributedAction(action: PluginUiActionProjection | nul
 /** Wait for AppShell discovery, then borrow its exact lazy activation without starting another. */
 export async function acquireCurrentContributedAction(input: Readonly<{
     readProjection(): PluginUiProjectionModel | null;
+    machineAction?: true;
+    preparedProjection?: PluginUiProjectionModel;
     identity: PluginContributionIdentityV1;
     admission?: PluginUiClientActionAdmissionSource;
     expectedAction?: PluginUiActionProjection;
@@ -99,10 +101,12 @@ export async function acquireCurrentContributedAction(input: Readonly<{
         if (resolveDeclaredContributedAction(action)) return false;
         // Administration's selected source can still be answering the surface's
         // declaration demand. Unopened alternative Machines never hold this wait.
-        if (readCurrentAppShellPluginUiExecutionOriginSelectionPending(input.identity.pluginId, projectionScope)) return true;
+        if (!input.machineAction && readCurrentAppShellPluginUiExecutionOriginSelectionPending(input.identity.pluginId, projectionScope)) return true;
         // A committed Machine publication can precede the AppShell value that
         // owns its executable activation. Borrow that publication's settlement.
-        if (action && action !== createPluginUiProjectedActionResolver(admission?.projection?.actionsById)(input.identity)) return true;
+        if (action && (input.machineAction
+            ? input.preparedProjection && !admission?.mountedActionProjections?.some(source => source.projection === input.preparedProjection)
+            : action !== createPluginUiProjectedActionResolver(admission?.projection?.actionsById)(input.identity))) return true;
         if (admission?.accountCensusPending) {
             return !action || !resolvePluginUiClientActionRefusal({ action, platform: admission.platform });
         }

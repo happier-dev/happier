@@ -304,7 +304,8 @@ export function createCurrentUiContextVoiceToolPort(
     // A mounted reader supplies presentation, never a substitute Account or
     // Action origin for a host invocation that already captured its scope.
     const input = scope ? { ...providedInput,
-        readProjection: () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }),
+        readProjection: context?.contributedActionInvocation?.readProjection
+            ?? (() => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true })),
     } : providedInput;
     const bindActionNavigation = (isCurrent: () => boolean, sourceAccount?: ServerAccountScope): PluginSurfaceOpenHandler =>
         async surfaceRequest => {
@@ -810,6 +811,8 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
             return unavailable();
         }
         let expectedAccountId = invokingAccount?.accountId;
+        let borrowedMachineId: string | undefined;
+        let contributedActionInvocation: NonNullable<PluginSurfaceHostActionBinding['context']>['contributedActionInvocation'];
         if (invokingAccount) {
             const action = createPluginUiProjectedActionResolver(input.readProjection()?.actionsById)(request.action);
             const origin = action ? readPluginUiAccountExecutableOrigin(action) : null;
@@ -819,27 +822,28 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
                 || action.occurrenceId !== request.expectedContributorOccurrenceId) return unavailable();
         } else {
             const scope = input.accountId ? { serverId: input.serverId, accountId: input.accountId } : undefined;
-            const readProjection = scope
-                ? () => input.readProjection({ scope, declarationsOnly: true }) : input.readProjection;
+            const machineAction = { machineId: input.machineId, identity: request.action };
+            const readProjection = scope ? () => input.readProjection({ scope, declarationsOnly: true, machineAction }) : input.readProjection;
             // Resolving starts nothing: a read that fails here is a refusal with that read's own reason, never "outcome unknown".
             let lookupFailure: Readonly<{ error: unknown }> | undefined;
             const lookUp = async <T,>(read: Promise<T> | undefined): Promise<T | null> => {
                 try { return await read ?? null; } catch (error) { lookupFailure = { error }; return null; }
             };
-            const acquire = () => lookUp(acquireCurrentContributedAction({
+            const acquire = (preparedProjection?: PluginUiProjectionModel) => lookUp(acquireCurrentContributedAction({
                 readProjection, identity: request.action, admission: readCommittedAppShellClientActionAdmission(),
+                ...(scope ? { machineAction: true, preparedProjection } : {}),
                 scope, signal: context?.signal, isCurrent,
             }));
             let resolved = await acquire();
             if (!resolved && scope && isCurrent()) {
-                // Nothing on screen presents this plugin, so AppShell never read it. The calling Machine declares it.
-                const prepared = await lookUp(prepareCurrentAppShellMachineAction({ scope, machineId: input.machineId,
-                    pluginId: request.action.pluginId, ...(context?.signal ? { signal: context.signal } : {}) }));
+                // The requesting Machine may still need its declaration read or its executable mounted.
+                const prepared = await lookUp(prepareCurrentAppShellMachineAction({ scope, ...machineAction,
+                    ...(context?.signal ? { signal: context.signal } : {}) }));
                 if (prepared && 'reasonCode' in prepared) return { ok: false, errorCode: prepared.reasonCode,
                     error: prepared.reasonCode, actionHandlerInvocation: 'notStarted' };
                 if (prepared) {
                     holdUntilSettled(prepared.release);
-                    resolved = await acquire();
+                    resolved = await acquire(prepared.projection);
                 }
             }
             if (!resolved && isCurrent()) {
@@ -857,8 +861,18 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
                 if (resolved.origin.accountId !== input.accountId
                     || !areServerProfileIdentifiersEquivalent(resolved.origin.serverId, input.serverId)) return unavailable();
                 expectedAccountId = resolved.origin.accountId;
+                borrowedMachineId = input.machineId;
             } else if (resolved.origin.machineId !== input.machineId || resolved.origin.serverId !== input.serverId) {
                 return unavailable();
+            } else if (scope) {
+                expectedAccountId = scope.accountId;
+                const { action } = resolved;
+                contributedActionInvocation = {
+                    caller: {}, readProjection,
+                    listContributedActionDefinitions: selection =>
+                        selection && selection.id !== formatQualifiedPluginActionId(request.action)
+                            ? [] : [projectedActionToDefinition(action, readProjection())],
+                };
             }
         }
         try {
@@ -871,7 +885,8 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
                 expectedContributedActionOccurrenceId: request.expectedContributorOccurrenceId,
                 ...(expectedAccountId ? { expectedAccountId } : {}),
                 // An Account Client Action borrows this Machine for its daemon children.
-                ...(expectedAccountId && !invokingAccount ? { defaultSessionMachineId: input.machineId } : {}),
+                ...(borrowedMachineId ? { defaultSessionMachineId: borrowedMachineId } : {}),
+                ...(contributedActionInvocation ? { contributedActionInvocation } : {}),
                 ...(invokingAccount ? {
                     authority: 'account_automation' as const,
                     actionCaller: invokingAccount.caller,

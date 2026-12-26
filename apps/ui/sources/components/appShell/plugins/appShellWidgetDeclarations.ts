@@ -108,13 +108,13 @@ export async function prepareAppShellWidgetDeclarations(
 
 /**
  * An agent, the CLI or a Workflow can address a Machine's client Action while no surface presents that
- * plugin. Reads only its slices from the calling Machine, once, and joins Administration's origin choice;
- * `release` ends that demand. A Machine that is away or refuses keeps its own reason. Null: no such declaration.
+ * plugin. Reads its slices from the calling Machine and holds its executable demand until `release`.
+ * A Machine that is away or refuses keeps its own reason.
  */
 export async function prepareAppShellMachineAction(
-    publication: Pick<AppShellPluginUiProjectionPublication, 'getSnapshot' | 'subscribe' | 'prepareExecutionOriginSelection'>,
+    publication: Pick<AppShellPluginUiProjectionPublication, 'getSnapshot' | 'subscribe' | 'readMachineActionProjection' | 'publishMountedActions'>,
     lifetime: ActiveServerAccountScopeLifetime,
-    { scope, machineId, pluginId }: AppShellMachineActionRequest,
+    { scope, machineId, identity }: AppShellMachineActionRequest,
     signal: AbortSignal,
 ): Promise<AppShellMachineActionPreparation | null> {
     const isCurrent = () => !signal.aborted && lifetime.isCurrent() && publication.getSnapshot().accountLifetime === lifetime;
@@ -125,6 +125,7 @@ export async function prepareAppShellMachineAction(
         if (!isCurrent()) return null;
     }
     const readReport = () => publication.getSnapshot().currentnessForActiveAccountByMachineId.get(machineId);
+    const { pluginId } = identity;
     const isPresented = () => {
         const report = readReport();
         return report?.phase === 'current' || report?.presentedPluginIds?.has(pluginId) === true
@@ -142,7 +143,9 @@ export async function prepareAppShellMachineAction(
             return reasonCode ? { reasonCode } : null;
         }
     }
-    const prepared = await publication.prepareExecutionOriginSelection(pluginId, lifetime);
-    if (prepared && !isCurrent()) { prepared.release(); return null; }
-    return prepared && { release: prepared.release };
+    const projection = publication.readMachineActionProjection({ machineId, identity });
+    if (!projection || !isCurrent()) return null;
+    const owner = Symbol('routed client Action');
+    publication.publishMountedActions(owner, lifetime, { projection });
+    return { projection, release: () => publication.publishMountedActions(owner, lifetime, null) };
 }
