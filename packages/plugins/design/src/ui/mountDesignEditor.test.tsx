@@ -154,6 +154,60 @@ describe('hosted Design editor mounted observation', () => {
         expect(fixture.revisions.get(ref.artifactId)).toEqual(revision);
     });
 
+    it('shows that a retained Refine proposal is stale when another editor saves the drawing', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const element = document.createElement('main');
+        document.body.append(element);
+        const lifetime = new AbortController();
+        const fixture = await createDesignMixFixture({ team: true });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort(); element.remove(); vi.unstubAllGlobals(); await fixture.dispose();
+        });
+        const { ref, revision, frameId, frameRevision } = selection.destination;
+        const saved = fixture.rows.get(ref.artifactId)!;
+        const receipt = DesignProposalDiscussionReceiptSchema.parse(await fixture.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
+            target: { v: 1, ref, baseRevision: revision, frameId, frameRevision, nodeId: 'copy' },
+            operations: [{ op: 'set_text', nodeId: 'copy', text: 'Proposal copy' }],
+            localId: 'retained-proposal', rationale: 'Make the headline explain why.',
+        }));
+        if (!('firstMessage' in receipt)) throw new Error('Expected a new proposal thread');
+        const { firstMessage } = receipt;
+        let receiveVersion: ((version: typeof revision) => void) | undefined;
+        await act(async () => {
+            detach = mountDesignEditor({
+                element, signal: lifetime.signal, serverId: ref.serverId, chrome: 'details',
+                opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: saved, canEdit: true },
+                retainSavedRevision: true, refinement: true, initialProposalRef: firstMessage.messageRef, onStatus: vi.fn(),
+                async watchRevision(_id, callback) {
+                    receiveVersion = callback;
+                    return { dispose() {} };
+                },
+                async executeAction(id, value, options) {
+                    if (id === 'discussion.list') return { ...emptyDiscussions, discussions: [{ ...receipt.discussion, firstMessage }] };
+                    if (id === 'discussion.read') return { v: 1, serverId: ref.serverId, discussionId: firstMessage.discussionId,
+                        messages: [firstMessage], hasMoreOlder: false, messageSeq: 1, incomplete: false };
+                    if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                    return fixture.executeNative(id, value, options);
+                },
+            });
+        });
+        const accept = () => [...element.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Accept');
+        expect(accept()).toBeDefined();
+        await act(async () => receiveVersion?.({ ...revision, headerVersion: revision.headerVersion + 1 }));
+        expect(accept()).toBeDefined();
+
+        const later = editDesignWorkLayers(saved, frameId, [{ op: 'set_text', nodeId: 'copy', text: 'Peer copy' }], frameRevision + 1).work;
+        fixture.advance(ref.artifactId, later);
+        await act(async () => receiveVersion?.(fixture.revisions.get(ref.artifactId)!));
+        expect(accept()).toBeUndefined();
+        const review = element.querySelector('[aria-label="Proposal"]');
+        expect(review?.textContent).toContain('the design is now at');
+        expect(review?.textContent).toContain('Existing design');
+        expect(review?.textContent).not.toContain('Peer copy');
+    });
+
     it.each([['an editor', {}], ['a reader', { readOnly: true }]])('offers %s a proposal made elsewhere while the Work is open, and the next one in the same thread', async (_who, access) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const element = document.createElement('main');

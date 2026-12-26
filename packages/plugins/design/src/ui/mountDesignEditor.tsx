@@ -507,10 +507,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     };
   }
 
+  let observedRevision: ArtifactRevisionV1 | undefined;
+  function revisionAhead(revision: ArtifactRevisionV1, basis: ArtifactRevisionV1) {
+    return revision.bodyVersion >= basis.bodyVersion && revision.headerVersion >= basis.headerVersion
+      && (revision.bodyVersion > basis.bodyVersion || revision.headerVersion > basis.headerVersion);
+  }
+
   function projectDiscussion(discussion: Discussion) {
     const { ref, revision } = artifactBasis();
+    const proposalRevision = observedRevision && revisionAhead(observedRevision, revision) ? observedRevision : revision;
     const messages = [...discussion.messages.values()].sort((left, right) => left.row.seq - right.row.seq);
-    discussion.projection = projectDesignDiscussionRead(discussion.first, messages, ref, work, revision);
+    discussion.projection = projectDesignDiscussionRead(discussion.first, messages, ref, work, proposalRevision);
     projected = undefined;
     reportInitialProposalDisposition(discussion);
   }
@@ -1332,9 +1339,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function decideProposal(proposal: DesignProposalReviewItem, decision: 'accept' | 'decline') {
-    const { revision } = artifactBasis();
     const proposalRef = proposal.ref;
-    const action = CanvasEditDecisionInputV1Schema.parse(decision === 'accept' ? { decision, proposalRef, expectedRevision: revision } : { decision, proposalRef });
+    const action = CanvasEditDecisionInputV1Schema.parse(decision === 'accept'
+      ? { decision, proposalRef, expectedRevision: proposal.currentRevision }
+      : { decision, proposalRef });
     async function applyDecision(refuse?: RefuseSave) {
       const result = await input.executeAction(DESIGN_ACTION_IDS.proposalsDecide, action, options);
       if (!root || input.signal.aborted || awaitingApproval(result, 'proposal', refuse)) return;
@@ -3642,13 +3650,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       render();
     }).catch(() => undefined);
   }
-  // A Work opened at a chosen revision stays there.
-  if (artifact && !input.frozenPreview && !input.retainSavedRevision && input.watchRevision) {
+  if (artifact && !input.frozenPreview && (!input.retainSavedRevision || input.refinement) && input.watchRevision) {
     void input.watchRevision(artifact.ref.artifactId, revision => {
-      const behind = () => !observationSignal.aborted
-        && (revision.bodyVersion > artifact.revision.bodyVersion || revision.headerVersion > artifact.revision.headerVersion);
+      const behind = () => !observationSignal.aborted && revisionAhead(revision, artifact.revision);
       // This editor's own save reports its revision first.
-      void pending.then(() => { if (behind()) void enqueue(async () => { if (behind()) await reopen(); }, false, async () => {}); });
+      void pending.then(() => {
+        if (!behind()) return;
+        if (!input.retainSavedRevision) {
+          void enqueue(async () => { if (behind()) await reopen(); }, false, async () => {});
+          return;
+        }
+        // Refine keeps its chosen drawing and compares proposals with the Home's current revision.
+        if (observedRevision && !revisionAhead(revision, observedRevision)) return;
+        observedRevision = revision;
+        for (const discussion of discussions.values()) projectDiscussion(discussion);
+        render();
+      });
     }, { signal: observationSignal }).catch(() => undefined);
   }
   if (artifact && !input.frozenPreview && input.watchDiscussions) {

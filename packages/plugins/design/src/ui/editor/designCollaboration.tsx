@@ -790,6 +790,7 @@ const PHONE_VIEWS = [['before', say('plugins.design.ui.before', 'Before')], ['sl
 /** A proposal in the design's place: before and after, each change by name, and the person's decision. */
 export function DesignProposalReview(props: DesignPanelPreview & {
     proposal: DesignProposalReviewItem;
+    drawingVersion?: number;
     placement: 'page' | 'phone';
     modeId: string | null;
     canDecide: boolean;
@@ -806,15 +807,17 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     const phone = props.placement === 'phone';
     // A new title leaves the drawing the change was made for.
     const stale = proposal.baseRevision.bodyVersion !== proposal.currentRevision.bodyVersion;
+    const drawingVersion = props.drawingVersion ?? proposal.currentRevision.bodyVersion;
+    const matchingDrawing = drawingVersion === proposal.baseRevision.bodyVersion;
     const { after, refusal } = useMemo(() => {
-        if (stale) return { after: null, refusal: undefined };
+        if (stale || !matchingDrawing) return { after: null, refusal: undefined };
         try {
             return { after: designProposedFrame(props.work, proposal), refusal: undefined };
         } catch (error) {
             // Preview the edit owner's result; proposal decisions still go through the Action owner.
             return { after: null, refusal: isPluginError(error) ? error.data : undefined };
         }
-    }, [props.work, proposal, stale]);
+    }, [props.work, proposal, stale, matchingDrawing]);
     const locked = refusal?.code === 'design_layer_locked';
     const [chosenView, setView] = useState<DesignProposalView>(phone ? 'slider' : 'side');
     // Without an After there is nothing to compare: the design as it is, and why.
@@ -894,7 +897,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
             resolveAsset={props.resolveAsset} fonts={props.fonts}
             {...(marked ? { marks } : {})} {...(markFloor === undefined ? {} : { markFloor })} />
     );
-    const before = <span><b>{say('plugins.design.ui.before', 'Before')}</b> · {say('plugins.design.ui.revision', 'version {revision}', { revision: proposal.baseRevision.bodyVersion })}</span>;
+    const before = <span><b>{say('plugins.design.ui.before', 'Before')}</b> · {say('plugins.design.ui.revision', 'version {revision}', { revision: drawingVersion })}</span>;
     const proposed = <span><b>{say('plugins.design.ui.after', 'After')}</b> · {say('plugins.design.ui.proposal', 'proposal')}</span>;
     const figure = (work: DesignWorkV1, caption: React.ReactNode, marked: boolean) => (
         <figure className="dce-propfig" style={size}>

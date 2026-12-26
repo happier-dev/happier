@@ -1823,6 +1823,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       key={reviewing.id}
       work={work}
       proposal={reviewing}
+      drawingVersion={typeof exportRevision === 'number' ? exportRevision : undefined}
       nextProposal={nextProposal && nextProposal.id !== reviewing.id && proposalNote
         ? { label: proposalNote, open: () => setReviewId(nextProposal.id) }
         : undefined}
