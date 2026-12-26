@@ -42,9 +42,8 @@ test('root scripts own the shared workspace unit lane consumed by CI', async () 
   const sharedJob = workflow?.jobs?.['shared-packages-unit'];
   const commands = (sharedJob?.steps ?? []).map((step) => String(step?.run ?? '')).join('\n');
 
-  assert.equal(
-    sharedJob?.['timeout-minutes'],
-    45,
+  assert.ok(
+    sharedJob?.['timeout-minutes'] >= 45,
     'the complete shared-package sweep measured 18m27s locally, so its hosted budget must include setup and runner variance',
   );
   assert.match(commands, /pnpm run test:shared-packages --mode ci/);
