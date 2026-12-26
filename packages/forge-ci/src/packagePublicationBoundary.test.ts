@@ -24,7 +24,8 @@ describe('Forge CI public Developer Preview package', () => {
       '@happier-dev/triage-protocol': '0.0.0',
       '@happier-dev/triage-sources': '0.0.0',
     });
-    expect(manifest.peerDependencies).toEqual({ react: '19.2.0' });
+    const app = JSON.parse(readFileSync(new URL('../../../apps/ui/package.json', import.meta.url), 'utf8'));
+    expect(manifest.peerDependencies).toEqual({ react: app.dependencies.react });
     const cli = JSON.parse(readFileSync(new URL('../../../apps/cli/package.json', import.meta.url), 'utf8'));
     expect(cli.dependencies['@happier-dev/forge-ci']).toBe('0.0.0');
     expect(cli.bundledDependencies).toContain('@happier-dev/forge-ci');
