@@ -61,6 +61,7 @@ vi.mock(
 );
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { MachineSubPageScreen } = await import('./MachineSubPageScreen');
 const { MachineTabSubHead } = await import('./MachineTabSubHead');
 const { MachinesDoorProvider } = await import('./machinesDoor');
@@ -108,7 +109,7 @@ async function openSubPage(hydrating: boolean, phoneDoor?: 'rail' | 'settings') 
   });
   const body = (
     <AuthProvider initialCredentials={connection.credentials}>
-      <MachineSubPageScreen />
+      <AppPaneProvider><MachineSubPageScreen /></AppPaneProvider>
     </AuthProvider>
   );
   const screen = await renderScreen(phoneDoor
@@ -119,6 +120,12 @@ async function openSubPage(hydrating: boolean, phoneDoor?: 'rail' | 'settings') 
   onTestFinished(() => screen.unmount());
   return screen;
 }
+
+it('keeps the Agents purpose with its page heading', async () => {
+  probe.page = 'agents';
+  const screen = await openSubPage(false);
+  expect(screen.root.findByType(MachineTabSubHead).props.description).toBe(t('machineAgents.sectionDescription'));
+});
 
 async function crumbFor(hydrating: boolean) {
   const screen = await openSubPage(hydrating);

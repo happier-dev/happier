@@ -12,8 +12,6 @@ export type FleetMachine = Readonly<{
   installationId: string | null;
   /** The reported OS platform ("linux", "darwin"), for the row's mark and byline. */
   platform: string | null;
-  /** When an offline Machine was last seen (epoch ms), from the activity owner; null while online or unknown. */
-  offlineSince?: number | null;
 }>;
 
 /** One Machine's pushed update facts as the fleet page shows them. Unknown stays null: never a zero. */

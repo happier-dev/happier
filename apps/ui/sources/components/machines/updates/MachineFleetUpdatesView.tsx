@@ -27,7 +27,6 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
-import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 import type { MachineUpdatesScope } from '../security/machineUpdatesActions';
 import {
@@ -40,10 +39,7 @@ import { useMachineFleetRollout } from './useMachineFleetRollout';
 
 const s = 'machineFleetUpdates' as const;
 
-/**
- * A few machines are named, in the reader's language; a fleet's many are counted (their rows name them). One rule
- * for the page's count line and every machine list in the rollout.
- */
+/** The rollout names a few machines and counts larger lists. */
 function nameOrCount(
   names: readonly string[],
   named: (names: string) => string,
@@ -53,13 +49,6 @@ function nameOrCount(
 }
 
 const countMachines = (count: number) => t('allMachines.machinesCount', { count });
-
-/** The count line's offline part (lab fUpd "build-01 offline since 14:02"): one Machine with when it was last seen. */
-function describeOffline(rows: readonly FleetUpdatesRow[], offline: readonly string[]): string {
-  const since = offline.length === 1 ? rows.find((row) => row.online === false)?.offlineSince ?? null : null;
-  if (since !== null) return t(`${s}.offlineSince`, { name: offline[0]!, time: formatAsOfTime(since) });
-  return nameOrCount(offline, (names) => t(`${s}.offlineNamed`, { names }), (count) => t(`${s}.offlineCount`, { count }));
-}
 
 /**
  * Machines → Updates (pfc-redesign fUpd, flow 10): operating-system packages waiting on each Machine of this Home,
@@ -124,6 +113,11 @@ export function MachineFleetUpdatesView() {
     }
   };
 
+  // Opening a machine checks its updates. Only offer that step when one can answer.
+  const description = summary.checked === 0 && rows.some((row) => row.online === true)
+    ? `${t(`${s}.description`)} ${t(`${s}.notCheckedHint`)}`
+    : t(`${s}.description`);
+
   // The count line under the page's purpose (lab fUpd): the fleet once, from the rows' own facts.
   const status =
     summary.machines === 0
@@ -134,18 +128,13 @@ export function MachineFleetUpdatesView() {
             : summary.checked < summary.machines
               ? t(`${s}.statusPartial`, { count: summary.withUpdates, checked: summary.checked, total: summary.machines })
               : t(`${s}.statusWith`, { count: summary.withUpdates, total: summary.machines }),
-          // A Machine checks only when asked: nothing checked yet says the one way to get a check (its row opens the
-          // Machine's Security, which checks on open), while one of them is online to answer.
-          summary.checked === 0 && rows.some((row) => row.online === true)
-            ? t(`${s}.notCheckedHint`)
-            : null,
           summary.security > 0
             ? t(`${s}.security`, { count: summary.security })
             : null,
           summary.restarts > 0
             ? t(`${s}.restarts`, { count: summary.restarts })
             : null,
-          summary.offline.length > 0 ? describeOffline(rows, summary.offline) : null,
+          summary.offline.length > 0 ? t(`${s}.offlineCount`, { count: summary.offline.length }) : null,
         ];
 
   const showReview = reviewing || rollout.kind !== 'idle';
@@ -158,7 +147,7 @@ export function MachineFleetUpdatesView() {
         testID="machines.updates.header"
         title={t(`${s}.title`)}
         alwaysShowTitle
-        description={t(`${s}.description`)}
+        description={description}
         {...(status ? { count: status } : {})}
         actions={
           // Offered only while a Machine has something to roll out; the count line says when none does.

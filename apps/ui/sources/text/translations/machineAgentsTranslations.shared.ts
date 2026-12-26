@@ -250,7 +250,7 @@ export const en: MachineAgentsTranslation = {
     signInServiceUnsupported: "This service cannot sign in to this agent. Choose another sign-in method.",
 
     sectionTitle: 'Agents',
-    sectionDescription: 'what sessions here can run',
+    sectionDescription: 'What sessions here can run',
     addTitle: 'Add an agent',
     addMore: ({ count }) => (count === 1 ? '1 more runs here' : `${count} more run here`),
     showAll: 'Show all',

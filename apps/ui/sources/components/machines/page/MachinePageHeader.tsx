@@ -337,7 +337,6 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const hasElapsedFact = !namePending && (bootedAt !== null || lastSeenAt !== null);
     const elapsedNowMs = useSessionListRuntimeDeadlineNowMs(readFactsDeadline, presented && hostViewed && hasElapsedFact);
     const factsNowMs = hasElapsedFact ? elapsedNowMs : undefined;
-    const offlineNowMs = lastSeenAt === null ? undefined : elapsedNowMs;
     // While the name is opening the facts' line holds its place from the first frame: one pending fact, its bar as wide
     // as the presence word the line most often starts with, in the real meta text's own line box.
     const meta = React.useMemo((): PageHeaderMetaFact[] => namePending
@@ -433,7 +432,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
             description={identified && machine && !managedPowerWord && (published || runtimePresence?.showStatus) ? (
                 <MachineSentence serverId={target.serverId} machineId={machine.id} attention={published?.attention ?? null}
                     online={online && !runtimePresence?.showStatus} offlineLine={runtimePresence?.label}
-                    lastSeenAt={lastSeenAt} offlineNowMs={offlineNowMs}
+                    lastSeenAt={lastSeenAt}
                     fallback={fallbackDescription} />
             ) : fallbackDescription}
             // A managed Machine brings its own artwork; every other Machine takes the header owner's glyph, at the owner's size.
@@ -540,7 +539,6 @@ const MachineSentence = React.memo(function MachineSentence(props: Readonly<{
     attention: NonNullable<ReturnType<typeof readMachinePublishedResources>>['attention'] | null;
     online: boolean | null;
     lastSeenAt: number | null;
-    offlineNowMs?: number;
     offlineLine?: string;
     fallback: string;
 }>) {
@@ -554,8 +552,7 @@ const MachineSentence = React.memo(function MachineSentence(props: Readonly<{
     const readNextRefreshAtMs = React.useCallback((nowMs: number) => (
         online ? describeMachineSentence({ attention, working: 0, nowMs })?.nextRefreshAtMs ?? null : null
     ), [attention, online]);
-    const attentionNowMs = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, presented && hostViewed && online);
-    const nowMs = online ? attentionNowMs : props.offlineNowMs ?? attentionNowMs;
+    const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, presented && hostViewed && online);
     const sentence = describeMachineSentence({ attention, working, nowMs, online,
         offlineLine, offlineSinceAt: online ? null : lastSeenAt });
     if (!sentence) return <Text style={[styles.sentence, { color: theme.colors.text.secondary }]}>{props.fallback}</Text>;

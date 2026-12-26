@@ -130,11 +130,12 @@ describe('machine agent inventory recovery', () => {
             agents={definitions} status="ready" lastCheckedAt={1} machineName="Workstation" titled={titled}
             renderMark={() => null} sessionFor={() => null} renderForm={() => null}
             expandedAgentIds={new Set()} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}} /></ListPresentationProvider>);
-        expect((await render(true)).getTextContent()).toContain(t('machineAgents.sectionTitle'));
+        const inline = (await render(true)).getTextContent();
+        expect(inline).toContain(t('machineAgents.sectionTitle'));
+        expect(inline).toContain(t('machineAgents.sectionDescription'));
         const hosted = (await render(false)).getTextContent();
         expect(hosted).not.toContain(t('machineAgents.sectionTitle'));
-        // The sentence and the one recovery stay: only the repeated heading goes.
-        expect(hosted).toContain(t('machineAgents.sectionDescription'));
+        expect(hosted).not.toContain(t('machineAgents.sectionDescription'));
     });
 
     it.each(['error', 'ready'] as const)('offers one retry for an empty %s inventory', async (status) => {

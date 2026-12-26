@@ -78,7 +78,7 @@ export const MachineListRowSummaryContent = React.memo(function MachineListRowSu
         return (
             <View testID={props.testID} style={stylesheet.line}>
                 <Text numberOfLines={1} style={[stylesheet.word, { color: resolveMachineAttentionWordColor(theme.colors) }]}>
-                    {describeMachineAttentionWord(publishedHeadline)}
+                    {describeMachineAttentionWord(publishedHeadline, 'compact')}
                     {figure ? <Text style={stylesheet.figure}>{` · ${figure}`}</Text> : null}
                 </Text>
             </View>

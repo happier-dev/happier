@@ -109,7 +109,8 @@ export function MachineSubPageScreen() {
                 underNativeChrome={underChrome}
                 title={t(MACHINE_SUB_PAGE_TITLE_KEYS[page])}
                 back={!pageHref ? null : { label: backLabel, onPress: goBack, testID: `machine-sub-page-back-${page}` }}
-                description={target.machine && page === 'computer' ? t('computerUse.providers.pageDescription', { machine: target.machineSentenceName }) : null}
+                description={page === 'agents' ? t('machineAgents.sectionDescription')
+                    : target.machine && page === 'computer' ? t('computerUse.providers.pageDescription', { machine: target.machineSentenceName }) : null}
             />
             {target.machine ? (
                 <MachineSubPageBody page={page} target={target} machine={target.machine} refreshKey={refreshKey} />

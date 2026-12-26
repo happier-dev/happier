@@ -102,6 +102,8 @@ describe('machine sentences (MPG-28)', () => {
     it('names an unnamed root disk in plain words, never a bare slash', () => {
         const root: MachineResourceReasonV1 = { ...disk, volumeLabel: '/' };
         expect(describeMachineAttentionWord(root)).toBe('System disk nearly full');
+        expect(describeMachineAttentionWord(root, 'compact')).toBe('Disk nearly full');
+        expect(describeMachineAttentionWord(disk, 'compact')).toBe('/data nearly full');
         expect(describeMachineReasonPhrase('nl2', root)).toBe('nl2’s system disk is nearly full');
         expect(describeMachineReasonPhrase('nl2', disk)).toBe('nl2’s /data is nearly full');
     });
@@ -112,11 +114,10 @@ describe('machine sentences (MPG-28)', () => {
             .toMatchObject({ lead: 'Offline · last seen yesterday', rest: '', tone: 'calm' });
     });
 
-    it('says since when a machine is offline and what waits for it (lab b6), when it was last seen', () => {
+    it('leaves the timestamp to the presence row and explains what happens to sessions', () => {
         const sentence = describeMachineSentence({ attention: fleet[1]!.attention, working: 2, nowMs: NOW,
             online: false, offlineLine: 'Offline · last seen 3 h ago', offlineSinceAt: NOW - 3 * 3_600_000 });
-        expect(sentence).toMatchObject({ lead: 'Offline', tone: 'calm' });
-        expect(sentence!.rest).toMatch(/^since .+\. Its sessions wait until it’s back\.$/);
+        expect(sentence).toMatchObject({ lead: 'Its sessions wait until it’s back.', rest: '', tone: 'calm' });
     });
 });
 

@@ -136,20 +136,27 @@ export function describeStorageSentence(summary: StorageSummary, options: Readon
     };
 }
 
+type DiskNameInput = Readonly<{ label: string | null; mountPath?: string | null }>;
+
+/** An unnamed root has no distinguishing label. Keep named roots and other mount paths. */
+export function readMachineDiskLabel(disk: DiskNameInput): string | null {
+    const label = disk.label?.trim() ?? '';
+    const mountPath = disk.mountPath ?? label;
+    if (label && label !== mountPath) return label;
+    return mountPath === '/' ? null : mountPath;
+}
+
 /**
  * A disk's name: its own label; an unnamed root (Linux `/`, whose label is often just its mount path) reads as
  * the system disk, never a bare slash. Every surface naming a machine's disk (Storage, vitals, attention, alerts)
  * names it here; `sentence` is the form inside a sentence ("nl2’s system disk is nearly full").
  */
 export function machineDiskName(
-    disk: Readonly<{ label: string | null; mountPath?: string | null }>,
+    disk: DiskNameInput,
     form: 'title' | 'sentence' = 'title',
 ): string {
-    const label = disk.label?.trim() ?? '';
-    const mountPath = disk.mountPath ?? label;
-    if (label && label !== mountPath) return label;
-    if (mountPath === '/') return t(form === 'sentence' ? 'machineStorage.volumes.systemDiskInSentence' : 'machineStorage.volumes.systemDisk');
-    return mountPath;
+    return readMachineDiskLabel(disk)
+        ?? t(form === 'sentence' ? 'machineStorage.volumes.systemDiskInSentence' : 'machineStorage.volumes.systemDisk');
 }
 
 export function storageVolumeName(volume: StorageVolume, form: 'title' | 'sentence' = 'title'): string {

@@ -23,7 +23,6 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { installMachinesSettingsCommonModuleMocks } from '@/components/settings/machines/machinesSettingsTestHelpers';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { t } from '@/text';
-import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 installMachinesSettingsCommonModuleMocks();
 const homes = createHomeGovernanceHarness();
@@ -161,6 +160,7 @@ it.each(['run now', 'run after an additional review', 'save for later'] as const
 const machine = (id: string, online: boolean, updates: object) =>
   createMachineFixture({
     id,
+    metadata: { ...createMachineFixture().metadata!, displayName: id },
     active: online,
     activeAt: online ? Date.now() : 1,
     daemonState: {
@@ -223,13 +223,14 @@ it('heads the table with the fleet in one count line and offers the rollout only
         typeof node.props.onPress === 'function',
     )[0]!;
 
-  // The page's count line says the fleet once, under its purpose, and the offline Machine with when it was last seen
-  // (lab fUpd "build-01 offline since 14:02").
+  // The status line holds counts. Each machine keeps its name in the table.
   expect(
     textOf(screen.findByTestId('machines.updates.header:count')),
   ).toContain(t('machineFleetUpdates.statusPartial', { count: 2, checked: 2, total: 3 }));
   expect(textOf(screen.findByTestId('machines.updates.header:count')))
-    .toContain(t('machineFleetUpdates.offlineSince', { name: 'build', time: formatAsOfTime(1) }));
+    .toContain(t('machineFleetUpdates.offlineCount', { count: 1 }));
+  expect(textOf(screen.findByTestId('machines.updates.header:count'))).not.toContain('build');
+  expect(screen.getTextContent()).toContain('build');
 
   await act(async () => {
     pressable('machines.updates.review').props.onPress();
@@ -291,13 +292,14 @@ it('says how to get a check when no Machine has checked its updates yet, and onl
   const countLine = () => textOf(screen.findByTestId('machines.updates.header:count'));
   expect(countLine()).toContain(t('machineFleetUpdates.notChecked'));
   // "Not checked yet" never stands alone with nothing to press: it names the way to a check (R6 Updates).
-  expect(countLine()).toContain(t('machineFleetUpdates.notCheckedHint'));
+  expect(countLine()).not.toContain(t('machineFleetUpdates.notCheckedHint'));
+  expect(screen.getTextContent()).toContain(t('machineFleetUpdates.notCheckedHint'));
   await screen.unmount();
 
   // Every Machine offline: opening one cannot check it, so the line offers no such way.
   storage.getState().applyMachines([machine('build', false, unchecked)], true, { sourceServerId: serverId });
   const offline = await renderScreen(<MachineFleetUpdatesView />);
   expect(textOf(offline.findByTestId('machines.updates.header:count'))).toContain(t('machineFleetUpdates.notChecked'));
-  expect(textOf(offline.findByTestId('machines.updates.header:count'))).not.toContain(t('machineFleetUpdates.notCheckedHint'));
+  expect(offline.getTextContent()).not.toContain(t('machineFleetUpdates.notCheckedHint'));
   await offline.unmount();
 });

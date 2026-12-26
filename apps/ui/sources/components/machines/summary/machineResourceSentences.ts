@@ -9,9 +9,8 @@ import { resolveMachineVitalsNextStepsV1, type MachineVitalsNavigationStepV1 } f
 
 import { machineVitalsStepTab } from '@/components/machines/page/machinePageHref';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
-import { machineDiskName } from '@/components/machines/storage/storageViewModel';
+import { machineDiskName, readMachineDiskLabel } from '@/components/machines/storage/storageViewModel';
 import { t } from '@/text';
-import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 
 /**
@@ -67,11 +66,12 @@ export function describeMachineAttentionFigure(reason: MachineResourceReasonV1,
 }
 
 /** The reason in a word or two, for where there is no room for a sentence ("Short on memory", "/data nearly full"). */
-export function describeMachineAttentionWord(reason: MachineResourceReasonV1): string {
+export function describeMachineAttentionWord(reason: MachineResourceReasonV1, form: 'full' | 'compact' = 'full'): string {
     switch (reason.kind) {
         case 'memory_pressure':
             return reason.pressure === 'critical' ? t('machineAttention.words.memoryCritical') : t('machineAttention.words.memoryElevated');
         case 'disk_nearly_full':
+            if (form === 'compact' && readMachineDiskLabel({ label: reason.volumeLabel }) === null) return t('machineVitals.alerts.disk.title');
             return t('machineAttention.words.diskNearlyFull', { volume: machineDiskName({ label: reason.volumeLabel }) });
         case 'disk_full':
             return t('machineAttention.words.diskFull', { volume: machineDiskName({ label: reason.volumeLabel }) });
@@ -301,11 +301,11 @@ export function describeMachineSentence(input: Readonly<{
     online?: boolean;
     /** The existing presence owner supplies the offline/last-seen line. */
     offlineLine?: string;
-    /** When the presence owner last saw it, for a machine it reports offline (lab b6 "Offline since 14:02. …"). */
+    /** A known last sighting means the presence row already carries the offline fact. */
     offlineSinceAt?: number | null;
 }>): Readonly<{ lead: string; rest: string; tone: MachineAttentionTone; nextRefreshAtMs: number | null }> | null {
     if (input.online === false) return typeof input.offlineSinceAt === 'number' ? {
-        lead: t('machineDetailPage.offline'), rest: t('machineDetailPage.offlineSentence', { time: formatAsOfTime(input.offlineSinceAt, input.nowMs) }),
+        lead: t('machineDetailPage.offlineSentence'), rest: '',
         tone: 'calm', nextRefreshAtMs: null,
     } : {
         lead: input.offlineLine ?? t('machineDetailPage.offline'), rest: '', tone: 'calm', nextRefreshAtMs: null,

@@ -659,6 +659,7 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
         // Where the field columns are gone (a phone), CPU, Memory and Disk stand as the row's end column, each a figure
         // over a short meter, named once on each group heading (the popover's columns; INVENTORY Q4, lab a2).
         ...(view === 'grid' || metrics.length === 0 ? {} : {
+            titleTruncates: true,
             titleMetaAlign: 'row' as const,
             titleMeta: (item: MachineIndexItem) => <MachineIndexColumns item={item} style={style} metrics={metrics} />,
             titleMetaCaption: <MachineSummaryColumnCaptions metrics={metrics} shape={INDEX_COLUMNS} />,

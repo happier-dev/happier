@@ -3,7 +3,6 @@ import * as React from 'react';
 import { selectMachineCollectionMembership } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
 import { retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralSharing';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -70,8 +69,6 @@ export function useFleetUpdates(serverId: string): Readonly<{
         online: online[index] ?? null,
         installationId: machine.installationId ?? null,
         platform: machine.metadata?.platform ?? null,
-        // An offline Machine's last-seen time stands still, so it keeps the row stable until the Machine returns.
-        offlineSince: online[index] === false ? readMachineActivity(machine).activeAt ?? null : null,
       })),
       (row) => row.machineId,
     );
