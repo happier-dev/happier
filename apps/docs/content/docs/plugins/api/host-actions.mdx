@@ -5979,7 +5979,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `service` (json, required): Service
-- `group` (json, required): New pool identity, name and policy
+- `group` (json, required): New pool
 
 ## `connectedServices.pools.default.set`
 
@@ -13258,6 +13258,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `promptId` (text, required): Current administrator prompt
 - `password` (secret, required): New administrator password
 - `unattended` (json): Unattended
+- `fullAccess` (json): Full access
 - `clientId` (json): Client id
 
 ## `machines.managed.bootstrap.retry`
@@ -13276,6 +13277,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `managedId` (text, required): Managed machine id
 - `expectedIntentRevision` (integer, required): Expected intent revision
 - `guestCli` (json): Guest cli
+- `signInAgain` (boolean): Sign in again
 
 ## `machines.managed.cancel`
 
@@ -27191,7 +27193,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `mcp`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
