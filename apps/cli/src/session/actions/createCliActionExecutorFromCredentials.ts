@@ -1,7 +1,8 @@
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { startsRunsFromOwnDeviceV1 } from '@happier-dev/protocol/actions/agentStartActions';
-import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import { resolveExecutionRunScope } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { isMachineManagedInstallationActionIdV1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import type { CliReceivingMachineSetupPlan } from './cliActionDeps/types';
 import { BotTemplateInstantiateInputV1Schema, projectBotTemplateInstantiationRequesterInputV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
@@ -242,7 +243,8 @@ import {
 } from './patPublicActionExecutor';
 export { readSourceWorkspaceWrite, resolveAccountWorkspaceMachine };
 
-type CliActionExecutor = ReturnType<typeof CreateCliActionExecutor>;
+type CredentialedCliActionHost = ReturnType<typeof CreateCliActionExecutor>;
+type CliActionExecutor = Omit<CredentialedCliActionHost, 'prepareExecutionRunStartPreset'>;
 
 async function loadActionSpec(actionId: ActionId): Promise<ActionSpec> {
   return await loadActionSpecAsync(actionId)
@@ -672,8 +674,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
    * fallback does not re-ping the same daemon.
    */
   initialLiveDaemonTargetProbe?: LiveDaemonTargetProbe;
-}> & CliActionFixedServerTarget): ReturnType<typeof CreateCliActionExecutor> & Readonly<{
-  bindInvocation(signal: AbortSignal, approvalLifetime?: ActionExecutorDeps['hostActionApprovalLifetime']): ReturnType<typeof CreateCliActionExecutor>;
+}> & CliActionFixedServerTarget): CliActionExecutor & Readonly<{
+  bindInvocation(signal: AbortSignal, approvalLifetime?: ActionExecutorDeps['hostActionApprovalLifetime']): CliActionExecutor;
   resolveSessionTarget(idOrPrefix: string): Promise<CliActionSessionTarget>;
   resolveMachineTarget(): Promise<CliActionMachineTarget>;
 }> {
@@ -822,7 +824,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     requesterProviderDescribe = false,
     verifierRequester?: ReturnType<typeof readWorkflowReviewVerifierRequester>,
     requesterWorkflowStart?: Parameters<typeof CreateCliActionExecutor>[0]['requesterWorkflowStart'],
-  ): CliActionExecutor => {
+  ): CredentialedCliActionHost => {
     const managedMachineAction = requesterManagedExec?.managedMachineAction ?? params.managedMachineAction;
     const onApprovalRequested = requesterManagedExec ? requesterManagedExec.onApprovalRequested : params.onApprovalRequested;
     const resolveServerFeaturesSnapshot = params.resolveServerFeaturesSnapshot
@@ -1557,7 +1559,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       };
     // Policy readers capture the Account lifetime once an authorized local
     // invocation actually needs an executor.
-    let fixedExecutor: CliActionExecutor | null = null;
+    let fixedExecutor: CredentialedCliActionHost | null = null;
     let fixedExecutorServerIdentityId = params.serverIdentityId;
     const resolveExecutor = async (credentials: StoredCredentials, sessionMemoryEnabled?: boolean,
       routing?: Pick<ActionExecutorContext, 'serverIdentityId'> & Pick<ActionExecutorDeps, 'prepareApprovalExecutionOriginContext'>,
@@ -2387,6 +2389,17 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   const settings = policy.getActionsSettings();
                   if (!isActionEnabledByActionsSettings(parsedActionId.data, settings, { surface: 'cli', placement: context.placement ?? null })) {
                     return actionFailure('action_disabled');
+                  }
+                  // Resolve the requester's authored Preset before signing the detached start.
+                  if (parsedActionId.data === EXECUTION_RUN_START_ACTION_ID_V1
+                    && readRecord(admittedInput)?.presetId !== undefined
+                    && resolveExecutionRunScope(admittedInput, context) === null) {
+                    const executor = await resolveExecutor(credentials, undefined, context);
+                    const prepared = await executor.prepareExecutionRunStartPreset(admittedInput, {
+                      ...context, externalActionTarget: target, ...(signal ? { signal } : {}),
+                    });
+                    if (!prepared.ok) return routingFailure(actionId, prepared);
+                    admittedInput = prepared.input;
                   }
                   const { isUnpreservableOriginalCliApproval } = await import('./createCliActionExecutorHarness');
                   if (isUnpreservableOriginalCliApproval(parsedActionId.data, admittedInput, originalContext, settings, policy)) {

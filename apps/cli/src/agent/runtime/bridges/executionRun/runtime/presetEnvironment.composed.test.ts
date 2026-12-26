@@ -69,7 +69,7 @@ function accountReader(accountId: string) {
 }
 
 /** Stops at the Agent boundary. Returns the environment the Agent would open with, and what its writing would show of a text. */
-async function openRun(input: Readonly<{ accountId?: string; own?: boolean; presetId?: string; inherited?: boolean; broughtPreset?: RestrictedStartLaunchProfileV1; secrets?: Readonly<Record<string, string>> }>) {
+async function openRun(input: Readonly<{ accountId?: string; own?: boolean; presetId?: string; inherited?: boolean; review?: boolean; scope?: 'detached' | 'session_owned'; broughtPreset?: RestrictedStartLaunchProfileV1; secrets?: Readonly<Record<string, string>> }>) {
   let opened: Readonly<{ launch: ReturnType<typeof buildLaunchEnvironment>; shown: string }> | undefined;
   const stopped = new Error('Stopped at the Agent boundary');
   const resolution = { backendId: 'codex', agentId: 'codex', provenance: 'first_party', backend: { id: 'codex', agentId: 'codex' },
@@ -79,8 +79,8 @@ async function openRun(input: Readonly<{ accountId?: string; own?: boolean; pres
       throw stopped;
     } } }, executionSurfaces: {}, diagnostics: [] };
   const run = createExecutionRunRuntime({ launchAuthority: input.own === false ? 'unattributed' : 'installed_account', cwd: '/repo',
-    scope: 'detached', runId: 'run-preset', backendId: 'codex', permissionMode: 'default', connectedServices: null,
-    start: { intent: 'delegate', retentionPolicy: 'resumable' }, presetId: input.presetId ?? PRESET, presetInherited: input.inherited,
+    scope: input.scope ?? 'detached', runId: 'run-preset', backendId: 'codex', permissionMode: 'default', connectedServices: null,
+    start: { intent: input.review ? 'review' : 'delegate', retentionPolicy: 'resumable' }, presetId: input.presetId ?? PRESET, presetInherited: input.inherited,
     ...(input.broughtPreset ? { broughtPreset: input.broughtPreset } : {}),
     ...(input.secrets ? { secretReferenceEnvironment: input.secrets } : {}),
     ...(input.accountId ? { resolveAccountSettingsSnapshot: accountReader(input.accountId) } : {}),
@@ -145,11 +145,30 @@ it("starts without values when the Preset that is gone was only its Session's", 
   expect(launch?.values).not.toHaveProperty('CHOICE');
 });
 
-it("starts without values when the computer can't read the person's Account", async () => {
+it("names an explicitly selected Preset when the person's values didn't arrive", async () => {
   for (const accountId of [undefined, 'requester']) {
     encrypted = accountId !== undefined;
-    const { launch, error } = await openRun({ accountId, own: false });
-    expect(error).toBeUndefined();
-    expect(launch?.values).not.toHaveProperty('CHOICE');
+    const named = await openRun({ accountId, own: false });
+    expect(named.error?.code).toBe('profile_resume_unavailable');
+    expect(named.launch === undefined).toBe(true);
+    const inherited = await openRun({ accountId, own: false, inherited: true });
+    expect(inherited.error).toBeUndefined();
+    expect(inherited.launch?.values).not.toHaveProperty('CHOICE');
+  }
+});
+
+it("names an unreadable Preset in a shared Session through the same start failure as a detached Run", async () => {
+  const request = { accountId: 'requester', own: false };
+  const attached = { ...request, scope: 'session_owned' as const };
+  const readable = await openRun({ ...attached, review: true });
+  expect(readable.launch?.values).toMatchObject({ CHOICE: 'requester-value' });
+
+  encrypted = true;
+  const detached = await openRun(request);
+  expect(detached.error).toMatchObject({ code: 'profile_resume_unavailable' });
+  for (const review of [false, true]) {
+    const result = await openRun({ ...attached, review });
+    expect(result.launch).toBeUndefined();
+    expect(result.error).toEqual(detached.error);
   }
 });

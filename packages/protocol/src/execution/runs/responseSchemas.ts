@@ -112,6 +112,7 @@ const ExecutionRunRefusalReasonSchema = lazyZodSchema(() => z.union([
 ]));
 
 const ExecutionRunStartTargetUnavailableReasonSchema = lazyZodSchema(() => z.enum([
+  'agent_contribution_unavailable',
   'local_account_admission_unavailable',
   'direct_machine_transport_unavailable',
   'permission_request_store_unsupported',

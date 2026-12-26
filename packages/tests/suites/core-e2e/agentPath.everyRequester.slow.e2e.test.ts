@@ -499,6 +499,38 @@ describe('one message from the person who asks to the Agent and back', () => {
       .toMatchObject({ runs: expect.arrayContaining([expect.objectContaining({ runId })]) });
   });
 
+  it('resumes a detached CLI Run with a Preset secret after its controller exits', async () => {
+    const { askers, machine } = computers.encrypted;
+    const { person } = askers['another person'];
+    const { machineId } = machine.target;
+    const target = { executionRunTargetMachineId: machineId,
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
+    const key = `${SYNTHETIC_CREDENTIAL_MARKER}${randomUUID()}`;
+    const preset = await saveBoundPreset(person, key, 'Terminal Resume Preset');
+    const terminal = await person.actionsFromAccountCli();
+    const instructions = `path-message-${randomUUID()}`;
+    const started = await terminal.execute('execution.run.start', {
+      ...preset, sessionId: null, cwd: machine.workspaceDir, intent: 'agent', backendTarget: agentTarget, instructions,
+      modelSelection: null, permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+    }, target);
+    if (!started.ok) throw new Error(`Terminal start refused: ${JSON.stringify(started)}`);
+    const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+    const read: Call = ['execution.run.get', { sessionId: null, runId, includeStructured: true }, target];
+    await verifySelectedKey(read, person, instructions, key);
+    expect(await accept(person, 'execution.run.wait', { sessionId: null, runId, timeoutSeconds: 60 }, target))
+      .toMatchObject({ ok: true, status: 'succeeded' });
+    await waitFor(async () => {
+      const { run, startEnvironmentReceipt } = ExecutionRunGetResponseSchema.parse(await accept(person, ...read));
+      expect(startEnvironmentReceipt).toEqual(expect.any(String));
+      expect(run).toMatchObject({ lifecycle: { state: 'recoverable_with_input' }, resumeHandle: { kind: 'provider_session.v1' } });
+      return true;
+    }, { timeoutMs: 20_000, context: 'the finished CLI Run becomes ready for Resume' });
+    const second = `path-message-${randomUUID()}`;
+    await accept(person, 'execution.run.send', { sessionId: null, runId, message: second,
+      delivery: 'prompt', resume: true, localInputId: randomUUID() }, target);
+    await verifySelectedKey(read, person, second, key);
+  });
+
   it.each(modes)("keeps the owner's Session going after another person tried to stop it, %s Account", async mode => {
     const { agent, askers } = computers[mode];
     const message = `path-message-${randomUUID()}`;

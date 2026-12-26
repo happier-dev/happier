@@ -60,9 +60,12 @@ import { copyAdmittedStart, readRestrictedSessionBirthCarrier } from '@/daemon/s
 import { isManagedControllerCodecRootV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import { prepareRunStartPresetV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
+import { ExecutionRunStartInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { canUseLocalRuntimeReviewAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 
 type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>[0]
@@ -156,6 +159,8 @@ type PrepareSessionSpawn = NonNullable<ActionExecutorDeps['prepareSessionSpawnNe
 type CliActionExecutor = ReturnType<typeof createCliActionExecutorHarness>['executor']
   & Pick<ReturnType<typeof createCliActionExecutorHarness>, 'observeRecordedApprovalExecution'>
   & Readonly<{
+    prepareExecutionRunStartPreset(input: unknown, context: ActionExecutorContext):
+      Promise<Awaited<ReturnType<typeof prepareRunStartPresetV1>> | ActionExecuteFailure>;
     prepareSessionSpawnNewInput?(input: Parameters<PrepareSessionSpawn>[0],
       context: ActionExecutorContext): Promise<Awaited<ReturnType<PrepareSessionSpawn>>
         & Readonly<{ context: ActionExecutorContext }>>;
@@ -877,6 +882,17 @@ export function createCliActionHost(params: CliActionExecutorParams):
     admitContributedSessionReadSet: base.admitContributedSessionReadSet,
     readApprovalScope: base.readApprovalScope,
     observeRecordedApprovalExecution: harness.observeRecordedApprovalExecution,
+    prepareExecutionRunStartPreset: async (input, context) => {
+      const parsed = ExecutionRunStartInputSchema.safeParse(input);
+      if (!parsed.success) return actionInputValidationFailure(parsed.error);
+      try {
+        return await prepareRunStartPresetV1(EXECUTION_RUN_START_ACTION_ID_V1, parsed.data, context, harness.deps);
+      } catch (error) {
+        const refusal = !context.signal?.aborted && parseActionExecuteFailure(error);
+        if (!refusal) throw error;
+        return refusal;
+      }
+    },
     prepareSessionSpawnNewInput: prepareSessionSpawn && (async (input, context) => {
       const opened = context.sessionCreationDefaults ? undefined : await openPersonSessionStartV1(input, harness.deps, context);
       if (opened && !opened.ok) throw createActionExecuteFailureError(opened);

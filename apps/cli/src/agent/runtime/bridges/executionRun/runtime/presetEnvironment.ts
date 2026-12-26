@@ -32,6 +32,7 @@ export async function readExecutionRunPresetEnvironment(input: Readonly<{
   broughtPreset?: RestrictedStartLaunchProfileV1;
   /** The Preset is only the starting Session's own: nobody named it for this Run. */
   inherited?: boolean;
+  requireNamedPreset: boolean;
   /** Absent when this computer can't read that person's Account, as for their request to the Agent of someone else's Session. */
   resolveAccountSettingsSnapshot?: AccountSettingsSnapshotResolver;
   /** The computer's own variables a value may refer to. Absent for work that isn't the computer owner's. */
@@ -43,8 +44,7 @@ export async function readExecutionRunPresetEnvironment(input: Readonly<{
   const builtIn = readBuiltInSessionPreset(input.presetId) !== undefined;
   const broughtPreset = input.broughtPreset?.id === input.presetId ? input.broughtPreset : undefined;
   const presets = builtIn || broughtPreset ? undefined : await readExecutionRunPresets(input.resolveAccountSettingsSnapshot, input.signal);
-  // The Run still works on its Preset's other choices. It gets no values, and never another Account's.
-  if (!builtIn && !broughtPreset && !presets) return { values: {}, secretValues: [] };
+  if (!input.requireNamedPreset && !builtIn && !broughtPreset && !presets) return { values: {}, secretValues: [] };
   const projected = projectAdmittedSpawnProfileValues({ directory: '', profileId: input.presetId }, { requirements: [], bindings: {} }, presets, broughtPreset);
   if (!projected.ok) {
     const { result } = projected;

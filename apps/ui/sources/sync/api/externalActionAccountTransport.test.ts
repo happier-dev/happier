@@ -3020,7 +3020,8 @@ describe('captured Account Action response decoding', () => {
         expect(start).not.toHaveProperty('receipt');
     });
 
-    it.each(['readable selection', 'another installation', 'another Run', 'this Run'] as const)(
+    it.each(['readable selection', 'another installation', 'another Run', 'this Run',
+        'named Preset', 'disabled Preset', 'deleted Preset', 'changed Preset secret source'] as const)(
         'opens a Resume choice for this Run (%s)', async variant => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
@@ -3062,7 +3063,37 @@ describe('captured Account Action response decoding', () => {
             return { body: {} };
         } });
 
-        const selector = { secretReferenceOverlay: { v: 1 as const, bindings: { API_KEY: { ref, revision: 1 } } } };
+        const profileId = 'resume-preset';
+        const ordinaryValue = { name: 'RUN_ENDPOINT', value: 'https://runner.example', isSecret: false };
+        const namedPreset = variant.includes('Preset');
+        if (namedPreset) {
+            const { sealProfileTransferContentV1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
+            const profile = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: variant !== 'disabled Preset', promptStack: [],
+                secretBindings: { API_KEY: variant === 'changed Preset secret source' ? formatSharedSavedSecretRefV1('different-secret') : ref },
+                definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Resume Preset',
+                    createdAt: 1, updatedAt: 2, extraEnvironmentVariables: [ordinaryValue],
+                    envVarRequirements: [{ name: 'API_KEY', kind: 'secret', required: true }],
+                } } });
+            const sealing = { mode: 'e2ee' as const, randomBytes: getRandomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) } };
+            const transferControl = { status: 'present', revision: 1, content: sealProfileTransferContentV1({ ...sealing,
+                record: { v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [] } }) };
+            homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { body: { transferControl,
+                row: variant === 'deleted Preset' ? { status: 'deleted', revision: 2 }
+                    : { status: 'present', revision: 1, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                        ...sealing, kind: 'account_profile_record', payload: profile,
+                    }) } },
+            } });
+            if (variant === 'deleted Preset') {
+                const { PROFILE_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+                const { AUTHORING_MEMORY_ROUTE_V1 } = await import('@happier-dev/protocol/account/authoringMemory');
+                homes.answer(serverId, `GET ${PROFILE_ROWS_ROUTE_V1}`, { body: { status: 'listed', rows: [{ id: profileId, revision: 2, content: null }],
+                    nextCursor: null, complete: true, referenceGuardRevision: 'absent', transferControl, diagnostics: [] } });
+                homes.answer(serverId, `GET ${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`, { body: { status: 'absent' } });
+            }
+        }
+        const selector = namedPreset ? { profileId } : { secretReferenceOverlay: { v: 1 as const, bindings: { API_KEY: { ref, revision: 1 } } } };
         const { sealRunStartChoicesReceiptV1 } = await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1');
         const receipt = sealRunStartChoicesReceiptV1(deriveAccountContentRootV2(secret), {
             ...root, installationId: variant === 'another installation' ? 'other-installation' : installationId,
@@ -3075,12 +3106,26 @@ describe('captured Account Action response decoding', () => {
             ...machineAnswer,
         });
 
+        if (variant === 'disabled Preset' || variant === 'deleted Preset') {
+            expect(dispatched).toMatchObject({ ok: false, errorCode: 'profile_launch_unavailable',
+                details: { profileId, reason: variant === 'disabled Preset' ? 'disabled' : 'profile-not-found' } });
+            expect(received).not.toHaveBeenCalled();
+            return;
+        }
+        if (variant === 'changed Preset secret source') {
+            expect(dispatched).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable', details: { name: 'API_KEY', reason: 'unavailable' } });
+            expect(received).not.toHaveBeenCalled();
+            return;
+        }
         expect(received, JSON.stringify(dispatched)).toHaveBeenCalledOnce();
         const opened = openExternalActionRequesterAccountContextV1({ authorization: received.mock.calls[0]![0], machineId, installationId,
             serverIdentityId: root.serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey),
             purpose: { kind: 'external_action' }, includeInvocation: true });
         expect(opened).not.toBeNull();
-        if (variant === 'this Run') {
+        if (variant === 'named Preset') {
+            expect(opened?.runSignIns?.startEnvironments).toMatchObject([{ selection: selector, receipt, values: { API_KEY: 'another-value' },
+                launchProfile: { id: profileId, extraEnvironmentVariables: [ordinaryValue] } }]);
+        } else if (variant === 'this Run') {
             expect(opened?.runSignIns?.startEnvironments).toEqual([{ selection: selector, receipt, values: { API_KEY: 'another-value' } }]);
         } else {
             expect(opened?.runSignIns?.startEnvironments).toBeUndefined();

@@ -15,7 +15,7 @@ import { admitAcceptedWorkflowRunAuthorization, readAcceptedWorkflowRunId } from
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from './externalActionHeaderRefusal';
 import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -31,7 +31,8 @@ import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcr
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readReviewRunRequestV1, takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import { startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { deriveExecutionRunIdFromActionRequestId, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { sealRunStartChoicesReceiptV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
@@ -2432,6 +2433,25 @@ async function prepareOriginalAccountAction(
         runSignIns = await phase('lent_connected_accounts', () => readBackgroundRunSignIns({ credentials: input.credentials,
           serverHttpBaseUrl: homeUrl, accountMode: mode.mode, isCurrent, signal: input.signal, custodianAccountId: root.custodianAccountId },
           input.input, root.machineId));
+        if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && !root.workflowActionOrigin) {
+          const { createRequesterAgentReads } = await import('@/session/creation/requesterAgentReads');
+          const launchInput = readRecord(input.input);
+          const launch = await phase('run_start_environment', () => createRequesterAgentReads({ credentials: input.credentials,
+            serverHttpBaseUrl: homeUrl, isCurrent, signal: input.signal }).prepareRunStartEnvironment(launchInput));
+          if (launch && !launch.ok && !launchInput.sessionId && launchInput.intent !== 'review') return launch;
+          if (launch?.ok) {
+            const account = await phase('account_write_currentness', readAccountStorage);
+            const contentRoot = account.mode === 'e2ee' && 'contentRoot' in account.material
+              ? account.material.contentRoot : undefined;
+            const receipt = contentRoot
+              ? sealRunStartChoicesReceiptV1(contentRoot,
+                  { ...root, runId: deriveExecutionRunIdFromActionRequestId(root.requestId) },
+                  [{ selector: launch.environment.selection, sources: launch.sources }], randomBytes)
+              : undefined;
+            runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
+              startEnvironments: [{ ...launch.environment, ...(receipt ? { receipt } : {}) }] };
+          }
+        }
         if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');
       } catch (error) { return projectRequesterSealFailure(error, input.signal); }
     }

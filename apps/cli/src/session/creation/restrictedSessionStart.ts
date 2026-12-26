@@ -1,7 +1,6 @@
 import { getAgentCore } from '@happier-dev/agents';
 import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
-import { readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/read';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
@@ -31,7 +30,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   isCurrent(): Promise<boolean>;
 }>) {
   const { credentials, serverHttpBaseUrl, signal } = input;
-  const { readOperation, readAgentDefinition, readSavedSecretValues } = createRequesterAgentReads({ credentials, serverHttpBaseUrl, signal,
+  const { readOperation, readAgentDefinition, readLaunchProfile, readSavedSecretValues } = createRequesterAgentReads({ credentials, serverHttpBaseUrl, signal,
     isCurrent: input.isCurrent, custodianAccountId: input.custodianAccountId });
   const { machineId, toolServersServerId } = input;
   const agentTarget = input.spawnInput.agentTarget;
@@ -53,19 +52,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
         return catalog.status === 'ready' ? { ...catalog.catalog, strictMode: false } : null;
       } } } : {}),
     readAgentDefinition,
-    readLaunchProfile: async profileId => {
-      const operationContext = await readOperation();
-      const { readAccountLaunchProfiles, ProfileCatalogUnavailableError } = await import('@/settings/profiles/readProfilesFromAccountSettings');
-      try {
-        const snapshot = await readAccountLaunchProfiles(operationContext.readSnapshot()?.settings, credentials, signal, undefined, operationContext);
-        const profile = snapshot.visibleProfiles.find(candidate => candidate.id === profileId);
-        return profile && readAiLaunchProfileEnabledV1(profile, snapshot.enabledByProfileId)
-          ? { ...profile, secretBindings: snapshot.secretBindingsByProfileId[profileId] ?? {} } : null;
-      } catch (error) {
-        if (error instanceof ProfileCatalogUnavailableError && !signal?.aborted) return null;
-        throw error;
-      }
-    },
+    readLaunchProfile,
     readApprovalProfile: async id => {
       const { readCliSavedApprovalProfile } = await import('@/settings/actionsSettingsProvider');
       const selected = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readCliSavedApprovalProfile(credentials, id, signal));

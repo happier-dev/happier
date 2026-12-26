@@ -26,6 +26,8 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import type { AgentExecutionRunConversationEventV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
@@ -62,6 +64,115 @@ import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
+
+it.each(['attached', 'detached'] as const)('resumes a Run (%s) with the ordinary and secret Preset values after its controller closes', async scope => {
+  const detached = scope === 'detached';
+  let encryptedRequesterToken: string | undefined;
+  await withAdmittedSessionRun({ resume: true, directOwner: true, machineRunOwner: detached,
+    machineRunAgentIsolation: requester => ({
+      requesterIdentity: { kind: 'isolated', requester, separationRequired: false }, read: () => undefined,
+    }),
+    registerHomeRoutes: home => {
+      if (!detached) return;
+      home.post('/v1/actions/:actionId/execution-authorization/verify', async () => ({ ok: true }));
+      home.addHook('preValidation', async (request, reply) => {
+        if (!encryptedRequesterToken || request.headers.authorization !== `Bearer ${encryptedRequesterToken}`) return;
+        if (request.url === '/v1/account/encryption') return reply.send({ mode: 'e2ee', updatedAt: 1 });
+        if (request.url.startsWith('/v1/account/encryption/currentness')) return reply.send({ mode: 'e2ee', version: 1,
+          signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+      });
+    },
+    run: async fixture => {
+      const bridge = fixture.bridge!;
+      const native = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementation(native.open);
+      const detachedDisposals = vi.fn(async () => {});
+      fixture.nativeDetachedOpen.mockImplementation(async () => {
+        let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+        return {
+          watch(listener) {
+            publish = listener;
+            listener({ kind: 'provider-session-id', providerSessionId: 'original-preset-thread' });
+            return { dispose() {} };
+          },
+          async send(request) {
+            const turnId = request.delivery.turnId;
+            publish?.({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+            publish?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+            publish?.({ kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify({ summary: 'Complete.', sections: [{ title: 'Steps', items: ['Review the change'] }] }) });
+            publish?.({ kind: 'turn-complete', turnId });
+            return { status: 'admitted' };
+          },
+          dispose: detachedDisposals,
+        };
+      });
+      const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
+        fixture.admittedRuntime.registry.contributes.agents), fixture.agentIdentity);
+      if (!agentId) throw new Error('Missing fixture Agent identity');
+      const selection = { profileId: 'original-preset' };
+      const receipt = encodeBase64(nacl.randomBytes(32));
+      const endpoint = 'https://runner.example';
+      const launchProfile = { id: selection.profileId, name: 'Original Preset', environmentVariables: [{ name: 'RUN_ENDPOINT', value: endpoint }],
+        createdAt: 1, updatedAt: 1, version: '1.0.0', isBuiltIn: false };
+      const startEnvironment = { selection, receipt, values: { PRESET_CHOICE: 'original-value' }, launchProfile };
+      const requester = fixture.requesterWorkAttributionV1;
+      const startAuthorization = async () => {
+        encryptedRequesterToken = fixture.credentials.token;
+        const installation = await readOrCreateInstallationIdentity();
+        const purpose = { kind: 'external_action' } as const;
+        const actionId = 'execution.run.start';
+        const requestId = 'preset-run-start';
+        const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-start', binding: {
+          accountId: requester.accountId, custodianAccountId: 'other-account', admittedMachineRole: 'use',
+          authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee', serverIdentityId: 'fixture-home',
+          machineId: requester.machineId, installationId: installation.installationId, actionId, requestId,
+          requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: requester.machineId }, fullRequesterStart: true,
+        } });
+        const authorization = sealExternalActionRequesterAccountContextV1({ authorization: signed, purpose, credentials: { token: fixture.credentials.token },
+          transportMaterial: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
+          invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
+            requesterPolicy: { actionId, requestId, approvalRequired: false } },
+          runSignIns: { defaultsByAgentTargetKey: {}, accounts: [], startEnvironments: [startEnvironment] },
+          ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
+        const custody = await prepareRequesterAccountActionContext({ authorization, purpose, machineId: requester.machineId,
+          installationId: installation.installationId, installationPrivateKey: Buffer.from(installation.privateKey, 'base64url'),
+          serverId: requester.serverId, serverIdentityId: 'fixture-home', serverHttpBaseUrl: fixture.serverHttpBaseUrl,
+          isCurrent: async () => true, isCustodyCurrent: async () => true, isRetainedCustodyCurrent: async () => true,
+          createExecutor: () => createActionExecutor({}) });
+        if (!custody) throw new Error('The signed requester was not admitted');
+        return custody.authorization;
+      };
+      const started = await bridge.start({
+        sessionId: detached ? null : fixture.session.sessionId, launchProfileId: selection.profileId, intent: detached ? 'plan' : 'delegate',
+        backendTarget: { kind: 'builtInAgent', agentId }, instructions: 'Begin the work.',
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded',
+        ioMode: 'request_response', modelSelection: null, connectedServices: null, promptCredentials: fixture.credentials,
+        ...(detached ? { requesterWorkAttributionV1: requester, requesterExecutionAuthorization: await startAuthorization() } : {}),
+      }, detached ? undefined : { heldStartEnvironment: startEnvironment });
+      if (!detached) {
+        await native.waitForInputs(1);
+        native.complete();
+      }
+      await bridge.waitForTerminal(started.runId);
+      expect(bridge.getPublic(started.runId)?.status).toBe('succeeded');
+      const opened = (index: number) => detached ? fixture.nativeDetachedOpen.mock.calls[index]?.[0] : native.opens[index];
+      expect(opened(0)?.launchEnvironment?.values).toMatchObject({ PRESET_CHOICE: 'original-value', RUN_ENDPOINT: endpoint });
+      if (detached) await vi.waitFor(() => expect(detachedDisposals).toHaveBeenCalledOnce());
+      else await native.whenDisposed();
+      const turn = { message: 'Continue the work.', resume: true } as const;
+      expect(await bridge.send(started.runId, turn)).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable' });
+      const replaced = await bridge.send(started.runId, { ...turn,
+        startEnvironment: { ...startEnvironment, values: { PRESET_CHOICE: 'replacement-value' } } });
+      expect(replaced, JSON.stringify(replaced)).toMatchObject({ ok: true });
+      if (!detached) {
+        await native.waitForInputs(2);
+        native.complete();
+      }
+      await bridge.waitForTerminal(started.runId);
+      expect(bridge.getPublic(started.runId)?.status).toBe('succeeded');
+      expect(opened(1)).toMatchObject({ kind: 'resume', launchEnvironment: { values: { PRESET_CHOICE: 'replacement-value', RUN_ENDPOINT: endpoint } } });
+    } });
+});
 
 const SAMPLE_NAMES = ['EXAMPLE_HOST_VALUE', 'OPENAI_API_KEY'] as const;
 
@@ -266,7 +377,8 @@ it.each([
     const start = (intent: 'plan' | 'review' | 'agent', secret: string = SECRETS.own, callerInputAuthorization = custody.authorization) => actions.execute('execution.run.start', {
       sessionId: null, intent, ...(intent === 'review' ? { intentInput: { engineIds: [agentId], instructions: 'Review.', changeType: 'all' } } : {}), backendTarget: ownAgent ? { kind: 'configuredAcpBackend', backendId: 'my-agent' } : { kind: 'agent', identity: fixture.agentIdentity },
       instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: intent === 'agent' ? 'resumable' : 'ephemeral', runClass: 'bounded',
-      ioMode: 'request_response', modelSelection: null, connectedServices: null, launchProfileId: PRESET,
+      ioMode: 'request_response', modelSelection: null, connectedServices: null,
+      ...(ownAgent ? {} : { launchProfileId: PRESET }),
       ...(encrypted ? {} : { presetSecretReferences: { PRESET_SECRET: formatSharedSavedSecretRefV1(secret) } }),
     }, buildActionExecutorContextForRpc({ actionId: 'execution.run.start', serverId: requester.serverId,
       callerAuthority: 'present_user', callerInputAuthorization, localActionContext: { surface: 'rpc',
@@ -327,19 +439,20 @@ it.each([
         }
         return;
       }
+      if (encrypted) {
+        await bridge.waitForTerminal(runId);
+        expect(bridge.getPublic(runId)?.error?.code).toBe('profile_resume_unavailable');
+        expect(fixture.nativeDetachedOpen).not.toHaveBeenCalled();
+        return;
+      }
       await vi.waitFor(() => expect(fixture.nativeDetachedOpen, JSON.stringify(bridge.getPublic(runId)?.error)).toHaveBeenCalledTimes(1), SLOW);
       expect(bridge.get(runId)?.requesterWorkAttributionV1?.accountId).toBe(requester.accountId);
       const { launchEnvironment } = fixture.nativeDetachedOpen.mock.calls[0]![0];
       expect(readNames(launchEnvironment)).toEqual(expected);
-      expect(launchEnvironment?.values.PRESET_CHOICE).toBe(encrypted ? undefined : `${requester.accountId}-value`);
-      expect(launchEnvironment?.values.PRESET_SECRET).toBe(encrypted ? undefined : `${requester.accountId}-secret`);
+      expect(launchEnvironment?.values.PRESET_CHOICE).toBe(`${requester.accountId}-value`);
+      expect(launchEnvironment?.values.PRESET_SECRET).toBe(`${requester.accountId}-secret`);
       expect(JSON.stringify(bridge.get(runId))).not.toContain(`${requester.accountId}-value`);
       expect(JSON.stringify([bridge.get(runId), await readRetainedExecutionRunRecord(runId)])).not.toContain(`${requester.accountId}-secret`);
-      if (encrypted) {
-        expect((await bridge.captureRequester(runId))?.runSignIns).toEqual(lentToRun);
-        // Kept in memory only: the Run's own record names no account content.
-        expect(JSON.stringify(await readRetainedExecutionRunRecord(runId))).not.toContain('lent-access');
-      }
     } finally {
       await bridge.stop(runId);
       await bridge.waitForTerminal(runId);
@@ -427,18 +540,14 @@ it.each([
     } });
 });
 
-it('never gives another person\'s Run the values of this Session\'s Account', async () => {
+it('names the unreadable Preset without opening another person’s Run with the Session Account’s values', async () => {
   stubEnvironment();
   await withAdmittedSessionRun({ directOwner: true, registerHomeRoutes: registerOwnPresets(PRESET, 'PRESET_CHOICE'), run: async fixture => {
     const { runId } = await fixture.start({ launchProfileId: PRESET,
       requesterWorkAttributionV1: { ...fixture.requesterWorkAttributionV1, accountId: 'account-b' } });
-    try {
-      await vi.waitFor(() => expect(fixture.nativeOpen, JSON.stringify(fixture.bridge!.getPublic(runId)?.error)).toHaveBeenCalledTimes(1), SLOW);
-      expect(fixture.nativeOpen.mock.calls[0]![0].launchEnvironment?.values).not.toHaveProperty('PRESET_CHOICE');
-    } finally {
-      await fixture.bridge!.stop(runId);
-      await fixture.bridge!.waitForTerminal(runId);
-    }
+    await fixture.bridge!.waitForTerminal(runId);
+    expect(fixture.bridge!.getPublic(runId)?.error?.code).toBe('profile_resume_unavailable');
+    expect(fixture.nativeOpen).not.toHaveBeenCalled();
   } });
 });
 

@@ -39,7 +39,7 @@ import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1
 import { createPersonalSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { selectWorkflowStepProviderV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema, sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -4633,7 +4633,32 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(target.readReceived()).toBeUndefined();
   });
 
+  it('starts a plain Account’s named Preset Run without an encrypted start receipt', async () => {
+    const events: string[] = [];
+    const actionId = 'execution.run.start' as const;
+    const execution = { ok: true, result: { runId: 'plain-run', callId: 'plain-call', sidechainId: 'plain-sidechain' } } as const;
+    const target = await home('plain', events, { originalOwnAction: actionId, sessionsWithoutSignIn: true, ownExecution: execution });
+    const input = { sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      cwd: '/tmp', instructions: 'Read only', permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'long_lived', ioMode: 'request_response', launchProfileId: 'plain-run-preset' };
+    const result = await dispatchOriginalAccountAction({
+      actionId, requestId: 'request-1', credentials: { token: token(), credentialProvenance: 'stored_session', encryption: null },
+      input, target: { kind: 'machine', machineId: 'alice-machine' },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
+    });
+    expect(result).toEqual(execution);
+    expect(events, JSON.stringify(result)).toEqual(['home-authorized', 'dispatch']);
+    const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(envelope.input).toMatchObject({ launchProfileId: input.launchProfileId });
+    const opened = openExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
+      purpose: { kind: 'external_action' }, includeInvocation: true, machineId: 'alice-machine', installationId: 'alice-installation',
+      serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) });
+    expect(opened?.credentials.token).toBe(tokenOnAliceMachine);
+    expect(opened?.runSignIns?.startEnvironments).toBeUndefined();
+  });
+
   it.each(['named account', 'saved default', 'saved default inside a Session', 'named account inside a Session', 'named Pool', 'empty Pool',
+    'CLI Preset', 'CLI Preset with a removed Agent', 'named Preset', 'named Preset inside a Session',
     'missing Provider', 'named Provider', 'named account and Pool with a Provider', 'unlendable account with a Provider', 'empty Pool with a Provider',
     'own Agent', 'own Agent with a key that computer’s owner shared', 'own Agent with somebody else’s key', 'own Agent that is gone', 'own Agent inside a Session', 'own Agent and named account inside a Session'] as const)(
     'lends an encrypted Run on another person’s Machine only the sign-ins it uses (%s)', async variant => {
@@ -4668,6 +4693,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const attached = variant.endsWith('inside a Session');
     const onDefault = variant.startsWith('saved default');
     const namesAccount = variant.includes('named account');
+    const cliPreset = variant.startsWith('CLI Preset');
+    const removedPresetAgent = variant === 'CLI Preset with a removed Agent';
+    const namesPreset = cliPreset || variant.startsWith('named Preset');
     const namesProvider = variant.endsWith(' Provider');
     const hasProvider = namesProvider && variant !== 'missing Provider';
     const providerId = 'pc_guest';
@@ -4683,6 +4711,19 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         endpointSetFingerprint: 'fixture', confirmedAt: 1 }],
       secretBindingsByConnectionId: { [providerId]: { account: { apiKey: providerKey } } },
     });
+    const presetKey = formatSharedSavedSecretRefV1('guest-preset-key');
+    const presetId = 'guest-run-preset';
+    const launchProfile = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [],
+      secretBindings: cliPreset ? { RUN_TOKEN: presetKey } : {},
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Guest Run preset', createdAt: 1, updatedAt: 2,
+        ...(cliPreset ? { envVarRequirements: [{ name: 'RUN_TOKEN', kind: 'secret', required: true }] } : {}),
+        ...(removedPresetAgent ? { connectedAccounts: [{
+          purpose: { consumer: { pluginId: 'example.removed-agent', localId: 'removed' }, purpose: 'auth' },
+          choice: { account: 'own' },
+        }] } : {}),
+        extraEnvironmentVariables: [{ name: 'RUN_FIXTURE', value: 'guest-run-value' }] } } });
+    const transfer = { status: 'present', revision: 1, content: sealProfileTransferContentV1({ mode: 'e2ee', ...sealing,
+      record: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0, inventory: [{ kind: 'account_row', id: presetId, revision: 4 }] } }) };
     const requestedPaths: Array<string | undefined> = [];
     // Two Agents of this person; the Run names one.
     const sharedKey = formatSharedSavedSecretRefV1('shared-key');
@@ -4693,12 +4734,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const input = { ...(attached ? { sessionId: 'shared-session', ...(onDefault ? { childSelection: 'agentDefault' } : {}) } : { sessionId: null, cwd: '/tmp' }),
       intent: 'agent', backendTarget: variant.startsWith('own Agent')
         ? { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: variant === 'own Agent that is gone' ? 'gone' : 'mine' }
-        : { kind: 'builtInAgent', agentId: 'codex' },
+        : removedPresetAgent ? { kind: 'agent', identity: { pluginId: 'example.removed-agent', localId: 'removed' } }
+          : { kind: 'builtInAgent', agentId: 'codex' },
       instructions: 'Read only', permissionMode: 'read_only', retentionPolicy: 'resumable',
       runClass: 'long_lived', ioMode: 'request_response',
+      ...(cliPreset ? { presetId, modelSelection: null } : namesPreset ? { launchProfileId: presetId, secretReferenceOverlay: { v: 1, bindings: { RUN_TOKEN: { ref: presetKey, revision: 1 } } } } : {}),
       ...(namesProvider ? { modelSelection } : {}),
       ...(both ? { connectedServices: namedWithPool } : unlendable ? { connectedServices: selection }
-        : onDefault || namesProvider && !emptyWithProvider || variant.startsWith('own Agent') && !namesAccount ? {}
+        : onDefault || namesPreset || namesProvider && !emptyWithProvider || variant.startsWith('own Agent') && !namesAccount ? {}
           : { connectedServices: namesAccount ? selection : pool }) };
     const target = await home('e2ee', events, { originalOwnAction: actionId, backgroundRunInstallation: receiver.installation, switchedRequesterInput: input,
       ...(lender ? { requesterSavedSecrets: { resources: [{ resourceId: 'shared-key', encryptionMode: 'plain', recipientEnvelope: null,
@@ -4712,6 +4755,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           kind: 'apiKey', revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
         storedContent: { t: 'plain', v: { v: 1, name: 'Provider key', kind: 'apiKey', value: providerValue } } }] } } : {}),
       onRequestPath: path => requestedPaths.push(path),
+      ...(namesPreset ? { requesterSavedSecrets: { resources: [{ resourceId: 'guest-preset-key', encryptionMode: 'plain', recipientEnvelope: null,
+        entry: { ref: presetKey, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'bob', name: 'Fixture key',
+          kind: 'apiKey', revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+        storedContent: { t: 'plain', v: { v: 1, name: 'Fixture key', kind: 'apiKey', value: 'fixture-preset-value' } } }] } } : {}),
       ...(attached ? { publishedMachineContent: true, sessionsWithoutSignIn: true } : {}),
       switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
       requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', ...sealing, payload: {} }),
@@ -4721,6 +4768,13 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
             revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null, metadata: { kind: 'oauth', scopes: [] },
             content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', ...sealing,
               payload: { v: 1, values: { accessToken: 'current-access', refreshToken: 'current-refresh', expiresAtMs } } }) }
+          : url.pathname === `${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile` ? { status: 'absent' }
+          : url.pathname === '/v1/artifacts' ? artifactListResponse(url.toString(), [])
+          : url.pathname === PROFILE_TRANSFER_ROUTE_V1 ? transfer
+          : url.pathname === PROFILE_ROWS_ROUTE_V1 ? { status: 'listed', rows: [{ id: presetId, revision: 4,
+            content: sealProfileRecordContentV1({ mode: 'e2ee', ...sealing, record: launchProfile }) }],
+            nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 5, transferControl: transfer }
+          : url.pathname === `${PROFILE_ROWS_ROUTE_V1}/reference-guard` ? { status: 'ready', revision: 5 }
           : url.pathname === ACP_CATALOG_ROWS_ROUTE_V1 ? { status: 'present', revision: 1, content: sealAcpCatalogContentV1({ mode: 'e2ee', ...sealing, record: ownAgents }) }
           : url.pathname === '/v1/account/entity-rows/connected-accounts/purposes' ? { status: 'present', revision: 1,
             content: sealConnectedAccountCatalogContentV1({ mode: 'e2ee', ...sealing, record: { key: 'purposes', value: { v: 1, bindings: [{
@@ -4736,13 +4790,32 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
             incarnation: 'pool-incarnation', displayName: 'Pool', policy: { v: 2 }, activeConnectedAccountId: both ? poolAccount.accountId : account.accountId,
             generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1, members: [] } }
           : undefined } });
-    const result = await dispatchOriginalAccountAction({
-      actionId, requestId: 'request-1', credentials: { token: token(), credentialProvenance: 'stored_session',
-        encryption: { type: 'legacy', secret } },
-      input,
-      target: { kind: 'machine', machineId: 'alice-machine' },
+    const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret } };
+    const externalActionTarget = { kind: 'machine', machineId: 'alice-machine' } as const;
+    if (removedPresetAgent) {
+      // The target Machine returns no Agent contribution. Preset preparation and refusal run in the real CLI.
+      const projection = vi.spyOn(machineRpc, 'callMachineRpc').mockImplementationOnce(async ({ method }) => {
+        expect(method).toBe(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
+        return null;
+      });
+      onTestFinished(() => { projection.mockRestore(); });
+    }
+    const result = cliPreset ? await createCliActionExecutorFromCredentials({
+      credentials, readCredentials: async () => credentials, serverId: homeIdentityId, serverIdentityId: homeIdentityId, serverApiUrl: target.url,
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => accountSettingsParse({}) },
+    }).execute(actionId, input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: homeIdentityId, serverIdentityId: homeIdentityId, actionRequestId: 'request-1',
+      executionRunTargetMachineId: externalActionTarget.machineId, externalActionTarget })
+    : await dispatchOriginalAccountAction({
+      actionId, requestId: 'request-1', credentials, input, target: externalActionTarget,
       serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
     });
+    if (removedPresetAgent) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+        details: { reason: 'agent_contribution_unavailable', executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
+      expect(target.readReceived()).toBeUndefined();
+      return;
+    }
     if (lender === 'olivia') {
       expect(result).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable', details: { name: 'API_KEY', reason: 'not_shareable' } });
       expect(target.readReceived()).toBeUndefined();
@@ -4758,7 +4831,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         || path?.startsWith('/v1/account/entity-rows/connected-accounts/'))).toBe(false);
     }
     expect(events).toContain('dispatch');
-    const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     const address = { authorization: executionAuthorization, purpose: { kind: 'external_action' as const }, includeInvocation: true as const,
       machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) };
     expect(openExternalActionRequesterAccountContextV1(address)).toBeNull();
@@ -4781,6 +4854,38 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       } else {
         expect(selected).toEqual({ ok: false, code: 'provider_connection_not_found' });
       }
+      return;
+    }
+    if (namesPreset) {
+      const environments = opened?.runSignIns?.startEnvironments;
+      if (cliPreset) {
+        const { ExecutionRunStartActionRequestSchema } = await import('@happier-dev/protocol/actions/specs/executionRuns');
+        const { selectRunStartEnvironmentV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+        const material = openExternalActionInvocationTransportKeyV1({ ...address, installationXWing: receiver.opener });
+        const delivered = envelope.v === 1 ? envelope.input : material && openExternalActionRequestV2({
+          envelope, material, binding: projectExternalActionEncryptionBindingV2(executionAuthorization.binding),
+          projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        })?.input;
+        const admitted = ExecutionRunStartActionRequestSchema.safeParse(delivered);
+        expect(admitted.success, 'the signed request carries the resolved Preset').toBe(true);
+        if (!admitted.success) return;
+        expect(admitted.data.launchProfileId).toBe(presetId);
+        const environment = selectRunStartEnvironmentV1(environments, {
+          profileId: admitted.data.launchProfileId, secretReferenceOverlay: admitted.data.secretReferenceOverlay,
+        });
+        expect(environment).toMatchObject({
+          launchProfile: { id: presetId, extraEnvironmentVariables: [{ name: 'RUN_FIXTURE', value: 'guest-run-value' }] },
+          values: { RUN_TOKEN: 'fixture-preset-value' },
+        });
+      }
+      expect(environments).toMatchObject([{ selection: { profileId: presetId },
+        launchProfile: { id: presetId, extraEnvironmentVariables: [{ name: 'RUN_FIXTURE', value: 'guest-run-value' }] } }]);
+      expect(Array.isArray(environments) && environments[0]?.values.RUN_TOKEN === 'fixture-preset-value').toBe(true);
+      const { openRunStartChoicesReceiptV1 } = await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1');
+      const { deriveExecutionRunIdFromActionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
+      expect(openRunStartChoicesReceiptV1(contentRoot, { ...executionAuthorization.binding, runId: deriveExecutionRunIdFromActionRequestId('request-1') },
+        environments?.[0]?.receipt ?? '')).toEqual([{ selector: environments?.[0]?.selection, sources: { RUN_TOKEN: presetKey } }]);
+      expect(JSON.stringify(target.readReceived()).includes('fixture-preset-value')).toBe(false);
       return;
     }
     // The Agent this Run names goes with its key beside it, and no other Agent.

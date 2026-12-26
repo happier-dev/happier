@@ -1437,7 +1437,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             const launch = await prepareForeignRunLaunch(account, choice.selector, params.signal, undefined, choice.sources);
                             if (!launch.ok) return launch;
                             runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
-                                startEnvironments: [{ selection: launch.selection, values: launch.values, receipt: resumeReceipt }] };
+                                startEnvironments: [{ selection: launch.selection, values: launch.values, receipt: resumeReceipt,
+                                    ...(launch.launchProfile ? { launchProfile: launch.launchProfile } : {}) }] };
                         }
                     } else if (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && (profileId || secretReferenceOverlay)) {
                         const launch = await prepareForeignRunLaunch(account, { profileId, secretReferenceOverlay }, params.signal);

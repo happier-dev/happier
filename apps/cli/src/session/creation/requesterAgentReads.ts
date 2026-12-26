@@ -1,6 +1,11 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/read';
+import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createSavedSecretComputerV1, maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
+import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { projectRunStartEnvironmentSelectorV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { AcpCatalogDefinitionV1 } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { listOwnAgentSecretIdsV1, type OwnAgentVersionSourceV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { TEAM_MEMBERS_LIST_HTTP_PATH_V1, TeamMembersPageV1Schema } from '@happier-dev/protocol/teams/membership';
@@ -50,6 +55,52 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       return resolved.status === 'ready' ? [[ref, { value: resolved.value, sendable: resolved.source === 'personal' || sendable.has(ref) }] as const] : [];
     }));
   };
+  const readLaunchProfile = async (profileId: string) => {
+    const operationContext = await readOperation();
+    const { readAccountLaunchProfiles, ProfileCatalogUnavailableError } = await import('@/settings/profiles/readProfilesFromAccountSettings');
+    try {
+      const snapshot = await readAccountLaunchProfiles(operationContext.readSnapshot()?.settings, credentials, signal, undefined, operationContext);
+      const profile = snapshot.visibleProfiles.find(candidate => candidate.id === profileId);
+      return profile && readAiLaunchProfileEnabledV1(profile, snapshot.enabledByProfileId)
+        ? { ...profile, secretBindings: snapshot.secretBindingsByProfileId[profileId] ?? {} } : null;
+    } catch (error) {
+      if (error instanceof ProfileCatalogUnavailableError && !signal?.aborted) return null;
+      throw error;
+    }
+  };
+  const prepareRunStartEnvironment = async (input: unknown) => {
+    const run = readRecord(input);
+    const profileId = typeof run.launchProfileId === 'string' ? run.launchProfileId : undefined;
+    const secretReferenceOverlay = SecretReferenceOverlayV1Schema.safeParse(run.secretReferenceOverlay).data;
+    if (!profileId && !secretReferenceOverlay) return null;
+    const profile = profileId ? await prepareRestrictedStartLaunchProfileV1(profileId, readLaunchProfile) : undefined;
+    if (profile && !profile.ok) return profile;
+    const selection = { profileId, secretReferenceOverlay };
+    const prepared = await prepareRestrictedRunStartEnvironmentV1(selection, profile, async ({ ref, revision }) => {
+      const parsed = parseSavedSecretRefV1(ref);
+      if (parsed.kind !== 'shared_resource') return { reason: 'not_shareable' };
+      const operationContext = await readOperation();
+      const [{ readSavedSecretMaterializerForOperation }, { resolveAccountSettingsScopeKey }] = await Promise.all([
+        import('@/settings/secrets/savedSecretCatalogRead'), import('@/settings/accountSettings/accountSettingsScopeKey')]);
+      try {
+        const { snapshot, materializer } = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readSavedSecretMaterializerForOperation({
+          expectedScopeKey: resolveAccountSettingsScopeKey(credentials), operationContext, signal, sourceKind: 'inline',
+          references: [{ ref, revision, required: false }] }));
+        const material = materializer.resolveContent(ref);
+        if (material.status !== 'ready' || material.source !== 'shared_resource') return { reason: 'unavailable' };
+        const resource = snapshot.savedSecretResources?.find(({ resourceId }) => resourceId === parsed.resourceId);
+        if (!resource || accountId === null) return { reason: 'unavailable' };
+        if (resource.ownerAccountId !== accountId) return { reason: 'belongs_to_somebody_else' };
+        return material.content.v === 1 ? { value: material.content.value } : { reason: 'linked_to_vault' };
+      } catch {
+        signal?.throwIfAborted();
+        return { reason: 'unavailable' };
+      }
+    });
+    if (!prepared.ok) return prepared;
+    return { ok: true as const, sources: prepared.sources, environment: { selection: projectRunStartEnvironmentSelectorV1(selection),
+      values: prepared.environment, ...(profile ? { launchProfile: profile.launchProfile } : {}) } };
+  };
   const readAgentDefinitions = async (): Promise<readonly AcpCatalogDefinitionV1[] | null> => {
     const operationContext = await readOperation();
     const { refreshActiveAcpCatalog } = await import('@/agent/acp/catalog/hydrateAcpCatalog');
@@ -72,5 +123,5 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       references: [...resourceIds].map(resourceId => ({ ref: formatSharedSavedSecretRefV1(resourceId), required: false })) }));
     return { definitions, secretRevisions: new Map(savedSecretResources.map(({ resourceId, revision }) => [resourceId, revision])) };
   };
-  return { readOperation, readSavedSecretValues, readAgentDefinition, readOwnAgentVersionSource };
+  return { readOperation, readSavedSecretValues, readLaunchProfile, prepareRunStartEnvironment, readAgentDefinition, readOwnAgentVersionSource };
 }

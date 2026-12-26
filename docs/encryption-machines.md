@@ -171,8 +171,11 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   that connection and the keys it needs on this Machine in the same sealed
   content, alongside any connected accounts and Pools the guest names.
   Choosing a Provider leaves the Agent's unasked default account on the guest's device.
-  It can't read the guest's Settings: a Preset's Agent, model and
-  accounts count, its environment values and instructions don't.
+  When the App or CLI names a Preset for a detached Run, it sends the Preset's
+  launch values and the Saved Secret values allowed for that start. The App can
+  use the Account-sealed receipt to read those choices again when resuming the
+  Run. An unavailable named Preset or one that adds library instructions or
+  Skills is reported at start.
   The guest's own App or CLI runs `review.start`: it asks that Machine for its
   Agents and the Session for its changes, creates the Review record and sends
   the reviewer as such a Run, together with that one record's key

@@ -577,6 +577,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 try {
                     const { readExecutionRunPresetEnvironment } = await import('./presetEnvironment');
                     presetEnvironment = await readExecutionRunPresetEnvironment({ presetId: opts.presetId, inherited: opts.presetInherited, broughtPreset: opts.broughtPreset, signal,
+                        requireNamedPreset: !opts.start?.workflowUsageBound,
                         resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot,
                         reservedEnvironmentVariableNames: new Set(AgentProviderRequirementsV1Schema.safeParse(
                             credentialResolution.agent.definition?.providerRequirements).data?.authIsolation.ownedEnvKeys),
