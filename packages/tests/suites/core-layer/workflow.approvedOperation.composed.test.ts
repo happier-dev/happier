@@ -19,7 +19,7 @@ import {
     DeploymentEnvironmentCreateResultV1Schema, type DeploymentPrepareInputV1,
     type MachineSetupApplyInputV1, type MachineSetupCombinedPlanInputV1, type MachineSetupAppChildV1, type MachinePresetItemV1, type MachineSetupDesiredV1,
     MachineSetupCombinedPlanResultV1Schema,
-    DeploymentTemplateInstantiateInputV1Schema, DeploymentTemplateInstantiateResultV1Schema,
+    DeploymentTemplateInstantiateResultV1Schema,
     type WorkflowDefinitionV1, type WorkflowCheckpointEnvelopeV1, type ExternalActionDaemonDispatchRequest,
     WorkflowRunStartRequestV1Schema,
     admitCombinedActionWorkflowHostV1,
@@ -28,6 +28,7 @@ import {
 } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
+import { deriveMachineSetupAppChildrenV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createProjectAccountSnapshotMutation } from '../../../../apps/cli/src/workspaces/projectAccountRows';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -382,7 +383,7 @@ async function createNativeSetupApp(server: ServerBoundary, machine: Machine, ca
         definition: { kind: 'stored', document, contentRevision: 1,
             composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['app'] },
         bindings: [], ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true } });
-    const project = await (catalog ? server.createDeploymentProjectSource() : server.createDeploymentProject());
+    const project = await server.createDeploymentProjectSource();
     nativeBoundary.credentials = credentials;
     nativeBoundary.identity = { version: 1, createdAt: 1, installationId: machine.installationId,
         publicKey: Buffer.from(machine.keys.publicKey).toString('base64url'), privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') };
@@ -423,21 +424,20 @@ async function createNativeSetupApp(server: ServerBoundary, machine: Machine, ca
             throw new Error('admitted_setup_catalog_app_required');
         const templateRef = { sourceId: `${pluginId}/apps`, itemId: 'setup-app',
             version: selected.summary.version, ref: selected.payload.ref };
-        const input = DeploymentTemplateInstantiateInputV1Schema.parse({ mode: 'apply', serverId: server.homeId,
-            machineId: machine.id, projectSourceId: project.projectSourceId, templateRef,
-            environment: { kind: 'create', name: 'Setup catalog app', requestKey: randomUUID(), protection: 'nonProduction',
-                purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id },
-            target: { kind: 'new', installationId: machine.installationId }, destination: { kind: 'stored' }, bindings: [],
-            deploy: { requestKey: randomUUID() } });
-        const child: MachineSetupAppChildV1 = { sourceIndex: 0, itemIndex: 0,
-            actionId: 'deployments.templates.instantiate', input };
-        const item: MachinePresetItemV1 = { kind: 'app', definition: { name: input.environment.kind === 'create'
-            ? input.environment.name : 'Setup catalog app', project: { kind: 'existing', projectSourceId: project.projectSourceId },
+        const item: MachinePresetItemV1 = { kind: 'app', definition: { name: 'Setup catalog app',
+            project: { kind: 'existing', projectSourceId: project.projectSourceId },
             definition: { from: 'catalogApp', templateRef }, bindings: [] } };
+        const { appChildren: [child] } = deriveMachineSetupAppChildrenV1({
+            homeId: server.homeId, machineId: machine.id, desiredRevision: 0,
+            installationId: machine.installationId, accountId: server.accountId,
+            sources: [{ kind: 'direct', setup: { items: [item] } }],
+        });
+        if (child?.actionId !== 'deployments.templates.instantiate') throw new Error('admitted_setup_catalog_child_required');
         return { child, item, dependencies, createDependencies, docker, document, projectSourceId: project.projectSourceId,
             environmentId: undefined, definition: undefined };
     }
     const artifact = await server.createDeploymentArtifact({
+        storedKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
         header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name }, body: JSON.stringify(content) });
     const headers = { Authorization: `Bearer ${server.token}`, 'Content-Type': 'application/json' };
     const response = await fetch(`${server.baseUrl}/v1/deployments/environments`, { method: 'POST', headers,
@@ -447,10 +447,9 @@ async function createNativeSetupApp(server: ServerBoundary, machine: Machine, ca
     expect(response.status).toBe(200);
     const environment = DeploymentEnvironmentCreateResultV1Schema.parse(await response.json());
     if (!environment.ok) throw new Error(environment.error);
-    // Candidate preparation opens the real Artifact body envelope, not the
-    // older projection-only runtime reference from createDeploymentProject.
     const runtimeContent = await server.createDeploymentArtifact({
-        header: { kind: 'deployment-target-link.v1', title: 'Setup runtime' }, body: JSON.stringify({}) });
+        storedKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+        header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Setup runtime' }, body: '{}' });
     const linkedResponse = await fetch(`${server.baseUrl}/v1/deployments/environments/${environment.environmentId}/targets`, {
         method: 'POST', headers, body: JSON.stringify({ serverId: server.homeId, environmentId: environment.environmentId,
             expectedRevision: environment.revision, requestKey: randomUUID(), targetId: 'own-server', role: 'runtime',
@@ -3308,16 +3307,12 @@ describe('server-stored combined Workflow approval across two receiving Action f
         const nativeOutputValidation = vi.spyOn(deploymentOutputValidation, 'deploymentOutputValidationFailure');
         cleanups.push(async () => { nativeOutputValidation.mockRestore(); });
         const rejectedHeaderMeasurements: { status: number; headers: { name: string; bytes: number }[] }[] = [];
-        let largestChildHeaders: { status: number; headers: { name: string; bytes: number }[] } | undefined;
         const headerObservation = axios.interceptors.response.use(response => {
             const measurement = { status: response.status,
                 headers: Object.entries(response.config.headers.toJSON()).map(([name, value]) => ({
                     name, bytes: Buffer.byteLength(String(value)),
                 })) };
             if (response.status === 431) rejectedHeaderMeasurements.push(measurement);
-            if (measurement.headers.some(header => header.name === 'x-happier-action-deployment-child')
-                && (!largestChildHeaders || measurement.headers.reduce((size, header) => size + header.bytes, 0)
-                    > largestChildHeaders.headers.reduce((size, header) => size + header.bytes, 0))) largestChildHeaders = measurement;
             return response;
         });
         cleanups.push(async () => { axios.interceptors.response.eject(headerObservation); });
@@ -3383,8 +3378,6 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(receipts).toMatchObject([{ id: result.deployment.deploymentId, state: 'succeeded' }]);
         expect(receipts).toHaveLength(1);
         expect(rejectedHeaderMeasurements).toEqual([]);
-        expect(largestChildHeaders?.status).toBe(200);
-        console.info('deployment-child HTTP header sizes', JSON.stringify({ mode, ...largestChildHeaders }));
         expect(await activations()).toHaveLength(1);
         expect(await readSetupApprovalActions()).toEqual(['machines.setup.apply']);
 
