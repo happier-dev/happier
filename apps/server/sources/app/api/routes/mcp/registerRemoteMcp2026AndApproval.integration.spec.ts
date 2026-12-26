@@ -257,7 +257,7 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
 
         try {
             const discussionListTool = findMcpToolNameForActionId("discussion.list");
-            const askRes = await app.inject(remoteMcpTestRequest({
+            const ask = () => app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: {
@@ -271,6 +271,22 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
                     params: { name: discussionListTool, arguments: {} },
                 },
             }));
+            await db.$executeRawUnsafe(`CREATE TRIGGER refuse_mcp_approval_insert BEFORE INSERT ON "Artifact"
+                BEGIN SELECT RAISE(ABORT, 'injected approval storage failure'); END`);
+            const failed = await (async () => {
+                try {
+                    return await ask();
+                } finally {
+                    await db.$executeRawUnsafe('DROP TRIGGER refuse_mcp_approval_insert');
+                }
+            })();
+            expect(failed.statusCode).toBe(200);
+            const failedResult = failed.json().result;
+            expect(failedResult).toMatchObject({ resultType: MCP_RESULT_TYPE_COMPLETE, isError: true });
+            expect(JSON.parse(failedResult.content[0].text)).toMatchObject({ errorCode: "internal" });
+            expect(await db.artifact.count({ where: { accountId: plainAccount.id, approvalState: "open" } })).toBe(0);
+
+            const askRes = await ask();
             expect(askRes.statusCode).toBe(200);
             const askMessage = askRes.json();
             expect(askMessage, JSON.stringify({

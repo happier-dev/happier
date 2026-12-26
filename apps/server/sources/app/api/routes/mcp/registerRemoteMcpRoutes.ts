@@ -536,9 +536,8 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
             });
             if (!created.ok) {
-                return formatMcpToolError("approval_required", {
-                    error: created.error,
-                });
+                const { ok: _ok, error, ...details } = created;
+                return formatMcpToolError(error, details);
             }
             return formatMcpOpenApproval(artifactId);
         }
