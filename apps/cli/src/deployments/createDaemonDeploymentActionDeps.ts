@@ -1863,7 +1863,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         ensureServiceObservations: host.ensureServiceObservations });
     const admitPreview = async (rawEnvironment: DeploymentEnvironmentDetailV1, context: ActionExecutorContext, sha?: string) => {
         if (rawEnvironment.environment.purpose !== 'preview') return;
-        const environment = requireOpenedDeploymentEnvironmentForHost(rawEnvironment);
+        const environment = requireOpenedDeploymentEnvironmentForHost({ ...rawEnvironment,
+            environment: requireLiveDeploymentEnvironmentForHost(rawEnvironment.environment) });
         const admittedRoot = readHostAdmittedReviewedParentV1(context.hostReviewedChild) ?? readHostAdmittedReviewedRootV1(context);
         if (admittedRoot?.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
             await admitForkPreviewDeploymentForHost({ environment, context, sha }, artifactId => open(artifactId, context));

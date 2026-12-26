@@ -5883,7 +5883,7 @@ export class ApiMachineClient {
                 privateKey: installation.privateKey, daemonToken: this.token, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
                 ...(input.signal ? { signal: input.signal } : {}) },
                 writerTarget.target.phase === 'preflight' || signedCopyPhase ? failure => { refusal = failure; } : undefined);
-            const destination = retainedWriterRelease ? input.physicalEndpoint : verified?.destinationInstallation;
+            const destination: WorkspaceSyncPhysicalEndpointV1 | undefined = retainedWriterRelease ? input.physicalEndpoint : verified?.destinationInstallation;
             if (!retainedWriterRelease && !verified) {
                 const denied = refusal?.status === 401 || refusal?.status === 403;
                 // This person has no access to the copy's computer any more. Reading dependent work keeps its own

@@ -142,6 +142,7 @@ import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResul
 import { createCliProjectSourceActionDeps } from './projectSourceActionDeps';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
+import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readDeploymentHealthCurrentPlacementFailure } from '@/deployments/healthChecks/currentHealthPlacement';
 import { canRecordDeploymentStopWithoutControllerV1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentEnvironmentExecutionPlacementV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { requesterDeploymentHomeStop, type RequesterDeploymentPlacementContext } from '@/deployments/resolveRequesterDeploymentMachine';
@@ -930,6 +931,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     ...(homeAccountId && params.credentials ? { localAccount: { accountId: homeAccountId, token: params.credentials.token } } : {}),
     resolveRequestHeaders: resolveAccountStorageHeaders,
     prepareHostedTelemetry: async (environment, enabled, context) => {
+      if (!hasDeploymentArtifactContentV1(environment)) return executionRunActionFailure('deployment_content_unavailable');
       const authorization = context.externalActionExecutionAuthorization;
       const requester = readRequesterAccountActionContext(authorization);
       const store = requester ? createCredentialedAccountArtifactStore(requester.credentials, {

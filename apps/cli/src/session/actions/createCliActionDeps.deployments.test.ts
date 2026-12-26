@@ -342,6 +342,22 @@ it('sends collectorless Product events setup from the CLI through the Home and p
   expect(requests.mock.calls.at(-1)?.[0].method).toBe('POST');
 });
 
+it('says that a removed Environment has no content when Product events are set for it', async () => {
+  const { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+  const environment = { ...createDeploymentEnvironmentHeaderV1({ id: 'removed-env', serverId: 'deployment-home',
+    controllerMachineId: null, owner: { kind: 'account', accountId: 'deployment-account' } }),
+    contentArtifactId: null, contentHeaderVersion: 1, contentBodyVersion: 1, deletedAtMs: 2 };
+  vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+  const requests = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, environment, targetLinks: [] } });
+  const result = await executor().execute(actionId, { serverId: 'deployment-home', environmentId: environment.id,
+    expectedRevision: environment.revision, hostedEvents: true }, {
+    surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true,
+    serverId: 'deployment-home', runtimeAccountId: 'deployment-account',
+  });
+  expect(result).toMatchObject({ ok: false, errorCode: 'deployment_content_unavailable' });
+  expect(requests.mock.calls.map(([request]) => request.method)).not.toContain('POST');
+});
+
 it.each([
   { effect: 'hosted check', path: DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1 },
   { effect: 'target list', path: '/v1/deployments/targets/list' },

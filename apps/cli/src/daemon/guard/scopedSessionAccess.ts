@@ -20,7 +20,7 @@ type GuestGuardSession = Readonly<{
   accountId: string;
   home: string;
   readSession(): ReturnType<typeof fetchSessionById>;
-  readDraft(): Promise<Readonly<{ status: 'present' | 'absent' | 'unknown' }>>;
+  readDraft(): Promise<Readonly<{ status: 'present' } | { status: 'absent' } | { status: 'unknown' }>>;
   stopReceipt(at: number, onStopped: (record: SessionStopRecordV1) => void): ReturnType<typeof createGuardSessionStopReceipt>;
 }>;
 
