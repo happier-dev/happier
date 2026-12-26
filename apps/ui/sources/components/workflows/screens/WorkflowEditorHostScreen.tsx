@@ -1388,16 +1388,22 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // Test step (Plan D `OD-D1`): the same reviewed start as Run now, for the draft from one occurrence, with this
     // device's pins as that request's mock outputs.
     const handleTestStep = React.useCallback((request: WorkflowTestStepRequest) => {
-        if (draftStore.get() === null || runNow.isPending(pendingRunId ?? '')) return;
+        const draft = draftStore.get();
+        if (draft === null || runNow.isPending(pendingRunId ?? '')) return;
         if (runNow.hasUnsettledAdmission(pendingRunId ?? '')) {
             setInputSheetOpen(true);
             return;
+        }
+        if (debugRunSeed !== null && request.seed?.seededFromRunId === debugRunSeed.sourceRunId
+            && request.seed.sourceAttemptId === debugRun?.sourceAttemptId) {
+            setInputValues(takeWorkflowReviewDirectory(draft, debugRunSeed.inputs).values);
+            setInputRawTextValues({});
         }
         setTestDraft(false);
         setTestStep(request);
         setRunWaitsForStart(true);
         setInputSheetOpen(true);
-    }, [draftStore, pendingRunId, runNow]);
+    }, [debugRun?.sourceAttemptId, debugRunSeed, draftStore, pendingRunId, runNow]);
 
     const { clearRefusal } = runNow;
     // While a start is unsettled, the review is the request it already sent: Start re-sends that

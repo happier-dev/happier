@@ -1659,7 +1659,7 @@ describe('editor workflow composer', () => {
         const definitionId = '8fab3a81-5e64-4000-8000-000000000007';
         const sourceRunId = '8fab3a81-5e64-4000-8000-000000000008';
         const project = { machineId: 'machine-1', directory: '/repo' };
-        const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [
+        const definition = createWorkflowDefinitionFixture({ inputs: [{ name: 'branch', valueType: 'string', required: false, default: 'current-default' }], blocks: [
             { kind: 'wait', id: 'prepare', document: { text: 'Prepare input', references: [], attachments: [] } },
             { kind: 'wait', id: 'review', document: { text: 'Review input', references: [], attachments: [] } },
         ] });
@@ -1672,7 +1672,7 @@ describe('editor workflow composer', () => {
         const pin = { occurrencePath: { blockId: 'prepare', scope: [] }, output: 'Pinned input' };
         const debugRunSeedId = storeWorkflowDebugRunSeed({
             sourceRunId, sourceAttemptId: seed.sourceAttemptId, definitionId,
-            fromOccurrencePath: occurrencePath, project, inputs: {}, executionTarget: { kind: 'session' }, stepLabel: 'Review input',
+            fromOccurrencePath: occurrencePath, project, inputs: { branch: 'accepted-branch' }, executionTarget: { kind: 'session' }, stepLabel: 'Review input',
         });
         const { WorkflowRunGetResultV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
         const detailFor = (runId: string) => WorkflowRunGetResultV1Schema.parse({
@@ -1680,7 +1680,7 @@ describe('editor workflow composer', () => {
                 origin: { kind: 'direct' }, state: runId === sourceRunId ? 'failed' : 'succeeded', workflowCustodyState: 'settled' }),
             callerAccess: { canEdit: true },
             definition, authoredDefinition: definition, checkpoint: null,
-            acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: {}, machineId: project.machineId,
+            acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: { branch: 'accepted-branch' }, machineId: project.machineId,
                 executionTarget: { kind: 'session' }, origin: { kind: 'direct' }, materializedLeaves: [], frozenChildren: {},
                 workspaceTarget: { project: { ...project, checkoutRootPath: project.directory } } },
         });
@@ -1732,10 +1732,12 @@ describe('editor workflow composer', () => {
                 return startRequests()[count - 1]!;
             }
             const first = await testReview(1);
+            expect(first.inputs).toEqual({ branch: 'accepted-branch' });
             expect(first.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath, seed, mockOutputs: [pin] } });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Result for ${first.runId}`));
             await act(async () => { unpinWorkflowOutput(scope, definitionId, pin.occurrencePath); });
             const second = await testReview(2);
+            expect(second.inputs).toEqual({ branch: 'accepted-branch' });
             expect(second.runId).not.toBe(first.runId);
             expect(second.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath } });
             expect(second.source).not.toHaveProperty('testStep.mockOutputs');
