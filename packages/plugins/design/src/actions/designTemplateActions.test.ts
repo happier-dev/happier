@@ -13,13 +13,18 @@ it('declares parameters on an existing Work and creates validated copies for a S
     const revision = { headerVersion: 1, bodyVersion: 1 };
     const ref = { serverId: 'home', artifactId: 'template' };
     const header = { kind: 'design_work.v1', title: 'Template' };
-    const tree = importDesignHtml('<h1 data-design-param="headline">Before</h1><p data-design-param="legal" data-design-lock="full">Legal text</p>');
+    const tree = importDesignHtml('<h1 data-design-param="headline">Before</h1><p data-design-param="legal" data-design-lock="full" data-design-target="story">Legal text</p>');
     const locked = tree.nodes[tree.roots[1]!]!;
     if (locked.kind !== 'element') throw new Error('Expected a locked text layer.');
     let body = JSON.stringify({
-        v: 1, kind: 'design_work.v1', roots: ['card'], nodes: { card: { kind: 'frame', title: 'Card', children: [] } },
-        frames: { card: { frameId: 'card', frameRevision: 1, layerTree: tree,
-            stylesheet: '', styles: {} } },
+        v: 1, kind: 'design_work.v1', roots: ['card', 'story'], nodes: {
+            card: { kind: 'frame', title: 'Card', children: [] },
+            story: { kind: 'frame', title: 'Story', children: [] },
+        },
+        frames: {
+            card: { frameId: 'card', frameRevision: 1, layerTree: tree, stylesheet: '', styles: {} },
+            story: { frameId: 'story', frameRevision: 1, layerTree: importDesignHtml('<p>Story</p>'), stylesheet: '', styles: {} },
+        },
         assets: [], themeModes: [], viewports: [],
     });
     const copies: string[] = [];
@@ -78,7 +83,12 @@ it('declares parameters on an existing Work and creates validated copies for a S
         const input = { ref, title: 'Launch', output: 'per-row', rows: [{ values: { headline: 'After', legal: 'Replace legal text' } }] };
         const result = await kit.invokeAction(ids.templateApply, input, context);
         expect(result).toMatchObject({ works: [{ ref: { serverId: 'home', artifactId: 'copy-1' },
-            revision: { headerVersion: 1, bodyVersion: 1 }, frames: [{ rowIndex: 0, sourceFrameId: 'card', frameRevision: 1 }] }] });
+            revision: { headerVersion: 1, bodyVersion: 1 }, frames: [{ rowIndex: 0, sourceFrameId: 'card', frameRevision: 1 },
+                { rowIndex: 0, sourceFrameId: 'story', frameRevision: 1 }] }] });
+        const saved = JSON.parse(copies[0]!);
+        const [copiedCard, copiedStory] = saved.roots;
+        expect(saved.frames[copiedCard].layerTree.nodes[tree.roots[1]!].attributes)
+            .toMatchObject({ 'data-design-lock': 'full', 'data-design-target': copiedStory });
         expect(copies[0]).toContain('"text":"After"');
         expect(copies[0]).toContain('"text":"Legal text"');
         expect(body).toContain('"text":"Before"');

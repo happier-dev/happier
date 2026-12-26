@@ -531,7 +531,7 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
 
         const link = original.attributes[DESIGN_TARGET_ATTRIBUTE];
         const destination = link === undefined ? undefined : frameIds.get(link);
-        if (destination !== undefined && !isDesignLayerEditLocked(lock, false)) {
+        if (destination !== undefined) {
             mutable().attributes[DESIGN_TARGET_ATTRIBUTE] = destination;
         }
 
