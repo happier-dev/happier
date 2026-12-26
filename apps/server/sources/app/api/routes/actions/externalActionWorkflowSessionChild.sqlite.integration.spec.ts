@@ -143,6 +143,9 @@ it('admits the signed Session child only under its own active admitted Run and p
         expect(await verifyCurrentExternalActionPrincipalInTx(observed.tx, admitted.binding)).not.toBeNull();
     }
     expect(observed.reads).toEqual(Array(3).fill('automationRun.findFirst'));
+    // A pause lets the step finish. A stop doesn't.
+    await db.automationRun.update({ where: { id: runId }, data: { state: 'pause_requested' } });
+    expect((await verify()).status).toBe(200);
     await db.automationRun.update({ where: { id: runId }, data: { state: 'cancelled' } });
     expect(await hasCurrentExternalActionWorkflowOriginInTx(db, admitted.binding)).toBe(false);
     expect((await verify()).status).toBe(401);

@@ -5579,7 +5579,7 @@ describe("external Action execution authorization", () => {
                 const otherMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: classic.id, metadata: '{}' } });
                 const runOf = async (accountId: string, claimedByMachineId: string) => (await db.automationRun.create({ data: { accountId,
                     originKind: 'direct', causeKind: null, workflowAcceptedSnapshotEnvelope: 'sealed', state: 'running', workflowCustodyState: 'pending',
-                    claimedByMachineId, scheduledAt: new Date(), dueAt: new Date(), assignments: { create: { machineId: claimedByMachineId } } } })).id;
+                    claimedByMachineId, leaseExpiresAt: new Date(Date.now() + 600_000), scheduledAt: new Date(), dueAt: new Date(), assignments: { create: { machineId: claimedByMachineId } } } })).id;
                 const runId = await runOf(requester.accountId, machineId);
                 const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [requester.accountId]))).get(requester.accountId)?.recipient;
                 if (!recipient) throw new Error('Expected the guest’s current public key');

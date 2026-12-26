@@ -204,6 +204,8 @@ it('goes on with a Run whose computer\'s Happier started again before the person
 
 it('goes on with a Run that the person paused and continued', () => runOnBrokerComputer('status first', 'paused'), 300_000);
 
+it('goes on with the same step after Continue when the person pauses while it is starting', () => runOnBrokerComputer('status first', 'paused while a step starts'), 300_000);
+
 it('runs the steps for the end when the person stops a Run that is paused', () => runOnBrokerComputer('status first', 'stopped while paused'), 300_000);
 
 it.each(['paused while queued', 'paused while made', 'paused while installing'] as const)('starts no step of a Run that is %s, and starts it once on the same computer after Continue', course => runOnBrokerComputer('status first', course), 300_000);
@@ -217,13 +219,14 @@ it('stops the step and names the key when the person doesn\'t allow it any more'
 it('refuses a hosted Action that the person set to Ask', () => runOnBrokerComputer('status first', 'action asks'), 300_000);
 
 async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'from the library' | 'from a shared library' | 'shared after saving' | 'for a chosen Team' | 'Team without the share' | 'connection lost' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
-  | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'stopped while paused' | 'paused while queued' | 'paused while made' | 'paused while installing'
+  | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'paused while a step starts' | 'stopped while paused' | 'paused while queued' | 'paused while made' | 'paused while installing'
   | 'own Provider' | 'own Provider without Allow' | 'own Provider with a Home key' | 'action asks'): Promise<void> {
   /** The Teams that share the Workflow. The App saves with the trigger which of them sees the Run. */
   const sharingTeams = course === 'from a shared library' || course === 'shared after saving' ? ['my-team'] : course === 'for a chosen Team' ? ['other-team', 'my-team']
     : course === 'Team without the share' ? ['other-team', 'third-team'] : [];
   const libraryId = course === 'from the library' || sharingTeams.length ? randomUUID() : null;
   const ownProvider = course === 'own Provider' || course === 'own Provider without Allow' || course === 'own Provider with a Home key';
+  const pausesAtStart = course === 'paused while a step starts';
   const pauses = course === 'paused' || course === 'stopped while paused';
   const waitsForPerson = course === 'accepted' || course === 'restarted, then accepted';
   const actionAsks = course === 'action asks';
@@ -550,14 +553,16 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   // The daemon's own start of a step, up to the Agent's process.
   const startStep: WorkflowSessionStartup = async request => {
     const { creationKey, actionAdmission, isAcceptedStep } = request;
-    if (!actionAdmission) throw new Error('Expected the admitted step');
+    // After Continue the step takes over the start it had already asked for.
+    if (!actionAdmission && !request.retainedOperation) throw new Error('Expected the admitted step');
+    if (pausesAtStart) await pauseBeforeStart();
     const isCurrent = async () => true;
-    const held = await prepareHeldWorkflowSessionStart({ credentials: request.request.credentials, runId, creationKey, workDepth: request.request.workDepth ?? 0,
+    const held = request.retainedOperation || !actionAdmission ? null : await prepareHeldWorkflowSessionStart({ credentials: request.request.credentials, runId, creationKey, workDepth: request.request.workDepth ?? 0,
       admission: actionAdmission, serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://localhost', machineId,
       installation: guestIdentity, isCurrent, isAcceptedStep: isAcceptedStep ?? (() => false) });
-    const rpcContext = createRequesterAccountOperationContext({ machineId, custodianAccountId: accountId, installationIdentity: guestIdentity })(machineClient,
+    const rpcContext = !held ? {} : createRequesterAccountOperationContext({ machineId, custodianAccountId: accountId, installationIdentity: guestIdentity })(machineClient,
       { authorization: held.authorization, isCurrent });
-    return await runObservedWorkflowSessionStartup({ ...request, actionAdmission: held.admission }, { serverId: configuration.activeServerId, machineId,
+    return await runObservedWorkflowSessionStartup(held ? { ...request, actionAdmission: held.admission } : request, { serverId: configuration.activeServerId, machineId,
       rpcContext, machineActionDirectTargetTransport, readMachineMetadataSnapshot: () => machineClient.getMachineMetadataSnapshot(),
       sessionCreationInstallation: guestIdentity, observeExecution: observed => machineClient.observeActionExecution(observed),
       transport: operation => ({
@@ -730,13 +735,22 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     await continueLater();
     expectResult();
   }
+  if (pausesAtStart) {
+    // Its Session is there, without a task. Continue uses that Session, on the same computer.
+    expect(await working).toMatchObject({ state: 'paused' });
+    expect([await db.session.count({ where: { accountId } }), await db.sessionPendingMessage.count({ where: { session: { accountId } } }), web.sandboxes.size]).toEqual([1, 0, 1]);
+    await expectPersonTold('Workflow paused', 'paused');
+    sendPush.mockClear();
+    expectResult();
+    await personActions.execute({ actionId: 'workflow.run.resume', input: { runId, expectedRevision: (await readRun()).revision, mode: 'boundary' }, context: asPerson });
+  }
 
   // The Agent's process takes the one waiting task and writes its answer, sealed with the Session's key.
   const early = working.then(async result => { throw new Error(`The Run ended before its task: ${JSON.stringify(result)} ${(await readRun()).errorCode}`); });
   const waiting = await Promise.race([early, vi.waitFor(async () =>
     await db.sessionPendingMessage.findFirstOrThrow({ where: { session: { accountId }, status: 'queued' } }), { timeout: 90_000, interval: 50 })]);
   // The Run was given back once: the connection was lost, or the person paused it.
-  expect((await readRun()).attempt).toBe(course === 'connection lost' || course === 'paused while installing' ? 2 : 1);
+  expect((await readRun()).attempt).toBe(course === 'connection lost' || course === 'paused while installing' || pausesAtStart ? 2 : 1);
   // The start names the Workflow this Run was made for. A Team sees the Run only when the Workflow is shared with it.
   expect(await refusedStarts).toEqual(refusedAnswers);
   expect(await readRun()).toMatchObject({ sourceArtifactId: libraryId, visibleTeamId: sharingTeams.length ? 'my-team' : null });

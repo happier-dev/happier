@@ -937,6 +937,10 @@ it('admits same-Account accepted Run placement without deciding receiver consent
     expect((await mint()).status).toBe(200);
     expect((await verify()).status).toBe(200);
     await setEnvelope(seal());
+    // A pause lets the running step finish.
+    await db.automationRun.update({ where: { id: runId }, data: { state: 'pause_requested' } });
+    expect((await mint()).status).toBe(200);
+    expect((await verify()).status).toBe(200);
     for (const data of [{ state: 'failed' }, { workflowCustodyState: 'settled' }] as const) {
         await db.automationRun.update({ where: { id: runId }, data });
         await expectWorkflowScopeDenied(mint());

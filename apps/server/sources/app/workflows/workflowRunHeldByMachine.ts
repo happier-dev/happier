@@ -1,13 +1,16 @@
-import type { Prisma } from "@prisma/client";
+import type { AutomationRunState, Prisma } from "@prisma/client";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { hasOtherComputerSignIn } from "@/app/auth/accountSignIns";
 import { readActiveMachineAdmissionInTx } from "@/app/machines/machineAccess";
 import { workflowRunIdentityWhere } from "./workflowRunService";
 
+/** The Run still works on a step. A pause lets that step finish. */
+export const activeWorkflowRunStates = ["claimed", "running", "pause_requested"] as const satisfies readonly AutomationRunState[];
+
 /** The computer has the Run and still renews its lease on it. */
 export function workflowRunHeldByMachineWhere(machineId: string) {
-    return { state: { in: ["claimed", "running", "pause_requested"] }, claimedByMachineId: machineId,
+    return { state: { in: [...activeWorkflowRunStates] }, claimedByMachineId: machineId,
         leaseExpiresAt: { gt: new Date() } } satisfies Prisma.AutomationRunWhereInput;
 }
 

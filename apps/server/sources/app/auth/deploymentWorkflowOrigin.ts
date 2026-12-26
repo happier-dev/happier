@@ -13,6 +13,7 @@ import { isAutomationOriginRunPublisherTx } from '@/app/automations/automationTr
 import { canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, admitDeploymentMachineInTx, isHostedDeploymentByOwner } from '@/app/deployments/deploymentAdmission';
 import { loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { activeWorkflowRunStates } from '@/app/workflows/workflowRunHeldByMachine';
 import type { Tx } from '@/storage/inTx';
 import { hasAcceptedDeploymentReceiptInTx, type DeploymentReceiptContinuation } from '@/app/deployments/deploymentAcceptedExecution';
 import { isAdmittedTemplateInstantiationScopeCurrentInTx, isTemplateInstantiationAuthorizedInTx } from '@/app/deployments/deploymentPreparationAuthorization';
@@ -51,7 +52,7 @@ export async function readCurrentMachineWorkflowOriginInTx(reader: Tx, input: Re
         accountId: true, state: true, claimedByMachineId: true, workflowCustodyState: true,
     } });
     if (!run || run.accountId !== input.accountId || !run.claimedByMachineId
-        || !(phase === 'execution' ? ['claimed', 'running', 'paused'] : ['claimed', 'running']).includes(run.state)
+        || !activeWorkflowRunStates.some(state => state === run.state) && !(phase === 'execution' && run.state === 'paused')
         || run.workflowCustodyState !== 'pending'
         || input.publisherMachineId !== undefined && input.publisherMachineId !== run.claimedByMachineId
         || !await isAutomationOriginRunPublisherTx(reader, { accountId: input.accountId,

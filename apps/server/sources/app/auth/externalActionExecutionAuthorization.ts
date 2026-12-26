@@ -211,7 +211,7 @@ import { SessionLookupByTagsRequestV2Schema } from '@happier-dev/protocol/sessio
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { isWorkflowRunHeldByMachine } from '@/app/workflows/workflowRunHeldByMachine';
+import { activeWorkflowRunStates, isWorkflowRunHeldByMachine } from '@/app/workflows/workflowRunHeldByMachine';
 import { startsWithoutRequesterAccountKeyV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, CREW_ARTIFACT_KIND_V1, decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { CREW_DELETE_ACTION_ID_V1, isCrewActionIdV1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
@@ -1487,7 +1487,7 @@ export async function hasCurrentExternalActionWorkflowOriginInTx(reader: Tx, inp
         return await reader.automationRun.findFirst({ where: { id: origin.runId, accountId: input.accountId,
             claimedByMachineId: input.publisherMachineId ?? (origin.sessionLeaf || selectedDatabaseRead ? input.machineId : { not: null }),
             workflowAcceptedSnapshotEnvelope: { not: null }, workflowCustodyState: 'pending',
-            state: { in: ['claimed', 'running'] } }, select: { id: true } }) !== null;
+            state: { in: [...activeWorkflowRunStates] } }, select: { id: true } }) !== null;
     }
     const managed = ManagedMachineActionIdV1Schema.safeParse(input.actionId).success;
     if (!managed && isExternalActionMachineWorkflowActionIdV1(input.actionId)) {
@@ -2228,10 +2228,9 @@ async function isWorkflowStepEffect(binding: ExternalActionExecutionAuthorizatio
     if (!('authentication' in binding) && !((target.kind === 'session' || !isTargetRestrictedTokenBinding(binding))
         && evaluateApiTokenGrantV1({ grant: binding.grant, actionId: effectActionId,
             target: binding.target, targetMachineId: binding.machineId }).ok)) return false;
-    // A pause lets the running step finish, so it still counts as active.
     const run = await db.automationRun.findFirst({ where: { id: workflowRunId, accountId: binding.accountId,
         claimedByMachineId: binding.machineId, workflowCustodyState: 'pending',
-        state: { in: ['claimed', 'running', 'pause_requested'] } }, select: { createdAt: true } });
+        state: { in: [...activeWorkflowRunStates] } }, select: { createdAt: true } });
     // Another person's computer acts there with the sign-in it got for this Run, and no longer than that sign-in stands.
     return run !== null && (binding.accountId === binding.custodianAccountId
         || await hasOtherComputerSignIn(db, binding.accountId, binding.machineId, run.createdAt));

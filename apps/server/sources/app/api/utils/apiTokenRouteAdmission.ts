@@ -46,7 +46,6 @@ import { deriveWorkflowSessionInputLocalIdV2 } from "@happier-dev/protocol/sessi
 import { SessionMessageReplyProgressV1Schema } from "@happier-dev/protocol/sessions/messages/sessionMessageReplyV1";
 import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readMachineIdsMadeForOneRunInTx } from "@/app/machines/machineAccess";
-import { workflowRunIdentityWhere } from "@/app/workflows/workflowRunService";
 import { isWorkflowRunHeldByMachine, workflowRunHeldByMachineWhere } from "@/app/workflows/workflowRunHeldByMachine";
 import { readSessionMachineBindingStateInTx, readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { isCurrentSessionInputMachineTargetInTx, readRetainedSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
@@ -174,8 +173,7 @@ export async function admitRestrictedMachineActionRoute(
             || launchHeader !== undefined && (launch?.machineId !== machineId || launch?.installationId !== installationId)) return false;
         // A computer starts step Sessions only for a Run of this person that it is running itself.
         if (binding.enrolledWorkflowRunStep && stepRunId !== binding.enrolledWorkflowRunStep.runId) return false;
-        if (stepRunId !== undefined && !await db.automationRun.findFirst({ select: { id: true }, where: { state: "running", claimedByMachineId: machineId,
-            ...workflowRunIdentityWhere({ accountId: binding.accountId, runId: stepRunId }) } })) return false;
+        if (stepRunId !== undefined && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: stepRunId, machineId })) return false;
         return { kind: "birth" };
     }
 
