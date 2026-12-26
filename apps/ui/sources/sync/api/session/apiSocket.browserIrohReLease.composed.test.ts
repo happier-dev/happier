@@ -128,7 +128,7 @@ async function prepareBrowserHome(outcome: 'replacement' | 'refusal' | 'unavaila
                     };
                 },
                 async release() {
-                    if (outcome === 'replacement' && leaseId === 'lease-1' && occurrence === 2) {
+                    if (outcome === 'replacement' && leaseId === 'lease-1' && occurrence > 1) {
                         releasingIncumbent.resolve();
                         await finishIncumbentRelease.promise;
                     }
@@ -201,17 +201,27 @@ describe('focused browser Iroh re-lease', () => {
                 .then(response => ({ response }), error => ({ error }));
             await Promise.race([incumbentResponseHeld.promise, old]);
             finishAcquisition.resolve();
-            await Promise.race([releasingIncumbent.promise, settlement]);
-            const fresh = apiSocket.request(overlappingPath, undefined, { retry: 'none' }).catch(() => null);
-            const identical = apiSocket.request(overlappingPath, undefined, { retry: 'none' }).catch(() => null);
+            const release = await Promise.race([releasingIncumbent.promise.then(() => ({ releasing: true })), settlement]);
+            expect(release).toEqual({ releasing: true });
+            const successor = h.profiles.getActiveServerHomeCarrier();
+            const successorLeaseId = successor && 'leaseId' in successor ? successor.leaseId : undefined;
+            expect(successorLeaseId).toEqual(expect.any(String));
+            expect(successorLeaseId).not.toBe('lease-1');
+            const successors = Promise.allSettled([
+                apiSocket.request(overlappingPath, undefined, { retry: 'none' }),
+                apiSocket.request(overlappingPath, undefined, { retry: 'none' }),
+            ]);
             await vi.waitFor(() => expect(h.requests(observationPath).some(({ url, init }) => (
-                url.searchParams.has('overlap') && new Headers(init?.headers).get(leaseHeader) === 'lease-2'
+                url.searchParams.has('overlap') && new Headers(init?.headers).get(leaseHeader) === successorLeaseId
             ))).toBe(true));
-            const successors = await Promise.all([fresh, identical]);
-            expect(await Promise.all(successors.map(response => response?.json())))
-                .toEqual([{ lease: 'lease-2' }, { lease: 'lease-2' }]);
+            const responses = await successors;
+            expect(await Promise.all(responses.map(result => {
+                if (result.status === 'rejected') throw result.reason;
+                return result.value.json();
+            }))).toEqual([{ lease: successorLeaseId }, { lease: successorLeaseId }]);
             finishIncumbentResponse.resolve();
             expect(await old).toMatchObject({ error: { name: 'StaleServerGenerationError' } });
+            expect(released).not.toContain(successorLeaseId);
         } finally {
             finishAcquisition.resolve();
             finishIncumbentRelease.resolve();
@@ -221,14 +231,15 @@ describe('focused browser Iroh re-lease', () => {
         expect(await settlement).toEqual({ ok: true });
         await expect(incumbent(observationPath, undefined, { retry: 'none' }))
             .rejects.toMatchObject({ name: 'StaleServerGenerationError' });
-        // Background reads acquire and release leases of their own; the connection's lease is now the second one.
         expect(released).toContain('lease-1');
-        expect(released).not.toContain('lease-2');
+        const successor = h.profiles.getActiveServerHomeCarrier();
+        const successorLeaseId = successor && 'leaseId' in successor ? successor.leaseId : undefined;
+        expect(released).not.toContain(successorLeaseId);
         const readsBefore = requests.length;
         await expect(getSyncSingleton().refreshMachines()).resolves.toBeUndefined();
-        expect(requests.slice(readsBefore)).toContainEqual({ lease: 'lease-2', path: '/v1/machines' });
+        expect(requests.slice(readsBefore)).toContainEqual({ lease: successorLeaseId, path: '/v1/machines' });
         expect(h.requests(observationPath).map(({ init }) => new Headers(init?.headers).get(leaseHeader)))
-            .toEqual(['lease-1', 'lease-1', 'lease-2']);
+            .toEqual(['lease-1', 'lease-1', successorLeaseId]);
     });
 
     it('withdraws a refused browser lease and requires readmission before issuing more requests', async () => {
