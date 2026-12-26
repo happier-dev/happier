@@ -9,6 +9,7 @@ import {
 } from './voiceDictationErrorCopy';
 
 const EXPECTED_FAILURE_KEYS = {
+    server_unreachable: 'settingsPlugins.targetSelection.unreachableThisHome',
     capture_failed: 'voiceAssistant.dictationErrors.captureFailed',
     provider_unavailable: 'voiceAssistant.dictationErrors.providerUnavailable',
     plan_config_unavailable: 'errors.hostedVoicePlanUnavailable',

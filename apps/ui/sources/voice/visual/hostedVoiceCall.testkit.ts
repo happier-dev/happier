@@ -62,7 +62,7 @@ export async function openHostedVoiceCall(environment: Awaited<ReturnType<typeof
         replyRequests,
         forcedWords: () => sent().filter(event => event.item?.type === 'force_message').map(event => String(event.item.content[0].text)),
         async playForcedWords() {
-            const item = sent().findLast(event => event.item?.type === 'force_message')!.item;
+            const item = sent().filter(event => event.item?.type === 'force_message').at(-1)!.item;
             const id = `spoken_${item.id}`;
             const first = speaker.sources.length;
             emit({ type: 'response.created', response: { id, status: 'in_progress' } });

@@ -1,6 +1,7 @@
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
+import type { ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { waitForTestEvent } from '@/dev/testkit';
 import * as React from 'react';
 import { createOpenAiVoiceRuntimeEnvironment, type OpenAiMintTransport } from '@/dev/testkit/harness/openAiVoiceRuntime';
@@ -1650,7 +1651,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         { id: 'covered-text', kind: 'text', size: 's', color: 'red', at: { x: 12, y: 15 }, text: 'Hidden label' },
         { id: 'around', kind: 'rectangle', size: 's', color: 'red', rect: { x: 9, y: 11, width: 90, height: 55 } },
         { id: 'covered', kind: 'blur', size: 's', rect: { x: 10, y: 12, width: 45, height: 26 } },
-      ] as const;
+      ] satisfies ImageMarksDocumentV1['marks'];
       binding.marks.update(picture, 'person', marks);
       const expectCover = (uri: string, origin = { x: 0, y: 0 }) => {
         for (const [x, y] of [[10, 12], [54, 37]] as const) {

@@ -1137,7 +1137,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       cancelled.abort();
       // This is the actual captured owner's constructor callback, observed
       // without changing its controller or supplying an invented attempt.
-      await expect(deps.createConnection({ config: null, safeMetadata: null }, controller.getOwnedAttemptId()!, cancelled.signal))
+      await expect(deps.createConnection({ config: null, safeMetadata: null }, controller.getOwnedAttemptId()!, cancelled.signal, 'initial'))
         .rejects.toMatchObject({ name: 'AbortError' });
       expect(constructionInputs).toHaveLength(1);
       if (!adapter.retry) throw new Error('Expected the public reconnect entrypoint');
