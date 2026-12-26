@@ -1562,8 +1562,11 @@ describe('Project deployments page', () => {
       content: {
         ...base.content,
         template: {
-          templateRef: { sourceId: 'src-missing', templateId: 'postgres', version: '1.0.0' },
-          installedAtMs: 1,
+          templateRef: { sourceId: 'src-missing', itemId: 'postgres', version: '1.0.0',
+            ref: { kind: 'content' as const, digest: `sha256:${'c'.repeat(64)}` } },
+          definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` },
+          services: ['database'],
+          data: [{ service: 'database', engine: 'postgres' as const, port: 5432 }],
         },
       },
     };
@@ -4601,7 +4604,7 @@ describe('Project deployments page', () => {
     const account = await captureLazyActionAccountContext(scope.serverId);
     // A daemon keeps only the cause's phase on the refusal, without the path.
     const deploy = vi.fn(async () => { throw new HappyError('deployment_source_unavailable', false, { code: 'deployment_source_unavailable',
-      failureCause: { phase: 'deployment.source.compose_file.absent', errorClass: 'HappyError', errorCode: null } }); });
+      failureCause: { phase: 'deployment.source.compose_file.absent', errorClass: 'Error', errorCode: null, httpStatus: null } }); });
     const { ModalProvider } = await import('@/modal');
     const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller}
       environmentId={detail.environment.id} demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false}
@@ -5233,12 +5236,13 @@ describe('Deployment receipt step logs', () => {
   it('says what built a Railpack deploy and the image it made on the receipt line, and when it went live whole (BAG Q8)', async () => {
     const { t } = await import('@/text');
     const running = withStepLogs('running');
-    const fixture = createDeploymentReceiptDetailV1();
+    const ownServer = running.content.ownServer;
+    if (!ownServer) throw new Error('Expected the native receipt’s build details');
     const digest = `sha256:3f9c${'0'.repeat(56)}0e21`;
     const receipt = createDeploymentReceiptDetailV1({ ...running,
       deployment: createOpenedReceiptHeaderV1({ ...running.deployment, state: 'succeeded', startedAtMs: 1_000, settledAtMs: 61_000 }),
       content: { ...running.content, steps: running.content.steps.map(step => ({ ...step, state: 'succeeded' as const })),
-        ownServer: { ...(running.content.ownServer ?? fixture.content.ownServer ?? { rollout: 'recreate' as const }), railpackBuilds: [{
+        ownServer: { ...ownServer, railpackBuilds: [{
           service: 'web', platform: 'linux/amd64', root: 'apps/web', framework: 'node', start: 'npm start', port: 3000,
           railpackVersion: '0.44.0', frontend: 'ghcr.io/railwayapp/railpack-frontend:v0.44.0', manifestDigest: digest,
           plan: { steps: [{ name: 'install', secretNames: [] }], secretNames: [] } }] } },
