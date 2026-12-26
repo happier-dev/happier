@@ -119,6 +119,16 @@ describe('Project terminal private presentation at the existing pane Account bou
         const ref = { id: 'accepted', serverId, machineId: 'machine', rootPath: '/accepted', createdAtMs: 1 };
         applyProjectAccountRowsFixture(storage, { workspaceRefs: [ref] });
         const scopeId = buildProjectPaneScopeId(ref.id, serverId);
+        const credentials = await TokenStorage.getCredentialsForServerUrl('https://pane-retained.test', { serverId });
+        expect(credentials).not.toBeNull();
+        let resumeCredentials!: () => void;
+        const pendingCredentials = new Promise<void>(resolve => { resumeCredentials = resolve; });
+        const readCredentials = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+        // Device secure storage is the real asynchronous hydration boundary.
+        const credentialRead = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (...args) => {
+            await pendingCredentials;
+            return readCredentials(...args);
+        });
         const original = await renderHook(useAppPaneContext, { wrapper });
         await act(async () => {
             for (let index = 0; index < 4; index += 1) {
@@ -132,18 +142,8 @@ describe('Project terminal private presentation at the existing pane Account bou
         expect(retained?.tabs.map(tab => tab.terminals[0].title)).toEqual([
             'Retained hidden Shell 1', 'Retained hidden Shell 2', 'Retained hidden Shell 3', 'Retained hidden Shell 4',
         ]);
-        const credentials = await TokenStorage.getCredentialsForServerUrl('https://pane-retained.test', { serverId });
-        expect(credentials).not.toBeNull();
         await original.unmount();
         storage.setState({ profileScope: null });
-        let resumeCredentials!: () => void;
-        const pendingCredentials = new Promise<void>(resolve => { resumeCredentials = resolve; });
-        const readCredentials = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
-        // Device secure storage is the real asynchronous hydration boundary.
-        const credentialRead = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (...args) => {
-            await pendingCredentials;
-            return readCredentials(...args);
-        });
         const restored = await renderHook(useAppPaneContext, { wrapper });
         try {
             expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs).toEqual([]);

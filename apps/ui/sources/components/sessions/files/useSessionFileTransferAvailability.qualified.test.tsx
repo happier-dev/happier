@@ -13,7 +13,7 @@ describe('Session transfer availability qualifies its Machine', () => {
     let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
     afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
     it('rejects a same-id active Machine outside the addressed Home and recovers only its own projection', async () => {
-        fixture = await createSessionFilesViewFixture({ rootPath: '/qualified-transfer-browser' });
+        fixture = await createSessionFilesViewFixture({ rootPath: '/qualified-transfer-browser', machine: null });
         const { installTransferProjection, transferMachine } = await import('./sessionFileTransferTestkit');
         const { useSessionFileTransferAvailability } = await import('./useSessionFileTransferAvailability');
         const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');

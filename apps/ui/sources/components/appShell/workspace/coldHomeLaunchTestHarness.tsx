@@ -822,7 +822,7 @@ export async function expectColdHomeLaunch(
                 if (connection === 'refused-paired') {
                     // The bearer is refused, but its renewal only failed: the Home hasn't ended this sign-in.
                     await recheck(path => path === '/v1/auth/refresh-credential' ? new Response(null, { status: 503 })
-                        : Response.json({ error: 'unauthorized' }, { status: 401 }));
+                        : Response.json({ error: 'invalid_token' }, { status: 401 }));
                     await staysOpen('a renewal that failed');
                     await recheck(() => Response.json({ ok: true }));
                 }
@@ -836,7 +836,7 @@ export async function expectColdHomeLaunch(
                     // A Home that is still starting doesn't know itself yet, and offers this sign-in a moment later.
                     // The connection fixture fills in a missing identity, so this answer names one no Home can have.
                     publicFeatures = describe('still-starting', true);
-                    await recheck(() => Response.json({ error: 'unauthorized' }, { status: 401 }));
+                    await recheck(() => Response.json({ error: 'invalid_token' }, { status: 401 }));
                     await staysOpen('a Home that is still starting');
                     await recheck(() => Response.json({ ok: true }));
                     publicFeatures = describe(`srv_cold_${connection}`, connection === 'refused-no-challenge');
@@ -884,7 +884,11 @@ export async function expectColdHomeLaunch(
                     await vi.waitFor(() => expect(card()).not.toBeNull(), { timeout: 8000 });
                     expect(keyExchanges).toBeGreaterThan(0);
                     liveAnswer = () => Response.json({ error: 'invalid_token' }, { status: 401 });
-                } else await recheck(() => Response.json({ error: 'unauthorized' }, { status: 401 }));
+                } else await recheck(path => {
+                    const error = path === '/v1/auth/refresh-credential' ? 'invalid_refresh_credential'
+                        : connection === 'refused-0.2' ? 'Invalid token' : 'invalid_token';
+                    return Response.json({ error }, { status: 401 });
+                });
                 await vi.waitFor(() => expect(card()).not.toBeNull(), { timeout: 8000 });
                 expect(admit()).toBe(0);
                 expect(dialogs.size, 'an open dialog leaves with the workspace').toBe(0);
