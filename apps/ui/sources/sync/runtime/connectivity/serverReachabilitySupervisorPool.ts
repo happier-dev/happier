@@ -1,4 +1,4 @@
-import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { homeClientCertificateEndpointActivity, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { readHomeCertificateConnectionFailure, readHomeClientCertificateRefusal } from '@/sync/runtime/homeClientCertificates/types';
 import {
     buildRetryLaterProbeResultFromResponse,
@@ -235,7 +235,9 @@ function ensureNetworkRecoveryListenerInstalled(): void {
         const subscription = path?.addListener('defaultPathChanged', () => {
             if (!networkAllowed || AppState.currentState !== 'active') return;
             retireNativeRuntimeFetchConnections();
-            void invalidateAllServerReachabilitySupervisors();
+            void homeClientCertificateEndpointActivity.markForeground()
+                .catch(() => console.warn('[homeClientCertificate] Could not recheck endpoints after the network changed'))
+                .then(invalidateAllServerReachabilitySupervisors);
         });
         if (subscription) removeNetworkRecoveryListener = () => subscription.remove();
         return;
