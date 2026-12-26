@@ -3634,8 +3634,7 @@ describe('executeSpawnSessionRequest', () => {
       } });
       expect(nativeExec).toHaveBeenCalledTimes(placement === 'managed' ? 1 : 0);
       if (placement === 'managed') {
-        expect(resolveTarget).toHaveBeenLastCalledWith(
-          { kind: 'account', account: gitAccount }, expect.anything());
+        expect(vi.mocked(resolveTarget).mock.lastCall?.[0]).toEqual({ kind: 'account', account: gitAccount });
       }
       return;
     }
