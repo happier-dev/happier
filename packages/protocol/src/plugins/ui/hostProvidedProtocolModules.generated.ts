@@ -509,6 +509,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/specs/acpBackendApproval': () => import('../../actions/specs/acpBackendApproval.js'),
     '@happier-dev/protocol/actions/specs/actionOperations': () => import('../../actions/specs/actionOperations.js'),
     '@happier-dev/protocol/actions/specs/agentCatalog': () => import('../../actions/specs/agentCatalog.js'),
+    '@happier-dev/protocol/actions/specs/approvalPhrase': () => import('../../actions/specs/approvalPhrase.js'),
     '@happier-dev/protocol/actions/specs/approvals': () => import('../../actions/specs/approvals.js'),
     '@happier-dev/protocol/actions/specs/artifactFolders': () => import('../../actions/specs/artifactFolders.js'),
     '@happier-dev/protocol/actions/specs/artifactOwnerInputHint': () => import('../../actions/specs/artifactOwnerInputHint.js'),

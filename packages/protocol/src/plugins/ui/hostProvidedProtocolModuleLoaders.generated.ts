@@ -508,6 +508,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/actions/specs/acpBackendApproval': () => require('@happier-dev/protocol/actions/specs/acpBackendApproval'),
     '@happier-dev/protocol/actions/specs/actionOperations': () => require('@happier-dev/protocol/actions/specs/actionOperations'),
     '@happier-dev/protocol/actions/specs/agentCatalog': () => require('@happier-dev/protocol/actions/specs/agentCatalog'),
+    '@happier-dev/protocol/actions/specs/approvalPhrase': () => require('@happier-dev/protocol/actions/specs/approvalPhrase'),
     '@happier-dev/protocol/actions/specs/approvals': () => require('@happier-dev/protocol/actions/specs/approvals'),
     '@happier-dev/protocol/actions/specs/artifactFolders': () => require('@happier-dev/protocol/actions/specs/artifactFolders'),
     '@happier-dev/protocol/actions/specs/artifactOwnerInputHint': () => require('@happier-dev/protocol/actions/specs/artifactOwnerInputHint'),
