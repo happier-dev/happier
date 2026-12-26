@@ -30,26 +30,13 @@ const HOME_A = 'srv_server-a';
 const HOME_B = 'srv_server-b';
 const ACCOUNT = 'runs-account';
 const homeUrls: Record<string, string> = { [HOME_A]: 'https://runs-a.test', [HOME_B]: 'https://runs-b.test' };
-const routerBoundary = vi.hoisted(() => ({
-    current: undefined as undefined | Readonly<{
-        push: ReturnType<typeof vi.fn>;
-        options: ReturnType<typeof import('@/dev/testkit/mocks/router')['createStackOptionsCapture']>;
-        mock: ReturnType<typeof import('@/dev/testkit/mocks/router')['createExpoRouterMock']>;
-    }>,
-}));
-// Hoisted: the imports above already reach the router through the pane's route owner.
-vi.mock('expo-router', async () => {
-    const { createExpoRouterMock, createStackOptionsCapture } = await import('@/dev/testkit/mocks/router');
-    const push = vi.fn();
-    const options = createStackOptionsCapture();
-    routerBoundary.current = { push, options, mock: createExpoRouterMock({ router: { push }, stackOptionsCapture: options }) };
-    return routerBoundary.current.mock.module;
-});
-await import('expo-router');
-const { push: routerPushSpy, options: stackOptionsCapture, mock: routerMock } = routerBoundary.current!;
+const { createExpoRouterMock, createStackOptionsCapture } = await import('@/dev/testkit/mocks/router');
+const routerPushSpy = vi.fn();
+const stackOptionsCapture = createStackOptionsCapture();
+const routerMock = createExpoRouterMock({ router: { push: routerPushSpy }, stackOptionsCapture });
+vi.doMock('expo-router', () => routerMock.module);
 installRouteRootCommonModuleMocks({
     modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module,
-    router: () => routerMock.module,
 });
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('socket.io-client', async importOriginal =>

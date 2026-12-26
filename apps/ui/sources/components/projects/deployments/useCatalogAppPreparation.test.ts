@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, renderHook, standardCleanup, waitForTestEvent } from '@/dev/testkit';
+import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { DeploymentPublishPrepareInputV1Schema, DeploymentPublishPrepareResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -50,9 +50,7 @@ describe('catalog App preparation entry', () => {
         const { WorkspaceRouteBody } = await import('../../../app/(app)/deployments/[projectSourceId]');
         try {
             const screen = await renderScreen(React.createElement(WorkspaceRouteBody));
-            await act(async () => { await waitForTestEvent(screen.subscribe,
-                () => screen.findByTestId('project-deployments.environment.settings.controller'), node => node !== null); });
-            expect(screen.findByTestId('project-deployments.environment.settings.controller')).not.toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId('project-deployments.environment.settings.controller')).not.toBeNull());
             // The Source identity is Account data; opening this route never needs a checkout or workspace.
             const sourcePath = `/v1/projects/sources/${detail.environment.projectSourceId}`;
             expect(homes.requests.filter(request => (request.path.includes('/projects/') || request.path.includes('workspace'))
