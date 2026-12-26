@@ -504,7 +504,7 @@ export const ActionOperationDomainRefV1Schema = lazyZodSchema(() => z.discrimina
   // An admitted Environment can be reviewed again even if no receipt was created.
   z.strictObject({
     kind: z.literal('deploymentEnvironment'), serverId: ActionOperationIdentifierV1Schema,
-    environmentId: ActionOperationIdentifierV1Schema, projectSourceId: ActionOperationIdentifierV1Schema,
+    environmentId: ActionOperationIdentifierV1Schema, projectSourceId: z.optional(ActionOperationIdentifierV1Schema),
   }),
   z.strictObject({
     kind: z.literal('deployment'), serverId: ActionOperationIdentifierV1Schema,

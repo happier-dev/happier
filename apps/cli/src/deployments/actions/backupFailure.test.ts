@@ -6,8 +6,88 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { createDeploymentRestoreActionForHost } from './restore';
 import { createDeploymentBackupActionForHost } from './backups';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
+import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
+    DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
 afterEach(() => vi.restoreAllMocks());
+
+it('retains the Environment of a pre-stop backup failure, a restore refusal and a successful verify', async () => {
+    await withTempDir('backup-operation-environment-', async root => {
+        const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
+        vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
+        const serverId = 'home';
+        const machineId = 'machine';
+        const accountId = 'account';
+        const environmentId = 'shop';
+        const target = { serverId, machineId, environmentId, installationId: identity.installationId,
+            targetLinkId: 'target', deploymentId: 'serving-deployment', expectedRevision: 1 };
+        const backupInput = { ...target, configRevision: 1 };
+        const snapshotId = 'c'.repeat(64);
+        const repositoryId = 'a'.repeat(64);
+        const exactRef = { kind: 'deployment' as const, serverId, environmentId, deploymentId: target.deploymentId };
+        const environmentRef = { kind: 'deploymentEnvironment', serverId, environmentId };
+        let next = 0;
+        const runtime = createHostActionOperationRuntime({ serverId, machineId, resolveAccountId: async () => accountId,
+            generateOperationId: () => `operation-${++next}` });
+        const host = { serverId, machineId, assertCurrent: async () => {},
+            readBackupOperations: (input: typeof backupInput) => runtime.readDeploymentBackupOperations({ target: input }) };
+        let sourceRunning = false;
+        const executor = createActionExecutor({
+            resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(
+                async () => { throw new Error('Already has the Environment approval summary'); },
+                async ({ environmentId }) => ({ ok: true, environment: { id: environmentId, projectSourceId: 'project', purpose: 'standard' } })),
+            deploymentBackupAction: createDeploymentBackupActionForHost({ ...host, async backup(request) {
+                const operationId = request.context.operationAcceptance!.operationId;
+                if (request.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1) {
+                    if (!sourceRunning) throw Object.assign(new Error('Source is stopped'), { code: 'backup_source_not_running', step: 'source' });
+                    request.context.operationOwnerUpdate?.update({ domainRef: exactRef });
+                    return { kind: 'verified', operationId, manifests: [{
+                        schemaVersion: 1, environmentId, sourceId: 'database', kind: 'dump', configRevision: 1, repositoryId,
+                        producerChecksumSha256: 'b'.repeat(64),
+                        snapshot: { snapshotId, treeId: 'd'.repeat(64), hostname: 'host', time: '2026-11-04T10:00:00Z', paths: ['database.dump'], tags: [] },
+                        totalBytesProcessed: 10, totalFilesProcessed: 1,
+                    }] };
+                }
+                if (request.actionId === DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1) {
+                    return { kind: 'verified', operationId, backupOperationId: request.input.backupOperationId,
+                        environmentId, configRevision: 1, repositoryId, snapshotId, level: request.input.level, verified: true };
+                }
+                throw new Error('Unexpected native backup request');
+            } }),
+            deploymentRestore: createDeploymentRestoreActionForHost({ ...host,
+                async restore() { throw new TypeError('Restore destination unavailable'); } }),
+        });
+        const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId,
+            runtimeAccountId: accountId, bypassApprovals: true };
+        const run = async (actionId: ActionId, input: unknown) => {
+            const result = await runtime.runActionOperation({ actionId, input, context,
+                execute: admitted => executor.execute(actionId, input, admitted) });
+            const operationId = `operation-${next}`;
+            const wire = ActionOperationGetV1ResponseSchema.parse(await runtime.handlers.getV2({ operationId }));
+            if (wire.kind !== 'found') throw new Error(`Missing operation ${operationId}`);
+            return { result, snapshot: wire.operation };
+        };
+        const failed = await run(DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, backupInput);
+        const restore = await run(DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, { ...target, mode: 'prepare',
+            source: { kind: 'repository', snapshotId } });
+        sourceRunning = true;
+        const retry = await run(DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, backupInput);
+        const verify = await run(DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1, { ...backupInput, snapshotId,
+            backupOperationId: retry.snapshot.operationId, level: 'manifestReadBack' });
+        expect(failed.result).toMatchObject({ ok: false, errorCode: 'backup_source_not_running' });
+        expect(restore.result).toMatchObject({ ok: false, errorCode: 'action_failed' });
+        expect(retry.result).toMatchObject({ ok: true });
+        expect(verify.result).toMatchObject({ ok: true });
+        expect(failed.snapshot).toMatchObject({ state: 'failed', domainRef: environmentRef });
+        expect(restore.snapshot).toMatchObject({ state: 'failed', domainRef: environmentRef });
+        expect(retry.snapshot).toMatchObject({ state: 'succeeded', domainRef: exactRef });
+        expect(verify.snapshot).toMatchObject({ state: 'succeeded', domainRef: environmentRef });
+    });
+});
 
 it('projects an unexpected backup failure with its native step', async () => {
     const identity = await withTempDir('backup-admission-', async root =>

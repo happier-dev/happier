@@ -31,7 +31,7 @@ import { DeploymentActionInputSchemasV1, DeploymentReceiptResultV1Schema, Deploy
   readDeploymentActionOperationRequestIdV1, isDeploymentPreviewActionOperationBypassV1,
   type DeploymentDeployInputV1, type DeploymentDeployIntentInputV1,
   type DeploymentPendingAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { isDeploymentChildEffectActionIdV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { isDeploymentActionIdV1, isDeploymentChildEffectActionIdV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentDomainFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { deploymentEnvironmentNeedsOwnerV1, projectDeploymentDomainFailureStorageDetailsV1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
@@ -416,6 +416,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
     }
     const operationContext = request.actionContext ?? buildActionExecutorContextForRpc({ ...request.rpcContext, actionId: spec.id });
     const originRunId = readActionWorkflowOriginRunIdV1(operationContext);
+    const serverId = deps.custodyBinding?.serverId ?? deps.serverId;
     let observedOperationId: string | undefined;
     const execution = runner.observe({
       actionId: request.actionId,
@@ -484,6 +485,15 @@ export function createHostActionOperationRuntime(deps: Readonly<{
         ? 'supported'
         : 'unsupported',
       execute: async ({ actionRequestId, resumeActionRequest, signal, retainRequesterOperation, earlierActiveResult, updateProgress, publishOwnerUpdate, operationAcceptance, onCancellationRequested, requesterWorkAttributionV1, operationReview, restartUserServices }) => {
+        // The admitted Environment is available before review, native work, or a receipt.
+        // A retained invocation already owns its subject, including any exact receipt.
+        if (serverId && observedOperationId && isDeploymentActionIdV1(request.actionId)
+          && !store.get(scope, observedOperationId)?.domainRef) {
+          const parsed = DeploymentActionInputSchemasV1[request.actionId].safeParse(operationInput);
+          if (parsed.success && 'environmentId' in parsed.data && parsed.data.environmentId) {
+            publishOwnerUpdate({ domainRef: { kind: 'deploymentEnvironment', serverId, environmentId: parsed.data.environmentId } });
+          }
+        }
         const execute = resumeActionRequest && retainedTeardown
           ? retainedTeardown.resume ?? retainedTeardown.execute : request.execute;
         const result = await execute({
@@ -503,7 +513,6 @@ export function createHostActionOperationRuntime(deps: Readonly<{
           ...(settleManagedNativeOperation ? { settleManagedNativeOperation } : {}),
           ...(operationAcceptance ? { operationAcceptance } : {}),
         });
-        const serverId = deps.custodyBinding?.serverId ?? deps.serverId;
         if (isDeploymentDomainChildActionIdV1(request.actionId) && !result.ok && serverId && observedOperationId) {
           const input = DeploymentActionInputSchemasV1[request.actionId].safeParse(request.input);
           if (input.success) {
@@ -540,7 +549,6 @@ export function createHostActionOperationRuntime(deps: Readonly<{
       const retained = store.readCreationContinuationResult(scope, observedOperationId);
       if (retained) request.creationContinuationResult.restore(retained);
     }
-    const serverId = deps.custodyBinding?.serverId ?? deps.serverId;
     if (request.actionId === 'session.spawn_new' && result.ok && serverId && observedOperationId) {
       const pending = SessionSpawnNewActionResultV1Schema.safeParse(result.result);
       if (pending.success && pending.data.type === 'pending') {

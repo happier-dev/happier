@@ -770,7 +770,8 @@ describe('finite host operation custody', () => {
       const own = await runtime.handlers[readMethod](request, context('action.operations.get'));
       expect(own).toMatchObject({ kind: 'found', operation: { scope: { machineId }, actionId: 'deployments.deploy' } });
       if (own.kind === 'found') {
-        expect(own.operation.domainRef).toBeUndefined();
+        expect(own.operation.domainRef).toEqual(readMethod === 'getV2'
+          ? { kind: 'deploymentEnvironment', serverId: 'home', environmentId } : undefined);
         expect(JSON.stringify(own.operation)).not.toContain('token-one');
       }
       await expect(runtime.handlers[readMethod](request, context('action.operations.get', 'token-two')))

@@ -7,6 +7,8 @@ import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createActionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { createActionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import {
     createProviderSettingsAccountHarness,
     createProviderSettingsHarness,
@@ -25,7 +27,7 @@ afterEach(async () => {
     rpc.reset();
 });
 
-it('says which app and Environment a deployment row is about', async () => {
+it('names failed backup and restore and successful verify, then clears the answered backup from Needs you', async () => {
     const serverIdentityId = 'srv_deployment_row_name';
     const environment = createDeploymentEnvironmentHeaderV1({ id: 'shop-production', serverId: serverIdentityId, projectSourceId: 'shop-source' });
     const { serverId } = await account.restore({ serverIdentityId, machines: [], httpAnswers: {
@@ -40,17 +42,41 @@ it('says which app and Environment a deployment row is about', async () => {
         await writer.createArtifactDocument({ artifactId: environment.contentArtifactId,
             header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Live shop' }, body: '{}' });
     } finally { writer.dispose(); }
-    const snapshot = ActionOperationSnapshotV1Schema.parse({
-        version: 1, operationId: 'deploy-shop', revision: 1, actionId: 'deployments.deploy', state: 'failed',
-        scope: { accountId, machineId: 'machine' }, title: 'Deploy environment', createdAt: 1, startedAt: 1, settledAt: 2,
-        cancellation: 'unsupported', error: { errorCode: 'internal_error', error: 'It broke' },
-        domainRef: { kind: 'deployment', serverId: serverIdentityId, environmentId: environment.id, deploymentId: 'first' },
-    });
-    for (const presentation of ['inbox', 'activity'] as const) {
-        const screen = await renderScreen(<ActionOperationRows presentation={presentation} onOpenOperation={() => {}} operations={[{
-            serverId, snapshot, observation: 'available', isUnavailableProjection: false }]} />);
-        try {
-            await vi.waitFor(() => expect(screen.getTextContent()).toContain(joinHappierFacts('Storefront', 'Live shop')));
-        } finally { await screen.unmount(); }
+    // Daemon list projections captured from backupFailure.test.ts, qualified for this test's Home and Account.
+    const scope = { accountId, machineId: 'machine' };
+    const address = { serverId: serverIdentityId, environmentId: environment.id };
+    const earlyRef = { kind: 'deploymentEnvironment', ...address };
+    const snapshot = (operation: Record<string, unknown>) =>
+        ActionOperationSnapshotV1Schema.parse({ version: 1, revision: 4, scope, ...operation });
+    const backup = snapshot({ operationId: 'operation-1', actionId: 'deployments.backups.run', state: 'failed',
+        title: 'Back up deployment', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'unsupported',
+        error: { errorCode: 'backup_source_not_running', error: 'backup_source_not_running' }, domainRef: earlyRef });
+    const restore = snapshot({ operationId: 'operation-2', actionId: 'deployments.backups.restore', state: 'failed',
+        title: 'Restore deployment backup', createdAt: 4, startedAt: 4, settledAt: 5, cancellation: 'supported',
+        error: { errorCode: 'action_failed', error: 'action_failed' }, domainRef: earlyRef });
+    const retry = snapshot({ operationId: 'operation-3', actionId: 'deployments.backups.run', state: 'succeeded',
+        title: 'Back up deployment', revision: 5, createdAt: 6, startedAt: 6, settledAt: 7, cancellation: 'unsupported',
+        domainRef: { kind: 'deployment', ...address, deploymentId: 'serving-deployment' } });
+    const verify = snapshot({ operationId: 'operation-4', actionId: 'deployments.backups.verify', state: 'succeeded',
+        title: 'Verify deployment backup', createdAt: 8, startedAt: 8, settledAt: 9, cancellation: 'unsupported', domainRef: earlyRef });
+    const operations = createActionOperationStore();
+    const selectors = createActionOperationSelectors();
+    const inbox = () => selectors.selectInbox(operations.getSnapshot()).map(entry => entry.operation);
+    operations.mergeSnapshots({ serverId, snapshots: [backup, restore, verify] });
+    expect(inbox().map(row => row.snapshot.operationId)).toEqual([restore.operationId, backup.operationId]);
+
+    for (const [presentation, rows] of [
+        ['inbox', inbox()],
+        ['activity', selectors.selectAll(operations.getSnapshot())],
+    ] as const) {
+        for (const operation of rows) {
+            const screen = await renderScreen(<ActionOperationRows presentation={presentation} onOpenOperation={() => {}}
+                operations={[operation]} />);
+            try {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(joinHappierFacts('Storefront', 'Live shop')));
+            } finally { await screen.unmount(); }
+        }
     }
+    operations.mergeSnapshots({ serverId, snapshots: [retry] });
+    expect(inbox().map(row => row.snapshot.operationId)).toEqual([restore.operationId]);
 });

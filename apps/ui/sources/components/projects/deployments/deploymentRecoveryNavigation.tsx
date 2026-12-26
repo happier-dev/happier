@@ -69,7 +69,7 @@ type OperationRecoveryProps = Readonly<{
 }>;
 const PRESENTED = Object.freeze({ mounted: true, visible: true, focused: true });
 
-/** Receipt and target link references carry only the Environment's address. Its owner's exact read supplies the Source. */
+/** The Environment owner supplies Source and definition facts when the reference lacks them. */
 function ReadDeploymentRecoveryButton(props: OperationRecoveryProps) {
     const { address } = props;
     const { binding } = useServerCredentialAccountScopeBinding(address.serverId);
@@ -118,7 +118,7 @@ function ResolvedDeploymentRecoveryButton(props: OperationRecoveryProps & Readon
 }
 
 export function DeploymentRecoveryButton(props: OperationRecoveryProps) {
-    return props.address.kind === 'deploymentEnvironment' && props.action.destination !== 'source'
+    return props.address.kind === 'deploymentEnvironment' && props.address.projectSourceId && props.action.destination !== 'source'
         ? <ResolvedDeploymentRecoveryButton {...props} projectSourceId={props.address.projectSourceId} />
         : <ReadDeploymentRecoveryButton {...props} />;
 }
