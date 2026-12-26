@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { dirname, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { browserFixtureResolution } from './browserFixtureResolution.mjs';
 
 const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url));
-const requireUi = createRequire(new URL('../../../apps/ui/package.json', import.meta.url));
-const uiPackage = name => dirname(requireUi.resolve(`${name}/package.json`));
 
 test('Tab enters a text-only panel and uses its controls when async content becomes interactive', async () => {
   const bundle = await build({
@@ -52,9 +50,7 @@ test('Tab enters a text-only panel and uses its controls when async content beco
     },
     bundle: true, write: false, jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"production"' },
-    alias: { react: uiPackage('react'), 'react-dom': uiPackage('react-dom'),
-      'react-native': uiPackage('react-native-web'),
-      'react-native-svg': requireUi.resolve('react-native-svg/lib/module/elements.web.js') },
+    ...browserFixtureResolution,
   });
   const browser = await chromium.launch({ headless: true });
   try {

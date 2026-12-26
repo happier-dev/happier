@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { dirname, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { browserFixtureResolution } from './browserFixtureResolution.mjs';
 
 const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url));
-const requireUi = createRequire(new URL('../../../apps/ui/package.json', import.meta.url));
-const uiPackage = name => dirname(requireUi.resolve(`${name}/package.json`));
 
 function readReadingAnchor(scroller) {
   const bounds = scroller.getBoundingClientRect();
@@ -69,9 +67,7 @@ test('paging a grouped List starts after the loaded rows and holds the reading a
     },
     bundle: true, write: false, jsx: 'automatic', conditions: ['happier-source', 'browser'],
     define: { 'process.env.NODE_ENV': '"production"' },
-    alias: { react: uiPackage('react'), 'react-dom': uiPackage('react-dom'),
-      'react-native': uiPackage('react-native-web'),
-      'react-native-svg': requireUi.resolve('react-native-svg/lib/module/elements.web.js') },
+    ...browserFixtureResolution,
   });
 
   const browser = await chromium.launch({ headless: true });
@@ -240,9 +236,8 @@ test('the page List retains a keyed Files anchor at 390 px', async t => {
     },
     bundle: true, write: false, jsx: 'automatic', conditions: ['happier-source', 'browser'],
     define: { 'process.env.NODE_ENV': '"production"' },
-    alias: { '@': resolve(repositoryRoot, 'apps/ui/sources'), react: uiPackage('react'), 'react-dom': uiPackage('react-dom'),
-      'react-native': uiPackage('react-native-web'),
-      'react-native-svg': requireUi.resolve('react-native-svg/lib/module/elements.web.js') },
+    ...browserFixtureResolution,
+    alias: { ...browserFixtureResolution.alias, '@': resolve(repositoryRoot, 'apps/ui/sources') },
   });
 
   const browser = await chromium.launch({ headless: true });

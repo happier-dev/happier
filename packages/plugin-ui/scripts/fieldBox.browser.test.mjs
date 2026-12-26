@@ -3,9 +3,9 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { browserFixtureResolution } from './browserFixtureResolution.mjs';
 
 const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url));
-const uiModules = resolve(repositoryRoot, 'apps/ui/node_modules');
 
 async function bundleFixture() {
   const bundle = await build({
@@ -73,16 +73,11 @@ async function bundleFixture() {
       `,
     },
     // Match the app's web platform resolution (for example react-native-svg).
-    resolveExtensions: ['.web.tsx', '.web.ts', '.web.jsx', '.web.js', '.tsx', '.ts', '.jsx', '.js', '.css', '.json'],
     bundle: true,
     write: false,
     jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"production"' },
-    alias: {
-      react: resolve(uiModules, 'react'),
-      'react-dom': resolve(uiModules, 'react-dom'),
-      'react-native': resolve(uiModules, 'react-native-web'),
-    },
+    ...browserFixtureResolution,
   });
   return bundle.outputFiles[0].text;
 }

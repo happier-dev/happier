@@ -5,9 +5,9 @@ import test from 'node:test';
 
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { browserFixtureResolution } from './browserFixtureResolution.mjs';
 
 const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url));
-const uiModules = resolve(repositoryRoot, 'apps/ui/node_modules');
 
 test('Columns lays out wrapped cells and spans without losing a focused draft on resize', async () => {
   const bundle = await build({
@@ -46,11 +46,7 @@ test('Columns lays out wrapped cells and spans without losing a focused draft on
     write: false,
     jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"production"' },
-    alias: {
-      react: resolve(uiModules, 'react'),
-      'react-dom': resolve(uiModules, 'react-dom'),
-      'react-native': resolve(uiModules, 'react-native-web'),
-    },
+    ...browserFixtureResolution,
   });
   const browser = await chromium.launch({ headless: true });
   try {

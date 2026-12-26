@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { dirname, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { browserFixtureResolution } from './browserFixtureResolution.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-const requireUi = createRequire(new URL('../../../apps/ui/package.json', import.meta.url));
-const uiPackage = name => dirname(requireUi.resolve(`${name}/package.json`));
 
 async function bundleFixture() {
   const { outputFiles } = await build({
@@ -60,9 +58,7 @@ async function bundleFixture() {
     },
     bundle: true, write: false, jsx: 'automatic', conditions: ['happier-source', 'browser'],
     define: { 'process.env.NODE_ENV': '"production"' },
-    alias: { react: uiPackage('react'), 'react-dom': uiPackage('react-dom'),
-      'react-native': uiPackage('react-native-web'),
-      'react-native-svg': requireUi.resolve('react-native-svg/lib/module/elements.web.js') },
+    ...browserFixtureResolution,
   });
   return outputFiles[0].text;
 }
