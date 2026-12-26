@@ -620,6 +620,7 @@ function PushedPhonePopover(props: PopoverShellProps & Readonly<{ stack: PhoneSh
         open: props.open,
         title: props.sheetHeader === 'none' ? undefined : props.accessibilityLabel,
         subtitle: props.sheetSubtitle,
+        footer: props.sheetFooter,
         onRequestClose: props.onRequestClose,
         render,
     });
@@ -694,7 +695,7 @@ function PhonePopoverSheet(props: PopoverShellProps) {
             closeButtonTestID="popover-sheet.close"
             // Done replaces the close control, so it stays on the title's row (a phone stacks context actions).
             completion={pushed ? undefined : props.sheetHeaderAction}
-            footer={pushed ? undefined : props.sheetFooter}
+            footer={pushed ? pushed.footer : props.sheetFooter}
             onClose={props.onRequestClose && (pushed || !props.sheetHeaderAction) ? closeSheet : undefined}
             style={heldHeight === undefined ? { maxHeight: frameHeight } : { maxHeight: frameHeight, height: heldHeight }}
             bodyStyle={{ flexGrow: heldHeight === undefined ? 0 : 1, paddingLeft: insets.left, paddingRight: insets.right }}

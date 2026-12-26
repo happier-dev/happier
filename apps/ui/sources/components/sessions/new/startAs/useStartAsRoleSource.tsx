@@ -62,7 +62,7 @@ export function useStartAsRoleSource(serverId?: string | null, options?: Readonl
                       facts={[
                         {
                           id: 'model',
-                          label: t('newSession.startAs.model'),
+                          label: t('roles.settings.engineTitle'),
                           value: item.engineLabel,
                           ...(item.engineIcon
                             ? { glyph: item.engineIcon }

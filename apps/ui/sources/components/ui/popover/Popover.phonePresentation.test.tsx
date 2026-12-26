@@ -269,6 +269,30 @@ describe('Popover phone presentation', () => {
         expect(onClose).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps Start as actions outside the scrolling facts and restores the menu footer on Back', async () => {
+        const { StartAsPicker } = await import('@/components/sessions/new/startAs/StartAsPicker');
+        const onChoose = vi.fn();
+        const planner = { kind: 'role', id: 'planner', title: 'Planner', summary: 'Plan work', mark: null, details: { sections: [] } } as const;
+        const screen = await renderScreen(
+            <Popover open phonePresentation="sheet" accessibilityLabel="Start as" sheetFooter={<Text testID="menu-footer">Menu</Text>}>
+                {bounds => <StartAsPicker presentation="sheet" maxHeight={bounds.maxHeight}
+                    sections={[{ id: 'roles', title: 'Roles', source: { status: 'ready', rows: [planner] } }]}
+                    recent={[]} selected={null} composerFacts={[]} onChoose={onChoose} onEditAll={() => {}} onRequestClose={() => {}} />}
+            </Popover>,
+        );
+        await screen.pressByTestIdAsync('start-as-row:role:planner:details');
+        const body = screen.findHostByTestId('modal-card-body-scroll')!;
+        expect(body.findAllByProps({ testID: 'start-as-details-step' }).length).toBeGreaterThan(0);
+        expect(body.findAllByProps({ testID: 'start-as-details.use' })).toHaveLength(0);
+        expect(screen.findHostByTestId('modal-card-footer')?.findAllByProps({ testID: 'start-as-details.use' }).length).toBeGreaterThan(0);
+        expect(screen.findByTestId('menu-footer')).toBeNull();
+        await screen.pressByTestIdAsync('popover-sheet.back');
+        expect(screen.findByTestId('menu-footer')).not.toBeNull();
+        await screen.pressByTestIdAsync('start-as-row:role:planner:details');
+        await screen.pressByTestIdAsync('start-as-details.use');
+        expect(onChoose).toHaveBeenCalledWith(planner);
+    });
+
     it('pushes a sheet popover opened from inside a phone sheet into that sheet, with a Back that returns to it', async () => {
         const parentClose = vi.fn();
         function Menu() {

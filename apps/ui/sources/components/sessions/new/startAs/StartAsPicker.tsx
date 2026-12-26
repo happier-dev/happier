@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/selectionList';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 
 import { StartAsDetailsBody } from './StartAsDetails';
@@ -293,25 +294,51 @@ export function StartAsPicker(props: StartAsPickerProps) {
   );
 
   const details = detailRow ? (
-    <StartAsDetailsStep
-      row={detailRow}
-      composerFacts={props.composerFacts}
-      onUse={() => choose(detailRow)}
-      onEdit={
-        detailRow.onEdit
-          ? () => {
-              detailRow.onEdit?.();
-              onRequestClose();
-            }
-          : undefined
-      }
-    />
+    <View testID="start-as-details-step" style={styles.step}>
+      <StartAsDetailsBody row={detailRow} composerFacts={props.composerFacts} />
+    </View>
   ) : null;
+  const applyDetails = useEventCallback(() => {
+    if (detailRow) choose(detailRow);
+  });
+  const editDetails = useEventCallback(() => {
+    detailRow?.onEdit?.();
+    onRequestClose();
+  });
+  // The sheet subscribes to its chrome, so keep its footer stable while the same row is open.
+  const footer = React.useMemo(
+    () => detailRow ? (
+      <View style={styles.stepFooter}>
+        {detailRow.onEdit ? (
+          <HappierPressable
+            testID="start-as-details.edit"
+            accessibilityRole="link"
+            onPress={editDetails}
+          >
+            <Text style={styles.footerLink}>
+              {t('newSession.startAs.edit', { title: detailRow.title })}
+            </Text>
+          </HappierPressable>
+        ) : (
+          <View />
+        )}
+        <RoundButton
+          testID="start-as-details.use"
+          size="normal"
+          title={t('newSession.startAs.use', { title: detailRow.title })}
+          disabled={detailRow.unavailable !== undefined}
+          onPress={applyDetails}
+        />
+      </View>
+    ) : null,
+    [detailRow, editDetails, applyDetails, styles],
+  );
   // In a phone sheet the details are a pushed view (its band carries Back and the row's name); elsewhere a step.
   usePhoneSheetPush({
     stack: pushStack ?? NOOP_PUSH_STACK,
     open: pushStack !== null && detailRow !== null,
     title: detailRow?.title,
+    footer,
     onRequestClose: closeDetails,
     render: () => details,
   });
@@ -369,52 +396,9 @@ export function StartAsPicker(props: StartAsPickerProps) {
             <Text style={styles.backText}>{detailRow.title}</Text>
           </HappierPressable>
           {details}
+          <View style={styles.localFooter}>{footer}</View>
         </View>
       ) : null}
-    </View>
-  );
-}
-
-/** The phone details step: the same details body, then "Edit …" and the one primary, "Use …". */
-function StartAsDetailsStep(
-  props: Readonly<{
-    row: StartAsRow;
-    composerFacts: ReadonlyArray<StartAsFact>;
-    onUse: () => void;
-    onEdit?: () => void;
-  }>,
-) {
-  const styles = stylesheet;
-  return (
-    <View testID="start-as-details-step" style={styles.step}>
-      <View style={styles.stepBody}>
-        <StartAsDetailsBody
-          row={props.row}
-          composerFacts={props.composerFacts}
-        />
-      </View>
-      <View style={styles.stepFooter}>
-        {props.onEdit ? (
-          <HappierPressable
-            testID="start-as-details.edit"
-            accessibilityRole="link"
-            onPress={props.onEdit}
-          >
-            <Text style={styles.footerLink}>
-              {t('newSession.startAs.edit', { title: props.row.title })}
-            </Text>
-          </HappierPressable>
-        ) : (
-          <View />
-        )}
-        <RoundButton
-          testID="start-as-details.use"
-          size="normal"
-          title={t('newSession.startAs.use', { title: props.row.title })}
-          disabled={props.row.unavailable !== undefined}
-          onPress={props.onUse}
-        />
-      </View>
     </View>
   );
 }
@@ -458,15 +442,13 @@ const stylesheet = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
   },
-  stepBody: {
-    flex: 1,
-    minHeight: 0,
-  },
   stepFooter: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: theme.space.s12,
+  },
+  localFooter: {
     paddingHorizontal: theme.space.s16,
     paddingVertical: theme.space.s12,
     borderTopWidth: StyleSheet.hairlineWidth,

@@ -15,13 +15,15 @@ export type PhoneSheetPushEntry = Readonly<{
     /** The pushed view's name in the sheet's band; absent when the content draws its own header. */
     title?: string;
     subtitle?: string;
+    /** Pinned under the scrolling body by the sheet. */
+    footer?: React.ReactNode;
     /** The pushed popover's own close: Back, Escape and the hardware back, and its content's close. */
     close: () => void;
     render: (renderProps: PopoverRenderProps) => React.ReactNode;
 }>;
 
 /** What the sheet's chrome draws for the top pushed view (identity changes only when these do). */
-export type PhoneSheetPushChrome = Readonly<{ key: string; title?: string; subtitle?: string }>;
+export type PhoneSheetPushChrome = Pick<PhoneSheetPushEntry, 'key' | 'title' | 'subtitle' | 'footer'>;
 
 export type PhoneSheetPushStack = Readonly<{
     set: (entry: PhoneSheetPushEntry) => void;
@@ -43,8 +45,9 @@ export function createPhoneSheetPushStack(): PhoneSheetPushStack {
     const publish = () => {
         list = [...entries.values()];
         const top = list[list.length - 1];
-        const next = top ? { key: top.key, title: top.title, subtitle: top.subtitle } : null;
-        if (next?.key !== chrome?.key || next?.title !== chrome?.title || next?.subtitle !== chrome?.subtitle) chrome = next;
+        const next = top ? { key: top.key, title: top.title, subtitle: top.subtitle, footer: top.footer } : null;
+        if (next?.key !== chrome?.key || next?.title !== chrome?.title || next?.subtitle !== chrome?.subtitle
+            || next?.footer !== chrome?.footer) chrome = next;
         version += 1;
         for (const listener of listeners) listener();
     };
@@ -161,6 +164,7 @@ const AnchoredPushedView = React.memo(function AnchoredPushedView(props: Readonl
             <View testID="popover-push.view" style={props.shown ? undefined : PUSHED_UNDER}>
                 {/* Its Back row names the view, as a sheet's band does, so the content drops its own title. */}
                 {entry.render({ ...props.renderProps, presentation: 'sheet', pushesSubmenus: true, requestClose: entry.close })}
+                {entry.footer}
             </View>
         </PhonePushedViewContext.Provider>
     );
@@ -175,6 +179,7 @@ export function usePhoneSheetPush(input: Readonly<{
     open: boolean;
     title?: string;
     subtitle?: string;
+    footer?: React.ReactNode;
     onRequestClose?: () => void;
     render: (renderProps: PopoverRenderProps) => React.ReactNode;
 }>): void {
@@ -190,7 +195,7 @@ export function usePhoneSheetPush(input: Readonly<{
             stack.remove(key);
             return;
         }
-        stack.set({ key, title: input.title, subtitle: input.subtitle, close, render: input.render });
+        stack.set({ key, title: input.title, subtitle: input.subtitle, footer: input.footer, close, render: input.render });
     });
     React.useLayoutEffect(() => () => stack.remove(key), [stack, key]);
 }
