@@ -3573,6 +3573,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.choose": "Выбрать…",
   "plugins.design.ui.chooseAConnectedMachineWith": "Чтобы экспортировать PDF, выберите подключённую машину с управляемым Chromium.",
   "plugins.design.ui.chooseACsvOrJson": "Выберите файл CSV или JSON либо вставьте строки, чтобы увидеть здесь каждый слайд.",
+  "plugins.design.ui.chooseAFolder": "Выбрать папку",
   "plugins.design.ui.chooseAFolderNameThat": "Выберите имя папки, которое подходит для Windows, macOS и Linux.",
   "plugins.design.ui.chooseALibrary": "Выберите библиотеку",
   "plugins.design.ui.chooseAPngJpegWebp": "Выберите изображение PNG, JPEG, WebP, GIF или SVG.",

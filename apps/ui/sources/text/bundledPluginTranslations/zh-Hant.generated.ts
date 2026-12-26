@@ -3573,6 +3573,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.choose": "選擇…",
   "plugins.design.ui.chooseAConnectedMachineWith": "若要匯出 PDF，請選擇具有受管理 Chromium 的已連線機器。",
   "plugins.design.ui.chooseACsvOrJson": "選擇 CSV 或 JSON 檔案，或貼上列，即可在此查看每張投影片。",
+  "plugins.design.ui.chooseAFolder": "選擇資料夾",
   "plugins.design.ui.chooseAFolderNameThat": "請選擇在 Windows、macOS 和 Linux 上都可用的資料夾名稱。",
   "plugins.design.ui.chooseALibrary": "選擇資料庫",
   "plugins.design.ui.chooseAPngJpegWebp": "請選擇 PNG、JPEG、WebP、GIF 或 SVG 圖片。",

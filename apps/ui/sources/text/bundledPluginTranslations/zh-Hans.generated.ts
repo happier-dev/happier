@@ -3573,6 +3573,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.choose": "选择…",
   "plugins.design.ui.chooseAConnectedMachineWith": "要导出 PDF，请选择带有托管 Chromium 的已连接机器。",
   "plugins.design.ui.chooseACsvOrJson": "选择 CSV 或 JSON 文件，或粘贴行，即可在此查看每张幻灯片。",
+  "plugins.design.ui.chooseAFolder": "选择文件夹",
   "plugins.design.ui.chooseAFolderNameThat": "请选择在 Windows、macOS 和 Linux 上都可用的文件夹名称。",
   "plugins.design.ui.chooseALibrary": "选择库",
   "plugins.design.ui.chooseAPngJpegWebp": "请选择 PNG、JPEG、WebP、GIF 或 SVG 图片。",
