@@ -6,7 +6,8 @@ const ownTexts = new Set([
 ]);
 
 type Shape = { kind: 'same'; value: unknown } | { kind: 'number' | 'date' | 'text' | 'bigint' }
-    | { kind: 'parts'; keys: readonly (string | symbol)[]; shapes: readonly Shape[]; list: boolean };
+    | { kind: 'list'; shapes: readonly Shape[] }
+    | { kind: 'object'; template: Readonly<Record<PropertyKey, unknown>>; fields: ReadonlyArray<readonly [PropertyKey, Shape]> };
 
 const number: Shape = { kind: 'number' };
 const bigint: Shape = { kind: 'bigint' };
@@ -37,7 +38,13 @@ function shapeOf(value: unknown, name: string | symbol, keepSymbols: boolean): S
     if (value instanceof Date) return date;
     const keys = ownKeys(value, keepSymbols);
     const shapes = keys.map(key => shapeOf(Reflect.get(value, key), Array.isArray(value) ? name : key, keepSymbols));
-    return shapes.every(shape => shape.kind === 'same') ? { kind: 'same', value } : { kind: 'parts', keys, shapes, list: Array.isArray(value) };
+    if (shapes.every(shape => shape.kind === 'same')) return { kind: 'same', value };
+    if (Array.isArray(value)) return { kind: 'list', shapes };
+    const fields = keys.map((key, index) => [key, shapes[index]!] as const);
+    // Install the whole shape once. Adding wide rows' fields individually
+    // makes V8 store a property dictionary for every replayed row.
+    const template = Object.fromEntries(fields.map(([key, shape]) => [key, shape.kind === 'same' ? shape.value : undefined]));
+    return { kind: 'object', template, fields: fields.filter(([, shape]) => shape.kind !== 'same') };
 }
 
 /**
@@ -53,6 +60,15 @@ export class PackedRows<Row extends object> {
     length = 0;
 
     constructor(private readonly keepSymbols = false) {}
+
+    clear(): void {
+        this.blocks.length = 0;
+        this.shapes.length = 0;
+        this.shapeIndex.clear();
+        this.symbolIndices.clear();
+        this.open = createOpenBlock();
+        this.length = 0;
+    }
 
     add(row: Row): number {
         const { open } = this;
@@ -119,11 +135,10 @@ export class PackedRows<Row extends object> {
                 case 'date': return new Date(block.numbers[nextNumber++]!);
                 case 'bigint': return BigInt(block.texts[nextText++]!);
                 case 'text': return block.texts[nextText++]!;
-                case 'parts': {
-                    const { keys, shapes } = shape;
-                    if (shape.list) return shapes.map(build);
-                    const parts: Record<string | symbol, unknown> = {};
-                    for (let part = 0; part < keys.length; part++) parts[keys[part]!] = build(shapes[part]!);
+                case 'list': return shape.shapes.map(build);
+                case 'object': {
+                    const parts = { ...shape.template };
+                    for (const [key, field] of shape.fields) parts[key] = build(field);
                     return parts;
                 }
             }

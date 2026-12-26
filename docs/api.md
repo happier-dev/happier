@@ -3881,6 +3881,8 @@ Success and failure both release the entry, so a later request captures fresh
 facts rather than reusing a finished response.
 Accounting totals and series buckets reuse the event counts from reconciliation
 and yield within long projections so other Home requests can make progress.
+Replay releases captured history after the last conversation and report lookup.
+Contribution pages and totals use the folded operands from that point on.
 Raw contributions default to omitted. Presence of `contributionQueries` opts into
 compact slice delivery: an empty list requests no raw rows; a subset of `queries`
 requests detail only for those slices. Each compact result retains its rendered

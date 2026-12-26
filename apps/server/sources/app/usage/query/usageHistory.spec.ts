@@ -42,6 +42,19 @@ const sources = (rows: readonly Row[], options: Read) => project(rows, options).
 const totals = (rows: readonly ScopedUsageContribution[]) => rows.map(row => row.tokens.total);
 
 describe('the history of a period', () => {
+    it('releases captured rows after replaying every conversation, before publishing any population', () => {
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: noon, endMs: noon + minute } });
+        const history = new UsageHistory([{ query, timeZoneOffsetsMinutes: [0], single: true, paged: true, modelOrder: false }]);
+        history.add(Array.from({ length: 64 }, (_, index) => toScopedUsageEventRow(reply(`reply-${String(index).padStart(2, '0')}`, noon + index))));
+        const steps = history.project(undefined, () => false);
+        let next = steps.next();
+        expect(next.done).toBe(false);
+        expect(history['rows'].length).toBe(0);
+        while (!next.done) next = steps.next();
+        expect(next.value[0]?.detail?.length).toBe(64);
+        expect(next.value[0]?.totalContributions[0]?.eventCount).toBe(64);
+    });
+
     it.each(['replies', 'reports'])('holds a long history of %s in a fraction of the memory of its rows', kind => {
         setFlagsFromString('--expose_gc');
         const collect = runInNewContext('gc') as () => void;

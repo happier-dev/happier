@@ -360,6 +360,7 @@ export class UsageHistory {
                 .map(row => ({ row, order: orderOf(counted[ranks.get(row.id)!]!) })) };
     }
 
+    /** Consume the captured history, keeping only folded operands for delivery. */
     *project(native: NativeUsageCoverageFacts | undefined, shouldYield: () => boolean): Generator<void, UsageAnalyticsPopulation[], void> {
         for (const fold of this.folds) {
             fold.start(native);
@@ -389,6 +390,14 @@ export class UsageHistory {
                 if (shouldYield()) yield;
             }
         }
+        // All released-report lookbacks and conversation replays are finished.
+        // Ordered pages and totals below use the separate folded contributions.
+        this.rows.clear();
+        this.conversations.clear();
+        this.witnesses.clear();
+        this.bridges.clear();
+        this.previousReportUpdate.clear();
+        releasedByScope.clear();
         const populations: UsageAnalyticsPopulation[] = [];
         for (const fold of this.folds) {
             populations.push(yield* fold.value(shouldYield));
