@@ -53,12 +53,13 @@ After the update, open the app once if your Account is encrypted. Scheduled work
 from 0.2 waits until then, and then goes on by itself.
 
 - **SQLite and PostgreSQL:** an interrupted upgrade goes on at the next start.
-- **MySQL:** an interrupted upgrade can't go on, so you need a backup:
+  A large SQLite Home can take about two minutes to upgrade. Let it finish before stopping the server.
+- **MySQL:** a migration step interrupted partway through requires a backup:
   1. Stop all Happier servers.
   2. Make a backup of the database.
-  3. Update and start one 0.3 server. The upgrade can take several minutes, about
-     ten on a slow disk. Don't stop the server or the database before it finishes.
-  4. If it was stopped anyway, restore the backup and start 0.3 again.
+  3. Update and start one 0.3 server. Allow up to 15 minutes for the upgrade.
+     Don't stop the server or the database before it finishes.
+  4. If Happier says a migration was interrupted, restore the backup and start 0.3 again.
 
 ## Updates
 

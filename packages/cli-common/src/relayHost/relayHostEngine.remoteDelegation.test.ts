@@ -13,7 +13,7 @@ function renderRemoteUninstallFailureEnvelope(message: string): string {
 }
 
 describe('RelayHostEngine remote installation ownership', () => {
-  it('delegates installation to the canonical remote CLI installer', async () => {
+  it('lets the remote CLI finish the install after the SSH command deadline', async () => {
     const installedComponents: string[] = [];
     const commands: string[] = [];
     const engine = createRelayHostEngine({
@@ -26,9 +26,11 @@ describe('RelayHostEngine remote installation ownership', () => {
           versionId: 'cli-dev-1',
         };
       },
-      runRemoteText: async ({ remoteCommand }) => {
+      runRemoteText: async ({ remoteCommand, timeoutMs }) => {
         commands.push(remoteCommand);
         if (remoteCommand.includes('relay host install')) {
+          // Simulate a remote migration still running when the SSH default expires.
+          if (timeoutMs !== null) throw new Error('SSH command timed out after 60000 ms');
           return {
             status: 0,
             stdout: `${JSON.stringify({

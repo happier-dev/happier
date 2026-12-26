@@ -362,7 +362,7 @@ async function buildSshRunner(ssh: SystemTaskSshConnectionConfig, signal?: Abort
   const auth = resolveOpenSshAuth(ssh);
   return {
     knownHostsMode,
-    runRemoteText: async (remoteCommand: string) => {
+    runRemoteText: async (remoteCommand: string, timeoutMs?: number | null) => {
       ensureTrustedHostKeySeeded(ssh, knownHostsMode, writeKnownHostsTextSync);
       return await runOpenSshRemoteCommand({
         sshBin: 'ssh',
@@ -376,6 +376,7 @@ async function buildSshRunner(ssh: SystemTaskSshConnectionConfig, signal?: Abort
         connectTimeoutSec: 10,
         serverAliveIntervalSec: 15,
         serverAliveCountMax: 3,
+        timeoutMs,
         ...(signal ? { signal } : {}),
         rejectOnNonZero: false,
         errorPrefix: `Relay host SSH command failed for ${ssh.target}`,
@@ -591,7 +592,7 @@ export async function runRelayHostSubcommand(
           const resolveRemoteReleaseTarget = createMemoizedResolveRemoteReleaseTarget(runner);
           return createRelayHostEngine({
             resolveRemoteReleaseTarget: async () => await resolveRemoteReleaseTarget(),
-            runRemoteText: async ({ remoteCommand }) => await runner.runRemoteText(remoteCommand),
+            runRemoteText: async ({ remoteCommand, timeoutMs }) => await runner.runRemoteText(remoteCommand, timeoutMs),
             copyLocalDirectoryToRemote: async ({ localPath, remotePath }) => {
               await runner.copyLocalDirectoryToRemote(localPath, remotePath);
             },
@@ -711,7 +712,7 @@ export async function runRelayHostSubcommand(
           const override = resolveTestFirstPartyPayloadOverride();
           const engine = createRelayHostEngine({
             resolveRemoteReleaseTarget: async () => await resolveRemoteReleaseTarget(),
-            runRemoteText: async ({ remoteCommand }) => await runner.runRemoteText(remoteCommand),
+            runRemoteText: async ({ remoteCommand, timeoutMs }) => await runner.runRemoteText(remoteCommand, timeoutMs),
             copyLocalDirectoryToRemote: async ({ localPath, remotePath }) => {
               await runner.copyLocalDirectoryToRemote(localPath, remotePath);
             },
@@ -926,7 +927,7 @@ export async function runRelayHostSubcommand(
           const resolveRemoteReleaseTarget = createMemoizedResolveRemoteReleaseTarget(runner);
           return createRelayHostEngine({
             resolveRemoteReleaseTarget: async () => await resolveRemoteReleaseTarget(),
-            runRemoteText: async ({ remoteCommand }) => await runner.runRemoteText(remoteCommand),
+            runRemoteText: async ({ remoteCommand, timeoutMs }) => await runner.runRemoteText(remoteCommand, timeoutMs),
             copyLocalDirectoryToRemote: async ({ localPath, remotePath }) => {
               await runner.copyLocalDirectoryToRemote(localPath, remotePath);
             },

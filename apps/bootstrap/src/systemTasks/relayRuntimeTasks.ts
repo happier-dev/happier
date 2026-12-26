@@ -179,6 +179,7 @@ async function runRemoteTextCapture(
   remoteCommand: string,
   knownHostsMode?: 'app' | 'system',
   signal?: AbortSignal,
+  timeoutMs?: number | null,
 ): Promise<CommandExecutionResult> {
   const sshWithPassword = ssh as SshConnectionWithPasswordConfig;
   const knownHosts = resolveKnownHostsConfig(sshWithPassword, knownHostsMode);
@@ -194,6 +195,7 @@ async function runRemoteTextCapture(
     knownHostsMode: knownHosts.mode,
     knownHostsPath: knownHosts.mode === 'app' ? knownHosts.path : undefined,
     remoteCommand: ['bash', '-lc', safeBashSingleQuote(remoteCommand)],
+    timeoutMs,
     ...(signal ? { signal } : {}),
     rejectOnNonZero: false,
     errorPrefix: `SSH command failed for ${sshWithPassword.target}`,
@@ -296,7 +298,8 @@ function buildRelayHostEngineDeps(params: Readonly<{
         arch: normalizeRemoteReleaseArch(parsed?.arch),
       };
     },
-    runRemoteText: async ({ ssh, remoteCommand, knownHostsMode, signal }) => await runRemoteTextCapture(ssh, remoteCommand, knownHostsMode, signal),
+    runRemoteText: async ({ ssh, remoteCommand, knownHostsMode, signal, timeoutMs }) =>
+      await runRemoteTextCapture(ssh, remoteCommand, knownHostsMode, signal, timeoutMs),
     copyLocalDirectoryToRemote: async ({ ssh, localPath, remotePath, knownHostsMode, signal }) => await copyLocalDirectoryToRemoteCapture({ ssh, localPath, remotePath, knownHostsMode, signal }),
     installRemoteComponent: async ({ componentId, channel, ssh, knownHostsMode, installerBinaryPath, remoteHomeDir, signal }) => {
       const result = await installRemoteFirstPartyComponent({

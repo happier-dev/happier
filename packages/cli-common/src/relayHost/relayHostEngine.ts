@@ -189,6 +189,7 @@ type RemoteDeps = Readonly<{
     ssh: SystemTaskSshConnectionConfig;
     remoteCommand: string;
     knownHostsMode?: 'app' | 'system';
+    timeoutMs?: number | null;
     signal?: AbortSignal;
   }>) => Promise<RelayHostRemoteCommandResult>;
   copyLocalDirectoryToRemote: (params: Readonly<{
@@ -2286,6 +2287,8 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const result = await deps.runRemoteText({
       ssh: params.ssh,
       knownHostsMode,
+      // Let the remote installer finish its migrations or report its own result.
+      timeoutMs: null,
       remoteCommand: buildRemoteBootstrapCommand({
         label: 'relay.runtime.install',
         serverUrl: DEFAULT_HAPPIER_CLOUD_SERVER_URL,
