@@ -1,5 +1,7 @@
 import * as React from 'react';
+import { View } from 'react-native';
 
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
@@ -21,8 +23,10 @@ export type FilesystemBrowserProps = FilesystemBrowserListProps & Readonly<{
 export function FilesystemBrowser(props: FilesystemBrowserProps): React.ReactElement {
     const retryLabel = props.retryLabel ?? props.inlineRetryLabel;
     const centeredLoadingLabel = props.loadingLabelCentered ?? props.loadingLabel;
+    // Between a header and a footer the browser's own state sits in their sheet, on the sheet's own inset.
     const retainListComposition = (state: React.ReactElement) => props.listHeader || props.listFooter || props.listEmpty
-        ? <FilesystemBrowserList {...props} listEmpty={props.listEmpty ?? state} /> : state;
+        ? <FilesystemBrowserList {...props} listEmpty={props.listEmpty
+            ?? <View style={{ flex: 1, paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx }}>{state}</View>} /> : state;
 
     if (props.listEmpty && props.nodes.length === 0) return retainListComposition(props.listEmpty);
 
