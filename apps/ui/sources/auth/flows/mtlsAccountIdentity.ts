@@ -55,10 +55,12 @@ export async function beginMtlsIdentityConnection(input: MtlsIdentityConnectionI
     if (!target || gateway?.status !== 'ready') {
         return { kind: 'failed', reason: 'destination_unavailable' };
     }
-    const webOrigin = Platform.OS === 'web' ? globalThis.location?.origin : undefined;
-    if (Platform.OS === 'web' && !webOrigin) return { kind: 'failed', reason: 'destination_unavailable' };
+    const desktopHost = desktopHostKind();
+    const isWebBrowser = Platform.OS === 'web' && desktopHost !== 'tauri';
+    const webOrigin = isWebBrowser ? globalThis.location?.origin : undefined;
+    if (isWebBrowser && !webOrigin) return { kind: 'failed', reason: 'destination_unavailable' };
     const browserOrigin = webOrigin && webOrigin !== new URL(gateway.applicationUrl).origin ? webOrigin : null;
-    if (browserOrigin && desktopHostKind() !== null) return { kind: 'failed', reason: 'destination_unavailable' };
+    if (browserOrigin && desktopHost !== null) return { kind: 'failed', reason: 'destination_unavailable' };
     const currentTarget = () => {
         input.assertCurrent();
         const current = resolveHomeAuthenticationTarget(homeTarget);

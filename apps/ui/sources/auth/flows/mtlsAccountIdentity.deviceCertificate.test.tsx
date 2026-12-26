@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -66,7 +67,7 @@ beforeEach(() => {
 });
 afterEach(resetRuntimeFetch);
 
-async function connect(signal?: AbortSignal) {
+async function connect(signal?: AbortSignal, intent: 'connect' | 'replace' = 'connect') {
     const profile = await adoptHomeProfile({
         descriptor: { v: 1, homeServerIdentityId: homeId, revision: 1, canonicalServerUrl: gateway, endpoints: [{ kind: 'https', url: gateway }] },
         source: 'url', descriptorAuthority: 'current_connection_observation',
@@ -74,7 +75,7 @@ async function connect(signal?: AbortSignal) {
     const request: ServerAccountResponseRequest = async () => { throw new Error('Nothing is claimed before the person confirms'); };
     return beginMtlsIdentityConnection({
         scope: { serverId: profile.id, accountId }, credentials: { token: createAccountTokenForTests(accountId) },
-        request, assertCurrent() {}, intent: 'connect', signal,
+        request, assertCurrent() {}, intent, signal,
     });
 }
 
@@ -121,5 +122,24 @@ it('keeps nothing when the Home refuses the chosen certificate, or when the pers
         expect(checks).toHaveLength(1);
     } finally {
         await screen.unmount();
+    }
+});
+
+it.each(['connect', 'replace'] as const)('previews %s with the saved certificate in the installed desktop app', async (intent) => {
+    const os = Object.getOwnPropertyDescriptor(Platform, 'OS');
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+    vi.stubGlobal('location', { origin: 'http://tauri.localhost' });
+    try {
+        answer = () => Response.json({ success: true, pending: 'pending-code', intent, identity: { displayName: 'Maya' } });
+        device.saved.add(gateway);
+        const preview = await connect(undefined, intent);
+        expect(preview).toMatchObject({ kind: 'confirm', intent, displayName: 'Maya' });
+        if (preview.kind !== 'confirm') throw new Error('Expected a certificate preview');
+        preview.cancel();
+        await expect(preview.confirm()).resolves.toEqual({ kind: 'cancelled' });
+    } finally {
+        if (os) Object.defineProperty(Platform, 'OS', os);
+        vi.unstubAllGlobals();
     }
 });
