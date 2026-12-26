@@ -38,7 +38,7 @@ export function filterProviderIdsByScenarioRegistry(input: {
   scenarioSelectionRaw: string;
 }): Promise<string[]>;
 export function buildProviderChildEnv(input: {
-  baseEnv: NodeJS.ProcessEnv;
+  baseEnv: Readonly<Record<string, string | undefined>>;
   tokenLedgerPath: string | null;
 }): NodeJS.ProcessEnv;
 export function mergeTokenLedgersFromPaths(input: { paths: string[] }): Promise<ProvidersParallelMergedTokenLedgers>;

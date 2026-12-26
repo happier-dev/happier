@@ -31,7 +31,7 @@ describe('real CLI check selection', () => {
 
   it('uses the low-cost model unless the environment names one', async () => {
     const readModels = async () => [{ id: 'large', costTier: 'standard' }, { id: 'small', costTier: 'low' }];
-    const resolve = (agentId: 'codex' | 'cursor' | 'gemini', env: NodeJS.ProcessEnv = {}) => resolveCheckModelId({ agentId, env, readModels });
+    const resolve = (agentId: 'codex' | 'cursor' | 'gemini', env: Record<string, string> = {}) => resolveCheckModelId({ agentId, env, readModels });
     await expect(resolve('codex')).resolves.toBe('small');
     await expect(resolve('gemini')).resolves.toBe('gemini-2.5-flash-lite');
     await expect(resolve('cursor')).resolves.toBeNull();
