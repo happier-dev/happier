@@ -8,6 +8,7 @@ import { addSealingAccountHomeForTests, captureFixtureServerCredentialScope } fr
 import { createArtifactShareHome } from '@/dev/testkit/harness/artifactShareHome';
 import { createAccountTokenForTests, createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { serveItemShareRecord } from '@/dev/testkit/harness/itemShareRecordHome';
+import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { nameArtifactProjectSourceV1, projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { encodeBase64 } from '@/encryption/base64';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -125,6 +126,22 @@ describe('App Artifacts and the owner\'s own record of whom they shared with', (
         const row = f.rows.get(recorded)!;
         await expect(reader.decryptHeader(String(row.header))).resolves.toMatchObject({ title: 'Earlier Team document' });
         await expect(reader.decryptBody(String(row.body))).resolves.toMatchObject({ body: 'Earlier Team document' });
+    });
+
+    it('delivers the receipt of a deployment to somebody the owner shared only its Environment with, and to nobody else the Home lists', async () => {
+        const f = await fixture();
+        const link = await f.create('Database', false, { kind: 'deployment-target-link.v1' });
+        // The header the owner's computer writes: createDeploymentArtifactForHost names the Project, the link and the Environment.
+        const receipt = await f.create('Release', false, nameArtifactProjectSourceV1({ ...createDeploymentReceiptArtifactHeaderV1('Release', { steps: [] }),
+            targetLinkArtifactId: link, environmentId: 'environment-1' }, 'project-1', { kind: 'account', accountId: 'owner' }));
+        f.grants.add('carol'); f.grants.add('dave');
+        const wake = () => prepareOwedArtifactRecipientKeys({ ...f.shared, artifactDataKeys: new Map() });
+        // The Home accepted the share, but the owner's App closed before it could record whom they chose.
+        await wake();
+        expect([link, receipt].map(f.holders)).toEqual([[], []]);
+        await f.choose(link, ['carol']);
+        await wake();
+        expect([link, receipt].map(f.holders)).toEqual([['carol'], ['carol']]);
     });
 
     it('delivers no key of another item that the Home serves under a recorded item\'s id', async () => {

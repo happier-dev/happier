@@ -355,6 +355,10 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
   Finish sharing beside the Team's name. That press writes the entry. Three cases follow:
   - The Project is the person's own: its audience gets the key, and so does anybody they shared the
     item itself with. A receipt also names the content of its target link, whose guests read it.
+    A share of a target link in the App hands over the existing receipts in the same press, after
+    the record is saved. If that fails or the App closes, the next background pass takes them; a
+    share that never reached the record waits until the owner shares again. The computer that
+    writes a new receipt seals it for the recorded people as it creates it.
   - A Team owns it: everybody the Home lists for that Team's Project gets the key. For somebody who didn't give
     it to the Team themselves, that the Team owns it is the Home's word when the content is created.
   - Somebody else owns it, as for a receipt of a member's deploy: that owner gets the key, and

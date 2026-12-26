@@ -9403,6 +9403,23 @@ class Sync {
           this.teamLabelEnvelopeSync.invalidateCoalesced(options);
       }
 
+      /**
+       * After a share whose item other Artifacts follow (a deployment target and its receipts): the owner's record names
+       * the person now, so what the Home still owes them goes out. A failed run changes nothing about the share; the next
+       * ordinary wake takes it.
+       */
+      public deliverArtifactKeysAfterShare = async (scope: ServerAccountScope): Promise<void> => {
+          const context = this.captureTeamEnvelopeRepairContext();
+          if (!context?.encryption || !areServerAccountScopesEqual(context.scope, scope)) return;
+          const queued = this.pendingResourceEnvelopeRepair;
+          // `null` is a queued run for every kind, which includes this one.
+          if (queued !== null) {
+              this.pendingResourceEnvelopeRepair = { scope: context.scope, candidates: {
+                  tasks: false, savedSecrets: false, machinePresets: false, teamLabels: false, ...queued?.candidates, artifacts: true } };
+          }
+          await this.teamResourceEnvelopeSync.invalidateAndAwait({ settleOnFirstAttempt: true }).catch(() => undefined);
+      };
+
       /** Every recovery queue this engine owns; Retry ends their failure backoffs. */
       private ownedSyncUnits(): InvalidateSync[] {
           return [

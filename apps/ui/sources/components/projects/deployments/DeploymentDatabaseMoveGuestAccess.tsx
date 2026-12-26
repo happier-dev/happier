@@ -27,6 +27,7 @@ import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDis
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
+import { sync } from '@/sync/sync';
 import { t } from '@/text';
 
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
@@ -154,6 +155,7 @@ export function DeploymentMoveGuestResult(props: DeploymentMoveGuestResultInput 
         setRetrying(choice.principal.key);
         try {
             const outcome = await shareMoveGuest(props.lifetime, props.artifactId, choice);
+            if (outcome.kind === 'shared') await sync.deliverArtifactKeysAfterShare(props.lifetime.scope);
             setResults(rows => rows.map(row => row.choice.principal.key === choice.principal.key ? { choice, outcome } : row));
         } finally {
             setRetrying(null);
@@ -239,6 +241,8 @@ export async function finishDeploymentMoveGuestSharing(input: Readonly<{
     }
     const results: DeploymentMoveGuestResultRow[] = [];
     for (const choice of guests) results.push({ choice, outcome: await shareMoveGuest(lifetime, artifactId, choice) });
+    // The new target's receipts follow its share: one pass for everybody shared above.
+    if (results.some(row => row.outcome.kind === 'shared')) await sync.deliverArtifactKeysAfterShare(lifetime.scope);
     if (!lifetime.isCurrent()) return;
     if (results.every(row => row.outcome.kind === 'shared')) {
         announceAccessibilityMessage(t('projects.deployments.databaseMoveGuestAllShared', { destination }));

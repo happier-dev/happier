@@ -1877,6 +1877,8 @@ describe('Environment → Database → Move', () => {
     runState?: 'succeeded' | 'failed';
     refuse?: ReadonlySet<string>;
   }>) {
+    // A saved share hands its receipts over through the running App's sync.
+    await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
     const view = await renderDatabase({ moveDestination: true, storedDefinition: true });
     const row = (accountId: string, accessLevel: 'view' | 'edit') => ({ principal: { kind: 'account', accountId },
       display: { name: accountId }, accessLevel, createdByAccountId: view.accountId, createdAt: 1 });

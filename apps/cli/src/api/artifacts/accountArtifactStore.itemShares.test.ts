@@ -196,6 +196,16 @@ describe('Artifacts and the owner\'s own record of whom they shared with', () =>
       expect(f.holders(id)).toEqual(['carol', 'dave']);
     });
 
+    it('seals a new receipt as it is created for the people the owner shared its deployment target with, not for others the Home lists', async () => {
+      const f = await fixture();
+      f.home.grant('carol'); f.home.grant('dave');
+      const deploy = async () => (await deploymentOf(f, { receiptOf: { targetLinkArtifactId: 'link-content' }, environmentId: 'environment-1',
+        content: { header: { kind: 'deployment-receipt.v1', title: 'Release', steps: [] }, body: '{}', prepareRecipients: true } })).artifactId;
+      expect(f.holders(await deploy())).toEqual([]);
+      await f.record(names('link-content', 'carol'));
+      expect(f.holders(await deploy())).toEqual(['carol']);
+    });
+
     it('gives a deployment in somebody else\'s Project to that person, whose device passes it on', async () => {
       const f = await fixture();
       const { artifactId: id } = await deploymentOf(f, { receiptOf: { targetLinkArtifactId: 'link-content', projectOwner: carol } });

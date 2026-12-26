@@ -447,6 +447,22 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       expect((await read(afterRevocation.content.id, member.id)).statusCode).toBe(200);
       expect((await read(afterRevocation.content.id, guest.id)).statusCode).toBe(404);
       expect(await db.artifactKeyEnvelope.count({ where: { artifactId: afterRevocation.content.id, recipientAccountId: guest.id } })).toBe(0);
+
+      // One person on the Link alone: the Home lists every receipt of that Link for them, and the owner's record still decides.
+      const [named, unnamed] = [await currentRecipientAccount(), await currentRecipientAccount()];
+      await db.artifactGrant.createMany({ data: [named, unnamed].map(account => ({ principalKind: 'account' as const,
+        artifactId: destinationContent.id, accountId: account.id, accessLevel: 'view' as const, createdByAccountId: owner.id })) });
+      const owed = ArtifactOwedRecipientCensusPageV1Schema.parse((await app.inject({ method: 'GET', url: '/v1/artifacts/access/recipients/owed',
+        headers: { 'x-test-user-id': owner.id, ...protocolHeaders } })).json());
+      const waiting = (accountId: string) => owed.items.filter(item => item.recipients.some(row => row.recipientAccountId === accountId
+        && row.encryptedDataKey === null)).map(item => item.artifactId).sort();
+      const linkItems = [destinationContent.id, movedReceipt.content.id, afterRevocation.content.id];
+      expect(waiting(named.id)).toEqual(expect.arrayContaining(linkItems));
+      expect(waiting(unnamed.id)).toEqual(waiting(named.id));
+      await createWake(app, owner, { v: 1, kind: 'item_shares', itemKind: 'artifact', items: linkItems.map(id => ({ id,
+        audience: { accountIds: [named.id], teamIds: [], groupIds: [] } })) }).run();
+      expect((await read(afterRevocation.content.id, named.id)).statusCode).toBe(200);
+      expect(await db.artifactKeyEnvelope.count({ where: { recipientAccountId: unnamed.id } })).toBe(0);
     });
   });
 

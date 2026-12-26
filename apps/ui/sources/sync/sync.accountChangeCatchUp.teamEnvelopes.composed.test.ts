@@ -3,6 +3,12 @@ import { ACCOUNT_ID, ACCOUNT_TOKEN, type SyncAccountChangeCatchUpHarness, type S
 import { describe, expect, it } from 'vitest';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { captureFixtureServerCredentialScope } from '@/dev/testkit/harness/accountResourceRecipient';
+import { createArtifactShareHome } from '@/dev/testkit/harness/artifactShareHome';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
+import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { TeamLabelEnvelopeRepairsV1Schema, type TeamLabelEnvelopeBindingV1 } from '@happier-dev/protocol/teams';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -12,6 +18,67 @@ import { createPrivateLabelClientForAccountContext } from '@/sync/ops/privateLab
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 describe('sync AccountChange catch-up projection · Team envelope repair', () => {
+    it.each([200, 503])('hands over the serving receipt while the press that shares its Environment is still saving (owed list answers %s)', async owedStatus => {
+        const homeId = 'srv_environment_share';
+        const secret = new Uint8Array(32).fill(74);
+        const credentials = { token: ACCOUNT_TOKEN, secret: encodeBase64(secret, 'base64url') };
+        const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId: ACCOUNT_ID, homeId, secret });
+        const home = await createArtifactShareHome({ homeId, ownerAccountId: ACCOUNT_ID, currentness });
+        const kv = createAccountKvHttpFixture();
+        const owedReads: string[] = [];
+        await restoreTestAccount({ credentials, accountMode: 'e2ee', serverIdentityId: homeId, physicalRequest: (url, init) => {
+            const { pathname: path } = new URL(url);
+            if (path === '/v1/account/encryption/currentness') return Promise.resolve(jsonResponse(currentness));
+            if (path === '/v1/account/profile') return Promise.resolve(jsonResponse({ id: ACCOUNT_ID, repairCandidates: {
+                artifacts: false, tasks: false, savedSecrets: false, machinePresets: false, teamLabels: false } }));
+            if (path.startsWith('/v1/kv')) return kv.handleFetch(url, init).then(response => response ?? jsonResponse({}));
+            if (path.endsWith('/owed')) {
+                owedReads.push(path);
+                if (owedStatus !== 200) return Promise.resolve(Response.json({}, { status: owedStatus }));
+            }
+            if (/^\/v1\/artifacts\/[^/]+\/access\/grants$/u.test(path) && init?.method === 'PUT') {
+                home.grants.add(JSON.parse(String(init.body)).principal.accountId);
+                return Promise.resolve(jsonResponse({ artifactId: path.split('/')[3], ownerAccountId: ACCOUNT_ID, access: 'owner', changed: true,
+                    grants: [{ principal: { kind: 'account', accountId: 'carol' }, accessLevel: 'view', createdByAccountId: ACCOUNT_ID, createdAt: 1,
+                        display: { name: 'Carol', username: 'carol' } }] }));
+            }
+            return path.startsWith('/v1/artifacts/') || (path === '/v1/artifacts' && init?.method === 'POST') ? home.request(path, init) : undefined;
+        } });
+        const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
+        await waitForHomeGovernance(() => expect(getActiveServerAccountScope()).not.toBeNull());
+        const scope = getActiveServerAccountScope()!;
+        await (syncRuntime as unknown as { teamResourceEnvelopeSync: { awaitQueue(): Promise<void> } }).teamResourceEnvelopeSync.awaitQueue();
+        const { createArtifactWithHeaderViaApi } = await import('./engine/artifacts/syncArtifacts');
+        await captureFixtureServerCredentialScope(scope.serverId);
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const create = (header: Record<string, unknown>) => createArtifactWithHeaderViaApi({ credentials, serverId: scope.serverId, encryption,
+            artifactDataKeys: new Map(), request: home.request, header, body: '{}', savedBy: { kind: 'person', accountId: ACCOUNT_ID }, addArtifact: () => {} });
+        const link = await create({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Database' });
+        const receipt = await create(nameArtifactProjectSourceV1({ ...createDeploymentReceiptArtifactHeaderV1('Release', { steps: [] }),
+            targetLinkArtifactId: link, environmentId: 'environment-1' }, 'project-1', { kind: 'account', accountId: ACCOUNT_ID }));
+        // The Home already lists Dave; the owner never chose him.
+        home.grants.add('dave');
+        owedReads.length = 0;
+
+        const { renderHook } = await import('@/dev/testkit');
+        const { act } = await import('react-test-renderer');
+        const { useDocumentShareController } = await import('@/components/sharing/documents/useDocumentShareController');
+        const hook = await renderHook(() => useDocumentShareController({ artifactId: link, kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, scope }));
+        try {
+            await act(async () => { hook.getCurrent().actions.addPrincipal({ kind: 'account', accountId: 'carol' }); });
+            // The person appears as saved once the press has settled; the receipt is there by then.
+            await waitForHomeGovernance(() => expect(hook.getCurrent().model.grants).toMatchObject([
+                { principal: { key: 'account:carol' }, operation: { kind: 'idle' } }]));
+            expect(owedReads).toContain('/v1/artifacts/access/recipients/owed');
+            expect(owedReads.filter(path => !path.startsWith('/v1/artifacts/'))).toEqual([]);
+            expect(home.holders(link)).toEqual(['carol']);
+            expect(home.holders(receipt)).toEqual(owedStatus === 200 ? ['carol'] : []);
+            expect(hook.getCurrent().issue).toBeUndefined();
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it.each([
         { entity: 'team_group', field: 'name' },
         { entity: 'team_group', field: 'description' },

@@ -3,6 +3,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { CREW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantRowV1, type ArtifactAccessGrantsListResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { flattenWidgetLayoutWidgetsV1, getWidgetSharedInputIssuesV1, readWidgetConnectedAccountPurposeV1, readWidgetSurfaceArtifactV1, WidgetInstanceActionOutputSchemasV1,
     type WidgetInstanceRefV1 } from '@happier-dev/protocol/widgets';
@@ -19,6 +20,7 @@ import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkf
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
 import { useShareViewerProfile } from '../useShareViewerProfile';
+import { sync } from '@/sync/sync';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -167,6 +169,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
     privateChoices: readonly DocumentPrivateChoice[];
 }> {
     const artifactId = input?.artifactId ?? null;
+    const kind = input?.kind;
     const scope = input?.scope ?? null;
     const viewerProfile = useShareViewerProfile(scope);
     const dashboard = input?.kind === 'widget-area-layout.v1';
@@ -320,6 +323,10 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
         const parsed = result?.ok ? ArtifactAccessGrantMutationResponseV1Schema.safeParse(result.result) : null;
         const issue = parsed?.success ? parsed.data.access === null ? presentDocumentShareFailure('artifact_access_revoked') : null
             : presentGrantActionFailure(result);
+        // The receipts of a deployment target follow its share.
+        if (!issue && mutation.actionId === 'artifact.access.grants.set' && kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1) {
+            await sync.deliverArtifactKeysAfterShare(scope);
+        }
         if (current.current !== identity) return issue ? { ok: false, error: issue } : { ok: true };
         setState((previous) => {
             const { [key]: _settled, ...operations } = previous.operations;
@@ -348,7 +355,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
         }
         setRevision((value) => value + 1);
         return issue ? { ok: false, error: issue } : { ok: true };
-    }, [artifactId, execute, identity, scope?.serverId, scope?.accountId, requestedAudience, load, reviewLinked]);
+    }, [artifactId, execute, identity, kind, scope?.serverId, scope?.accountId, requestedAudience, load, reviewLinked]);
 
     const response = input === null ? null : state.response;
     const isOwner = response?.access === 'owner';
