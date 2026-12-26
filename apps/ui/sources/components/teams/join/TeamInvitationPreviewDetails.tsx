@@ -8,7 +8,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { teamRoleDescription, teamRoleLabel } from '@/components/settings/teams/teamLabels';
 import { Icon } from '@/components/ui/icons/Icon';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 
 import { presentTeamsDisabledOnHome } from '@/components/teams/entry/teamAuthenticationFailure';
@@ -210,7 +210,7 @@ export const TeamInvitationFactsLine = React.memo(function TeamInvitationFactsLi
             {FACT_SEPARATOR}
             <Text testID="team-join-preview-expiry" variant="label" style={styles.facts}>
                 {keepWhole(t('teams.join.expiresShort', {
-                    when: formatCalendarDate(preview.expiresAt, getPreferredLanguage()),
+                    when: formatCalendarDate(preview.expiresAt, undefined),
                 }))}
             </Text>
         </Text>

@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { RegistrySourceStatusV1Schema, type RegistrySourceStatusV1 } from '@happier-dev/protocol/registries';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -20,7 +21,7 @@ export function describeRegistrySourceStatus(status: RegistrySourceStatusV1): st
         case 'ok': return '';
         case 'rate_limited': return t('promptLibrary.registriesStatus.limited', {
             time: status.retryAt === undefined ? undefined
-                : new Date(status.retryAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+                : formatWithCachedDateTimeFormatter(status.retryAt, undefined, { hour: '2-digit', minute: '2-digit' }),
         });
         case 'unreachable': return t('promptLibrary.registriesStatus.unreachable');
         case 'github_account_required': return t('settings.connectGithubAccount');

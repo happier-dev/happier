@@ -24,7 +24,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
 import { readPluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { serviceFactsFailure } from './serviceFactsFailure';
 import { useServiceColumnResourceRows } from './useServiceColumnResourceRows';
@@ -88,7 +88,7 @@ function ExceptionSummaryContent({ snapshot, refresh, retainedLastSeen, projecti
       <Item testID="project-deployments.telemetry.exceptions.summary"
         title={typeof count === 'number' ? t('deploymentTelemetry.exceptionSummary.openCount', { count }) : t('deploymentTelemetry.sheet.exceptions')}
         subtitle={t('deploymentTelemetry.exceptionSummary.lastSeen', {
-          time: formatWithCachedDateTimeFormatter(lastSeen, getPreferredLanguage(), { dateStyle: 'medium', timeStyle: 'short' }),
+          time: formatWithCachedDateTimeFormatter(lastSeen, undefined, { dateStyle: 'medium', timeStyle: 'short' }),
         })}
         mode="info"
         showChevron={false}

@@ -1,7 +1,8 @@
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, formatHappierAsOfTime } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 
@@ -10,7 +11,7 @@ import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 
 const JUST_NOW_MS = 60_000;
@@ -89,7 +90,7 @@ export const FilePageDeletionFact = React.memo(function FilePageDeletionFact(pro
     const { theme } = useUnistyles();
     const phone = useSurfaceStateSize() === 'phone';
     const textStyle = DETAILS_TAB_HEADER_METRICS[phone ? 'phone' : 'pane'].meta;
-    const time = props.at === null ? null : formatHappierAsOfTime(props.at, Date.now(), getPreferredLanguage());
+    const time = props.at === null ? null : formatAsOfTime(props.at);
     const text = props.agentName ? (time ? t('files.pane.page.deletedByAt', { agent: props.agentName, time }) : t('files.pane.page.deletedBy', { agent: props.agentName }))
         : time ? t('files.pane.page.deletedAt', { time }) : null;
     const separator = (

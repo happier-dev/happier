@@ -1,7 +1,7 @@
 import type { LocalServicePreviewDiagnosticV1 } from '@happier-dev/protocol/local/services/preview/diagnostics/v1';
 import type { LocalServiceTemporaryProviderV1 } from '@happier-dev/protocol/local/services/public/v1';
 
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { TranslationKey } from '@/text/i18n';
 
@@ -165,7 +165,7 @@ const EXACT_TTL_SECONDS_FORMAT = Object.freeze({
 /** How long a share lasts, exactly, in words ("24 hours"): its sheet and an approval request read the same. */
 export function localServiceShareDurationLabel(ttlMs: number): string {
     if (ttlMs % MINUTE_MS !== 0) {
-        return formatWithCachedNumberFormatter(ttlMs / SECOND_MS, getPreferredLanguage(), EXACT_TTL_SECONDS_FORMAT);
+        return formatWithCachedNumberFormatter(ttlMs / SECOND_MS, undefined, EXACT_TTL_SECONDS_FORMAT);
     }
     if (ttlMs % DAY_MS === 0 && ttlMs > DAY_MS) return t('localServices.publicPreview.ttlOptionDays', { count: ttlMs / DAY_MS });
     if (ttlMs % HOUR_MS === 0) return t('localServices.publicPreview.ttlOptionHours', { count: ttlMs / HOUR_MS });

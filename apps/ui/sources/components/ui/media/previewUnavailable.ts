@@ -1,6 +1,7 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 
 /**
  * Why a preview has no picture, from the owner's typed code (never its message). Every media surface
@@ -46,7 +47,7 @@ export type PreviewUnavailableCard = Readonly<{
 export function previewUnavailableCard(reason: PreviewUnavailable, name: string): PreviewUnavailableCard {
     switch (reason.kind) {
         case 'tooLarge': return { kind: 'empty', iconName: 'image', title: t('hunkReview.imageTooLarge'), retryable: false,
-            ...(reason.sizeBytes !== null ? { reason: formatHappierDataBytes(reason.sizeBytes, { kind: 'storage', locale: getPreferredLanguage() }) } : {}) };
+            ...(reason.sizeBytes !== null ? { reason: formatHappierDataBytes(reason.sizeBytes, { kind: 'storage', locale: getAppFormattingLocale() }) } : {}) };
         case 'unsupported': return { kind: 'empty', iconName: 'image', title: t('hunkReview.imageUnsupported'), retryable: false };
         case 'missing': return { kind: 'empty', iconName: 'image', title: t('hunkReview.imageMissing'), retryable: false };
         case 'unverified': return { kind: 'error', title: t('hunkReview.imageUnreadable'), retryable: false };

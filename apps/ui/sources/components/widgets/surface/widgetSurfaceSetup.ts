@@ -15,7 +15,7 @@ import {
     type WidgetSetupField,
     type WidgetSetupSubmitResult,
 } from '@/components/widgets/add/widgetSetupModel';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { normalizeWidgetSizeForSurfaceV1, resolveWidgetSizeChoicesV1 } from '@happier-dev/protocol/widgets';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -190,7 +190,7 @@ export function describeWidgetCandidateProvenance(candidate: WidgetCandidate): s
 function describeWidgetDefinitionMaker(candidate: WidgetCandidate): string | null {
     const made = candidate.madeBy;
     if (!made || made.createdAt === undefined) return null;
-    const date = formatWithCachedDateTimeFormatter(made.createdAt, getPreferredLanguage(), { month: 'short', day: 'numeric' });
+    const date = formatWithCachedDateTimeFormatter(made.createdAt, undefined, { month: 'short', day: 'numeric' });
     switch (made.author.kind) {
         case 'agent': return t('widgetAdd.madeByAgent', { date });
         case 'plugin': return t('widgetAdd.madeByPlugin', { date });

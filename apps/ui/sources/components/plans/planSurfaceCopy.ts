@@ -6,7 +6,7 @@ import { countSupporterMonths } from '@happier-dev/protocol/plans/supporterV1';
 
 import type { StorePriceChanged } from '@/sync/domains/purchases/types';
 import { showsHostedPrices, supportsHostedYearlyPlanCheckout, type CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 /**
@@ -439,7 +439,7 @@ export function formatSupporterTenure(supporter: AccountPlanResponseV1['supporte
     if (supporter.recurringSince !== null) {
         return t('publicIdentity.page.supportingForMonths', {
             count: countSupporterMonths(supporter.recurringSince, nowMs),
-            since: formatWithCachedDateTimeFormatter(supporter.recurringSince, getPreferredLanguage(), {
+            since: formatWithCachedDateTimeFormatter(supporter.recurringSince, undefined, {
                 month: 'long', year: 'numeric', timeZone: 'UTC',
             }),
         });

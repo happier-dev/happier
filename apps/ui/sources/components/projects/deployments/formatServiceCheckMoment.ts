@@ -1,4 +1,3 @@
-import { getPreferredLanguage } from '@/text';
 import { getCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 /**
@@ -8,7 +7,7 @@ import { getCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatter
  */
 export function formatServiceCheckMoment(atMs: number, nowMs = Date.now()): string {
   const includeDate = new Date(atMs).toDateString() !== new Date(nowMs).toDateString();
-  const parts = getCachedDateTimeFormatter(getPreferredLanguage(), {
+  const parts = getCachedDateTimeFormatter(undefined, {
     ...(includeDate ? { month: 'short', day: 'numeric' } : {}),
     hour: 'numeric',
     minute: '2-digit',

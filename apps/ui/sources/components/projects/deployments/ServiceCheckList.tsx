@@ -21,7 +21,7 @@ import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody
 import { Typography } from '@/constants/Typography';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import {
@@ -53,7 +53,7 @@ const k = 'projects.deployments.services' as const;
 const m = 'projects.deployments.monitoring' as const;
 
 const formatClock = (ms: number) =>
-  formatWithCachedDateTimeFormatter(ms, getPreferredLanguage(), { hour: 'numeric', minute: '2-digit' });
+  formatWithCachedDateTimeFormatter(ms, undefined, { hour: 'numeric', minute: '2-digit' });
 export type ServiceCheckSelection = Readonly<{
   selectedKey: string | null;
   onSelect: (row: ServiceCheckRow) => void;

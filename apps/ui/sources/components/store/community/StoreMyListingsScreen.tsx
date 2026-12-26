@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -74,21 +75,10 @@ type MyListing = Extract<
 type ListingStatus = MyListing['status'];
 type NavigationHref = Parameters<ReturnType<typeof useRouter>['push']>[0];
 
-let cachedVersionDateFormatCtor: typeof Intl.DateTimeFormat | null = null;
-let cachedVersionDateFormat: Intl.DateTimeFormat | null = null;
+const LISTING_VERSION_DATE = Object.freeze({ dateStyle: 'medium' } as const);
 
 function formatListingVersionDate(createdAt: number): string {
-  const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
-  if (typeof Ctor !== 'function') {
-    cachedVersionDateFormatCtor = null;
-    cachedVersionDateFormat = null;
-    return new Date(createdAt).toDateString();
-  }
-  if (cachedVersionDateFormatCtor !== Ctor || !cachedVersionDateFormat) {
-    cachedVersionDateFormatCtor = Ctor;
-    cachedVersionDateFormat = new Ctor(undefined, { dateStyle: 'medium' });
-  }
-  return cachedVersionDateFormat.format(createdAt);
+  return formatWithCachedDateTimeFormatter(createdAt, undefined, LISTING_VERSION_DATE);
 }
 
 const HEADER_MARK_PX = 40;

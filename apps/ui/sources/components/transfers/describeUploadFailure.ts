@@ -1,5 +1,6 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import type { FilesystemEffectFailureDetailsV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { TransferFailureReason } from '@/sync/domains/transfers/runtime/transferRuntime';
 
@@ -24,7 +25,7 @@ export function describeUploadFailureReason(reason: TransferFailureReason, machi
 
 export function describeUploadFailure(reason: TransferFailureReason, machineName: string, details?: FilesystemEffectFailureDetailsV1): string {
     if (details?.reason === 'upload_size_limit') {
-        return t('files.transfers.failureReasons.tooLargeWithLimit', { limit: formatHappierDataBytes(details.maxBytes, { kind: 'storage', locale: getPreferredLanguage() }) });
+        return t('files.transfers.failureReasons.tooLargeWithLimit', { limit: formatHappierDataBytes(details.maxBytes, { kind: 'storage', locale: getAppFormattingLocale() }) });
     }
     return `${t('files.transfers.uploadFailed')} · ${describeUploadFailureReason(reason, machineName)}`;
 }

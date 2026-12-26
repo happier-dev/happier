@@ -12,7 +12,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -31,7 +31,7 @@ import { TELEMETRY_CHART_MIN_WIDTH_PX as CHART_MIN_WIDTH_PX, TelemetryChartHead 
 const m = 'projects.deployments.monitoring' as const;
 
 const formatClock = (ms: number) =>
-  formatWithCachedDateTimeFormatter(ms, getPreferredLanguage(), { hour: 'numeric', minute: '2-digit' });
+  formatWithCachedDateTimeFormatter(ms, undefined, { hour: 'numeric', minute: '2-digit' });
 
 type Interval = TelemetryMetricsReadResultV1['trend'][number];
 
@@ -149,7 +149,7 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
             const measured = route.result.measurements;
             const requests = measured?.requestCount;
             const subtitle = requests !== undefined && requests > 0 ? [
-              t(`${m}.keyFlowRequests`, { count: requests, formatted: formatWithCachedNumberFormatter(requests, getPreferredLanguage() || undefined) }),
+              t(`${m}.keyFlowRequests`, { count: requests, formatted: formatWithCachedNumberFormatter(requests) }),
               measured?.errorRate === undefined ? null : t(`${m}.keyFlowErrorShare`, { percent: formatServiceCheckShare(measured.errorRate) }),
             ].filter(Boolean).join(' · ')
               : route.result.status === 'unknown' ? serviceCheckKeyFlowCause(config, route.result).text ?? undefined

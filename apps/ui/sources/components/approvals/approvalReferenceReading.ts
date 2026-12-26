@@ -380,7 +380,7 @@ async function readApprovalApiTokenName(tokenId: string, account: LazyActionAcco
             binding: accountApiTokenLabelBindingV1(tokenId), label: token.label, signal,
             readPolicy: { kind: 'account-owned', contentEncryptionMode: await account.resolveAccountMode(signal) },
         });
-        return name ? [name, t('settingsApiTokens.detail.created', { date: formatCalendarDate(Date.parse(token.createdAt), getPreferredLanguage()) })].join(' · ') : null;
+        return name ? [name, t('settingsApiTokens.detail.created', { date: formatCalendarDate(Date.parse(token.createdAt), undefined) })].join(' · ') : null;
     } catch {
         return null;
     }

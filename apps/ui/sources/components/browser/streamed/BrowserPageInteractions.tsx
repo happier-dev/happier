@@ -1,3 +1,4 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { readBrowserUploadFile } from './browserUploadFiles';
 import { Platform, View, type LayoutChangeEvent } from 'react-native';
@@ -23,7 +24,7 @@ import {
 } from '@/modal/components/card/ModalChoiceRow';
 import { ModalBoundaryProvider } from '@/modal/context/ModalBoundaryContext';
 import { nativePickFiles } from '@/utils/files/nativePickFiles';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 
 import type { BrowserViewerInputEvent } from '../adapters/BrowserStreamedTarget';
 
@@ -404,7 +405,7 @@ function BrowserFileRequest(
 
 /** A file size as the app says it everywhere ("6.1 MB"): storage units in the viewer's locale. */
 function formatBytes(bytes: number): string {
-    return formatHappierDataBytes(bytes, { kind: 'storage', locale: getPreferredLanguage() });
+    return formatHappierDataBytes(bytes, { kind: 'storage', locale: getAppFormattingLocale() });
 }
 
 function downloadMeta(download: Download): string {

@@ -1,8 +1,8 @@
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { formatHappierAsOfTime } from '@happier-dev/plugin-ui/presentation';
 import type { PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { readWidgetDefinitionResourcesV1, type WidgetDefinitionV1, type WidgetInstanceRefV1 } from '@happier-dev/protocol/widgets';
 
@@ -172,7 +172,7 @@ export function WidgetAboutPanel(props: Readonly<{
             return t('widgetDefinition.savedFromSession', { session: session ? getSessionName(session, provenance.serverId) : t('widgetDefinition.aSession') });
         })()
         : provenance ? t('widgetDefinition.madeInYourAccount') : props.descriptor?.pluginName ?? t('widgetDefinition.aboutUnavailable');
-    const edited = artifact?.updatedAt ? t('widgetDefinition.edited', { time: formatHappierAsOfTime(artifact.updatedAt) }) : null;
+    const edited = artifact?.updatedAt ? t('widgetDefinition.edited', { time: formatAsOfTime(artifact.updatedAt) }) : null;
     const count = props.placements?.placements.length ?? 0;
     const unlisted = (props.placements?.unavailableScopes.length ?? 0) > 0;
 

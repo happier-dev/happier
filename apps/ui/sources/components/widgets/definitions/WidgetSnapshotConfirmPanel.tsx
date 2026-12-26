@@ -1,6 +1,6 @@
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import * as React from 'react';
 import { AccessibilityInfo, View } from 'react-native';
-import { formatHappierAsOfTime } from '@happier-dev/plugin-ui/presentation';
 import { projectWidgetSnapshotPreviewV1, type WidgetSnapshotPreviewV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 
 import { SessionBoardDeclarativeContent } from '@/components/sessions/board/SessionBoardDeclarativeContent';
@@ -60,7 +60,7 @@ export function WidgetSnapshotConfirmPanel(props: Readonly<{
 }>): React.ReactElement {
     const [opened, setOpened] = React.useState(() => freeze(props.capture(), props.sourceLabel));
     const [state, setState] = React.useState<'idle' | 'refreshing' | 'busy' | 'pending' | 'failed'>('idle');
-    const time = formatHappierAsOfTime(opened.at);
+    const time = formatAsOfTime(opened.at);
     const { capture, sourceLabel, watch } = props;
     // Freshness never replaces a frozen preview. Disclosure retirement does:
     // the preview is another custodian of the same private output.

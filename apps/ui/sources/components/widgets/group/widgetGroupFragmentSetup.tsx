@@ -25,7 +25,7 @@ import {
   type WidgetSurfaceContext,
 } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { resolveWidgetInstanceTitle, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -75,7 +75,7 @@ export function describeWidgetGroupFragmentProvenance(
 ): string {
   const origin = fragment.origin?.kind === 'home' ? t('common.home') : fragment.origin?.name ?? null;
   const date = fragment.createdAt === undefined ? null
-    : formatWithCachedDateTimeFormatter(fragment.createdAt, getPreferredLanguage(), { month: 'short', day: 'numeric' });
+    : formatWithCachedDateTimeFormatter(fragment.createdAt, undefined, { month: 'short', day: 'numeric' });
   return t('widgetFrame.groupProvenance', { origin, date, count: fragment.childCount });
 }
 

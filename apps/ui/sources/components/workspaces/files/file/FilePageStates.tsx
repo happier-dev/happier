@@ -1,3 +1,4 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { StyleSheet as NativeStyleSheet, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -12,11 +13,11 @@ import { useSurfaceStateElapsedSeconds } from '@/components/ui/surfaces/useSurfa
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 
 /** A file size as the page says it everywhere ("38.4 MB"): storage units in the viewer's locale. */
 export function formatFilePageBytes(bytes: number): string {
-    return formatHappierDataBytes(bytes, { kind: 'storage', locale: getPreferredLanguage() });
+    return formatHappierDataBytes(bytes, { kind: 'storage', locale: getAppFormattingLocale() });
 }
 
 /** Line lengths of the placeholder, as a fraction of the reading column: a code-shaped rhythm, not a grid. */

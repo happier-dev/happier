@@ -63,10 +63,10 @@ export function useCollectionListExtensions<Row>(
                     if (typeof scalar === 'boolean') return scalar ? t('common.yes') : t('common.no');
                     if (typeof scalar === 'number') {
                         if (field.value.kind === 'number') {
-                            return `${formatWithCachedNumberFormatter(scalar, language)} ${field.value.unit}`;
+                            return `${formatWithCachedNumberFormatter(scalar)} ${field.value.unit}`;
                         }
                         if (!Number.isFinite(new Date(scalar).getTime())) return null;
-                        return formatWithCachedDateTimeFormatter(scalar, language, COLLECTION_EXTENSION_DATE_OPTIONS);
+                        return formatWithCachedDateTimeFormatter(scalar, undefined, COLLECTION_EXTENSION_DATE_OPTIONS);
                     }
                     if (typeof scalar === 'string') return optionLabels?.get(scalar) ?? scalar;
                     return scalar?.map(option => optionLabels?.get(option) ?? option).join(', ') || null;

@@ -2,11 +2,11 @@ import type { MemoryFactV1 } from '@happier-dev/protocol/prompts/library/memoryD
 
 import { useKnownAccountActor } from '@/components/account/useKnownAccountActor';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 export function formatMemoryDate(ms: number): string {
-  return formatWithCachedDateTimeFormatter(ms, getPreferredLanguage(), {
+  return formatWithCachedDateTimeFormatter(ms, undefined, {
     month: 'short',
     day: 'numeric',
   });

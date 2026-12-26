@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter, LOCAL_DATE_TIME_FIELDS } from '@/utils/datetime/cachedIntlFormatters';
 import { FilesystemTreeRowActive, useFilesystemTreeKeyboard } from '@/components/ui/filesystemBrowser/useFilesystemTreeKeyboard';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
@@ -521,7 +522,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                 : '';
         const detailsModified =
             typeof node.modifiedMs === 'number'
-                ? new Date(node.modifiedMs).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+                ? formatWithCachedDateTimeFormatter(node.modifiedMs, undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
                 : '';
 
         const metadata = rowState.renderRowMetadata?.(node);
@@ -612,7 +613,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                 parts.push(formatHappierDataBytes(node.sizeBytes, { kind: 'storage' }));
             }
             if (typeof node.modifiedMs === 'number') {
-                parts.push(new Date(node.modifiedMs).toLocaleString());
+                parts.push(formatWithCachedDateTimeFormatter(node.modifiedMs, undefined, LOCAL_DATE_TIME_FIELDS));
             }
             return parts.length > 0 ? parts.join(' · ') : undefined;
         })();

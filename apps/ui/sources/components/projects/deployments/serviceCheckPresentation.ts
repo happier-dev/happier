@@ -1,3 +1,4 @@
+import { getCachedNumberFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import {
   HealthCheckServiceHttpConfigV1Schema,
   HealthCheckSourceConfigV1Schema,
@@ -35,7 +36,7 @@ import {
 } from '@/sync/domains/plugins/availability/bundledPluginUiArtifactsLoader';
 
 markBundledPluginUiArtifactsConsumerLoaded();
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatDeploymentLiveAddress } from './deploymentLiveAddressFacts';
 
@@ -622,39 +623,15 @@ const SERVICE_CHECK_UNIT_FALLBACK: Readonly<Record<ServiceCheckUnitName, string>
   hour: 'hr',
 });
 
-let cachedServiceCheckNumberFormatCtor: typeof Intl.NumberFormat | undefined;
-const serviceCheckNumberFormatters = new Map<string, Intl.NumberFormat>();
-
-function getServiceCheckNumberFormatter(
-  locale: string,
-  kind: 'percent' | ServiceCheckUnitName,
-): Intl.NumberFormat | null {
-  const Ctor = typeof Intl !== 'undefined' ? Intl.NumberFormat : undefined;
-  if (typeof Ctor !== 'function') {
-    cachedServiceCheckNumberFormatCtor = undefined;
-    serviceCheckNumberFormatters.clear();
-    return null;
-  }
-  if (cachedServiceCheckNumberFormatCtor !== Ctor) {
-    cachedServiceCheckNumberFormatCtor = Ctor;
-    serviceCheckNumberFormatters.clear();
-  }
-  const key = `${locale}\u0000${kind}`;
-  let formatter = serviceCheckNumberFormatters.get(key);
-  if (!formatter) {
-    if (serviceCheckNumberFormatters.size >= 32) serviceCheckNumberFormatters.clear();
-    formatter = kind === 'percent'
-      ? new Ctor(locale, { style: 'percent', maximumFractionDigits: 1 })
-      : new Ctor(locale, { style: 'unit', unit: kind, unitDisplay: 'short', maximumFractionDigits: 1 });
-    serviceCheckNumberFormatters.set(key, formatter);
-  }
-  return formatter;
-}
+const SHARE_OPTIONS = Object.freeze({ style: 'percent', maximumFractionDigits: 1 } as const);
 
 /** An error share ("2.4%"), one decimal, as every Check surface states it: facts, trend heads, routes and results. */
 export function formatServiceCheckShare(fraction: number): string {
-  const formatter = getServiceCheckNumberFormatter(getPreferredLanguage(), 'percent');
-  return formatter ? formatter.format(fraction) : `${Math.round(fraction * 1000) / 10}%`;
+  try {
+    return getCachedNumberFormatter(undefined, SHARE_OPTIONS).format(fraction);
+  } catch {
+    return `${Math.round(fraction * 1000) / 10}%`;
+  }
 }
 
 /**
@@ -733,12 +710,17 @@ export function serviceCheckUptimeText(percent: number | null): string | null {
 
 /** A Check figure in the reader's units ("5 min", "1.2 s"), shared by the Check detail and the Checks list. */
 export function formatServiceCheckUnit(value: number, name: ServiceCheckUnitName): string {
-  const formatter = getServiceCheckNumberFormatter(getPreferredLanguage(), name);
-  return formatter ? formatter.format(value) : `${Math.round(value * 10) / 10} ${SERVICE_CHECK_UNIT_FALLBACK[name]}`;
+  try {
+    return getCachedNumberFormatter(undefined, {
+      style: 'unit', unit: name, unitDisplay: 'short', maximumFractionDigits: 1,
+    }).format(value);
+  } catch {
+    return `${Math.round(value * 10) / 10} ${SERVICE_CHECK_UNIT_FALLBACK[name]}`;
+  }
 }
 /** A response or request time: whole milliseconds under a second, else seconds to three figures ("1.42 sec", the p95 precision). */
 export function formatServiceCheckLatency(ms: number): string {
-  return formatHappierDuration(ms, getPreferredLanguage());
+  return formatHappierDuration(ms, getAppFormattingLocale());
 }
 export function formatServiceCheckPeriod(ms: number): string {
   return ms % 3_600_000 === 0 ? formatServiceCheckUnit(ms / 3_600_000, 'hour')

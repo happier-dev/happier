@@ -12,7 +12,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { Text } from '@/components/ui/text/Text';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
@@ -56,7 +56,7 @@ const PAGE_RESULTS = 60;
 const FACT_MIN_WIDTH_PX = 128;
 const percentText = (percent: number | null) => serviceCheckUptimeText(percent) ?? '—';
 const formatDay = (ms: number) =>
-  formatWithCachedDateTimeFormatter(ms, getPreferredLanguage(), { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  formatWithCachedDateTimeFormatter(ms, undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
 
 /**
  * What a Check has observed (pfc-redesign rdDet-chk, lab A3): whether it is failing first, its last checks as bars, the

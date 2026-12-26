@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -366,7 +367,7 @@ function DetailFrame(
 }
 
 function formatClock(at: number): string {
-  return new Date(at).toLocaleTimeString(undefined, {
+  return formatWithCachedDateTimeFormatter(at, undefined, {
     hour: '2-digit',
     minute: '2-digit',
   });

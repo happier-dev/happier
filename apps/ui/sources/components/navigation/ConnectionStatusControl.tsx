@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter, LOCAL_DATE_TIME_FIELDS } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { useUsableHomeServerIds } from '@/sync/domains/scope/usableHomeServerIds';
 import { Platform, View } from 'react-native';
@@ -159,7 +160,7 @@ const stylesheet = StyleSheet.create((theme) => ({
 function formatTime(ts: number | null): string {
     if (!ts) return '—';
     try {
-        return new Date(ts).toLocaleString();
+        return formatWithCachedDateTimeFormatter(ts, undefined, LOCAL_DATE_TIME_FIELDS);
     } catch {
         return '—';
     }

@@ -1,3 +1,4 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { readUsageCoachReviewFacts } from '@happier-dev/protocol/usage/coach/coachRemedy';
 import { ReachRulesChangeV1Schema } from '@happier-dev/protocol/reach/reachRulesChangeV1';
@@ -343,7 +344,7 @@ export function readTeamSeatApprovalWithheld(input: Readonly<{ actionId: string;
 /** What an approved seat charges today and each month, in the words the Seats page uses. */
 function describeTeamSeatCost(seat: NonNullable<ReturnType<typeof readTeamMemberSeatApproval>>): string {
     if (seat.priceUnknown) return t('teams.billing.seatPriceUnknown');
-    const amount = (minor: number) => formatMinorAmount(minor, seat.currency, getPreferredLanguage());
+    const amount = (minor: number) => formatMinorAmount(minor, seat.currency, getAppFormattingLocale());
     const today = seat.dueNowMinor === undefined ? null
         : `${t('planSurface.estimatedBeforeTax')}: ${seat.dueNowMinor === 0 ? amount(0) : t('teams.billing.aboutAmount', { amount: amount(seat.dueNowMinor) })}`;
     const cost = [today, t('teams.billing.pricePerSeat', { price: amount(seat.monthlyMinor) })].filter(Boolean).join(' · ');
