@@ -72,7 +72,7 @@ type ApplyConflict = Extract<WorkbenchApplyOutcome, { kind: 'conflict' }>;
 export function createWorkbenchInstance(options: WorkbenchOptions) {
     const { client } = options;
     const reads = new AbortController();
-    const resources = new Map<string, { targetKey?: string; scope?: ResourceScope; resource: { invalidate(): void; retryFailed?(): void; dispose?(): void } }>();
+    const resources = new Map<string, { targetKey?: string; scope?: ResourceScope; resource: { invalidate(clearFailure?: boolean): void; retryFailed?(): void; dispose?(): void } }>();
     const targets = new Map<string, DatabaseDescriptorV1>();
     const local = createKeyedState<WorkbenchLocation>(() => options.location);
     const widths = createKeyedState<Readonly<Record<string, number>>>(() => ({}));
@@ -105,13 +105,14 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         if (!descriptor) throw new Error('Select a discovered database target first');
         return descriptor;
     }
-    function invalidate(targetKey?: string, relation?: DatabaseRelationV1, ownWrite = false) {
+    function invalidate(targetKey?: string, relation?: DatabaseRelationV1,
+        { ownWrite = false, clearFailure = false }: Readonly<{ ownWrite?: boolean; clearFailure?: boolean }> = {}) {
         for (const held of resources.values()) {
             if (ownWrite && held.scope?.kind === 'access') continue;
             if (targetKey !== undefined && held.targetKey !== targetKey) continue;
             if (relation && (!held.scope || !('relation' in held.scope) || !sameRelation(held.scope.relation, relation))) continue;
             if (ownWrite && relation && held.scope?.kind !== 'rows') continue;
-            held.resource.invalidate();
+            held.resource.invalidate(clearFailure);
         }
     }
     // Only edits.apply publishes an exact relation. SQL writes and lost revisions still refresh the target.
@@ -125,7 +126,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 // PostgreSQL discovers the statistics extension when the read demand opens.
                 client.releaseReadDemand?.(change.target);
                 for (const held of statistics) held.resource.invalidate();
-            } else invalidate(targetKey, change.relation, true);
+            } else invalidate(targetKey, change.relation, { ownWrite: true });
         },
         (target, policy) => accessResource(workbenchTargetKey(target)).accept(policy),
     );
@@ -312,7 +313,8 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         releaseTargetReads(targetKey: string) {
             const descriptor = targets.get(targetKey);
             if (descriptor) client.releaseReadDemand?.(descriptor.target);
-            invalidate(targetKey);
+            // Failed reads describe the released connection.
+            invalidate(targetKey, undefined, { clearFailure: true });
         },
         renewStatisticsDemand(targetKey: string, group: DatabaseStatsReadV1['group'], hasAvailableSample = true) {
             if (group !== 'statements') return;

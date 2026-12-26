@@ -101,8 +101,11 @@ export function WorkbenchProvider({ instance, targetKey, children }: Readonly<{
         targetKey && target && 'environment' in target ? createElement(WorkbenchAccessObserver, { targetKey }) : null,
         children);
 }
+export function useOptionalWorkbenchInstance() {
+    return useContext(WorkbenchContext);
+}
 export function useWorkbenchInstance(): WorkbenchInstance {
-    const instance = useContext(WorkbenchContext);
+    const instance = useOptionalWorkbenchInstance();
     if (!instance) throw new Error('Database hooks require a WorkbenchProvider');
     return instance;
 }

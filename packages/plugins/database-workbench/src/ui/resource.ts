@@ -50,10 +50,13 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
         readers.delete(reader);
         if (readers.size === 0 && pending && !pending.borrowed) cancel();
     }
-    function invalidate() {
+    function invalidate(clearFailure = false) {
         if (disposed) return;
         cancel();
         request = undefined;
+        if (clearFailure && state.status === 'failed') {
+            publish({ status: 'loading', ...(state.data === undefined ? {} : { data: state.data }) });
+        }
         if (readers.size) void demand({ borrow: false });
     }
     function refresh() {

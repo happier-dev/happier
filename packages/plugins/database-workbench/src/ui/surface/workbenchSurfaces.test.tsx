@@ -2583,6 +2583,72 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('reopens the mounted connection after creating a read-only login from Rows', async () => {
+    const target = { kind: 'managed_deployment', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
+      targetLinkId: 'link', contribution: { pluginId: 'happier.deploy.supabase', contributionId: 'postgresql' },
+      platformProjectId: 'project', branchId: 'branch', database: 'postgres' } as const;
+    const connected = { ...descriptor, target };
+    const resources = connectionResourceHandlers(connected);
+    const daemon = daemonAnswers([connected]);
+    const create = databaseActionLocalIdV1(DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1);
+    const rows = databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1);
+    const allowRows = createDeferred<void>();
+    let configured = false;
+    const staleSubscriptions = new Set<string>();
+    const control = createPluginUiActionControlTestHost(async ({ action }) => {
+      expect(action).toBe(create);
+      configured = true;
+      return { ok: true, result: { ok: true, status: 'configured' } };
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'read-setup-mounted-rows', mountNonce: 'read-setup-mounted-rows' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => {
+        const hostApi = context.hostApi;
+        const watchResource: PluginUiHostApi['watchResource'] = async (...args) => {
+          const canRead = configured;
+          const handle = await hostApi.watchResource(...args);
+          if (!canRead && args[0] === DATABASE_CONNECTION_RESOURCE_ID_V1) staleSubscriptions.add(handle.subscriptionId);
+          return handle;
+        };
+        return <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+          presentationHost={{
+            renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+            renderActionControl: ({ control: bound, presentation }) => <Button title={presentation.title}
+              disabled={!bound || presentation.disabled} onPress={() => control.press(presentation.title)} />,
+          }}>
+          {renderPage({ ...context, hostApi: { ...hostApi, watchResource } })}
+        </PluginUiHostPresentationScope>;
+      },
+      subPath: encodeWorkbenchSubPath({ mode: 'data', relation: invoices }, target),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resources,
+        actionControl: control.handler,
+        async executeAction(request) {
+          const subscriptionId = (request.input as { subscriptionId?: string }).subscriptionId;
+          if (request.action === rows && (!subscriptionId || staleSubscriptions.has(subscriptionId))) {
+            return { ok: false, status: 'failed', code: 'read_role_setup_required' };
+          }
+          if (request.action === rows) await allowRows.promise;
+          return daemon(request);
+        },
+      },
+    });
+    try {
+      await fixture.press(await fixture.findByRole('button', { name: 'Create read-only login' }));
+      expect(configured).toBe(true);
+      expect(await fixture.queryByRole('button', { name: 'Create read-only login' })).toBeUndefined();
+      allowRows.resolve();
+      await fixture.findByRole('button', { name: '48212' });
+    } finally {
+      allowRows.resolve();
+      await fixture.dispose();
+    }
+  });
+
   it.each([
     ['postgresql', 'PostgreSQL', 'applied', 'direct'],
     ['mysql', 'MySQL', 'applied', 'direct'],

@@ -4,6 +4,8 @@ import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { Stack, SurfaceState, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { useHostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
+import { workbenchTargetKey } from '../../targetIdentity.js';
+import { useOptionalWorkbenchInstance } from '../hooks.js';
 import { ReadAccessSetup } from './ReadAccessSetup.js';
 import { DATABASE_ONE_TIME_ADDRESS_FORGOTTEN } from './oneTimeConnection.js';
 import type { WorkbenchTargetDisplay } from './subPath.js';
@@ -16,7 +18,15 @@ export function workbenchReadRefusal(error: unknown): ReadRefusal | undefined {
 }
 
 /** Present the same recovery when an initial read or a held connection's reopen is refused. */
-export function useWorkbenchReadRecovery(target: DatabaseTargetV1, refusal: ReadRefusal | undefined, retry: () => void) {
+export function useWorkbenchReadRecovery(
+  target: DatabaseTargetV1, refusal: ReadRefusal | undefined, retry: () => void, dismissRefusal?: () => void,
+) {
+  const instance = useOptionalWorkbenchInstance();
+  const configured = () => {
+    if (instance) instance.releaseTargetReads(workbenchTargetKey(target));
+    else retry();
+    dismissRefusal?.();
+  };
   const { code, details } = refusal ?? {};
   const host = useHostDatabaseWorkbench();
   const t = usePluginTranslation();
@@ -65,7 +75,7 @@ export function useWorkbenchReadRecovery(target: DatabaseTargetV1, refusal: Read
         action={{ label: retryLabel ?? t('plugins.database.retry', 'Try again'), onPress: retry }} />;
     }
     if (target.kind === 'managed_deployment' && readDatabaseProviderReadRecoveryDetailsV1(code, details)) {
-      const setup = host?.renderProviderReadSetup?.({ target, onConfigured: retry });
+      const setup = host?.renderProviderReadSetup?.({ target, onConfigured: configured });
       if (setup != null) return <SurfaceState kind="unavailable" icon="database" size={size}
         title={t('plugins.database.readSetup.providerReadRefusal', 'The saved login could not be verified as read-only.')}
         description={t('plugins.database.readSetup.providerReadNext', 'Switch to provider read-only access to run queries. This removes the login binding from this Environment. Structure and Rows require a verified login.')}
@@ -73,9 +83,9 @@ export function useWorkbenchReadRecovery(target: DatabaseTargetV1, refusal: Read
         body={<Stack align="center">{setup}</Stack>} />;
     }
     if (code === 'read_role_setup_required') {
-      if (target.kind === 'managed_deployment') return <ReadAccessSetup target={target} display={display} onConfigured={retry} />;
+      if (target.kind === 'managed_deployment') return <ReadAccessSetup target={target} display={display} onConfigured={configured} />;
       if (target.kind === 'deployment_service') {
-        const setup = renderWorkbenchWriteSetup(host, target, code, retry);
+        const setup = renderWorkbenchWriteSetup(host, target, code, configured);
         if (setup != null) return <SurfaceState kind="unavailable" icon="database" size={size}
           title={t('plugins.database.readSetup.title', 'Set up read-only access')}
           note={display?.label || target.database} body={<Stack align="center">{setup}</Stack>} />;

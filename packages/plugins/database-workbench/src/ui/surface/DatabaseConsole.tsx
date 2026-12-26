@@ -475,9 +475,10 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
   const folded = useHappierPageChrome()?.showsTitle === true;
   const savedQueryMenu = useSavedQueryMenu({ targetKey: props.targetKey, savedQuery, onShare: () => props.onFlow('share'),
     onEditDefaults: () => props.onFlow('save'), onNew: () => sql.setText(''), folded });
-  const readRecovery = useWorkbenchReadRecovery(descriptor.target, error, () => {
+  const dismissReadRefusal = () => {
     if (error) sql.dismissError(error);
-  });
+  };
+  const readRecovery = useWorkbenchReadRecovery(descriptor.target, error, dismissReadRefusal, dismissReadRefusal);
   const machineLabel = useDatabaseMachineDisplayName(props.targetKey);
   const writeUnavailableReason = access.canWrite ? undefined
     : databaseWriteAccessReason(translate, access.summary?.reason, access.environmentTarget !== null);
