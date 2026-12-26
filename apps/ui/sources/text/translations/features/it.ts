@@ -26242,6 +26242,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         executionNotStarted: 'Nessun passaggio è ancora partito.',
         unavailableHere: 'Non è disponibile in questo momento.',
         pullRequestHeadUnavailable: "Questo evento non ha registrato il commit head della pull request. Attiva di nuovo il flusso di lavoro da un evento del ciclo di vita della pull request.",
+        automationAssignmentRequired: "Questa pianificazione non ha un computer assegnato. Scegline uno prima di attivarla.",
     },
 
     a11y: {

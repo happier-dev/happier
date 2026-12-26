@@ -26281,6 +26281,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         executionNotStarted: 'Ни один шаг ещё не начался.',
         unavailableHere: 'Сейчас это недоступно.',
         pullRequestHeadUnavailable: "В этом событии не записан последний коммит pull request. Запустите рабочий процесс снова событием жизненного цикла pull request.",
+        automationAssignmentRequired: "Для этого расписания не назначен компьютер. Выберите компьютер, прежде чем включать расписание.",
     },
 
     a11y: {

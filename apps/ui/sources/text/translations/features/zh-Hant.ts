@@ -26138,6 +26138,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         executionNotStarted: '還沒有任何步驟開始。',
         unavailableHere: '目前無法使用。',
         pullRequestHeadUnavailable: "此事件沒有記錄拉取請求的最新提交。請透過拉取請求生命週期事件重新觸發工作流程。",
+        automationAssignmentRequired: "此排程未指派電腦。請先選擇一台電腦，再啟用此排程。",
     },
 
     a11y: {

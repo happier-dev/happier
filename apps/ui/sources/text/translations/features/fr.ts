@@ -26319,6 +26319,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         executionNotStarted: 'Aucune étape n’a encore démarré.',
         unavailableHere: 'Ce n’est pas disponible pour le moment.',
         pullRequestHeadUnavailable: "Cet événement n’a pas de commit de tête de pull request enregistré. Relance le workflow depuis un événement du cycle de vie d’une pull request.",
+        automationAssignmentRequired: "Aucun ordinateur n’est attribué à cette planification. Choisis-en un avant de l’activer.",
     },
 
     a11y: {

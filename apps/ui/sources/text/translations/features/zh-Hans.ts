@@ -26118,6 +26118,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         executionNotStarted: '还没有任何步骤开始。',
         unavailableHere: '目前无法使用。',
         pullRequestHeadUnavailable: "此事件没有记录拉取请求的最新提交。请通过拉取请求生命周期事件重新触发工作流。",
+        automationAssignmentRequired: "此计划未分配计算机。请先选择一台计算机，再启用此计划。",
     },
 
     a11y: {

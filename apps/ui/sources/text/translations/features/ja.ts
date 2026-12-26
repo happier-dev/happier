@@ -26178,6 +26178,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         executionNotStarted: 'まだどのステップも始まっていません。',
         unavailableHere: '今は利用できません。',
         pullRequestHeadUnavailable: "このイベントには、プルリクエストの最新コミットが記録されていません。プルリクエストのライフサイクルイベントから、ワークフローをもう一度起動してください。",
+        automationAssignmentRequired: "このスケジュールにはコンピューターが割り当てられていません。オンにする前に、コンピューターを選んでください。",
     },
 
     a11y: {

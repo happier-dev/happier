@@ -26181,6 +26181,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         executionNotStarted: 'Todavía no ha empezado ningún paso.',
         unavailableHere: 'Esto no está disponible ahora mismo.',
         pullRequestHeadUnavailable: "Este evento no registró el commit head de la pull request. Vuelve a activar el flujo de trabajo desde un evento del ciclo de vida de la pull request.",
+        automationAssignmentRequired: "Esta programación no tiene ningún ordenador asignado. Elige uno antes de activarla.",
     },
 
     a11y: {

@@ -25757,6 +25757,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         executionNotStarted: 'Es wurde noch kein Schritt gestartet.',
         unavailableHere: 'Das ist gerade nicht verfügbar.',
         pullRequestHeadUnavailable: "Zu diesem Ereignis ist kein neuester Commit des Pull Requests gespeichert. Löse den Workflow noch einmal über ein Pull-Request-Ereignis aus.",
+        automationAssignmentRequired: "Diesem Zeitplan ist kein Computer zugewiesen. Wähle einen Computer aus, bevor du ihn einschaltest.",
     },
 
     a11y: {

@@ -26270,6 +26270,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         executionNotStarted: 'Żaden krok jeszcze się nie zaczął.',
         unavailableHere: 'To jest teraz niedostępne.',
         pullRequestHeadUnavailable: "To zdarzenie nie ma zapisanego najnowszego commita pull requesta. Uruchom przepływ pracy ponownie zdarzeniem z cyklu życia pull requesta.",
+        automationAssignmentRequired: "Do tego harmonogramu nie przypisano komputera. Wybierz komputer, zanim go włączysz.",
     },
 
     a11y: {

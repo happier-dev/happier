@@ -26259,6 +26259,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         executionNotStarted: 'Encara no ha començat cap pas.',
         unavailableHere: 'Això no està disponible ara mateix.',
         pullRequestHeadUnavailable: "Aquest esdeveniment no té registrat l’últim commit de la pull request. Torna a activar el flux de treball des d’un esdeveniment del cicle de vida d’una pull request.",
+        automationAssignmentRequired: "Aquesta programació no té cap ordinador assignat. Tria’n un abans d’activar-la.",
     },
 
     a11y: {
