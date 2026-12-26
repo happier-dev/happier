@@ -19205,11 +19205,26 @@ describe('startDaemonSessionControlRuntime', () => {
         await runtime.stopControlServer();
     });
 
-    it.each(['idle', 'active turn', 'reattachment', 'claimed before daemon startup', 'queued during reattachment', 'unchanged during reattachment', 'empty during reattachment', 'second move after reattachment', 'Pi startup during machine recovery'] as const)('delivers the next queued message on the new pool account (%s)', async (scenario) => {
+    const poolMoveAgents = [
+        { agent: 'opencode', pluginId: 'happier.voice.openai', localId: 'openai', legacyService: 'openai' },
+        { agent: 'qwen', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' },
+        { agent: 'muse', pluginId: 'happier.agent.muse', localId: 'muse-account', legacyService: null },
+        { agent: 'pi', pluginId: 'happier.voice.openai', localId: 'openai', legacyService: 'openai' },
+        { agent: 'copilot', pluginId: 'happier.voice.openai', localId: 'openai', legacyService: 'openai' },
+    ] as const;
+
+    it.each([
+        ...(['idle', 'active turn', 'reattachment', 'claimed before daemon startup', 'queued during reattachment',
+            'unchanged during reattachment', 'empty during reattachment', 'second move after reattachment'] as const)
+            .map(scenario => ({ scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' as const })),
+        { scenario: 'Pi startup during machine recovery', ...poolMoveAgents[3] },
+        ...poolMoveAgents.flatMap(agent => (['idle', 'queued during reattachment'] as const)
+            .map(scenario => ({ scenario, ...agent }))),
+    ])('handles pending input when the pool account changes ($agent, $scenario)', async ({ scenario, agent, pluginId, localId, legacyService }) => {
+        const processCommand = `node /fixture/index.mjs ${agent} --happy-starting-mode remote --started-by daemon`;
         const piRecovery = scenario === 'Pi startup during machine recovery';
-        const agent = piRecovery ? 'pi' : 'claude';
-        const { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, OPENAI_CONNECTED_ACCOUNT_SERVICE } = await import('@happier-dev/plugin-sdk/connected-accounts');
-        const service = piRecovery ? OPENAI_CONNECTED_ACCOUNT_SERVICE : ANTHROPIC_CONNECTED_ACCOUNT_SERVICE;
+        const service = { pluginId, localId };
+        const authenticationModeId = 'api-key';
         const { createSessionProviderInputConsumer } = await import('@/agent/runtime/session/input/sessionProviderInputConsumer');
         const { registerSessionProviderInputAdmissionRpc } = await import('@/agent/runtime/session/input/sessionProviderInputAdmissionRpc');
         const application = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth')>(
@@ -19244,10 +19259,10 @@ describe('startDaemonSessionControlRuntime', () => {
         const tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(7714), startedBy: 'daemon', happySessionId: sessionId, pid: 7714,
             ...(duringReattachment || claimedBeforeStartup || piRecovery ? { reattachedFromDiskMarker: true } : {}),
-            processCommand: `node /fixture/index.mjs ${agent} --happy-starting-mode remote --started-by daemon`,
+            processCommand,
             processCommandHash: 'a'.repeat(64), processStartTimeMs: 100,
             runnerProcessIdentity: { pid: 7714, processStartTimeMs: 100, processCommandHash: 'a'.repeat(64),
-                processCommand: `node /fixture/index.mjs ${agent} --happy-starting-mode remote --started-by daemon` },
+                processCommand },
             spawnOptions: {
                 directory: home, existingSessionId: sessionId,
                 backendTarget: { kind: 'backend', backendId: agent, sourceKind: 'built_in' },
@@ -19270,7 +19285,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (request.pathname === '/v4/connect/qualified/accounts') {
                 return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service,
                     accounts: [accountA, accountB].map((accountId, index) => ({ ref: { service, accountId }, status: 'connected',
-                        authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: index ? revisionB : revisionA,
+                        authenticationModeId, revisionSemantics: 'revisioned', credentialRevision: index ? revisionB : revisionA,
                         configurationReady: true, configurationRevision: null, scopes: [], kind: 'token' })),
                 }) };
             }
@@ -19293,11 +19308,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 const ref = JSON.parse(request.searchParams.get('ref') ?? 'null') as { accountId: string };
                 return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
                     ref, revisionSemantics: 'revisioned', credentialRevision: ref.accountId === accountB ? revisionB : revisionA,
-                    authenticationModeId: 'api-key', configurationRevision: null, metadata: { scopes: [] },
-                    content: { t: 'plain', v: buildConnectedServiceCredentialRecord({
-                        now: 1, serviceId: piRecovery ? 'openai' : 'anthropic', profileId: ref.accountId, kind: 'token',
+                    authenticationModeId, configurationRevision: null, metadata: { scopes: [] },
+                    content: { t: 'plain', v: legacyService ? buildConnectedServiceCredentialRecord({
+                        now: 1, serviceId: legacyService, profileId: ref.accountId, kind: 'token',
                         token: { token: `fixture-key-for-${ref.accountId}`, providerAccountId: null, providerEmail: null },
-                    }) },
+                    }) : { apiKey: `fixture-key-for-${ref.accountId}` } },
                 }) };
             }
             return { status: 404, data: null };
@@ -19419,7 +19434,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { kind: 'environment', env: Object.fromEntries(request.keys.map(name => [name, value])) };
             },
         });
-        const plugins = await serveBundledAgentsWithAccounts([`happier.agent.${agent}`], piRecovery ? accounts : undefined);
+        const plugins = await serveBundledAgentsWithAccounts(
+            [`happier.agent.${agent}`],
+            piRecovery ? accounts : undefined,
+        );
         let unregisterPredecessorSecrets: (() => Promise<void>) | undefined;
         if (scenario === 'second move after reattachment' || piRecovery) {
             const registryLease = acquireAuthoritativePluginRuntimeRegistryLeaseMock.getMockImplementation()!;
@@ -19471,7 +19489,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     sessionId, trackedSession: tracked,
                     runner: { ...tracked.runnerProcessIdentity!, snapshotIdentity: 'snapshot:offline-pool' },
                     retainedAgent: createAgentSessionRunnerFactoryBinding({
-                        v: 1, pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'claude', localAgentId: 'claude',
+                        v: 1, pluginId: `happier.agent.${agent}`, pluginVersion: '1.0.0', agentId: agent, localAgentId: agent,
                         sourceCustody: { kind: 'managed', immutableGenerationId: 'offline-pool', installSource: 'localPath' },
                         locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
                         normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',

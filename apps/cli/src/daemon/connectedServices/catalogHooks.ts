@@ -160,25 +160,15 @@ export async function resolveConnectedServiceGenerationApplicationScope(
       if (sessionSource === 'cloud' && entry.connectedAccountCloudRequestTimeServiceIds?.includes(serviceId)) {
         return { status: 'supported', scope: 'request_time_auth', ownerId };
       }
-      const scope = entry.connectedAccountGenerationApplicationScope;
-      if (scope) {
-        return { status: 'supported', scope: typeof scope === 'function' ? scope(serviceId) : scope, ownerId };
+      const declaration = entry.connectedAccountGenerationApplicationScope;
+      const scope = typeof declaration === 'function' ? declaration(serviceId) : declaration;
+      if (!scope && entry.connectedAccountRequestAuthServiceIds?.includes(serviceId)) {
+        return { status: 'supported', scope: 'request_time_auth', ownerId };
       }
-      if (entry.connectedAccountRequestAuthServiceIds?.includes(serviceId)) {
-        return {
-          status: 'supported',
-          scope: 'request_time_auth',
-          ownerId,
-        };
+      if (resolveDeclaredSwitchContinuity(entry, serviceId, 'same_connected_group').mode === 'unsupported') {
+        return unsupported;
       }
-      if (await entry.getConnectedServiceRuntimeAuthAdapter?.()) {
-        return {
-          status: 'supported',
-          scope: 'per_session_runtime',
-          ownerId,
-        };
-      }
-      return unsupported;
+      return { status: 'supported', scope: scope ?? 'per_session_runtime', ownerId };
     }) ?? unsupported;
   } catch {
     return { status: 'unavailable', errorCode: 'generation_application_scope_unavailable' };
@@ -221,14 +211,6 @@ export async function resolveConnectedServiceSwitchContinuity(
   ) {
     return { mode: 'restart_same_home' };
   }
-  const current = await readCurrentCatalogHook(agentId, (entry) => Object.freeze({
-    capability: entry.connectedAccountSwitchContinuity ?? null,
-    serviceIds: entry.connectedAccountServiceIds ?? Object.freeze([]),
-  }));
-  const capability = current?.capability ?? null;
-  if (!capability || !current?.serviceIds.includes(params.serviceId)) {
-    return { mode: 'unsupported', reason: 'provider_unsupported' };
-  }
   let transition: AgentConnectedAccountSwitchTransitionV1;
   if (params.previousBinding?.source === 'native' && params.nextBinding.source === 'connected') {
     transition = 'native_to_connected';
@@ -244,6 +226,20 @@ export async function resolveConnectedServiceSwitchContinuity(
   } else {
     transition = 'connected_to_connected';
   }
+  return await readCurrentCatalogHook(agentId, (entry) =>
+    resolveDeclaredSwitchContinuity(entry, params.serviceId, transition))
+    ?? { mode: 'unsupported', reason: 'provider_unsupported' };
+}
+
+function resolveDeclaredSwitchContinuity(
+  entry: AgentCatalogEntry,
+  serviceId: ConnectedAccountServiceKey,
+  transition: AgentConnectedAccountSwitchTransitionV1,
+): ConnectedServiceSwitchContinuityResult {
+  const capability = entry.connectedAccountSwitchContinuity;
+  if (!capability || !entry.connectedAccountServiceIds?.includes(serviceId)) {
+    return { mode: 'unsupported', reason: 'provider_unsupported' };
+  }
   const sharing = capability.providerStateSharingRequired;
   // An Agent that follows a change between two accounts follows it inside a pool too, on the same terms.
   // Its own word about pools goes first.
@@ -253,7 +249,7 @@ export async function resolveConnectedServiceSwitchContinuity(
     }
     if (
       sharing?.supportedTransitions.includes(declared) === true
-      && (sharing.serviceIds === undefined || sharing.serviceIds.includes(params.serviceId))
+      && (sharing.serviceIds === undefined || sharing.serviceIds.includes(serviceId))
     ) {
       return { mode: 'restart_shared_state_required' };
     }
