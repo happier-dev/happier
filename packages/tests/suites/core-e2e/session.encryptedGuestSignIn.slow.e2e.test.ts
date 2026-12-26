@@ -1129,6 +1129,61 @@ async function printReviewWorkflowDiagnostics({ machine, agent }: Awaited<Return
   console.info('Review daemon process output', await readDaemonDiagnostics(machine.daemon));
 }
 
+it.each(['e2ee', 'plain'] as const)('captures the workspace before Workflow admission for a Restricted guest (%s)', async mode => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-review-${randomUUID()}`);
+  await initGitRepo({ repoDir: workspaceDir });
+  await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
+  execGit(workspaceDir, ['add', 'README.md']);
+  execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
+  await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
+  const shared = await shareComputer('review-json', workspaceDir, { mode });
+  const { owner, guest, machine } = shared;
+  const connectedServices = mode === 'plain'
+    ? await connectEncryptedClaudeAccount(shared.fixture.server.baseUrl, guest, undefined, mode)
+    : shared.connectedServices;
+  await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'restricted',
+    principal: { kind: 'account', accountId: accountIdOf(guest) },
+  });
+
+  const sessionId = await guest.withPersonActionClient(execute => guestCalls(execute, { ...shared, connectedServices }).start({ creationKey: randomUUID() }, true));
+  const signInDirectory = join(machine.homeDir, 'requester-session-credentials');
+  const keepsSessionSignIn = async () => (await readdir(signInDirectory, { recursive: true }).catch(() => []))
+    .some(name => name.endsWith(`session-${encodeURIComponent(sessionId)}.json`));
+  expect(await keepsSessionSignIn()).toBe(false);
+  const reviewer = { kind: 'engine', engineId: 'claude', connectedServices } as const;
+  const request = {
+    sessionId, reviewers: [reviewer], instructions: 'Review the changed line.',
+    changeType: 'uncommitted', reviewCommentAuthorIntent: 'open',
+    steps: [
+      { kind: 'review', reviewers: [reviewer], instructions: 'Review the changed line.' },
+      { kind: 'verify', reviewers: [reviewer], instructions: 'Verify the findings.' },
+    ],
+  } as const;
+
+  if (mode === 'e2ee') {
+    const ownerServices = await connectEncryptedClaudeAccount(shared.fixture.server.baseUrl, owner);
+    const ownerSessionId = await owner.withPersonActionClient(async execute => {
+      expect(await execute('review.start', request)).toMatchObject({ ok: false, errorCode: 'not_found' });
+      return await guestCalls(execute, { ...shared, connectedServices: ownerServices }).start();
+    }, { surface: 'coreAction', confirmation: 'direct' });
+    await guest.withPersonActionClient(async execute => {
+      expect(await execute('review.start', { ...request, sessionId: ownerSessionId })).toMatchObject({
+        ok: false, errorCode: 'not_found',
+      });
+    }, { surface: 'coreAction', confirmation: 'direct' });
+  }
+  await guest.withPersonActionClient(async execute => {
+    // The stepped Review captures its workspace before the separate Workflow admission.
+    expect(await execute('review.start', request)).toMatchObject({
+      ok: false,
+      errorCode: 'access_denied',
+      failureCause: { phase: 'execution_authorization', nativeErrorReason: 'restricted_machine' },
+    });
+  }, { surface: 'coreAction', confirmation: 'direct' });
+  expect(await keepsSessionSignIn()).toBe(false);
+}, 480_000);
+
 it.each(['Preset', 'unchanged Preset with a Saved Secret', 'several reviewers', 'steps', 'Fix in this Session', 'grant removal'] as const)(
   "starts a composed Review for an encrypted guest: %s", async scenario => {
   const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`encrypted-guest-review-workflow-${randomUUID()}`);

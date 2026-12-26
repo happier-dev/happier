@@ -903,7 +903,22 @@ export class ApiMachineClient {
         // Account is read with the installed Account. The installed credential is never
         // a fallback for a guest's Session. An encrypted guest's Session keeps its folder closed here, so the
         // request names it.
-        readRetainedSessionWorkspace: async (sessionId, signal, candidatePath) => {
+        readRetainedSessionWorkspace: async (sessionId, signal, candidatePath, context) => {
+            const scope = context?.authorization;
+            const actor = context?.directWorkspaceRequester?.requester;
+            if (scope?.kind === 'session.write' && scope.sessionId === sessionId && actor) {
+                // Ingress admitted this person's exact Session capture. Its local process record
+                // supplies workspace placement even when the Session carries no Account sign-in.
+                const owner = this.lifecycleDependencies.requesterSessionRuntime;
+                const requester = owner?.readSessionRequester?.(sessionId);
+                if (requester) {
+                    if (requester.accountId !== actor.accountId || requester.serverId !== this.machineRuntimeServerId
+                        || requester.machineId !== actor.machineId || requester.installationId !== actor.installationId) return null;
+                    const { readRequesterSessionPlacement } = await import('@/daemon/sessionRegistry');
+                    const placement = await readRequesterSessionPlacement(sessionId, requester.accountId);
+                    if (placement && !placement.requiresManagedTarget) return {};
+                }
+            }
             const custody = this.lifecycleDependencies.withSessionAccountContext;
             if (!custody) return null;
             const { readOwnSessionMachineWorkspace } = await import('@/session/machineControlLocality');

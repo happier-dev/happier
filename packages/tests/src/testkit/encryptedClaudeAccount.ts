@@ -25,19 +25,24 @@ export async function readClaudeSignInDeclaration() {
     packageName: '@happier-dev/plugins-claude', packageVersion: manifest.version, manifest, artifactGraphs: [] });
 }
 
-/** The encrypted guest connects an AI account of their own. */
-export async function connectEncryptedClaudeAccount(baseUrl: string, person: Person, key = `sk-ant-synthetic-${randomUUID()}`) {
+/** Connect the guest's own synthetic Agent credential using their Account mode. */
+export async function connectEncryptedClaudeAccount(baseUrl: string, person: Person, key = `sk-ant-synthetic-${randomUUID()}`,
+  accountMode: 'e2ee' | 'plain' = 'e2ee') {
   const headers = { Authorization: `Bearer ${person.credentials.token}` };
-  const { accountScopedWriteV2At } = AccountEncryptionCurrentnessResponseSchema.parse((await fetchJson<unknown>(
-    new URL(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, baseUrl).href, { headers })).data);
   const ref = { service: CLAUDE_ACCOUNT_SERVICE, accountId: randomUUID() };
   const metadata = { displayName: 'Own Anthropic key', providerIdentity: { accountId: ref.accountId } };
-  const material = resolveCliAccountScopedCryptoMaterial(person.credentials);
-  if (!material) throw new Error('An encrypted Account seals its accounts');
-  const content = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material,
-    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At ?? null }), randomBytes,
-    payload: projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'api-key',
-      payload: { v: 1, values: { token: key } }, metadata, now: Date.now() }) });
+  const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'api-key',
+    payload: { v: 1, values: { token: key } }, metadata, now: Date.now() });
+  const sealCredential = async () => {
+    if (accountMode === 'plain') return sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode, payload, randomBytes });
+    const material = resolveCliAccountScopedCryptoMaterial(person.credentials);
+    if (!material) throw new Error('An encrypted Account seals its accounts');
+    const { accountScopedWriteV2At } = AccountEncryptionCurrentnessResponseSchema.parse((await fetchJson<unknown>(
+      new URL(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, baseUrl).href, { headers })).data);
+    return sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode, material,
+      writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: accountScopedWriteV2At ?? null }), payload, randomBytes });
+  };
+  const content = await sealCredential();
   const saved = await fetchJson<unknown>(`${baseUrl}/v4/connect/qualified/credential`, { method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(QualifiedConnectedAccountCredentialMutationV4Schema.parse({
       ref, authenticationModeId: 'api-key', content, metadata, expectedCredentialRevision: null })) });
