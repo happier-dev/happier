@@ -274,7 +274,7 @@ describe('Popover phone presentation', () => {
         const onChoose = vi.fn();
         const planner = { kind: 'role', id: 'planner', title: 'Planner', summary: 'Plan work', mark: null, details: { sections: [] } } as const;
         const screen = await renderScreen(
-            <Popover open phonePresentation="sheet" accessibilityLabel="Start as" sheetFooter={<Text testID="menu-footer">Menu</Text>}>
+            <Popover open phonePresentation="sheet" accessibilityLabel="Start as" onRequestClose={() => {}} sheetFooter={<Text testID="menu-footer">Menu</Text>}>
                 {bounds => <StartAsPicker presentation="sheet" maxHeight={bounds.maxHeight}
                     sections={[{ id: 'roles', title: 'Roles', source: { status: 'ready', rows: [planner] } }]}
                     recent={[]} selected={null} composerFacts={[]} onChoose={onChoose} onEditAll={() => {}} onRequestClose={() => {}} />}
