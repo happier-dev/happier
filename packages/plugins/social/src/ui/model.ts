@@ -869,7 +869,7 @@ export type SocialDraftTarget = Readonly<{
 /** A share of the limit past which a counter turns amber; the shared thread preview uses the same share. */
 const NEAR_LIMIT = 0.9;
 
-/** A network's own copy for the draft's one part, as `post-publish`'s `overridesByNetwork` carries it. */
+/** A network's own copy for the draft's one part. */
 export type SocialNetworkOverride = Readonly<{ text?: string; article?: Article }>;
 
 export function socialDraftTargets(input: Readonly<{

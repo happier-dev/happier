@@ -3,13 +3,12 @@ import { defineProtocolArray, defineProtocolObject } from '@happier-dev/plugin-s
 import { partOverride, text, type StoredAttachment, type StoredPart } from './postRecords.js';
 import { refusal } from './providers/contract.js';
 
-const overrides = defineProtocolObject({}, {
+export const draftPartOverrides = defineProtocolObject({}, {
     policy: 'additive-open/preserve', propertyNames: text, additionalProperties: defineProtocolArray(partOverride),
 }).optional();
-export const draftOverrideFields = { overridesByAccount: overrides, overridesByNetwork: overrides };
 export type DraftOverrides = {
-    overridesByAccount?: ReturnType<typeof overrides.parse>;
-    overridesByNetwork?: ReturnType<typeof overrides.parse>;
+    overridesByAccount?: ReturnType<typeof draftPartOverrides.parse>;
+    overridesByNetwork?: ReturnType<typeof draftPartOverrides.parse>;
 };
 
 export function resolveDraft(draft: readonly StoredPart[], request: DraftOverrides, account: QualifiedConnectedAccountRef) {

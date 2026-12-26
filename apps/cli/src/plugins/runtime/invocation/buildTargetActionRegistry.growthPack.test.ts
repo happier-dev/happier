@@ -1,13 +1,17 @@
-import { generateKeyPairSync, verify } from 'node:crypto';
+import { generateKeyPairSync, randomUUID, verify } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createInMemoryAccountCollection, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
-import { describeApprovalRequestFields, projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { QualifiedConnectedAccountProfileV4Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import { describeApprovalRequestFields, projectTargetActionApprovalInput, resolveApprovalRequestApproveAdmission, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 
+import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
+import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
+
+import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import axios from '@/api/client/credentialAxios';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -28,6 +32,7 @@ import { SEO_ACTION_IDS } from '../../../../../../packages/plugins/seo/src/seoAc
 import { sites } from '../../../../../../packages/plugins/seo/src/sites';
 import { SOCIAL_ACTIONS, SOCIAL_PURPOSE } from '../../../../../../packages/plugins/social/src/actionIds';
 import { activate as activateSocial, PLUGIN_MANIFEST as socialManifest } from '../../../../../../packages/plugins/social/src/manifest';
+import { resolveDraft } from '../../../../../../packages/plugins/social/src/postDraft';
 import { scheduledPosts } from '../../../../../../packages/plugins/social/src/postRecords';
 import { X_API } from '../../../../../../packages/plugins/social/src/providers/x';
 import { createCaptureSqliteFixture } from '../../../../../../packages/plugins/telemetry/src/testing/sqlite';
@@ -85,6 +90,7 @@ async function actionFixture(options: {
     input: (account: { service: { pluginId: string; localId: string }; accountId: string }) => JsonValue;
     secrets: (owner: string, accountId: string) => Readonly<Record<string, string>>;
     request: ProviderRequest;
+    onAsk?: (request: TargetActionApprovalRequestV1) => void;
     storage: Pick<ProductionOwners, 'accountStorage' | 'daemonDatabase'>;
 }) {
     const { manifest, activate, localId, serviceId, purpose } = options;
@@ -201,6 +207,36 @@ async function actionFixture(options: {
         requestCurrentIntent: async review => {
             reviews.push(review);
             if (options.additionalProfileId) expect(request).not.toHaveBeenCalled();
+            const onAsk = options.onAsk;
+            if (onAsk) {
+                const artifactId = randomUUID();
+                let retained: TargetActionApprovalRequestV1 | null = null;
+                return createTargetActionCurrentIntentAdapter({
+                    create: async (open, onReady) => {
+                        expect(request).not.toHaveBeenCalled();
+                        onAsk(open);
+                        retained = open;
+                        onReady?.({ artifactId, request: open });
+                        setImmediate(() => {
+                            const decidedAtMs = Date.now();
+                            const approved = { ...open, status: 'approved', updatedAtMs: decidedAtMs,
+                                decision: { kind: 'approve', decidedAtMs } } satisfies TargetActionApprovalRequestV1;
+                            retained = approved;
+                            void getSharedBlockingApprovalCoordinator().resolveBlockingDecision({
+                                artifactId, request: approved, decision: 'approve', decisionAuthority: 'present_user',
+                            });
+                        });
+                        return { artifactId };
+                    },
+                    read: async () => retained,
+                    update: async ({ request: next }) => {
+                        if (!retained) throw new Error('Missing approval');
+                        const transition = admitTargetActionApprovalTransition(retained, next);
+                        if (transition.ok) retained = next;
+                        return transition;
+                    },
+                })({ ...review, approvalInputCustody: 'live_only' });
+            }
             return { status: 'approved', fingerprint: review.fingerprint };
         },
         input,
@@ -426,6 +462,64 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
         fixture.materialized.mockClear();
         fixture.request.mockClear();
         await fixture.refuseDaemonFallback();
+    });
+
+    it.each(['network', 'account', 'two accounts'] as const)('shows the exact Social Ask and publishes resolved %s parts', async (scenario) => {
+        const asks: TargetActionApprovalRequestV1[] = [];
+        const payloads: string[] = [];
+        const secondProfileId = 'second-provider-account';
+        const base = [{ text: 'Original copy' }, { text: 'Unchanged second part' }];
+        const overridesByNetwork = { x: [{ text: 'Network copy' }] };
+        const overridesByAccount = { [sharedProfileId]: [{ text: 'Account copy' }] };
+        const draft = scenario === 'network' ? { overridesByNetwork } : { overridesByNetwork, overridesByAccount };
+        const group = scenario === 'two accounts';
+        const fixture = await actionFixture({
+            manifest: socialManifest, activate: activateSocial, localId: SOCIAL_ACTIONS.publish, serviceId: 'x', purpose: SOCIAL_PURPOSE,
+            ...(group ? { additionalProfileId: secondProfileId } : {}),
+            input: account => {
+                if (group) {
+                    const peer = { ...account, accountId: secondProfileId };
+                    return { targets: [account, peer].map(account => ({ account, parts: resolveDraft(base, draft, account) })) };
+                }
+                return { account, parts: resolveDraft(base, draft, account) };
+            },
+            onAsk: ask => asks.push(ask),
+            secrets: (owner, accountId) => ({ token: owner, providerId: accountId, scopes: 'tweet.write' }),
+            request: async ({ url, body }) => {
+                const { text } = JSON.parse(new TextDecoder().decode(body));
+                payloads.push(text);
+                return providerResponse(url, 201, { data: { id: String(100 + payloads.length) } });
+            },
+            storage: { accountStorage: { bind: () => accountStorageFixture(() => ({ put: async () => {} })) } },
+        });
+        expect(await fixture.invokeOwn()).toMatchObject({ status: 'executed' });
+        expect(asks).toHaveLength(1);
+        const admission = resolveApprovalRequestApproveAdmission(asks[0]!);
+        if (admission.status !== 'available') throw new Error('Missing Social Ask');
+        const threads = admission.presentation.postThreads.map(thread => thread.parts.map(part => part.text));
+        expect(threads).toEqual(group ? [
+            ['Account copy', 'Unchanged second part'], ['Network copy', 'Unchanged second part'],
+        ] : [[scenario === 'network' ? 'Network copy' : 'Account copy', 'Unchanged second part']]);
+        // Group targets may publish concurrently. Each thread still preserves its own part order.
+        expect(payloads.sort()).toEqual(threads.flat().sort());
+    });
+
+    it.each(['network', 'account'] as const)('refuses a legacy %s override before creating the Social Ask or reaching the provider', async (kind) => {
+        const onAsk = vi.fn<(request: TargetActionApprovalRequestV1) => void>();
+        const fixture = await actionFixture({
+            manifest: socialManifest, activate: activateSocial, localId: SOCIAL_ACTIONS.publish, serviceId: 'x', purpose: SOCIAL_PURPOSE,
+            input: account => ({ account, parts: [{ text: 'Original copy' }], ...(kind === 'network'
+                ? { overridesByNetwork: { x: [{ text: 'Network copy' }] } }
+                : { overridesByAccount: { [account.accountId]: [{ text: 'Account copy' }] } }) }),
+            onAsk,
+            secrets: () => ({ token: 'requester-token', providerId: 'requester-profile', scopes: 'tweet.write' }),
+            request: async ({ url }) => providerResponse(url, 201, { data: { id: '101' } }),
+            storage: { accountStorage: { bind: () => accountStorageFixture(() => ({ put: async () => {} })) } },
+        });
+        const result = await fixture.invokeOwn();
+        expect(result).toMatchObject({ status: 'invalid', code: 'plugin_action_input_schema_invalid' });
+        expect(onAsk).not.toHaveBeenCalled();
+        expect(fixture.request).not.toHaveBeenCalled();
     });
 
     it('reviews two exact Social targets once and settles each under the Session requester', async () => {

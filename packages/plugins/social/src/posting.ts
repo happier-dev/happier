@@ -8,7 +8,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { SOCIAL_GRANT_KEY } from './accounts.js';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js';
-import { draftInput, resolveDraft, type DraftOverrides } from './postDraft.js';
+import { draftInput } from './postDraft.js';
 import { hashParts, localParts, requireMediaDigest } from './media.js';
 import { hashContent } from './postHash.js';
 import { collection, readScheduledPostHistoryPage, recordedPosts, recordPublication, savedPost, type SavedPostValue, type StoredPart } from './postRecords.js';
@@ -70,9 +70,7 @@ export async function accountInfoList(input: Readonly<{ targets: readonly Return
     return { accounts: profiles.flatMap(profile => profile.status === 'fulfilled' ? [profile.value] : []) };
 }
 
-export async function prepareContentHash(input: ProviderOperand & DraftOverrides & { parts: readonly DraftPart[] }, context: PluginInvocationContext) {
-    const parts = input.overridesByAccount || input.overridesByNetwork
-        ? resolveDraft(input.parts, input, await selectedAccount(context, input)) : input.parts;
+export async function prepareContentHash({ parts }: { parts: readonly DraftPart[] }, context: PluginInvocationContext) {
     return { contentHash: hashContent(await hashParts(parts, await localParts(parts, context))) };
 }
 
@@ -99,7 +97,7 @@ export async function previewPublication(
     }) };
 }
 
-type ImmediatePublication = DraftOverrides & {
+type ImmediatePublication = {
     parts: readonly DraftPart[]; contentHash?: string; campaign?: string; keywordListIds?: readonly string[]; publicToken?: string;
     attributionSiteId?: string;
 };
@@ -111,8 +109,7 @@ export async function publish(input: ProviderOperand & ImmediatePublication, con
 async function publishToAccount(
     input: ImmediatePublication, account: QualifiedConnectedAccountRef, context: PluginInvocationContext, key?: string,
 ) {
-    const { contentHash, campaign, keywordListIds, publicToken, attributionSiteId } = input;
-    const parts = resolveDraft(input.parts, input, account);
+    const { parts, contentHash, campaign, keywordListIds, publicToken, attributionSiteId } = input;
     requireMediaDigest(parts, contentHash);
     const id = randomUUID();
     const store = collection(context);

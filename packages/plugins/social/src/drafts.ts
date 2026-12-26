@@ -4,7 +4,7 @@ import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/conn
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, DesignLintResultV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
-import { draftOverrideFields } from './postDraft.js';
+import { draftPartOverrides } from './postDraft.js';
 import { attachmentFields, closed, text } from './postRecords.js';
 
 /** A post someone started and has not sent: what the Composer holds, without a time. `id` is random and says nothing. */
@@ -12,7 +12,7 @@ export const socialDraft = defineProtocolObject({
     id: text, text: defineProtocolString(), accounts: defineProtocolArray(QualifiedConnectedAccountRefSchema),
     campaign: text.optional(), keywordListIds: defineProtocolArray(text).optional(),
     media: defineProtocolArray(defineProtocolObject({ ...attachmentFields, designReport: DesignLintResultV1Schema.optional() }, closed)).optional(),
-    overridesByNetwork: draftOverrideFields.overridesByNetwork,
+    overridesByNetwork: draftPartOverrides,
     /** Written by the weekly proposals; the person's first edit saves the draft without it. */
     proposed: defineProtocolLiteral(true).optional(),
 }, closed);

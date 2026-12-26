@@ -9,6 +9,7 @@ import { AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, parseQualifiedPluginActionId, p
 import { getActionSpec } from '@happier-dev/plugin-sdk/actions';
 import * as social from './manifest.js';
 import { openNativeProvider } from './providers.js';
+import { resolveDraft } from './postDraft.js';
 import { part, scheduledPosts } from './postRecords.js';
 import { socialProviderProtocol } from './providerProtocol.js';
 type TargetedContributionsService = PluginInvocationContext['services']['targetedContributions'];
@@ -1045,22 +1046,21 @@ describe('Social scheduled publication', () => {
             container: { id: 'container-1', finalizing: true },
         });
     });
-    it('binds per-network copy at approval and dispatches the account override', async () => {
+    it('schedules resolved network copy and publishes the explicit account edit', async () => {
         const fixture = harness();
         const host = await fixture.actionHost();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
         try {
-            const draft = {
-                account, scheduledAt: 2000, parts: [{ text: 'Original' }],
-                overridesByNetwork: { x: [{ text: 'Tailored' }] },
-            };
+            const original = [{ text: 'Original' }];
+            const perNetwork = { overridesByNetwork: { x: [{ text: 'Tailored' }] } };
+            const draft = { account, scheduledAt: 2000, parts: resolveDraft(original, perNetwork, account) };
             await expect(host.invokeAction(SOCIAL_ACTIONS.schedule, draft, fixture.context(1000)))
                 .rejects.toBeInstanceOf(PluginError);
             const { scheduledPostId } = await host.invokeAction(SOCIAL_ACTIONS.schedule, { ...draft, project },
                 fixture.context(1000)) as { scheduledPostId: string };
             expect((await fixture.store.get(scheduledPostId))?.value.parts).toEqual([{ text: 'Tailored' }]);
             const edited = await host.invokeAction(SOCIAL_ACTIONS.scheduledUpdate, {
-                account, scheduledPostId, overridesByAccount: { alice: [{ text: 'Edited' }] },
+                account, scheduledPostId, parts: resolveDraft(original, { ...perNetwork, overridesByAccount: { alice: [{ text: 'Edited' }] } }, account),
             }, fixture.context(1000));
             expect(edited).toMatchObject({ scheduledPostId });
             expect((await fixture.store.get(scheduledPostId))?.value.parts).toEqual([{ text: 'Edited' }]);
@@ -2412,7 +2412,7 @@ describe('Social v2 Actions', () => {
             { expectedRevision: 'absent' });
             const revisedParts = [{ text: tracked ? `https://lumen.example/launch?utm_campaign=launch&happier_post=${priorKey}` : 'Approved again?' }];
             await expect(host.invokeAction(SOCIAL_ACTIONS.evergreen, {
-                scheduledPostId: 'evergreen', revisedParts,
+                scheduledPostId: 'evergreen', parts: revisedParts,
             }, fixture.context(3000))).resolves.toMatchObject({ kind: 'approval_request_created', artifactId: 'approved-draft' });
             const [action, proposed] = fixture.trigger.mock.calls.at(-1)!;
             expect(action).toEqual({ pluginId: 'happier.social', localId: SOCIAL_ACTIONS.publish });

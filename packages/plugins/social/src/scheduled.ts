@@ -7,7 +7,7 @@ import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } f
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolUnion, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js';
-import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
+import { draftInput } from './postDraft.js';
 import { hashContent } from './postHash.js';
 import {
     campaignFields, cloudCredential, closed, collection, historyError, isReconciledFailure, jsonValue, parts, postRefs, publicationFields, readScheduledCalendar, readScheduledPostHistoryPage, recordedPosts,
@@ -29,7 +29,7 @@ const scheduleFields = {
     project: scheduledProject, siteId: text.optional(),
 };
 const singleScheduleInput = defineProtocolObject({
-    ...scheduleFields, ...providerOperand, parts, ...draftOverrideFields, contentHash: sha256.optional(),
+    ...scheduleFields, ...providerOperand, parts, contentHash: sha256.optional(),
     cloudCredential: cloudCredential.optional(),
 }, closed);
 const composeScheduleInput = defineProtocolObject({
@@ -50,12 +50,12 @@ export const nextSlotInput = defineProtocolObject({
     preferredTimes: defineProtocolArray(text, { minItems: 1 }), excludeScheduledPostId: text.optional(),
 }, closed);
 export const updateInput = defineProtocolObject({
-    scheduledPostId: text, ...providerOperand, parts: parts.optional(), ...draftOverrideFields,
+    scheduledPostId: text, ...providerOperand, parts: parts.optional(),
     expectedRevision: timestamp.optional(),
     ...campaignFields, scheduledAt: timestamp.optional(), contentHash: sha256.optional(), cloudCredential: cloudCredential.optional(),
 }, closed);
 const publishSingleInput = defineProtocolObject({
-    ...providerOperand, parts, ...draftOverrideFields, ...campaignFields, contentHash: sha256.optional(), scheduledPostId: text.optional(), startIndex: timestamp.optional(),
+    ...providerOperand, parts, ...campaignFields, contentHash: sha256.optional(), scheduledPostId: text.optional(), startIndex: timestamp.optional(),
 }, closed);
 export const publishInput = defineProtocolUnion([publishSingleInput, publishComposeInput]);
 export const reconcileInput = defineProtocolObject({
@@ -158,14 +158,14 @@ function assertScheduleRequest(request: Pick<SingleScheduleInput, 'scheduledAt' 
 }
 
 async function prepareScheduleTarget(request: Pick<SingleScheduleInput, 'project' | 'siteId' | 'scheduledAt' | 'cloudCredential'
-    | 'campaign' | 'keywordListIds' | 'publicToken' | 'attributionSiteId' | 'contentHash' | 'parts' | 'overridesByAccount' | 'overridesByNetwork'>,
+    | 'campaign' | 'keywordListIds' | 'publicToken' | 'attributionSiteId' | 'contentHash' | 'parts'>,
     account: QualifiedConnectedAccountRef, teamId: string | null, context: PluginInvocationContext) {
     const { project, siteId, scheduledAt, cloudCredential: selectedCredential, campaign, keywordListIds, publicToken, attributionSiteId } = request;
     if (siteId !== undefined && selectedCredential === undefined) throw refusal('cloud_credential_missing');
     if (siteId !== undefined && (account.service.pluginId !== SOCIAL_PLUGIN_ID || !nativeProvider(account.service.localId)?.cloudEligible)) {
         throw refusal('unsupported_by_provider');
     }
-    const draft = resolveDraft(request.parts, request, account);
+    const draft = request.parts;
     requireMediaDigest(draft, request.contentHash);
     const adapter = await provider(context, account);
     const prepared = await localParts(draft, context, false, project);
@@ -613,7 +613,7 @@ export async function publish(request: ReturnType<typeof publishInput.parse>, co
     }
     const previous = recordedPosts(outcome);
     const remaining = row.parts.slice(startIndex);
-    const requestedDraft = resolveDraft(request.parts, request, row.account);
+    const requestedDraft = request.parts;
     if (startIndex !== previous.length || (!pluginJsonValuesEqual(requestedDraft, draftInput(remaining, { includeDelivery: true })) &&
         !pluginJsonValuesEqual(requestedDraft, draftInput(remaining)) &&
         !pluginJsonValuesEqual(requestedDraft, draftInput(remaining, { includeMediaIdentity: false })))) {
@@ -819,7 +819,7 @@ async function disableAutomation(automationId: string, context: PluginInvocation
 export async function updateScheduled(request: ReturnType<typeof updateInput.parse>, context: PluginInvocationContext) {
     const { scheduledPostId, scheduledAt, contentHash, campaign, keywordListIds, publicToken, cloudCredential: selectedCredential } = request;
     const { invokedAtMs, signal, services } = context;
-    const editsCopy = request.parts !== undefined || request.overridesByAccount !== undefined || request.overridesByNetwork !== undefined;
+    const editsCopy = request.parts !== undefined;
     if ((!editsCopy && scheduledAt === undefined && campaign === undefined && keywordListIds === undefined && publicToken === undefined && selectedCredential === undefined) ||
         (scheduledAt !== undefined && scheduledAt <= invokedAtMs)) throw refusal('invalid_input');
     const saved = await savedPost(scheduledPostId, context);
@@ -842,11 +842,10 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
 
     let updatedParts = row.parts;
     let updatedHash = row.contentHash;
-    if (editsCopy) {
+    if (request.parts !== undefined) {
         const adapter = await provider(context, account);
         const attachments = row.parts.flatMap(part => part.media ?? []);
-        const edited = resolveDraft(request.parts ?? row.parts, request, account);
-        const draft = edited.map(part => ({ ...part, ...(part.media ? { media: part.media.map(media => {
+        const draft = request.parts.map(part => ({ ...part, ...(part.media ? { media: part.media.map(media => {
             const retained = attachments.find(saved => saved.path === media.path);
             if (!retained || (media.sha256 !== undefined && media.sha256 !== retained.sha256)) return media;
             const { altText: _previousAltText, ...retainedReceipt } = retained;

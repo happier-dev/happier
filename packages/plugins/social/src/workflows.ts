@@ -9,7 +9,7 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js
 import type { PublishComposeInput } from './composePublication.js';
 import { closed, part, parts, readScheduledPostHistoryPage, recordedPosts, savedPost, scheduledPosts, scheduledProject, text, type SavedPostValue } from './postRecords.js';
 import { asObject, refusal } from './providers/contract.js';
-import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
+import { draftInput } from './postDraft.js';
 import { requireMediaDigest } from './media.js';
 import { assertScheduledProject } from './scheduled.js';
 import { previewPublication, readPostSiteVisits, type SiteVisits } from './posting.js';
@@ -22,7 +22,7 @@ export const autoPlugInput = defineProtocolObject({
     project: scheduledProject,
 }, closed);
 const reviewedEvergreenInput = defineProtocolObject({
-    scheduledPostId: text, revisedParts: parts.optional(), ...draftOverrideFields, publicToken: text.optional(),
+    scheduledPostId: text, parts: parts.optional(), publicToken: text.optional(),
 }, closed);
 export const evergreenInput = defineProtocolUnion([reviewedEvergreenInput, defineProtocolObject({
     scheduledPostIds: defineProtocolArray(text),
@@ -105,8 +105,8 @@ const evergreenUnavailable = { status: 'skipped', reason: 'publication_unavailab
 
 async function reviewEvergreenPost(value: Awaited<ReturnType<typeof savedPost>>['value'],
     request: Partial<ReturnType<typeof reviewedEvergreenInput.parse>>, context: PluginInvocationContext): Promise<ProtocolJsonValue | void> {
-    const draft = resolveDraft(request.revisedParts ?? draftInput(value.parts), request, value.account);
-    const unchanged = request.revisedParts === undefined && request.overridesByAccount === undefined && request.overridesByNetwork === undefined &&
+    const draft = request.parts ?? draftInput(value.parts);
+    const unchanged = request.parts === undefined &&
         !value.parts.some(part => part.media?.some(media => media.mediaDeliveryUrl !== undefined));
     const content = { parts: draft,
         ...(unchanged && value.contentHash !== undefined ? { contentHash: value.contentHash } : {}),

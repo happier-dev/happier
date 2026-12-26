@@ -3,6 +3,7 @@ import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { pluginActionRequiresPresentUserIntent } from '../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
+import { SOCIAL_ACTIONS } from './actionIds.js';
 import * as social from './manifest.js';
 import { closed, jsonValue, parts, scheduledPosts, text, timestamp } from './postRecords.js';
 
@@ -72,6 +73,37 @@ describe('Social contribution', () => {
         expect(pluginActionRequiresPresentUserIntent(action, 'ui', {}, 'account_automation')).toBe(true);
         for (const surface of ['agent', 'mcp', 'cli'] as const) {
             expect(pluginActionRequiresPresentUserIntent(action, surface, {}, 'account_automation')).toBe(true);
+        }
+    });
+
+    it('refuses draft overrides at the closed outward Action boundary', () => {
+        const account = { service: { pluginId: social.manifest.id, localId: 'x' }, accountId: 'alice' };
+        const parts = [{ text: 'Ready to send' }];
+        const project = { machineId: 'machine-1', directory: '/repo' };
+        const cases = [
+            [SOCIAL_ACTIONS.publish, { account, parts }],
+            [SOCIAL_ACTIONS.publish, { targets: [{ account, parts }] }],
+            [SOCIAL_ACTIONS.schedule, { account, parts, scheduledAt: 2000, project }],
+            [SOCIAL_ACTIONS.schedule, { targets: [{ account, parts }], scheduledAt: 2000, project }],
+            [SOCIAL_ACTIONS.scheduledUpdate, { scheduledPostId: 'post-1', account, parts }],
+            [SOCIAL_ACTIONS.scheduledUpdate, { scheduledPostId: 'post-1', scheduledAt: 2000 }],
+            [SOCIAL_ACTIONS.evergreen, { scheduledPostId: 'post-1', parts }],
+            [SOCIAL_ACTIONS.contentHash, { account, parts }],
+        ] as const;
+        const overrides = [{ overridesByNetwork: { x: parts } }, { overridesByAccount: { alice: parts } }];
+        for (const [id, input] of cases) {
+            const schema = social.actions[id].inputSchema;
+            expect(schema.safeParse(input).success, id).toBe(true);
+            for (const added of overrides) {
+                expect(schema.safeParse({ ...input, ...added }).success, id).toBe(false);
+                if ('targets' in input) {
+                    expect(schema.safeParse({ ...input, targets: [{ ...input.targets[0], ...added }] }).success, id).toBe(false);
+                }
+            }
+        }
+        for (const added of overrides) {
+            expect(social.actions[SOCIAL_ACTIONS.scheduledUpdate].inputSchema
+                .safeParse({ scheduledPostId: 'post-1', ...added }).success).toBe(false);
         }
     });
 

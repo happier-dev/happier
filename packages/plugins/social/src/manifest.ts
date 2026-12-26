@@ -7,7 +7,6 @@ import { accountInfo, accountInfoList, listProviders, prepareContentHash, previe
 import { composeAccount, previewPublicationInput } from './composePublication.js';
 import { prepareMedia, prepareMediaInput, previewImage, previewImageInput } from './media.js';
 import { deleteDraft, deleteDraftInput, listDrafts, listDraftsInput, saveDraft, saveDraftInput, socialDrafts } from './drafts.js';
-import { draftOverrideFields } from './postDraft.js';
 import { proposalsWorkflow, readProposalContext, saveProposals, saveProposalsInput, SOCIAL_WEEKLY_PROPOSALS } from './proposals.js';
 import { BSKY_DEFAULT_SERVICE, BSKY_VIDEO_SERVICE } from './providers/bluesky.js';
 import { LINKEDIN_API } from './providers/linkedin.js';
@@ -53,13 +52,9 @@ const projectFields = [
     { path: 'project.machineId', title: { key: 'bundledPlugins.shared.machine', fallback: 'Machine' } },
     { path: 'project.directory', title: { key: 'bundledPlugins.shared.project', fallback: 'Project' } },
 ];
-const overrideFields = [
-    { path: 'overridesByNetwork', title: { key: 'plugins.social.text.networkOverrides', fallback: 'Network overrides' } },
-    { path: 'overridesByAccount', title: { key: 'plugins.social.text.accountOverrides', fallback: 'Account overrides' } },
-];
 const scheduleQuestion = {
     title: { key: 'plugins.social.text.scheduleThesePostsQuestion', fallback: 'Schedule these posts?' },
-    inputFields: [accountField, contributedAccountField, postsField, ...targetFields, ...overrideFields,
+    inputFields: [accountField, contributedAccountField, postsField, ...targetFields,
         { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }, ...projectFields],
 };
 // The SDK requires a confirmationWhen predicate to waive confirmation on valid input.
@@ -106,8 +101,7 @@ export const actions = {
         // An Automation chooses a retained receipt; the delegated Publish Action reviews the actual copy.
         confirmationWhen: { presentUserUi: false, default: { op: 'truthy' as const, path: 'scheduledPostId' } },
         confirmation: { title: { key: 'plugins.social.text.reviewThisEvergreenPublicationQuestion', fallback: 'Review this evergreen publication?' }, inputFields: [
-            { path: 'scheduledPostId', title: { key: 'plugins.social.text.originalPost', fallback: 'Original post' } }, { path: 'revisedParts', title: { key: 'plugins.social.text.revisedPosts', fallback: 'Revised posts' }, preview: { kind: 'postThread' as const } },
-            ...overrideFields,
+            { path: 'scheduledPostId', title: { key: 'plugins.social.text.originalPost', fallback: 'Original post' } }, { path: 'parts', title: { key: 'plugins.social.text.revisedPosts', fallback: 'Revised posts' }, preview: { kind: 'postThread' as const } },
         ] },
     },
     [ids.weeklyLearning]: {
@@ -126,7 +120,7 @@ export const actions = {
     },
     [ids.contentHash]: {
         ...safe, ...selected, hostAccess: [SOCIAL_PURPOSE, workspace], title: { key: 'plugins.social.text.readSocialPostContentDigest', fallback: 'Read social post content digest' },
-        inputSchema: defineProtocolObject({ ...providerOperand, parts, ...draftOverrideFields }, closed), run: prepareContentHash,
+        inputSchema: defineProtocolObject({ ...providerOperand, parts }, closed), run: prepareContentHash,
     },
     [ids.mediaPrepare]: {
         ...global, hostAccess: [workspace], title: { key: 'plugins.social.text.prepareASocialMediaAttachment', fallback: 'Prepare a social media attachment' }, dangerLevel: 'writesRemote' as const,
@@ -145,7 +139,7 @@ export const actions = {
         connectedAccountPurposeBindings: [{ path: 'account', manyPath: 'targets.[].account', purpose: SOCIAL_PURPOSE }],
         inputSchema: publishInput,
         confirmation: {
-            title: { key: 'plugins.social.text.publishThesePostsQuestion', fallback: 'Publish these posts?' }, inputFields: [accountField, contributedAccountField, postsField, ...overrideFields],
+            title: { key: 'plugins.social.text.publishThesePostsQuestion', fallback: 'Publish these posts?' }, inputFields: [accountField, contributedAccountField, postsField],
             variant: {
                 when: { op: 'truthy' as const, path: 'targets' }, title: { key: 'plugins.social.text.publishToTheseAccountsQuestion', fallback: 'Publish to these accounts?' },
                 inputFields: targetFields,
@@ -199,7 +193,7 @@ export const actions = {
     [ids.scheduledUpdate]: {
         ...posting, hostAccess: [...posting.hostAccess, storage], title: { key: 'plugins.social.text.updateAScheduledSocialPost', fallback: 'Update a scheduled social post' },
         inputSchema: updateInput, run: updateScheduled,
-        confirmation: { title: { key: 'plugins.social.text.updateThisScheduledPostQuestion', fallback: 'Update this scheduled post?' }, inputFields: [accountField, contributedAccountField, postsField, ...overrideFields,
+        confirmation: { title: { key: 'plugins.social.text.updateThisScheduledPostQuestion', fallback: 'Update this scheduled post?' }, inputFields: [accountField, contributedAccountField, postsField,
             { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }] },
     },
     [ids.scheduledCancel]: {
