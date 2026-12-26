@@ -57,6 +57,7 @@ const prAdmissionReviewCopy = {
     prAdmissionConsequence: 'Happier pins its checkout to this commit. Custom steps that fetch the pull request choose what to fetch.',
 };
 const pullRequestHeadUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.pull_request_head_unavailable.text;
+const credentialNotCurrent: string = readWorkflowOperationProblemCopyV1('run_access_denied', { reason: 'credential_not_current' }).text;
 
 const anomalyConditionCopy = {
     anomalyScore: 'Anomaly score',
@@ -1326,7 +1327,7 @@ export const en = {
         notFoundTitle: 'Run not found',
         notFound: 'This run no longer exists, or you don’t have access to it.',
         accessDenied: 'You don’t have access to this.',
-        credentialNotCurrent: readWorkflowOperationProblemCopyV1('run_access_denied', { reason: 'credential_not_current' }).text,
+        credentialNotCurrent,
         chooseVisibleTeam: 'This workflow is shared with a Team. Choose under “Visible to” which Team can see its runs.',
         conflict: 'This changed somewhere else. Refresh to see the current version; your local work is kept.',
         githubWebhookHomeUnreachable: 'GitHub can’t reach this Home. Make the Home reachable, deploy manually, or ask an agent to deploy.',

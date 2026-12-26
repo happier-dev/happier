@@ -96,12 +96,10 @@ export const preservesLocalizedFunctionReturn: Equal<ReturnType<typeof zhHans.ne
             JSON.stringify(join(uiDir, 'sources/text', module)),
             JSON.stringify(join(fixture, 'declarations/apps/ui/sources/text', module)),
         ), consumer);
-        // Only authored locales emit under the repository root. The external
-        // consumer checks those declarations without emitting or widening the
-        // declaration producer's root to include the private scratch directory.
-        const { rootDir: _rootDir, ...consumerCompilerOptions } = config.compilerOptions;
+        // The negative consumer is outside the workspace. The declaration
+        // command keeps that root and declines to emit when the consumer fails.
         writeFileSync(join(fixture, 'tsconfig.json'), JSON.stringify({ ...config,
-            compilerOptions: { ...consumerCompilerOptions, noEmit: true, declaration: false, emitDeclarationOnly: false },
+            compilerOptions: { ...config.compilerOptions, rootDir: fixture, noEmitOnError: true, listEmittedFiles: false },
             files: [consumerPath],
         }));
         writeFileSync(consumerPath, declarationConsumer + `
