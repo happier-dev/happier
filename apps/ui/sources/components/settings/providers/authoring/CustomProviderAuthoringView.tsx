@@ -7,7 +7,7 @@ import { CustomProviderAdvancedFields } from '@/components/settings/providers/Cu
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
-import { AddDialogEditorPage } from '@/components/capabilities/add/AddDialogEditorPage';
+import { AddDialogEditorPage, AddDialogHostContext } from '@/components/capabilities/add/AddDialogEditorPage';
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -86,6 +86,7 @@ export function CustomProviderAuthoringView(props: Readonly<{
 }>): React.ReactElement {
     const { model, actions } = props;
     const { draft } = model;
+    const hosted = React.useContext(AddDialogHostContext);
     const { theme } = useUnistyles();
     const saveBlocked = model.draftRequiresApiKey && !model.savedSecretSelectionEnabled;
     // A failed test shows once, with its recovery, in the problem section below the header.
@@ -196,6 +197,7 @@ export function CustomProviderAuthoringView(props: Readonly<{
                 <ProviderFieldRow
                     ref={model.nameFieldRef}
                     testID="settings-provider-authoring-name"
+                    stacked={hosted}
                     title={t('settingsProviders.authoring.name')}
                     value={draft.name}
                     placeholder={t('settingsProviders.authoring.namePlaceholder')}
@@ -215,6 +217,7 @@ export function CustomProviderAuthoringView(props: Readonly<{
                         rowKind="item"
                         itemTrigger={{
                             title: t('settingsProviders.authoring.protocolTitle'),
+                            itemProps: hosted ? { accessoryLayout: 'stacked' } : undefined,
                             showSelectedDetail: true,
                             showSelectedSubtitle: false,
                         }}

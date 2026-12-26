@@ -33,6 +33,7 @@ export const ProviderFieldRow = React.memo(React.forwardRef<React.ComponentRef<t
     placeholder?: string;
     error?: string | null;
     multiline?: boolean;
+    stacked?: boolean;
     monospace?: boolean;
     editable?: boolean;
     autoCapitalize?: TextInputProps['autoCapitalize'];
@@ -44,7 +45,7 @@ export const ProviderFieldRow = React.memo(React.forwardRef<React.ComponentRef<t
             titleAccessory={props.optional ? <ProviderOptionalTag /> : undefined}
             subtitle={props.description}
             subtitleLines={0}
-            accessoryLayout={props.multiline || props.monospace ? 'stacked' : 'adaptive'}
+            accessoryLayout={props.stacked || props.multiline || props.monospace ? 'stacked' : 'adaptive'}
             showChevron={false}
             rightElement={(
                 <FieldTextInput

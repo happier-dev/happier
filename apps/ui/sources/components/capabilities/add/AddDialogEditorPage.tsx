@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HappierCapabilityAddFooter } from '@happier-dev/plugin-ui/presentation';
 
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import {
   PageHeader,
   PageHeaderActionButton,
@@ -56,15 +57,17 @@ export function AddDialogEditorPage(
   return (
     <View style={styles.fill}>
       {list(null)}
-      <HappierCapabilityAddFooter
-        start={props.header.details ?? null}
-        {...(props.footerTestID === undefined
-          ? {}
-          : { testID: props.footerTestID })}
-      >
-        {props.hostedActions ?? null}
-        {primary ? <PageHeaderActionButton action={primary} /> : null}
-      </HappierCapabilityAddFooter>
+      <RoundButtonSizeScope size="normal" presentation="uniform">
+        <HappierCapabilityAddFooter
+          start={props.header.details ?? null}
+          {...(props.footerTestID === undefined
+            ? {}
+            : { testID: props.footerTestID })}
+        >
+          {props.hostedActions ?? null}
+          {primary ? <PageHeaderActionButton action={primary} /> : null}
+        </HappierCapabilityAddFooter>
+      </RoundButtonSizeScope>
     </View>
   );
 }
