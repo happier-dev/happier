@@ -17,7 +17,6 @@ import type { ComputerRoutes } from '../computer/routes';
 import type { DaemonBrowserStoragePurgeOwner } from '../browser/control/routePublication';
 import { writeSessionMarker } from '../sessionRegistry';
 import { mintSessionTrackingKey, type TrackedSessionMap } from '../sessions/sessionTrackingKey';
-import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 
 // The private control listener is an OS boundary; startup, route attachment,
@@ -130,21 +129,20 @@ it('loads nothing for Computer, Browser or simulator while the devices role is o
     // An idle Agent stopped to free memory (or a crash) ends its process, not the Session: the next
     // message wakes it, and its Browser must still be signed in.
     store.register({ profileId: 'guest-profile', storageMode: 'session', owner: { kind: 'session', id: 'session-guest' } });
-    const endAgentProcess = async (happySessionId: string, pid: number, guest?: RequesterSessionRuntimeContext) => {
+    const endAgentProcess = async (happySessionId: string, pid: number, guestAccountId?: string) => {
       const trackingKey = mintSessionTrackingKey();
-      const runner = { trackingKey, pid, processStartTimeMs: 1, happySessionId, startedBy: 'daemon' as const };
-      trackedSessions.set(trackingKey, { ...runner, ...(guest ? { requesterSessionRuntimeContext: guest } : {}) });
+      const runner = { trackingKey, pid, processStartTimeMs: 1, happySessionId, startedBy: 'daemon' as const,
+        ...(guestAccountId ? { requesterWorkAttributionV1: { accountId: guestAccountId, serverId: 'devices-home',
+          machineId: 'machine-devices', installationId: 'devices-installation' } } : {}) };
+      trackedSessions.set(trackingKey, runner);
       await writeSessionMarker(runner);
       await fixture.runtime.onChildExited(pid, { reason: 'process-exited', code: 0, signal: null });
     };
     await endAgentProcess('session-devices', ENDED_AGENT_PID);
     // This daemon may never hear that another person deleted their Session, so nothing of it stays.
-    await endAgentProcess('session-guest', ENDED_AGENT_PID + 1, {
-      bootstrap: { serverHttpBaseUrl: homeUrl, credentials: { token: 'guest-fixture', encryption: null }, attribution: { accountId: 'guest' } },
-      dispose: () => {},
-    } as unknown as RequesterSessionRuntimeContext);
-    await vi.waitFor(() => expect(store.getProfile('guest-profile')).toBeNull());
+    await endAgentProcess('session-guest', ENDED_AGENT_PID + 1, 'guest');
     expect(trackedSessions.size).toBe(0);
+    await vi.waitFor(() => expect(store.getProfile('guest-profile')).toBeNull());
     expect(store.getProfile('session-profile')).toMatchObject({ lifecycleState: 'active' });
     await expect(readFile(join(profileDirectory, 'Cookies'), 'utf8')).resolves.toBe('session bytes');
 
