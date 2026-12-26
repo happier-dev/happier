@@ -54,7 +54,7 @@ describe('Codex app-server permission profile params', () => {
       support: 'unknown',
       target: 'thread',
     })).toEqual({
-      permissions: ':workspace',
+      sandbox: 'workspace-write',
       approvalPolicy: 'never',
     });
 

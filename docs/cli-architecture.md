@@ -1499,8 +1499,9 @@ approval policy when selecting a native profile. Read-only requests send
 network access for sandboxed commands without inheriting approval escalation from
 native configuration. The existing legacy adapter retains the same approval
 policy; omitted legacy read-only network access defaults to disabled in Codex.
-Workspace policies continue through the existing adapter when their explicit
-approval or sandbox settings cannot be represented by a named profile.
+Workspace policies always use that adapter. A turn's sandbox replaces the one the
+thread started with, so each writing turn carries the folders and network access from
+the person's own `sandbox_workspace_write` settings, read once per runtime.
 
 ## High-level layout
 

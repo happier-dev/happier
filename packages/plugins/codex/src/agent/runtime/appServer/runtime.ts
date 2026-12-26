@@ -110,6 +110,7 @@ import {
 import {
   buildCodexAppServerLegacyPermissionParams,
   buildCodexAppServerPermissionParams,
+  readCodexNativeWorkspaceAccess,
   shouldRetryWithoutCodexAppServerPermissionProfile,
   type CodexAppServerPermissionSupport,
   type CodexAppServerPermissionTarget,
@@ -1105,6 +1106,7 @@ export function createCodexAppServerRuntime(
   let currentPermissionMode = params.initialPermissionMode;
   let hasServiceTierOverride = false;
   let permissionSupport: CodexAppServerPermissionSupport = 'unknown';
+  let nativeWorkspaceAccess: Readonly<Record<string, unknown>> | undefined;
   let publishedThreadId: string | null = null;
   // Realtime acceptance can publish an identity without persisting a native-resumable rollout.
   let nativeReadyThreadId: string | null = null;
@@ -3402,6 +3404,11 @@ export function createCodexAppServerRuntime(
         await resolveCollaborationMode(currentCollaborationModeId);
       }
       const policy = resolveCurrentPolicy();
+      // A turn's sandbox replaces the one the thread started with, so it carries the person's own Codex settings.
+      if (policy?.sandbox === 'workspace-write' && !nativeWorkspaceAccess) {
+        nativeWorkspaceAccess = await appServerClient.request('config/read', { cwd: params.directory, includeLayers: false })
+          .then(readCodexNativeWorkspaceAccess, () => undefined);
+      }
       const effectiveReasoningEffort = providerDisablesReasoning ? 'none' : currentReasoningEffort;
       const turnInput = buildCodexAppServerTurnInput({
         text: prompt,
@@ -3413,6 +3420,7 @@ export function createCodexAppServerRuntime(
           policy,
           support: permissionSupport,
           target: 'turn',
+          nativeWorkspaceAccess,
         }),
         threadId: activeThreadId,
         input: turnInput,

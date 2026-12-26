@@ -5,7 +5,7 @@ import {
   isCodexAppServerMethodNotFoundError,
 } from './compatibility.js';
 
-export type CodexAppServerPermissionProfileId = ':read-only' | ':workspace';
+export type CodexAppServerPermissionProfileId = ':read-only';
 export type CodexAppServerPermissionSupport = 'unknown' | 'supported' | 'legacy';
 export type CodexAppServerPermissionTarget = 'thread' | 'turn';
 
@@ -19,19 +19,28 @@ function readString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
+/** The folders and network the person allowed in Codex's own `sandbox_workspace_write` settings, as turn fields. */
+export function readCodexNativeWorkspaceAccess(configResponse: unknown): Readonly<Record<string, unknown>> {
+  const settings = readRecord(readRecord(readRecord(configResponse)?.config)?.sandbox_workspace_write);
+  return {
+    ...(Array.isArray(settings?.writable_roots) ? { writableRoots: settings.writable_roots } : {}),
+    ...(typeof settings?.network_access === 'boolean' ? { networkAccess: settings.network_access } : {}),
+    ...(typeof settings?.exclude_tmpdir_env_var === 'boolean' ? { excludeTmpdirEnvVar: settings.exclude_tmpdir_env_var } : {}),
+    ...(typeof settings?.exclude_slash_tmp === 'boolean' ? { excludeSlashTmp: settings.exclude_slash_tmp } : {}),
+  };
+}
+
 function resolveCodexAppServerPermissionProfileId(
   policy: CodexAppServerPolicy,
 ): CodexAppServerPermissionProfileId | null {
   const sandbox = readString(policy.sandbox);
   if (sandbox === 'read-only') return ':read-only';
-  if (sandbox === 'workspace-write') return ':workspace';
-  if (sandbox === 'danger-full-access') return null;
+  // The native `:workspace` profile drops the person's own network and folder settings.
+  if (sandbox !== null) return null;
 
   const sandboxPolicy = readRecord(policy.sandboxPolicy);
   const sandboxPolicyType = readString(sandboxPolicy?.type);
   if (sandboxPolicyType === 'readOnly') return ':read-only';
-  if (sandboxPolicyType === 'workspaceWrite') return ':workspace';
-  if (sandboxPolicyType === 'dangerFullAccess') return null;
 
   return null;
 }
@@ -43,10 +52,11 @@ function canUseCodexAppServerPermissionProfile(policy: CodexAppServerPolicy): bo
 export function buildCodexAppServerLegacyPermissionParams(params: Readonly<{
   policy: CodexAppServerPolicy;
   target: CodexAppServerPermissionTarget;
+  nativeWorkspaceAccess?: Readonly<Record<string, unknown>>;
 }>): Record<string, unknown> {
   const sandboxPolicy = params.policy.sandboxPolicy
     ?? (params.policy.sandbox === 'read-only' ? { type: 'readOnly' }
-      : params.policy.sandbox === 'workspace-write' ? { type: 'workspaceWrite' }
+      : params.policy.sandbox === 'workspace-write' ? { type: 'workspaceWrite', ...params.nativeWorkspaceAccess }
       : params.policy.sandbox === 'danger-full-access' ? { type: 'dangerFullAccess' }
       : undefined);
   return {
@@ -62,31 +72,21 @@ export function buildCodexAppServerPermissionParams(params: Readonly<{
   policy: CodexAppServerPolicy | null;
   support: CodexAppServerPermissionSupport;
   target: CodexAppServerPermissionTarget;
+  nativeWorkspaceAccess?: Readonly<Record<string, unknown>>;
 }>): Record<string, unknown> {
   if (!params.policy) return {};
-  if (params.support === 'legacy') {
-    return buildCodexAppServerLegacyPermissionParams({
-      policy: params.policy,
-      target: params.target,
-    });
+  const { policy, target, nativeWorkspaceAccess } = params;
+  if (params.support === 'legacy' || !canUseCodexAppServerPermissionProfile(policy)) {
+    return buildCodexAppServerLegacyPermissionParams({ policy, target, nativeWorkspaceAccess });
   }
-  if (!canUseCodexAppServerPermissionProfile(params.policy)) {
-    return buildCodexAppServerLegacyPermissionParams({
-      policy: params.policy,
-      target: params.target,
-    });
-  }
-  const id = resolveCodexAppServerPermissionProfileId(params.policy);
+  const id = resolveCodexAppServerPermissionProfileId(policy);
   return id
     ? {
       permissions: id,
       ...(params.policy.approvalPolicy !== undefined ? { approvalPolicy: params.policy.approvalPolicy } : {}),
       ...(params.policy.approvalsReviewer ? { approvalsReviewer: params.policy.approvalsReviewer } : {}),
     }
-    : buildCodexAppServerLegacyPermissionParams({
-      policy: params.policy,
-      target: params.target,
-    });
+    : buildCodexAppServerLegacyPermissionParams({ policy, target, nativeWorkspaceAccess });
 }
 
 export function shouldRetryWithoutCodexAppServerPermissionProfile(

@@ -1727,6 +1727,32 @@ describe('native Codex attachment preparation', () => {
     },
   );
 
+  it('keeps the network and folders the person allowed in Codex when a turn may write', async () => {
+    await withFixture(async ({ openConfiguredSession, requests, emitNotification }) => {
+      const session = await openConfiguredSession();
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch((event) => events.push(event));
+      const turnParams = async (id: string) => {
+        await session.send({ inputIds: [id], input: { text: 'Reply OK.' }, delivery: { kind: 'newTurn', turnId: id } });
+        return requests.findLast((request) => request.method === 'turn/start')?.params;
+      };
+      const readOnly = await turnParams('read-only-turn');
+      expect(readOnly).toMatchObject({ permissions: ':read-only' });
+      expect(readOnly).not.toHaveProperty('sandboxPolicy');
+      emitNotification('turn/completed', { threadId: 'fresh-thread', turn: { id: 'provider-turn-1', status: 'completed' } });
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete' })));
+      await session.updateConfiguration?.({
+        mode: { value: null, updatedAtMs: 2 }, model: { value: 'fixture-model', updatedAtMs: 2 },
+        permissionIntent: { value: 'default', updatedAtMs: 2 }, options: {},
+      });
+      expect(await turnParams('writing-turn')).toMatchObject({
+        approvalPolicy: 'untrusted',
+        sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/extra'], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: true },
+      });
+    }, { permissionMode: 'read-only',
+      configuredWorkspace: { writable_roots: ['/extra'], network_access: true, exclude_tmpdir_env_var: false, exclude_slash_tmp: true } });
+  });
+
   it('replaces a retained read-only sandbox when the person selects yolo', async () => {
     await withFixture(async ({ openConfiguredSession, requests }) => {
       const session = await openConfiguredSession();
