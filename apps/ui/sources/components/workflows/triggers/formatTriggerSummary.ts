@@ -21,7 +21,7 @@ import type { AutomationPluginEventTrigger } from '@happier-dev/protocol/automat
 import type { AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { readCachedDaemonMergedProjectionCacheEntry, type DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readEligibleEventPresentation } from '@/components/automations/editor/pluginEventAutomationEventPresentation';
 import { readCurrentAppShellPluginUiTranslationRuntime } from '@/components/appShell/plugins/committedPluginUiProjection';
@@ -106,7 +106,7 @@ export function formatTriggerLastOutcome(age: string, state?: string): string {
 /** Exact scheduler time for spoken labels, alongside the compact visible occurrence. */
 export function formatNextScheduledRunAccessibilityLabel(nextRunAt: number | null, enabled = true, nowMs = Date.now(), hold?: ScheduleHoldPresentation | null): string {
     return (enabled && hold) || nextRunAt === null || nextRunAt <= nowMs ? formatNextScheduledRun(null, enabled, nowMs, hold)
-        : t('workflows.triggers.row.nextRun', { time: formatWithCachedDateTimeFormatter(nextRunAt, getPreferredLanguage(),
+        : t('workflows.triggers.row.nextRun', { time: formatWithCachedDateTimeFormatter(nextRunAt, undefined,
             { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', ...HAPPIER_CLOCK_TIME_FORMAT,
                 second: '2-digit', timeZoneName: 'short' }) });
 }
@@ -209,7 +209,7 @@ export function weekdayName(day: number): string {
         return fallback;
     }
     try {
-        return formatWithCachedDateTimeFormatter(date, getPreferredLanguage(), UTC_WEEKDAY_FORMAT_OPTIONS);
+        return formatWithCachedDateTimeFormatter(date, undefined, UTC_WEEKDAY_FORMAT_OPTIONS);
     } catch {
         try {
             return formatWithCachedDateTimeFormatter(date, 'en', UTC_WEEKDAY_FORMAT_OPTIONS);

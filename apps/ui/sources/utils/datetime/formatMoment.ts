@@ -1,4 +1,3 @@
-import { getPreferredLanguage } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -7,16 +6,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export function formatMoment(atMs: number, nowMs: number): string {
   const when = new Date(atMs);
   const now = new Date(nowMs);
-  const locale = getPreferredLanguage();
   // The language's own short clock ("7:27 PM", "07:27"): a padded hour is a convention of some languages only.
-  const time = formatWithCachedDateTimeFormatter(when, locale, { timeStyle: 'short' });
+  const time = formatWithCachedDateTimeFormatter(when, undefined, { timeStyle: 'short' });
   if (when.getFullYear() === now.getFullYear()
     && when.getMonth() === now.getMonth()
     && when.getDate() === now.getDate())
     return time;
   if (Math.abs(atMs - nowMs) < 6 * DAY_MS)
-    return `${formatWithCachedDateTimeFormatter(when, locale, { weekday: 'short' })} ${time}`;
-  return formatWithCachedDateTimeFormatter(when, locale, {
+    return `${formatWithCachedDateTimeFormatter(when, undefined, { weekday: 'short' })} ${time}`;
+  return formatWithCachedDateTimeFormatter(when, undefined, {
     day: 'numeric',
     month: 'short',
     ...(when.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
@@ -37,8 +35,7 @@ function sameDay(a: number, b: number): boolean {
 export function formatMomentRange(sinceMs: number, untilMs: number, nowMs: number): string {
   const start = formatMoment(sinceMs, nowMs);
   if (sameDay(sinceMs, untilMs)) {
-    const locale = getPreferredLanguage();
-    const clock = (at: number) => formatWithCachedDateTimeFormatter(new Date(at), locale, { timeStyle: 'short' });
+    const clock = (at: number) => formatWithCachedDateTimeFormatter(new Date(at), undefined, { timeStyle: 'short' });
     // An old day is said as its date alone, which already covers the whole window.
     const startHasClock = sameDay(sinceMs, nowMs) || Math.abs(sinceMs - nowMs) < 6 * DAY_MS;
     return !startHasClock || clock(sinceMs) === clock(untilMs) ? start : `${start} – ${clock(untilMs)}`;
