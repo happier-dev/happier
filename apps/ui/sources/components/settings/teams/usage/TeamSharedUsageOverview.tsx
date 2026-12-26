@@ -56,9 +56,10 @@ export function TeamSharedUsageOverview(props: Readonly<{
   const { reload } = read;
   const kept = read.value !== null;
   React.useEffect(() => { if (kept) reload(); }, [reload]);
-  // The days already read stay on screen while another period loads, and only then: a value this period lost was withdrawn.
+  // Keep the earlier period while the new one loads, until a Team wake invalidates it.
   const earlierRef = React.useRef<Readonly<{ period: TeamSharedUsagePeriod; value: TeamSharedUsageRead | null }>>({ period, value: null });
-  if (read.value) earlierRef.current = { period, value: read.value };
+  if (read.unconfirmed) earlierRef.current = { period, value: null };
+  else if (read.value) earlierRef.current = { period, value: read.value };
   else if (read.failure || earlierRef.current.period === period) earlierRef.current = { period, value: null };
   const shown = read.value ?? earlierRef.current.value;
   // Every member is a row here, so the roster is read to its end: at once for the names that stand while the numbers wait.

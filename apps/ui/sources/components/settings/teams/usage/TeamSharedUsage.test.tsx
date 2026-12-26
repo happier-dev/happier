@@ -8,6 +8,7 @@ import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usage
 import {
   accountDisplayProfileFixture,
   collectRenderedTestIds,
+  createDeferred,
   renderScreen,
   standardCleanup,
   teamCapabilitiesFixture,
@@ -144,6 +145,76 @@ describe('Team usage on a Home without plans', () => {
     expect(ids(screen)).not.toContain('team-shared-usage-refreshing');
     await screen.unmount();
   });
+
+  it('replaces the previous period’s numbers with a retry when the new period fails', async () => {
+    const serverId = await home(ADMIN);
+    const failed = createDeferred<void>();
+    harness.answer(serverId, SHARED_PATH, { select: (input) => (input as { firstDay: string }).firstDay === daysAgo(7)
+      ? { respondAfter: failed.promise, status: 503, body: { error: 'unavailable' } }
+      : { body: { members: [member({ accountId: 'account-nora', days: [2] }), member({ accountId: 'account-jun', days: [11] })] } } });
+    const screen = await usagePage(serverId);
+    await vi.waitFor(() => expect(text(screen)).toContain('$13.00'));
+
+    await act(async () => { screen.pressByTestId('team-shared-usage-filters.period:7days'); });
+    expect(ids(screen)).toContain('team-shared-usage-refreshing');
+    expect(text(screen)).toContain('$13.00');
+    await act(async () => { failed.resolve(); });
+    await vi.waitFor(() => expect(text(screen)).toContain('common.retry'));
+    expect(ids(screen)).not.toContain('team-shared-usage-view');
+    await screen.unmount();
+  });
+
+  it.each(['a member stops sharing', 'a member leaves the Team', 'the viewer loses access'] as const)(
+    'drops pre-change numbers during a period switch when %s',
+    async (change) => {
+      const serverId = await home(ADMIN);
+      const oldWeek = createDeferred<void>();
+      const newWeek = createDeferred<void>();
+      const newMonth = createDeferred<void>();
+      const viewerRefused = change === 'the viewer loses access';
+      let changed = false;
+      harness.answer(serverId, SHARED_PATH, { select: (input) => {
+        const week = (input as { firstDay: string }).firstDay === daysAgo(7);
+        if (!changed) return { respondAfter: week ? oldWeek.promise : undefined, body: { members: [
+          member({ accountId: 'account-nora', days: [week ? 3 : 2] }),
+          member({ accountId: 'account-jun', days: [week ? 17 : 11] }),
+        ] } };
+        if (viewerRefused) return { respondAfter: week ? newWeek.promise : newMonth.promise, status: 403, body: { error: 'team_forbidden' } };
+        return { respondAfter: week ? newWeek.promise : newMonth.promise, body: { members: [
+          member({ accountId: 'account-nora', days: [week ? 4 : 5] }),
+          ...(change === 'a member stops sharing' ? [member({ accountId: 'account-jun' })] : []),
+        ] } };
+      } });
+      const screen = await usagePage(serverId);
+      await vi.waitFor(() => expect(text(screen)).toContain('$13.00'));
+      await act(async () => { screen.pressByTestId('team-shared-usage-filters.period:7days'); });
+      await vi.waitFor(() => expect(harness.requestsFor(SHARED_PATH)).toHaveLength(2));
+      expect(text(screen)).toContain('$13.00');
+
+      changed = true;
+      if (change === 'a member leaves the Team') {
+        harness.answer(serverId, '/v1/teams/members/list', { body: { items: roster.filter((row) => row.accountId !== 'account-jun'), nextCursor: null } });
+      }
+      await wakeTeam(serverId);
+      expect.soft(text(screen).includes('$13.00'), 'earlier period total after the Team wake').toBe(false);
+      await act(async () => { oldWeek.resolve(); });
+      await vi.waitFor(() => expect(harness.requestsFor(SHARED_PATH)).toHaveLength(3));
+      expect.soft(text(screen).includes('$20.00'), 'in-flight total after the Team wake').toBe(false);
+
+      await act(async () => { newWeek.resolve(); });
+      await vi.waitFor(() => expect(text(screen)).toContain(viewerRefused ? 'errors.permissionDenied' : '$4.00'));
+      expect(ids(screen)).not.toContain('team-shared-usage-refreshing');
+      if (viewerRefused) expect(ids(screen)).not.toContain('team-shared-usage-view');
+
+      await act(async () => { screen.pressByTestId('team-shared-usage-filters.period:30days'); });
+      expect(text(screen)).not.toContain('$13.00');
+      await act(async () => { newMonth.resolve(); });
+      await vi.waitFor(() => expect(text(screen)).toContain(viewerRefused ? 'errors.permissionDenied' : '$5.00'));
+      expect(ids(screen)).not.toContain('team-shared-usage-refreshing');
+      if (viewerRefused) expect(ids(screen)).not.toContain('team-shared-usage-view');
+      await screen.unmount();
+    },
+  );
 
   it('offers a retry when the Home cannot answer, and refuses the page to someone who manages nobody', async () => {
     const serverId = await home(ADMIN);

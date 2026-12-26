@@ -24,6 +24,8 @@ export type TeamPlanRead<TValue> = Readonly<{
   /** When `value` was read, for "as of" on a stale page. */
   readAt: number | null;
   loading: boolean;
+  /** A Team wake has called this personal answer into question. */
+  unconfirmed: boolean;
   reload: () => void;
   /** Shows an answer the Home just gave to this viewer's own change, on every page that reads it. */
   accept: (value: TValue) => void;
@@ -48,7 +50,6 @@ type SharedPlanEntry<TValue> = {
   stale: boolean;
   /** The value is other people's: after a Team change it stays only once the Home has answered it again. */
   personal: boolean;
-  unconfirmed: boolean;
   settled: boolean;
   inFlight: AbortController | null;
   pendingReload: boolean;
@@ -61,6 +62,7 @@ const IDLE_STATE: TeamPlanReadState<never> = Object.freeze({
   failure: null,
   readAt: null,
   loading: false,
+  unconfirmed: false,
 });
 
 const LOADING_STATE: TeamPlanReadState<never> = Object.freeze({
@@ -68,6 +70,7 @@ const LOADING_STATE: TeamPlanReadState<never> = Object.freeze({
   failure: null,
   readAt: null,
   loading: true,
+  unconfirmed: false,
 });
 
 const entriesByReader = new WeakMap<
@@ -106,7 +109,6 @@ function forgetUnwatchedPersonalReads({ serverId, key }: Pick<SharedPlanEntry<un
     if (!entry.personal || entry.key !== key || entry.listeners.size > 0) continue;
     entry.stale = true;
     entry.settled = false;
-    entry.unconfirmed = false;
     entry.state = LOADING_STATE;
   }
 }
@@ -136,6 +138,7 @@ function publishState<TValue>(
     prev.value === value &&
     prev.failure === failure &&
     prev.loading === next.loading &&
+    prev.unconfirmed === next.unconfirmed &&
     (prev.readAt === next.readAt || (prev.value === value && !next.loading && prev.failure === failure))
   ) {
     return;
@@ -145,6 +148,7 @@ function publishState<TValue>(
     failure,
     readAt: next.readAt,
     loading: next.loading,
+    unconfirmed: next.unconfirmed,
   });
   notifyEntry(entry as SharedPlanEntry<unknown>);
 }
@@ -176,19 +180,22 @@ function startSharedRead<TValue>(
         entry.inFlight = null;
         entry.settled = true;
         if (outcome.kind === 'succeeded') {
-          // An answer that was already on its way when the Team changed confirms nothing.
-          if (!entry.pendingReload) entry.unconfirmed = false;
-          publishState(entry, {
-            value: outcome.value,
-            failure: null,
-            readAt: Date.now(),
-            loading: false,
-          });
+          // An answer already on its way when the Team changed cannot confirm personal data.
+          if (!entry.state.unconfirmed || !entry.pendingReload) {
+            publishState(entry, {
+              value: outcome.value,
+              failure: null,
+              readAt: Date.now(),
+              loading: false,
+              unconfirmed: false,
+            });
+          }
         } else {
           const refused = isAuthoritativeScopedSnapshotRefusalKind(outcome.failure.kind);
           if (refused) forgetUnwatchedPersonalReads(entry);
           publishState(entry, {
-            ...(refused || entry.unconfirmed ? IDLE_STATE : entry.state),
+            ...(refused || entry.state.unconfirmed ? IDLE_STATE : entry.state),
+            unconfirmed: entry.state.unconfirmed,
             failure: outcome.failure,
             loading: false,
           });
@@ -204,7 +211,8 @@ function startSharedRead<TValue>(
         entry.inFlight = null;
         entry.settled = true;
         publishState(entry, {
-          ...(entry.unconfirmed ? IDLE_STATE : entry.state),
+          ...(entry.state.unconfirmed ? IDLE_STATE : entry.state),
+          unconfirmed: entry.state.unconfirmed,
           failure: { kind: 'unknown', code: null, retryable: true },
           loading: false,
         });
@@ -243,7 +251,6 @@ function getOrCreateEntry<TValue>(
     state: LOADING_STATE,
     stale: true,
     personal,
-    unconfirmed: false,
     settled: false,
     inFlight: null,
     pendingReload: false,
@@ -265,9 +272,12 @@ function getOrCreateEntry<TValue>(
       return;
     }
     entry.stale = true;
-    entry.unconfirmed = personal;
-    if (entry.listeners.size > 0) startSharedRead(entry, true);
-    else forgetUnwatchedPersonalReads(entry);
+    if (entry.listeners.size > 0) {
+      if (personal) publishState(entry, { ...entry.state, loading: true, unconfirmed: true });
+      startSharedRead(entry, true);
+    } else {
+      forgetUnwatchedPersonalReads(entry);
+    }
   });
   return entry;
 }
@@ -326,7 +336,7 @@ export function useTeamPlanRead<TValue>(
           entry.pendingReload = false;
           entry.stale = true;
         }
-        if (entry.unconfirmed) forgetUnwatchedPersonalReads(entry);
+        if (entry.state.unconfirmed) forgetUnwatchedPersonalReads(entry);
       };
     },
     [entry],
