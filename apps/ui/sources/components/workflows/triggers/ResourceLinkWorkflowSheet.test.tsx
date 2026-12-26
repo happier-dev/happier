@@ -176,7 +176,7 @@ describe('Link a workflow to a resource', () => {
       expect(eventRows.props.initialEventSeed.sourceLabel).toBeUndefined();
       await act(async () => eventRows.props.onChange({ kind: 'pluginEvent', value: {
         kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'production', sourceContractVersion: 1,
-        sourceConfig: { releaseId: 'production' }, filter: null, maximumObservationAgeMs: null,
+        sourceConfig: { releaseId: 'production' }, displayLabel: '', filter: null, maximumObservationAgeMs: null,
         observationTransport: { kind: 'checkpointedPull',
           watcherMaterializationRef: { machineId: 'runner', pluginId: subject.pluginId, materializationId: 'deploy' } },
       } } satisfies TriggerWhenValue));

@@ -128,7 +128,7 @@ describe('occurrence-seeded workflow execution', () => {
     const first = step('first');
     const workflow = {
       ...definition([overridden ? first : { ...first, execution: {} }, step('second', [previous])]),
-      inputs: [{ name: 'targetSession', valueType: 'json', hostType: 'session', required: true }],
+      inputs: [{ name: 'targetSession', valueType: 'json', inputType: { hostType: 'session' }, required: true }],
       defaults: { agentTarget, conversation: { kind: 'input', name: 'targetSession' } },
     } satisfies WorkflowDefinitionV1;
     const source = await sourceFacts(workflow, { targetSession: { serverId: 'home', sessionId: 'A' } });

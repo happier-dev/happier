@@ -1495,7 +1495,8 @@ describe('Account Workflow Library and settings', () => {
                     machineId: project.machineId, pluginId: eventRef.pluginId, materializationId: 'ticket-watcher',
                 } },
             } }));
-            const result = await act(async () => hook.getCurrent().link.submit('accept'));
+            let result!: Awaited<ReturnType<ReturnType<typeof hook.getCurrent>['link']['submit']>>;
+            await act(async () => { result = await hook.getCurrent().link.submit('accept'); });
             const creates = home.requests.filter(request => request.method === 'POST' && automationPath(request) === '/v3/automations');
             if (mode === 'no project') {
                 expect(result).toMatchObject({ ok: false, phase: 'link' });
@@ -1560,7 +1561,7 @@ describe('Account Workflow Library and settings', () => {
         try {
             await waitForHomeGovernance(() => {
                 const step = screen.findAllByType(SelectionList)[0]!.props.rootStep;
-                expect(step.sections.flatMap(section => section.options)).toEqual(expect.arrayContaining([
+                expect(step.sections.flatMap((section: { options: readonly unknown[] }) => section.options)).toEqual(expect.arrayContaining([
                     expect.objectContaining({ id: definitionId }),
                 ]));
             });
@@ -1613,7 +1614,8 @@ describe('Account Workflow Library and settings', () => {
             await act(async () => { await expect(add(9)).rejects.toMatchObject({ code: 'workflow_outcome_unresolved' }); });
             expect(rows).toHaveLength(1);
             const first = rows[0]!.triggers[0]!.id;
-            const write = await act(async () => add(changed ? 10 : 9));
+            let write!: Awaited<ReturnType<typeof add>>;
+            await act(async () => { write = await add(changed ? 10 : 9); });
             expect(rows.flatMap(row => row.triggers)).toHaveLength(changed ? 2 : 1);
             if (changed) {
                 expect(write.triggerId).not.toBe(first);
@@ -1965,7 +1967,8 @@ describe('Account Workflow Library and settings', () => {
             blocks: [{ id: 'read', name: 'Read own Machines', kind: 'action', actionId: 'machines.list', input: {} }] },
             metadata: { title: 'Workbench Database check' } });
         const detail = createDeploymentEnvironmentDetailV1();
-        const { id: environmentId, projectSourceId, contentArtifactId } = detail.environment;
+        const { id: environmentId, projectSourceId } = detail.environment;
+        const contentArtifactId = detail.environment.contentArtifactId!;
         const account = await captureLazyActionAccountContext(serverId);
         await account.createArtifactDocument({ artifactId: contentArtifactId,
             header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name }, body: JSON.stringify(detail.content) });
@@ -3530,7 +3533,8 @@ describe('Account Workflow Library and settings', () => {
         const { ProjectSourcesReadOutputV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
         const { SelectionList } = await import('@/components/ui/selectionList');
         const detail = createDeploymentEnvironmentDetailV1();
-        const { id: environmentId, projectSourceId, contentArtifactId } = detail.environment;
+        const { id: environmentId, projectSourceId } = detail.environment;
+        const contentArtifactId = detail.environment.contentArtifactId!;
         const account = await captureLazyActionAccountContext(serverId);
         await account.createArtifactDocument({ artifactId: contentArtifactId,
             header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name }, body: JSON.stringify(detail.content) });

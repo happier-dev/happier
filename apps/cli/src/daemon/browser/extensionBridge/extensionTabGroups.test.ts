@@ -464,7 +464,7 @@ describe('browser extension tab groups', () => {
       await ext.mock.sendPopupMessage({ kind: 'popup_set_agent_pointer', visible: false });
       await expect(type('#city')).resolves.toEqual({ ok: true });
       expect(pointerCalls).toHaveLength(1);
-      const inputCalls = ext.mock.chrome.debugger.sendCommand.mock.calls
+      const inputCalls = (ext.mock.chrome.debugger.sendCommand.mock.calls as unknown[][])
         .filter(([, method]) => String(method).startsWith('Input.'));
       expect(inputCalls.map(([, method, params]) => [method, params])).toEqual([
         ['Input.insertText', { text: 'hello' }],
