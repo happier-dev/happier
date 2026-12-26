@@ -80,7 +80,9 @@ beforeAll(async () => {
 
 it('preserves repo failures and admits retained Explore and Keep best through public Design Actions and CLI JSON', async () => {
     vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', undefined);
-    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(() => {
+        vi.unstubAllEnvs();
+    });
     const root = await mkdtemp(join(tmpdir(), 'happier-design-cli-'));
     const app = fastify();
     const serverId = 'srv_design_cli';
