@@ -245,6 +245,21 @@ describe('HomeClaimSetup on the hosting desktop', () => {
         await waitForHomeGovernance(() => expect(harness.requestsFor(GOVERNANCE_PATH).length).toBeGreaterThan(0));
     });
 
+    it('lets the viewer try again when the claim could not be confirmed', async () => {
+        const serverId = await addPersonalHome();
+        harness.answer(serverId, GOVERNANCE_PATH, { status: 409, body: { error: 'home_governance_setup_required' } });
+        const desktop = createDesktopBridge({ kind: 'personal-home', canonicalServerUrl: PERSONAL_HOME_URL });
+        const screen = await renderClaim(serverId, desktop.runner);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-claim-host')).not.toBeNull());
+        await act(async () => { screen.pressByTestId('home-claim-host-make-owner'); });
+        await waitForHomeGovernance(() => expect(
+            desktop.started.some((spec) => spec.kind === 'relay.runtime.personal_home.claim_owner.v1'),
+        ).toBe(true));
+        await desktop.settle('relay.runtime.personal_home.claim_owner.v1', { unreadable: true });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.claim.hostFailed'));
+        expect(screen.findByTestId('home-claim-host-make-owner')).not.toBeNull();
+    });
+
     it('keeps the code claim when the local runtime is not this Personal Home', async () => {
         const serverId = await addPersonalHome();
         const desktop = createDesktopBridge({ kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43999' });

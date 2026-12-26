@@ -177,7 +177,7 @@ export const en = {
     roleMemberDescription: 'No Home administration authority.',
 
     disableTitle: ({ account }: { account: string }) => `Disable ${account}?`,
-    disableBody: 'They will be signed out on every device and their machines will disconnect. Personal access tokens are permanently revoked, Session responsibility is cleared, and on every Session they lose access to their unsent drafts are discarded and their Follow is removed. Re-enabling restores access but not those drafts, Follow or responsibility. Team membership and encryption keys are kept.',
+    disableBody: 'They will be signed out on every device and their machines will disconnect. Personal access tokens are permanently revoked, and Session responsibility is cleared. For Sessions they lose access to, unsent drafts are discarded and Follow is removed. Re-enabling restores access but not those drafts, Follow or responsibility. Team membership and encryption keys are kept.',
     disableConfirm: 'Disable',
     enableTitle: ({ account }: { account: string }) => `Re-enable ${account}?`,
     enableBody: 'They can sign in again on their devices. Previously revoked access tokens stay revoked.',

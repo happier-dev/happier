@@ -187,6 +187,7 @@ const HostedPersonalHomeClaim = React.memo(function HostedPersonalHomeClaim(prop
     const control = useLocalRelayRuntimeControl({ runner: props.runner, actionScope: scope, onApprovalPending: props.requestApproval });
     const [claiming, setClaiming] = React.useState(false);
     const [notice, setNotice] = React.useState<string | null>(null);
+    const [unconfirmed, setUnconfirmed] = React.useState(false);
     const profile = getServerProfileById(scope.serverId);
     const purpose = control.status?.purpose;
     const hostsThisHome = !control.isUnavailable
@@ -197,6 +198,7 @@ const HostedPersonalHomeClaim = React.memo(function HostedPersonalHomeClaim(prop
     const makeOwner = React.useCallback(async () => {
         setClaiming(true);
         setNotice(null);
+        setUnconfirmed(false);
         try {
             const outcome = await control.claimOwner(scope.accountId);
             const answer = outcome.status === 'completed'
@@ -207,7 +209,10 @@ const HostedPersonalHomeClaim = React.memo(function HostedPersonalHomeClaim(prop
                 case 'already_owned': setNotice(t('homeGovernance.claim.hostAlreadyOwned')); break;
                 case 'target_inactive': setNotice(t('homeGovernance.claim.hostAccountInactive')); break;
                 case 'target_not_found': setNotice(t('homeGovernance.errorAccountNotFound')); break;
-                default: setNotice(t('homeGovernance.claim.hostFailed')); break;
+                default:
+                    setNotice(t('homeGovernance.claim.hostFailed'));
+                    setUnconfirmed(true);
+                    break;
             }
             // Whatever the command answered (claimed, or someone already owns it), the Home says who owns it now.
             await refreshHomeGovernanceSnapshot(scope);
@@ -226,7 +231,7 @@ const HostedPersonalHomeClaim = React.memo(function HostedPersonalHomeClaim(prop
                 title={t('homeGovernance.claim.hostTitle', { home: props.homeName })}
                 description={notice ?? t('homeGovernance.claim.hostBody')}
                 accessibilityLiveRegion={notice ? 'assertive' : undefined}
-                action={notice ? undefined : {
+                action={notice && !unconfirmed ? undefined : {
                     label: t('homeGovernance.claim.makeOwner'),
                     onPress: () => { void makeOwner(); },
                     loading: claiming,
