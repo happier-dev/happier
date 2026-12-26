@@ -1,3 +1,4 @@
+import { PluginSurfaceFailureSummaryContext } from '@/components/plugins/shared/pluginSurfaceStateTitle';
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import * as React from 'react';
@@ -1868,6 +1869,7 @@ export type PluginSurfaceComposerMountProps = Readonly<{
     pluginProjectionV2?: PluginProjectionV2 | null;
     pluginUiProjection: PluginUiProjectionModel;
     actionInputSelectionFactsKey: PluginActionInputSelectionSnapshot;
+    statusStrip?: boolean;
     /** Canonical Composer badge shown if the selected renderer cannot mount. */
     fallback?: React.ReactNode;
     /** Optional semantic Composer handlers supplied by the scope owner. */
@@ -1980,11 +1982,19 @@ export function PluginSurfaceHost(props: PluginSurfaceHostProps): React.ReactEle
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [refused, props.descriptor, props.renderer, props.pluginUiProjection?.hostedWebById]);
     if (nested) return null;
-    return <SurfaceStateSizeProvider size={size}>{webMount
+    const regionPluginId = props.composerMount?.statusStrip ? props.composerMount.mount.mount.contribution.pluginId : undefined;
+    const summaryTitle = regionPluginId === undefined ? undefined : t('pluginSurfaces.state.namedUnavailable', {
+        name: resolveInstalledPluginText(regionPluginId, 'displayName',
+            props.composerMount?.pluginUiProjection.installedPackagesById[regionPluginId]?.displayName) ?? regionPluginId,
+    });
+    return <SurfaceStateSizeProvider size={size}>
+        <PluginSurfaceFailureSummaryContext.Provider value={summaryTitle}>{webMount
         ? <PluginSurfaceHostMount key="web" {...props} targetedMount={undefined} composerMount={undefined}
             ephemeralMount={undefined} {...webMount} />
         : <PluginSurfaceHostMount key="native" {...props}
-            onCodeFromOtherComputer={() => setRefusedSupplier(supplier)} />}</SurfaceStateSizeProvider>;
+            onCodeFromOtherComputer={() => setRefusedSupplier(supplier)} />}
+        </PluginSurfaceFailureSummaryContext.Provider>
+    </SurfaceStateSizeProvider>;
 }
 
 type PluginSurfaceHostProps = React.ComponentProps<typeof PluginSurfaceHostMount>;
@@ -3687,7 +3697,9 @@ function PluginSurfaceHostMount(props: Readonly<(
                         reasonCode="render_error" statePresentation="control" /> }
                     : embeddedFallback !== undefined
                     ? { fallback: embeddedFallback }
-                    : {})}
+                    : composerBinding?.mount.role === 'region'
+                        ? { fallback: <PluginSurfaceFallback testID="plugin-surface-unavailable" reasonCode="render_error" /> }
+                        : {})}
                 {...(targetedBinding ? { onCrash: reportTargetedSurfaceRenderFailure } : {})}
             >
                 {targetedBinding ? (

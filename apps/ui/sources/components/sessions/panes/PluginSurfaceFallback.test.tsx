@@ -8,11 +8,35 @@ import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
 
+import { PluginSurfaceFailureSummaryContext } from '@/components/plugins/shared/pluginSurfaceStateTitle';
 import { PluginSurfacePageHeaderContext } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
 
 import { PluginSurfaceFallback, projectPluginSurfaceFallbackFindText } from './PluginSurfaceFallback';
 
 describe('PluginSurfaceFallback', () => {
+    it('opens the full failure and its technical details from a Composer region summary', async () => {
+        const reasonCode = 'generated_react_native_artifact_missing';
+        const subjectName = 'PRs & Issues';
+        const title = t('pluginSurfaces.state.namedUnavailable', { name: subjectName });
+        const { card } = resolvePluginSurfaceStatePresentation({ state: 'unavailable', reasonCode, subjectName });
+        const screen = await renderScreen(
+            <PluginSurfaceFailureSummaryContext.Provider value={title}>
+                <PluginSurfaceFallback testID="composer-region-failed" reasonCode={reasonCode} subjectName={subjectName} />
+            </PluginSurfaceFailureSummaryContext.Provider>,
+        );
+
+        expect(screen.getTextContent()).toContain(title);
+        expect(screen.getTextContent()).not.toContain(card!.reason);
+        expect(screen.findByTestId('composer-region-failed-details-toggle')).toBeNull();
+
+        await screen.pressByTestIdAsync('composer-region-failed-summary');
+        expect(screen.getTextContent()).toContain(card!.reason);
+        expect(screen.getTextContent()).not.toContain(reasonCode);
+
+        await screen.pressByTestIdAsync('composer-region-failed-details-toggle');
+        expect(screen.getTextContent()).toContain(reasonCode);
+    });
+
     it('renders admitted declaration wording as the reason while retaining a separate diagnostic', async () => {
         const reason = 'Connect this project to continue.';
         const screen = await renderScreen(<PluginSurfaceFallback testID="page-disabled" reasonCode="policy_disabled" reason={reason} />);

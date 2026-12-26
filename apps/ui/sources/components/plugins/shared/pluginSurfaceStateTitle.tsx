@@ -10,3 +10,6 @@ export function usePublishPluginSurfaceStateTitle(title: string | null): void {
         return () => publishTitle?.(null);
     }, [publishTitle, title]);
 }
+
+/** A Composer region opens the same plugin failure card from its localized one-line title. */
+export const PluginSurfaceFailureSummaryContext = React.createContext<string | undefined>(undefined);

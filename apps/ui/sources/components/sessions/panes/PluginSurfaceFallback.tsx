@@ -8,7 +8,7 @@ import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemePro
 import { PluginMachineExecutionChipPlacePendingContext } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import { PluginSurfacePageHeaderContext } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
 import { PluginAppPageEntryLoading } from '@/components/plugins/shared/PluginAppPageEntryLoading';
-import { usePublishPluginSurfaceStateTitle } from '@/components/plugins/shared/pluginSurfaceStateTitle';
+import { PluginSurfaceFailureSummaryContext, usePublishPluginSurfaceStateTitle } from '@/components/plugins/shared/pluginSurfaceStateTitle';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
 import { usePageSurfaceStateSize, useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { useSidePaneTextEdgePx } from '@/components/ui/lists/listPresentation';
@@ -139,6 +139,7 @@ export function PluginSurfaceFallback(props: Readonly<{
     // route's Back) above the state, in the page column the loaded page will use, like the offline
     // state (`PluginSurfaceInteractionBoundary`). Mounted content resets this to null.
     const pageIdentity = React.useContext(PluginSurfacePageHeaderContext);
+    const summaryTitle = React.useContext(PluginSurfaceFailureSummaryContext);
     const pageHeader = pageIdentity?.header;
     // A page route that loaded nothing is a page-level state: it takes the page step (and its failed scene).
     const pageStateSize = usePageSurfaceStateSize();
@@ -205,6 +206,7 @@ export function PluginSurfaceFallback(props: Readonly<{
             kind={hostNotice ? 'unavailable' : card.kind}
             size={hostNotice && !inWidget ? 'line' : pageHeader ? pageStateSize : undefined}
             title={title}
+            summaryTitle={summaryTitle}
             titleContent={props.renderText?.('title', title)}
             reason={hostNotice ? undefined : props.reason ?? card.reason}
             reasonContent={!hostNotice && (props.reason ?? card.reason) ? props.renderText?.('reason', (props.reason ?? card.reason)!) : undefined}

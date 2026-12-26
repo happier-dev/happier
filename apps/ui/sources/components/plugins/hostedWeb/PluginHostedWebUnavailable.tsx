@@ -6,7 +6,7 @@ import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfa
 import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
 
-import { usePublishPluginSurfaceStateTitle } from '../shared/pluginSurfaceStateTitle';
+import { PluginSurfaceFailureSummaryContext, usePublishPluginSurfaceStateTitle } from '../shared/pluginSurfaceStateTitle';
 import { DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE } from './hostedWebFrameCapability.web';
 
 export type PluginHostedWebUnavailableDiagnosticCode =
@@ -171,6 +171,7 @@ export function PluginHostedWebUnavailable(props: Readonly<{
     /** The destination owner can reopen this route in a separately authenticated web client. */
     webRecoveryAction?: SurfaceStateAction;
 }>): React.ReactElement {
+    const summaryTitle = React.useContext(PluginSurfaceFailureSummaryContext);
     const presentation = resolvePluginSurfaceStatePresentation({
         state: 'unavailable',
         reasonCode: props.diagnosticCode,
@@ -192,6 +193,7 @@ export function PluginHostedWebUnavailable(props: Readonly<{
             testID="plugin-hosted-web-unavailable"
             kind={card.kind}
             title={card.title}
+            summaryTitle={summaryTitle}
             reason={card.reason}
             diagnosticCode={presentation.diagnosticCode}
             accessibilitySemantics={card.accessibilitySemantics}

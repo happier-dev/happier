@@ -2,13 +2,14 @@ import { HAPPIER_SURFACE_FAILURE_SCENE, HAPPIER_ICON_BUTTON_WELL_SIZE, HAPPIER_S
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import * as React from 'react';
 import { useReportSurfaceStateContent } from '@happier-dev/plugin-ui/advanced';
-import { Platform, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Popover } from '@/components/ui/popover/Popover';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Text } from '@/components/ui/text/Text';
@@ -109,6 +110,14 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
         fontVariant: ['tabular-nums'],
     },
+    summaryTrigger: {
+        alignSelf: 'flex-start',
+        maxWidth: '100%',
+        minWidth: 0,
+    },
+    summaryDetails: {
+        padding: theme.space.s12,
+    },
     fullWidth: {
         alignSelf: 'stretch',
         width: '100%',
@@ -141,6 +150,8 @@ const EMPTY_LINE_GLYPH = <></>;
 type SurfaceStateCardProps = Readonly<{
     testID?: string;
     kind: SurfaceStateKind;
+    /** A narrow contribution can disclose the existing card from its own title. */
+    summaryTitle?: string;
     /** This state replaces the body; an empty state can use compact room inside a widget group. */
     replacesContent?: boolean;
     /** The recovery is the widget body's one way forward, including when a surrounding surface offers it. */
@@ -214,7 +225,53 @@ type SurfaceStateCardProps = Readonly<{
     accessibilitySemantics?: SurfaceStateAccessibilitySemantics;
 }>;
 
-export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactElement {
+export function SurfaceStateCard({ summaryTitle, ...props }: SurfaceStateCardProps): React.ReactElement {
+    return summaryTitle === undefined || props.kind === 'loading'
+        ? <SurfaceStateCardBody {...props} />
+        : <SurfaceStateSummary title={summaryTitle} card={props} />;
+}
+
+function SurfaceStateSummary(props: Readonly<{ title: string; card: SurfaceStateCardProps }>): React.ReactElement {
+    const [open, setOpen] = React.useState(false);
+    const anchorRef = React.useRef<View>(null);
+    const close = React.useCallback(() => setOpen(false), []);
+    return (
+        <>
+            <Pressable
+                ref={anchorRef}
+                testID={props.card.testID ? `${props.card.testID}-summary` : undefined}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: open }}
+                accessibilityLiveRegion={props.card.accessibilitySemantics === 'alert' ? 'assertive' : 'polite'}
+                onPress={() => setOpen(value => !value)}
+                style={stylesheet.summaryTrigger}
+            >
+                <Text numberOfLines={1} ellipsizeMode="tail" style={stylesheet.lineText}>{props.title}</Text>
+            </Pressable>
+            {open ? (
+                <Popover
+                    open
+                    anchorRef={anchorRef}
+                    focusReturnRef={anchorRef}
+                    accessibilityLabel={props.title}
+                    autoFocusOnOpen
+                    placement="top"
+                    backdrop={false}
+                    portal={{ web: true, native: true, matchAnchorWidth: false, anchorAlign: 'auto' }}
+                    onRequestClose={close}
+                >
+                    {() => (
+                        <View style={stylesheet.summaryDetails}>
+                            <SurfaceStateCardBody {...props.card} size="line" />
+                        </View>
+                    )}
+                </Popover>
+            ) : null}
+        </>
+    );
+}
+
+function SurfaceStateCardBody(input: SurfaceStateCardProps): React.ReactElement {
     const containerSize = useSurfaceStateCardSize();
     const compactRoom = React.useContext(HappierSurfaceStateFit) === 'compact';
     // The presenter stays mounted when a provider arrives. Ineligible cards use the responsive owner's

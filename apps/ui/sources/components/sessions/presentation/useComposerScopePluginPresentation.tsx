@@ -455,6 +455,7 @@ export function useComposerScopePluginPresentation(
     // unsupported instead of resolving after doing nothing.
     const renderComposerSurface = React.useCallback((request: ComposerPluginSurfaceMountRequest & Readonly<{
         fallback?: React.ReactNode;
+        statusStrip?: boolean;
     }>, openSurface: PluginSurfaceOpenHandler | undefined = openDestinationSurface): React.ReactNode => {
         const snapshot = actionSnapshotRef.current;
         const inputs = params.projectionInputs;
@@ -468,12 +469,13 @@ export function useComposerScopePluginPresentation(
         ) {
             return null;
         }
-        const { fallback, ...mountRequest } = request;
+        const { fallback, statusStrip, ...mountRequest } = request;
         return (
             <ComposerPluginSurface
                 scope={params.accountLifetime?.scope}
                 key={request.instanceKey}
                 request={mountRequest}
+                statusStrip={statusStrip}
                 {...(fallback === undefined ? {} : { fallback })}
                 physicalTarget={physicalTargetRef.current}
                 serverId={snapshot.host.serverId}
@@ -589,6 +591,7 @@ export function useComposerScopePluginPresentation(
                 regionLocalId: region.identity.localId,
             },
             instanceKey: `composer:region:${region.id}`,
+            statusStrip: region.definition.placement === 'statusStrip',
         });
     }, [params.composer, renderComposerSurface]);
     const openSurfaceDialog = React.useCallback((input: Readonly<{

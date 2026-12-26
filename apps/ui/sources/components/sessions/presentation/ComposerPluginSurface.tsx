@@ -103,6 +103,7 @@ export type ComposerPluginSurfaceProps = Readonly<{
      */
     openSurface?: PluginSurfaceOpenHandler;
     fallback?: React.ReactNode;
+    statusStrip?: boolean;
 }>;
 
 /**
@@ -245,6 +246,7 @@ export function ComposerPluginSurface(props: ComposerPluginSurfaceProps): React.
                 pluginUiProjection: props.pluginUiProjection,
                 actionInputSelectionFactsKey,
                 fallback: props.fallback,
+                statusStrip: props.statusStrip,
                 ...(binding === undefined ? {} : { binding }),
                 ...(publisherCapable ? { setComposerSubscriptionPublisher } : {}),
             }}

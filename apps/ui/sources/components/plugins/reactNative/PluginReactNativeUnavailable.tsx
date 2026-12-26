@@ -9,7 +9,7 @@ import { useSurfaceStateQuietActions } from '@/components/ui/surfaces/surfaceSta
 import { t } from '@/text';
 
 import { PluginSurfaceMachineRecoveryContext, useOfflineSurfaceNotice } from '../shared/pluginSurfaceInteractionAvailability';
-import { usePublishPluginSurfaceStateTitle } from '../shared/pluginSurfaceStateTitle';
+import { PluginSurfaceFailureSummaryContext, usePublishPluginSurfaceStateTitle } from '../shared/pluginSurfaceStateTitle';
 
 type PluginReactNativeUnavailableProps = Readonly<{
     diagnostics?: readonly string[];
@@ -39,6 +39,7 @@ export function PluginReactNativeUnavailable(props: PluginReactNativeUnavailable
         (props.diagnostics ?? []).filter((diagnostic) => diagnostic.trim().length > 0),
     )];
     const pending = props.retrying === true;
+    const summaryTitle = React.useContext(PluginSurfaceFailureSummaryContext);
     const offlineNotice = useOfflineSurfaceNotice(false, props.subjectName ?? '');
     // The host's Machine recovery: an offline card that says "choose another machine" offers that choice.
     const machineRecovery = React.useContext(PluginSurfaceMachineRecoveryContext);
@@ -82,6 +83,7 @@ export function PluginReactNativeUnavailable(props: PluginReactNativeUnavailable
             replacesContent
             kind={claimedSentence !== null ? 'unavailable' : offline ? offlineNotice.kind : card.kind}
             title={title}
+            summaryTitle={summaryTitle}
             {...(claimedSentence !== null ? { size: inWidget ? undefined : 'line' as const }
                 : { reason: offline ? offlineNotice.reason : card.reason })}
             action={claimedSentence !== null && hostNotice?.action !== undefined ? hostNotice.action ?? undefined
