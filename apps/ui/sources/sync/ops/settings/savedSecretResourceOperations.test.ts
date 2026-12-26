@@ -4017,7 +4017,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(approved).toHaveBeenCalledExactlyOnceWith({ resourceId: 'resource-a', revision: 4, preparation: { status: 'pending' } });
     });
 
-    it('opens who can use a secret when changing it leaves a recipient waiting', async () => {
+    it('opens who can use a secret when replacing it leaves a recipient waiting', async () => {
         const { account, owned } = await openOwedRecipient('plain');
         owned.entry = { ...owned.entry, encryptionMode: 'plain', audience: { accounts: [{ kind: 'account', accountId: 'ready-recipient',
             name: null, firstName: null, lastName: null, username: null, avatarUrl: null }], teams: [], groups: [] } };
@@ -4030,9 +4030,9 @@ describe('Saved Secret operations through their real Account and Action owners',
         const screen = await renderScreen(React.createElement(SecretsSettingsScreen));
         try {
             await act(async () => { router.setParams({ secret: ref }); });
-            await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${ref}:rename`)).not.toBeNull());
-            await screen.pressByTestIdAsync(`saved-secret:${ref}:rename`);
-            await act(async () => screen.changeTextByTestId(`saved-secret:${ref}:edit-input`, 'Renamed key'));
+            await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${ref}:rotate`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`saved-secret:${ref}:rotate`);
+            await act(async () => screen.changeTextByTestId(`saved-secret:${ref}:edit-input`, 'replacement-value'));
             await screen.pressByTestIdAsync(`saved-secret:${ref}:edit-save`);
             await vi.waitFor(() => expect(screen.findByTestId('saved-secret-recipient-finish-sharing')).not.toBeNull());
         } finally { await act(async () => { router.setParams({ secret: undefined }); }); }
