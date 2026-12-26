@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 
 import { createStablePluginExecService } from '../invocation/services/exec';
 import { createPtyTerminalHostAdapter } from '@/terminal/pty/hostAdapter';
-import type { PtyProcess, PtySpawnParams } from '@/terminal/pty/provider';
+import type { PtyExitEvent, PtyProcess, PtySpawnParams } from '@/terminal/pty/provider';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import type { AgentTerminalHostLaunchInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AGENT_LAUNCH_TERMINAL_READY, AGENT_LAUNCH_TERMINAL_ACCEPTED, readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
@@ -43,6 +43,16 @@ async function withNativeLaunchFixture(run: (fixture: Readonly<{
     });
 }
 
+function fixturePty(io?: Pick<PtyProcess, 'write' | 'onData'>): PtyProcess {
+    let onExit: ((event: PtyExitEvent) => void) | undefined;
+    const exit = () => onExit?.({ exitCode: 0 });
+    return {
+        pid: 0, resize() {}, kill: exit, async terminateTree() { exit(); },
+        write: io?.write ?? (() => {}), onData: io?.onData ?? (() => ({ dispose() {} })),
+        onExit(listener) { onExit = listener; return { dispose() { onExit = undefined; } }; },
+    };
+}
+
 describe('terminal host final native launch', () => {
     it.skipIf(process.platform !== 'linux').each(['pty', 'tmux-frame', 'tmux-plain'] as const)(
         'preserves native frame custody at the terminal boundary: %s', async transport => {
@@ -67,8 +77,8 @@ describe('terminal host final native launch', () => {
             });
             const writes: string[] = [];
             let onData: ((data: string) => void) | undefined;
-            const pty: PtyProcess = { pid: 1234, write(data) { writes.push(data); }, resize() {}, kill() {},
-                onData(listener) { onData = listener; return { dispose() {} }; }, onExit: () => ({ dispose() {} }) };
+            const pty = fixturePty({ write(data) { writes.push(data); },
+                onData(listener) { onData = listener; return { dispose() { onData = undefined; } }; } });
             const physical = vi.fn(() => pty);
             const ptyAdapter = createPtyTerminalHostAdapter({ sessionTarget: null, ptyProvider: { spawn: physical } });
             const tmuxCreate = vi.fn(async (input: Parameters<TerminalHostAdapter['createOrAttachHost']>[0]) => {
@@ -204,10 +214,7 @@ describe('terminal host final native launch', () => {
 
     it('finalizes the complete cold PTY tuple once and does not reactivate a warm host', () => withNativeLaunchFixture(async ({ root, exec, activate }) => {
         const physical: PtySpawnParams[] = [];
-        const pty: PtyProcess = {
-            pid: 1234, write() {}, resize() {}, kill() {},
-            onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }),
-        };
+        const pty = fixturePty();
         // Only the OS PTY boundary is substituted; host, adapter and Exec remain real.
         const adapter = createPtyTerminalHostAdapter({ ptyProvider: {
             spawn(input) { physical.push(input); return pty; },

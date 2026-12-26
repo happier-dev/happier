@@ -35,8 +35,8 @@ async function leaveDaemonTaggedRemainder(happierHomeDir: string) {
     const ownerTag = formatProcessOwnerTag({ happierHomeDir, owner: { kind: 'happier' } });
     const host = spawnInlineNodeTestProcess([
         'const { spawn } = require("node:child_process");',
-        'const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });',
-        'console.log(String(child.pid));',
+        'spawn(process.execPath, ["-e", "console.log(String(process.pid)); setInterval(() => {}, 1000)"],',
+        '  { detached: true, stdio: ["ignore", "inherit", "ignore"] });',
         'setInterval(() => {}, 1000);',
     ].join('\n'), { env: { ...process.env, [PROCESS_OWNER_ENV_KEY]: ownerTag }, stdio: ['ignore', 'pipe', 'ignore'] });
     children.push(host);
@@ -103,6 +103,8 @@ describe.skipIf(process.platform === 'win32')('daemon stop --kill-sessions witho
         // Classification first: the pass consumes exactly this row decision.
         const observed = await ownership.readOwners({ freshness: 'fresh', fields: ['cgroup', 'ownershipEnvironment'] });
         if (observed.status !== 'ok') throw new Error(`ownership census unavailable: ${observed.reason}`);
+        expect(observed.rows.find(row => row.pid === selfPid)?.start.startTimeMs)
+            .toBeGreaterThan(remainder.start.startTimeMs);
         expect(observed.rows.find(row => row.pid === remainder.grandchildPid))
             .toMatchObject({ owner: { kind: 'happier' }, ownerEnded: true, level: 'left_behind' });
         const pass = createLeftBehindPass({ processOwnershipRuntime: ownership });
