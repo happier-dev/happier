@@ -2311,7 +2311,7 @@ function readSessionMessageChildHttpPurpose(binding: ExternalActionExecutionAuth
     if (!isAdmittedSessionMessageChild(binding, effectActionId, target) || target.kind !== 'session') return null;
     const path = `/v2/sessions/${encodeURIComponent(target.sessionId)}`;
     // Prepare's single send can rejoin its own committed input after a retry.
-    const prepareInputId = binding.actionId === DEPLOYMENT_PREPARE_ACTION_ID_V1
+    const prepareInputId = binding.actionId === DEPLOYMENT_PREPARE_ACTION_ID_V1 && effectActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
         ? deriveActionRequestPendingLocalId(deriveActionChildRequestIdV1({ parentRequestId: binding.requestId,
             parentActionId: binding.actionId, childActionId: effectActionId, position: 0 }))
         : undefined;

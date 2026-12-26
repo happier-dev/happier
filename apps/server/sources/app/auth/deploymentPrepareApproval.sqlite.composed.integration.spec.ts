@@ -14,6 +14,7 @@ import { DEPLOYMENT_PREPARE_ACTION_ID_V1, DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveActionRequestPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { createDeploymentSocketHome } from '@/testkit/deploymentSocketHome.testkit.mjs';
@@ -74,7 +75,7 @@ it('allows a reviewed Prepare send to look up its committed input and refuses an
             baseCommit: 'a'.repeat(40), workspace: { kind: 'workspace-ref', serverId: home.serverId, id: randomUUID() },
             sessionRef: { serverId: home.serverId, sessionId: session.id } });
         const machineTarget = { kind: 'machine' as const, machineId: home.machineId };
-        const envelope = { v: 1 as const, requestId: randomUUID(), target: machineTarget, input };
+        const envelope = { v: 1 as const, requestId: randomUUID(), target: machineTarget, input: projectNativeJsonValueForTransport(input) };
         const root = await auth.mintExternalActionExecutionAuthorization({ accountId: account.id,
             serverIdentityId: home.serverId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
             actionId: DEPLOYMENT_PREPARE_ACTION_ID_V1, machineId: home.machineId, target: machineTarget, requestId: envelope.requestId,
