@@ -168,6 +168,75 @@ describe('ActionOperationDetailModal sudo answer', () => {
     await screen.unmount();
   });
 
+  it('shows and answers the Firewall password question in the accepted Apply detail', async () => {
+    const serverId = await harness.addHome({
+      name: 'Origin',
+      serverUrl: 'https://origin.test',
+      accountId: 'alice',
+      currentAccount: true,
+      serverIdentityId: 'srv_origin_test',
+    });
+    const runId = 'firewall-setup-run';
+    const native = {
+      ...heldSetup(serverId, 'firewall-task'),
+      actionId: 'machines.setup.apply',
+      operationId: 'firewall-native',
+      originRunId: runId,
+    } satisfies ActionOperationSnapshotV1;
+    const parent = {
+      version: 1,
+      operationId: 'firewall-apply',
+      revision: 1,
+      actionId: 'machines.setup.apply',
+      state: 'running',
+      scope: native.scope,
+      title: 'Apply Machine setup',
+      createdAt: 1_000,
+      startedAt: 1_050,
+      cancellation: 'unsupported',
+      result: { operationId: 'firewall-apply', runId },
+    } satisfies ActionOperationSnapshotV1;
+    actionOperationStore.mergeSnapshots({ serverId, snapshots: [parent] });
+    const screen = await renderScreen(
+      <ActionOperationDetailModal serverId={serverId} operationId={parent.operationId} onClose={vi.fn()} />,
+    );
+
+    await act(async () => {
+      actionOperationStore.mergeSnapshots({ serverId, snapshots: [{
+        ...native, operationId: 'other-native', scope: { ...native.scope, accountId: 'bob' },
+      }] });
+    });
+    expect(screen.findHostByTestId('action-operation-sudo-password')).toBeNull();
+
+    await act(async () => {
+      actionOperationStore.mergeSnapshots({ serverId, snapshots: [native] });
+    });
+    expect(screen.findHostByTestId('action-operation-sudo-password')?.props.secureTextEntry).toBe(true);
+    expect(screen.getTextContent()).toContain('ops.admin');
+
+    rpc.machine.mockImplementation(async ({ method }) => {
+      if (method === 'actionOperation.get.v2') return { kind: 'found', operation: native };
+      if (method === 'capabilities.invoke') return { ok: true, result: { ok: true } };
+      throw new Error(`Unexpected Machine setup RPC ${method}`);
+    });
+    screen.changeTextByTestId('action-operation-sudo-password', DUMMY);
+    await flushHookEffects();
+    await screen.pressByTestIdAsync('action-operation-sudo-send');
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('action-operation-sudo-sent')).not.toBeNull();
+    });
+    expect(rpc.machine).toHaveBeenCalledWith(expect.objectContaining({
+      serverId, machineId: 'machine-1', method: 'actionOperation.get.v2', payload: { operationId: native.operationId },
+    }));
+    expect(rpc.machine).toHaveBeenCalledWith(expect.objectContaining({
+      serverId, machineId: 'machine-1', method: 'capabilities.invoke',
+      payload: expect.objectContaining({ params: {
+        taskId: 'firewall-task', expectedPromptKind: 'sudo.password', answer: { password: DUMMY },
+      } }),
+    }));
+    await screen.unmount();
+  });
+
   it('asks for the password in the operation detail, clears it on reply and leaves with the question', async () => {
     const serverId = await harness.addHome({
       name: 'Origin',

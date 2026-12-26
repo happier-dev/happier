@@ -23,7 +23,7 @@ import { readStarterCreateOutcome } from '@/components/projects/starters/newAppD
 import { useOpenNewApp } from '@/components/projects/starters/newAppPresentation';
 import { ProjectSetupConsentReviewCard } from '@/components/projects/projectSetup/ProjectSetupSessionReview';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { useActionOperation, useFailedActionOperationAttempts } from '@/sync/domains/actionOperations/useActionOperations';
+import { useActionOperation, useFailedActionOperationAttempts, useMachineSetupRunActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { actionOperationAddress } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import {
   useServerScopedMachine,
@@ -81,7 +81,7 @@ import { projectActionOperationSourceContext } from './actionOperationSourceCont
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { ActionOperationSudoQuestion } from './ActionOperationSudoQuestion';
 import { ActionOperationSshQuestion } from './ActionOperationSshQuestion';
-import { readActionOperationSudoPrompt } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { readActionOperationSudoPrompt, readCombinedMachineSetupRunId } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
 
 function translateDetailField(field: ActionOperationDetailField): string {
@@ -195,11 +195,21 @@ export const ActionOperationDetailModal = React.memo(
     const exactServerId = operation?.serverId ?? null;
     const starterResult = operation?.snapshotComplete && operation.snapshot.actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1
       ? operation.snapshot.result : undefined;
+    const observedSnapshot = operation?.snapshot;
+    const combinedSetupRunId = observedSnapshot && !isActionOperationTerminal(observedSnapshot.state)
+      ? readCombinedMachineSetupRunId(observedSnapshot) : undefined;
     const { binding: operationBinding } = useServerCredentialAccountScopeBinding(
-      operation?.snapshot.setupReview || starterResult !== undefined ? exactServerId : null,
+      observedSnapshot?.setupReview || starterResult !== undefined || combinedSetupRunId ? exactServerId : null,
     );
     const operationScope = operationBinding?.isCurrent()
       && operationBinding.accountId === operation?.snapshot.scope.accountId ? operationBinding.scope : null;
+    const nativeSetupOperation = useMachineSetupRunActionOperation(combinedSetupRunId && operationScope
+      && observedSnapshot?.scope.machineId ? {
+        serverId: exactServerId,
+        accountId: operationScope.accountId,
+        machineId: observedSnapshot.scope.machineId,
+        runId: combinedSetupRunId,
+      } : null);
     const setupReviewScope = operation?.snapshot.setupReview ? operationScope : null;
     const starterOutcome = operationScope && starterResult !== undefined ? readStarterCreateOutcome(starterResult) : null;
     const starterReceipt = operationScope && (starterOutcome?.kind === 'created' || starterOutcome?.kind === 'outcomeUnknown')
@@ -326,7 +336,8 @@ export const ActionOperationDetailModal = React.memo(
     const destinationSessionId =
       readActionOperationDestinationSessionId(snapshot);
     const terminal = isActionOperationTerminal(snapshot.state);
-    const sudoPrompt = readActionOperationSudoPrompt(snapshot);
+    const sudoOperation = nativeSetupOperation ?? operation;
+    const sudoPrompt = readActionOperationSudoPrompt(sudoOperation.snapshot);
     const managedPrompt = readManagedInstallationPromptSnapshot(snapshot);
     const isolationUnknown = isAgentIsolationOutcomeUnknown(operation);
     // The receipt only states what happened, as one quiet line; the CHECK's row beneath is the one status
@@ -485,7 +496,7 @@ export const ActionOperationDetailModal = React.memo(
 
         {/* Keyed by the Machine's question: a new question never inherits a draft, error or receipt. */}
         {sudoPrompt ? (
-          <ActionOperationSudoQuestion key={sudoPrompt.id} operation={operation} />
+          <ActionOperationSudoQuestion key={sudoPrompt.id} operation={sudoOperation} />
         ) : null}
         {snapshot.domainRef?.kind === 'systemTask' && snapshot.domainRef.prompt ? (
           <ActionOperationSshQuestion key={snapshot.domainRef.id} operation={operation} />

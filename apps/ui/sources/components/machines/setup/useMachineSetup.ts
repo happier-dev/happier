@@ -26,6 +26,7 @@ import {
   removeMachineSetupSoftware,
 } from '@/components/settings/machines/managed/machineSetupSoftware';
 import { useActionOperation, useMachineSetupActionOperation, useMachineSetupRunActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
+import { readCombinedMachineSetupRunId } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
 import {
   homeDomainFailureCode,
@@ -149,8 +150,7 @@ export function useMachineSetup(
     operationId: operationId ?? '',
   }, { machineId, actionId: currentAccepted?.actionId ?? retainedOperation?.snapshot.actionId ?? '', lifetime: binding });
   // The combined root owns settlement; its child owns native rows and output.
-  const retainedResult = ManagedMachineActionOutputSchemasV1['machines.setup.apply'].safeParse(operation?.snapshot.result);
-  const runId = currentAccepted?.runId ?? (retainedResult.success ? retainedResult.data.runId : undefined);
+  const runId = currentAccepted?.runId ?? readCombinedMachineSetupRunId(operation?.snapshot);
   const nativeOperation = useMachineSetupRunActionOperation(runId && binding ? {
     serverId, accountId: binding.accountId, machineId, runId,
   } : null);

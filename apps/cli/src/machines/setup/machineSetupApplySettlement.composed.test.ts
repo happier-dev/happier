@@ -1,8 +1,11 @@
 import { access, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { exercisePublicPackagePlanApply, withNativeConfirmation } from '@/testkit/machines/nativeSoftwareInstallFlow';
+import { createDeferred } from '@/testkit/async/deferred';
+import { PLUGIN_MANIFEST } from '@happier-dev/plugins-machine-recipes/manifest';
 import { nativeTerminal, packageOs } from '@/testkit/machines/nativeSoftwareOs';
 import { MachineSetupApplyInputV1Schema, MachineSetupApplyResultV1Schema, MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
@@ -16,6 +19,78 @@ import { WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schem
 describe('Machine setup Apply settlement', () => {
   it.skipIf(process.platform === 'win32').each(['plain', 'e2ee'] as const)('settles a %s reviewed Apply through the installed daemon and native package effect', async mode => {
     await exercisePublicPackagePlanApply('native-confirm', true, undefined, undefined, undefined, mode);
+  });
+
+  it.skipIf(process.platform === 'win32')('returns the reviewed Firewall Apply receipt and publishes the Ask password on its native operation', async () => {
+    await exercisePublicPackagePlanApply('native-confirm', false, async fixture => {
+      const machineId = fixture.machine.id;
+      const target = { homeId: 'srv_home', machineId };
+      const context: RpcActionExecutorContext = {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        runtimeAccountId: 'alice', serverIdentityId: target.homeId, actionRequestId: 'firewall-ask-apply',
+        externalActionTarget: { kind: 'machine', machineId }, signal: new AbortController().signal,
+      };
+      const recipe = PLUGIN_MANIFEST.contributes.machineRecipes?.find(candidate => candidate.id === 'firewall');
+      if (!recipe) throw new Error('Expected the bundled Firewall recipe');
+      const sources = [{ kind: 'direct', setup: { items: [{ kind: 'softwareRecipe', selection: {
+        ref: { pluginId: PLUGIN_MANIFEST.id, recipeId: recipe.id, revision: recipe.revision },
+        inputs: { open: { tcp: ['22'] } },
+      } }] } }];
+      const plan = await fixture.publicExecutor.execute('machines.setup.plan', { ...target, mode: 'effects', sources },
+        { ...context, actionRequestId: 'firewall-ask-plan' });
+      if (!plan.ok) throw new Error(JSON.stringify(plan));
+      const review = MachineSetupPlanResultV1Schema.parse(plan.result);
+      expect(review.recipePlans[0]?.plan.nativeFacts).toMatchObject([{ status: 'unavailable', reason: 'needs_admin_to_check' }]);
+      const input = MachineSetupApplyInputV1Schema.parse({ ...target, targets: [{ ...target, sources: review.sources,
+        desiredRevision: review.desiredRevision, recipePlans: review.recipePlans }] });
+
+      const spawned = createDeferred<string>();
+      const exit = createDeferred<{ code: number; signal: null }>();
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const finish = () => { stdout.end(); stderr.end(); stdin.end(); exit.resolve({ code: 1, signal: null }); };
+      // The OS runs the daemon-to-admin hop without a password, then sudo waits
+      // before starting the root interpreter. Nothing can touch the host firewall.
+      packageOs.spawnElevation = ({ args }) => {
+        if (!args.includes('-S')) throw new Error('Firewall Apply must use Ask sudo');
+        const operationId = args.find(arg => arg.startsWith('--operation-id='))?.slice('--operation-id='.length);
+        if (!operationId) throw new Error('Sudo needs the child operation identity');
+        spawned.resolve(operationId);
+        return { stdin, stdout, stderr, settled: exit.promise, terminate: async () => finish() };
+      };
+      try {
+        const applied = await fixture.publicExecutor.execute('machines.setup.apply', input,
+          withNativeConfirmation('machines.setup.apply', input, context));
+        if (!applied.ok) throw new Error(JSON.stringify(applied));
+        const receipt = MachineSetupApplyResultV1Schema.parse(applied.result);
+        const coordinator = fixture.waitForWorkflowCoordinator();
+        const operationId = await Promise.race([spawned.promise, coordinator?.then(() => {
+          throw new Error(`Setup settled before sudo: ${JSON.stringify(fixture.workflowDiagnostic())}`);
+        }) ?? spawned.promise]);
+        stderr.write('[happier-sudo-root-password:operator]\n');
+        const getOperation = (id: string, waitForTerminal = false) => callExactMachineRpc({ credentials: fixture.credentials,
+          serverUrl: 'https://native-software.invalid', machineId, method: ACTION_OPERATION_RPC_METHODS_V2.get,
+          request: { operationId: id, ...(waitForTerminal ? { waitForTerminal: true } : {}) }, timeoutMs: null, signal: context.signal });
+        await vi.waitFor(async () => {
+          expect(await getOperation(operationId)).toMatchObject({ kind: 'found', operation: {
+            originRunId: receipt.runId, state: 'running', domainRef: { kind: 'machineSetup', machineId,
+              setupTask: { prompt: { kind: 'sudo.password', adminUsername: 'operator' } } },
+          } });
+        });
+        const parent = ActionOperationGetV1ResponseSchema.parse(await getOperation(receipt.operationId));
+        expect(parent).toMatchObject({ kind: 'found', operation: {
+          state: 'running', actionId: 'machines.setup.apply', result: { operationId: receipt.operationId, runId: receipt.runId },
+        } });
+        if (parent.kind !== 'found') throw new Error('Expected the accepted Apply operation');
+        expect(parent.operation.domainRef).toBeUndefined();
+        finish();
+        expect(await getOperation(receipt.operationId, true)).toMatchObject({ kind: 'found', operation: {
+          state: 'failed', error: { errorCode: expect.any(String) },
+        } });
+        await coordinator;
+      } finally { finish(); }
+    }, undefined, undefined, 'plain', undefined, { adminAccessMode: 'ask', additionalPlugins: [{ manifest: PLUGIN_MANIFEST, files: {} }] });
   });
 
   it.skipIf(process.platform === 'win32').each([

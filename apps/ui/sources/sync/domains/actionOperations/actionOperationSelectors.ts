@@ -1,10 +1,11 @@
-import { isMachineSetupOperationActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isMachineSetupCombinedActionIdV1, isMachineSetupOperationActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readActionOperationInterventionV1, readActionOperationTaskQuestionV1, type ActionOperationSudoQuestionV1,
     type ActionOperationTaskQuestionV1 } from '@happier-dev/protocol/actions/operations/taskQuestionV1';
 import { isSameInputOptionValue } from '@happier-dev/protocol/inputs';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { areServerProfileIdentifiersEquivalent } from '../server/serverProfiles';
 
 import { isActionOperationTerminal, resolveActionOperationObservation, type ActionOperationObservation, type ActionOperationStoreSnapshot } from './actionOperationStore';
@@ -36,6 +37,13 @@ export type ActionOperationProjection = Readonly<{
     followUpAttention?: string | null;
     agentIsolationRecovery?: QualifiedActionOperation['agentIsolationRecovery'];
 }>;
+
+/** The combined root publishes the Run link in its accepted result, before native effects settle. */
+export function readCombinedMachineSetupRunId(snapshot: ActionOperationSnapshotV1 | undefined): string | undefined {
+    if (!snapshot || !isMachineSetupCombinedActionIdV1(snapshot.actionId)) return undefined;
+    const receipt = MachineSetupApplyResultV1Schema.safeParse(snapshot.result);
+    return receipt.success ? receipt.data.runId : undefined;
+}
 
 export type InboxActionOperationReason = 'failed' | 'status_unavailable' | 'setup_needs_attention' | 'review_required' | 'attendance_required';
 

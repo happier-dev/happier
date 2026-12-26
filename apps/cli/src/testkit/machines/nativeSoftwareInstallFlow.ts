@@ -74,7 +74,7 @@ export async function exercisePublicPackagePlanApply(scenario: NativeSoftwareSce
   runtimeOptions?: Parameters<typeof createNativeSoftwareInstallFixture>[0]['runtimeOptions'],
   sessionStartup?: Parameters<typeof createNativeSoftwareInstallFixture>[0]['sessionStartup'],
   accountEncryptionMode?: 'plain' | 'e2ee', accountRecoverySecret?: Uint8Array,
-  fixtureOptions?: Pick<Parameters<typeof createNativeSoftwareInstallFixture>[0], 'additionalPlugins'>) {
+  fixtureOptions?: Pick<Parameters<typeof createNativeSoftwareInstallFixture>[0], 'additionalPlugins' | 'adminAccessMode'>) {
   const askAndDecide = askAndDecideValue === true;
   const nativeConfirmed = scenario === 'native-confirm';
   let phase = 'create_native_fixture';
