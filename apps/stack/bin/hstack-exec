@@ -261,11 +261,13 @@ run_here() {
   mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
   if [ -z "$(find "$state/trimmed-cache" -mmin -10 2>/dev/null)" ]; then
     touch "$state/trimmed-cache"
-    # Keeps the 6 GB that were used last. The disk records only the first time a file is read after a change; the
+    # Keeps the 6 GB that were used last, also of the tests started without this launcher, which use Vitest's own folder:
+    # it had 22 GB after one day. Vitest makes a missing entry anew. The disk records only the first time a file is read after a change; the
     # change of mode, which changes nothing, makes the next time count again.
-    (find "$state/cache" -type f -printf '%A@ %s %p\n' | sort -rn | awk '{ sum += $2 } sum > 6e9 { sub(/^[^ ]+ [^ ]+ /, ""); print }' \
+    caches=("$state/cache" "$root"/node_modules/.vitest-cache)
+    (find "${caches[@]}" -type f -printf '%A@ %s %p\n' | sort -rn | awk '{ sum += $2 } sum > 6e9 { sub(/^[^ ]+ [^ ]+ /, ""); print }' \
       | tr '\n' '\0' | nice xargs -0r rm -f
-      nice find "$state/cache" -type f -exec chmod u+rw {} +) </dev/null >/dev/null 2>&1 &
+      nice find "${caches[@]}" -type f -exec chmod u+rw {} +) </dev/null >/dev/null 2>&1 &
   fi
   # Tests leave folders behind when they are stopped; they go with this one. Node's compile cache stays.
   # The runner of the Stack tests has a folder of its own, outside which they may change nothing.

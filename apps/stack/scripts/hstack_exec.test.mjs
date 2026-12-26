@@ -826,11 +826,15 @@ test('the module cache keeps what was read last, also when that was not the firs
   const state = join(repo, '.git/direct-tests');
   const cache = join(state, 'cache');
   mkdirSync(cache, { recursive: true });
+  // Tests started without the launcher use this one.
+  const direct = join(repo, 'node_modules/.vitest-cache');
+  mkdirSync(direct);
+  const at = name => join(name === 'cold' ? direct : cache, name);
   // Empty files that claim 2.5 GB each; three of them are more than the limit.
-  const read = async name => { await sleep(50); execFileSync('head', ['-c', '1', join(cache, name)]); await sleep(50); };
+  const read = async name => { await sleep(50); execFileSync('head', ['-c', '1', at(name)]); await sleep(50); };
   const add = async name => {
-    writeFileSync(join(cache, name), '');
-    truncateSync(join(cache, name), 2.5e9);
+    writeFileSync(at(name), '');
+    truncateSync(at(name), 2.5e9);
     await read(name);
   };
   const trim = async done => {
@@ -841,11 +845,12 @@ test('the module cache keeps what was read last, also when that was not the firs
   };
   await add('hot');
   await add('cold');
-  await trim(before => ['hot', 'cold'].every(name => statSync(join(cache, name)).ctimeMs >= before));
+  await trim(before => ['hot', 'cold'].every(name => statSync(at(name)).ctimeMs >= before));
   await read('hot');
   await add('new');
-  await trim(() => !existsSync(join(cache, 'cold')) || !existsSync(join(cache, 'hot')));
+  await trim(() => !existsSync(at('cold')) || !existsSync(at('hot')));
   assert.deepEqual(readdirSync(cache).filter(name => name.length < 5).sort(), ['hot', 'new']);
+  assert.deepEqual(readdirSync(direct), []);
 });
 
 test('a file deleted while files are copied is gone on the worker too, and a test named in the command is missed', { skip }, t => {
