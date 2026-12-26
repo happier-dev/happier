@@ -344,8 +344,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
             unfinishedTurn.terminalTurn = stamp({ kind: 'turn-complete', turnId: unfinishedTurn.turnId } as const);
           } else if (promptTime !== null && nextCursor === null && (
             unfinishedTurn.ran
-            // After a restart or a short turn, Factory's own completion can follow the prompt even if we never saw it run.
-            || (typeof status.completedAt === 'number' && Number.isFinite(status.completedAt) && status.completedAt > promptTime)
+            // A turn that nobody saw run: Factory notes its end without an answer in a row of its own after the prompt.
+            || messages.some(message => message.role === 'user' && message.createdAt > promptTime)
           )) {
             unfinishedTurn.terminalTurn = stamp({ kind: 'turn-failed', turnId: unfinishedTurn.turnId,
               diagnostic: issue('factory_cloud_turn_without_answer', 'Factory ended this turn without an answer. Open Factory to see why.') } as const);

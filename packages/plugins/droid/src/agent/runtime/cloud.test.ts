@@ -26,8 +26,8 @@ function fixture() {
   let pending = true;
   let awaitingInput = true;
   let status: 'idle' | 'running' = 'idle';
-  let completedAt: number | undefined;
-  let updatedAt = 2;
+  /** When Factory wrote its own row about the end of a turn without an answer (recorded 2026-12-26; it sends no completion time). */
+  let endedAt: number | undefined;
   let messagesGate: Promise<void> | undefined;
   const messagesStarted = Promise.withResolvers<void>();
   const started = { status: 0, messages: 0, elicitations: 0 };
@@ -57,12 +57,13 @@ function fixture() {
       await messagesGate;
       const message = (id: string, role: string, text: string, createdAt: number) => ({ id, role, createdAt, updatedAt: createdAt, content: [{ type: 'text', text }] });
       return reply(200, { messages: [message('message-one', 'user', input.input.text, 2), message('older', 'assistant', 'A previous response', 1),
+        ...(endedAt === undefined ? [] : [{ ...message('factory-note', 'user', 'Request interrupted by user', endedAt), visibility: 'llm_only' }]),
         ...(pending ? [] : [message('reply-one', 'assistant', 'Review ready', 3)])], pagination: { hasMore: false, nextCursor: null } });
     }
     expect(url.pathname).toBe('/api/v0/sessions/factory-session');
     started.status += 1;
     return reply(200, { sessionId: 'factory-session', computerId: 'factory-computer', status,
-      createdAt: 1, updatedAt, completedAt, messageCount: pending ? 2 : 3,
+      createdAt: 1, updatedAt: 2, messageCount: pending ? 2 : 3,
       artifacts: pending ? [] : [{ kind: 'pull_request', id: 'review-one', url: 'https://github.com/example/project/pull/42' }] });
   });
   const runtime = createDroidAgentRuntime({ plugin: { id: 'happier.agent.droid', version: '0.0.0' }, agent: { id: 'droid' }, signal });
@@ -72,8 +73,8 @@ function fixture() {
     holdVendorQuestion() { awaitingInput = true; }, finishVendorQuestion() { awaitingInput = false; },
     setRunning() { status = 'running'; }, setIdle() { status = 'idle'; },
     answerInterrupt(status: number, body: unknown) { interrupt = { status, body }; },
-    finishWithoutReply(at: number) { status = 'idle'; completedAt = at; },
-    recordReply() { pending = false; status = 'idle'; completedAt = 4; updatedAt = 3; } };
+    finishWithoutReply(at: number) { status = 'idle'; endedAt = at; },
+    recordReply() { pending = false; status = 'idle'; } };
 }
 
 function submittedExecuteBodies(request: ReturnType<typeof fixture>['request']): unknown[] {
