@@ -465,6 +465,21 @@ describe('Metric widget', () => {
   });
 });
 
+describe('Metric widget: funnel starters', () => {
+  it.each([0, 5])('distinguishes no starters from no conversions (%i starters)', async (actors) => {
+    const steps = [{ event: 'start' }, { event: 'buy' }];
+    const { page } = await mount(renderMetric, { environment: ENVIRONMENT, metric: 'funnelConversion', range: '24h' },
+      (action, input) => action === FUNNEL_LOCAL_ID ? {
+        definition: { revision: 1, steps },
+        steps: [
+          { index: 0, event: 'start', actors, conversionFromStart: actors ? 1 : 0, dropoffFromPrevious: 0, medianSecondsFromPrevious: null },
+          { index: 1, event: 'buy', actors: 0, conversionFromStart: 0, dropoffFromPrevious: actors ? 1 : 0, medianSecondsFromPrevious: null },
+        ],
+      } : okAnswer({ p95Ms: 412 })(action, input));
+    await expect(page.getByRole('group', { name: actors ? 'Funnel conversion: 0%' : 'Funnel conversion: —' })).resolves.toBeDefined();
+  });
+});
+
 describe('Metric widget: route, comparison and Show', () => {
   const CHECKOUT = { method: 'POST', route: '/checkout' };
   const comparing =

@@ -271,7 +271,7 @@ export function ProductFunnelCard(
   const last = funnel.steps[funnel.steps.length - 1]!;
   // The share each bar draws: the later release's lane while comparing, otherwise this period's fill.
   const shareAt = (index: number) =>
-    impact ? impact.funnel?.[index]?.after ?? 0 : funnel.steps[index]!.conversionFromStart;
+    (impact ? impact.funnel?.[index]?.after : funnel.steps[index]!.conversionFromStart) ?? 0;
   const pair = (values: Readonly<{ before: number | null; after: number | null }> | undefined | null,
     format: (value: number | null) => string) => values ? `${format(values.before)} → ${format(values.after)}` : '—';
   return (
@@ -285,7 +285,7 @@ export function ProductFunnelCard(
           const count = impact ? pair(lanes?.actors, (value) => value === null ? '—' : formatProductCount(value, locale))
             : formatProductCount(step.actors, locale);
           const drop = impact ? pair(lanes?.dropoffFromPrevious, (value) => formatProductShare(value, locale, true))
-            : formatProductShare(step.dropoffFromPrevious, locale, true);
+            : step.dropoffFromPrevious === null ? null : formatProductShare(step.dropoffFromPrevious, locale, true);
           const seconds = impact ? pair(lanes?.medianSecondsFromPrevious, (value) => formatProductMedian(value, locale))
             : step.medianSecondsFromPrevious === null ? null : formatProductMedian(step.medianSecondsFromPrevious, locale);
           const figures = (
@@ -338,6 +338,7 @@ export function ProductFunnelCard(
                           style={[styles.quiet, styles.delta, props.phone ? styles.figureFitPhone : null]}
                         >
                           {index === 0 ||
+                          step.conversionFromStart === null ||
                           step.previousConversionFromStart === null
                             ? ''
                             : formatProductPoints(
@@ -365,9 +366,7 @@ export function ProductFunnelCard(
                   testID={`${props.testID}.drop.${index}`}
                 >
                   {[
-                    t('deploymentTelemetry.product.funnel.drop', {
-                      share: drop,
-                    }),
+                    drop === null ? null : t('deploymentTelemetry.product.funnel.drop', { share: drop }),
                     seconds === null ? null : t('deploymentTelemetry.product.funnel.median', { time: seconds }),
                   ]
                     .filter(Boolean)
@@ -459,7 +458,7 @@ export function ProductFunnelCard(
                         style={[
                           styles.fill,
                           {
-                            width: `${Math.max(0.01, step.conversionFromStart) * 100}%`,
+                            width: step.conversionFromStart === null ? '0%' : `${Math.max(0.01, step.conversionFromStart) * 100}%`,
                           },
                         ]}
                       />

@@ -48,6 +48,7 @@ import {
   TelemetryWidgetState,
 } from './telemetryWidgetParts.js';
 import { telemetryComparisonReasons } from '../comparisonReasons.js';
+import { funnelConversionRate } from '../../analytics/funnels.js';
 
 const TEST_ID = 'telemetry.metric';
 /** The line's floor: a glance line at a card's smallest room. */
@@ -161,7 +162,7 @@ function TelemetryFiniteMetric({ inputs, metric }: Readonly<{ inputs: WidgetInpu
     read: async (reader) => {
       if (metric.source === 'funnel') {
         const funnel = await reader.funnel();
-        return { value: funnel.steps.at(-1)?.conversionFromStart ?? null, series: null, compare: null };
+        return { value: funnelConversionRate(funnel.steps), series: null, compare: null };
       }
       const read = await reader.metrics(telemetryWidgetMeasure(metric.value, route));
       const service = read.selectedServiceName;

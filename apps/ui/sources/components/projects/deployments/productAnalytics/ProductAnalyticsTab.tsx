@@ -274,14 +274,12 @@ export function ProductAnalyticsTab(
     } catch (error) {
       if (!signal.aborted) {
         const failure = projectProductReadFailure(error);
-        setFunnelResult((current) => current?.selection === funnelSelection && current.kind === 'ready'
-          ? current
-          : {
-              selection: funnelSelection,
-              kind: 'failed',
-              failure,
-              catalog: current?.selection.product.source === product.source ? current.catalog : undefined,
-            });
+        setFunnelResult((current) => ({
+          selection: funnelSelection,
+          kind: 'failed',
+          failure,
+          catalog: current?.selection.product.source === product.source ? current.catalog : undefined,
+        }));
       }
     }
   }, [funnelSelection, attempt, funnelAttempt, collectorReadiness]));
@@ -299,8 +297,7 @@ export function ProductAnalyticsTab(
       } catch (error) {
         if (signal.aborted) return;
         const failure = { code: telemetryCaptureFailure(error).code };
-        setRetentionResult((current) => current?.selection === retentionSelection && current.kind === 'ready'
-          ? current : { selection: retentionSelection, kind: 'failed', failure });
+        setRetentionResult({ selection: retentionSelection, kind: 'failed', failure });
       }
     }, [retentionSelection, attempt, retentionAttempt]));
   const retentionState = React.useMemo<ProductRetentionState>(() => {

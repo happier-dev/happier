@@ -403,6 +403,45 @@ describe('ProductAnalyticsView', () => {
     }
   });
 
+  it.each([
+    ['funnel', database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1, 'funnel.step.0', 'retention.table'],
+    ['retention', database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1, 'retention.table', 'funnel.step.0'],
+  ])('offers Retry after a pushed %s refresh is refused', async (part, failedAction, observed, sibling) => {
+    let refuse = false;
+    const { reads, calls } = productReads({
+      beforeRead: async (actionId) => {
+        if (refuse && actionId === failedAction) {
+          throw new HappyError('analytics_store_unavailable', false, { code: 'analytics_store_unavailable' });
+        }
+      },
+    });
+    const root = 'project-deployments.telemetry.product';
+    const screen = await renderScreen(productTab(reads, PRODUCT_ANALYTICS_NOW));
+    try {
+      await vi.waitFor(() => {
+        expect(screen.findByTestId(`${root}.${observed}`)).not.toBeNull();
+        expect(screen.findByTestId(`${root}.${sibling}`)).not.toBeNull();
+      });
+      refuse = true;
+      await screen.update(productTab(reads, PRODUCT_ANALYTICS_NOW + 1_000));
+      const retry = `${root}.${part}.unavailable-action`;
+      await vi.waitFor(() => expect(screen.findByTestId(retry)).not.toBeNull());
+      expect(screen.findByTestId(`${root}.${sibling}`)).not.toBeNull();
+      expect(screen.findByTestId(`${root}.kpi.pageviews`)).not.toBeNull();
+
+      refuse = false;
+      calls.length = 0;
+      await screen.pressByTestIdAsync(retry);
+      await vi.waitFor(() => {
+        expect(screen.findByTestId(`${root}.${observed}`)).not.toBeNull();
+        expect(screen.findByTestId(retry)).toBeNull();
+      });
+      expect(calls.map(call => call.actionId)).toEqual([failedAction]);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('uses one Machine overview and reads receipts and other dimensions on their own demand', async () => {
     const calls: { actionId: string; input: unknown }[] = [];
     let funnelRevision = 1;
@@ -841,6 +880,56 @@ describe('ProductAnalyticsView', () => {
         } else {
           await vi.waitFor(() => expect(screen.findByTestId(`${root}.onboarding`)).not.toBeNull());
           expect(screen.findByTestId(`${root}.filtered-empty`)).toBeNull();
+        }
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it.each([false, true])('shows the funnel rate only when someone started (started: %s)', async (started) => {
+    const fixture = createCaptureSqliteFixture();
+    try {
+      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
+      const partition = 'product';
+      const steps = [{ event: 'start' }, { event: 'buy' }];
+      const at = Date.now() - 1_000;
+      await store.ingest(partition, [
+        { id: 'page', name: '$pageview', path: '/home', at, actorId: 'other' },
+        { id: 'prior-start', name: 'start', at: at - 86_400_000, actorId: 'prior' },
+        { id: 'prior-buy', name: 'buy', at: at - 86_400_000 + 1, actorId: 'prior' },
+        ...(started ? [{ id: 'start', name: 'start', at, actorId: 'current' }] : []),
+      ]);
+      const { readAnalyticsOverview } = await import('../../../../../../../packages/plugins/telemetry/src/analytics/overview');
+      const { readAnalyticsFunnel } = await import('../../../../../../../packages/plugins/telemetry/src/analytics/funnels');
+      const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
+      const reads = createHostedAnalyticsReads({
+        scope: { serverId: 'server', accountId: 'account' },
+        serverIdentityId: 'server', environmentId: 'env', telemetryFunnel: { revision: 1, steps },
+      }, {
+        queryHostedAnalytics: async ({ operation, input }) => {
+          if (operation === 'overview') return readAnalyticsOverview(store, { ...schemas.overview.input.parse(input), partition });
+          if (operation === 'funnel') return { definition: null, ...await readAnalyticsFunnel(store, {
+            ...schemas.funnelRead.hostedInput.parse(input), partition, steps,
+          }) };
+          if (operation === 'retention') return store.queryRetention({ ...schemas.retention.input.parse(input), partition });
+          throw new Error(`Unexpected analytics operation: ${operation}`);
+        },
+        readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
+      });
+      const screen = await renderScreen(productTab(reads));
+      const root = 'project-deployments.telemetry.product';
+      try {
+        await vi.waitFor(() => expect(screen.findByTestId(`${root}.funnel.step.1`)).not.toBeNull());
+        const funnel = textIn(screen.findByTestId(`${root}.funnel`));
+        if (started) {
+          expect(funnel).toContain('0%');
+        } else {
+          expect(funnel).not.toContain('0%');
+          expect(funnel).toContain('—');
         }
       } finally {
         await screen.unmount();

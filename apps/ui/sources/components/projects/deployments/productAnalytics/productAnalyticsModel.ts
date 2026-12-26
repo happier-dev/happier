@@ -108,8 +108,8 @@ export type ProductFunnelStep = Readonly<{
   path?: string | null;
   condition?: Readonly<{ key: string; value: string }> | null;
   actors: number;
-  conversionFromStart: number;
-  dropoffFromPrevious: number;
+  conversionFromStart: number | null;
+  dropoffFromPrevious: number | null;
   medianSecondsFromPrevious: number | null;
   /** The previous window's conversion from step 1: the ghost outline behind the bar. */
   previousConversionFromStart: number | null;

@@ -3,6 +3,7 @@ import { areDeploymentSourceLabelsEqualV1, deploymentSettledReceiptStateV1 } fro
 import { compareDatabaseEvidenceWindowsV1 } from '@happier-dev/databases/stats-comparisons';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { pageview } from './analytics/attribution.js';
+import { funnelConversionRate } from './analytics/funnels.js';
 import type { AnalyticsStore, AnalyticsWindow } from './analytics/types.js';
 import { webVitalEvent } from './analytics/webVitals.js';
 import { telemetryComparisonReasons } from './ui/comparisonReasons.js';
@@ -286,8 +287,7 @@ export async function compareProductRegression(input: {
     }
 
     const total = (trend: ProductWindow['trend']) => trend.totalEvents;
-    const conversion = (funnel: Funnel | undefined) => funnel?.steps[0]?.actors
-        ? funnel.steps.at(-1)?.conversionFromStart : undefined;
+    const conversion = (funnel: Funnel | undefined) => funnelConversionRate(funnel?.steps) ?? undefined;
     if (input.kind === 'events') {
         const [beforeTrend, afterTrend, beforeEvents, afterEvents] = await Promise.all([
             input.readTrend(trendWindow(before)), input.readTrend(trendWindow(after)),

@@ -25,7 +25,7 @@ import type {
 import { getProductFunnelStepPath } from './productAnalyticsModel';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { productAnalyticsBreakdownLimit } from '@happier-dev/plugins-telemetry/capture-views';
+import { funnelConversionRate, productAnalyticsBreakdownLimit } from '@happier-dev/plugins-telemetry/capture-views';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import { readTelemetryVisitBounceRateV1 } from '@happier-dev/plugin-sdk/database';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
@@ -142,8 +142,8 @@ function funnelOf(
             ? { key: filter.key, value: String(filter.value) }
             : null,
         actors: step.actors,
-        conversionFromStart: step.conversionFromStart,
-        dropoffFromPrevious: step.dropoffFromPrevious,
+        conversionFromStart: funnelConversionRate(result.steps, step),
+        dropoffFromPrevious: result.steps[index - 1]?.actors ? step.dropoffFromPrevious : null,
         medianSecondsFromPrevious: step.medianSecondsFromPrevious,
         previousConversionFromStart: result.previousStepConversions?.[step.index] ?? null,
       };
@@ -530,7 +530,7 @@ export async function readProductFunnel(
   const conversionBuckets = result.conversionBuckets ?? [];
   const kpi: ProductKpi = {
     id: 'conversionRate',
-    value: funnel?.steps[0]?.actors ? funnel.steps.at(-1)!.conversionFromStart : null,
+    value: funnel?.steps.at(-1)?.conversionFromStart ?? null,
     previous: result.previousConversionFromStart ?? null,
     spark: conversionBuckets.map(bucket => bucket.conversionFromStart),
   };

@@ -26,6 +26,15 @@ export function selectFunnel(funnels: readonly Funnel[], funnelId?: string): Fun
     return funnelId === undefined ? funnels[0] : funnels.find(funnel => funnel.id === funnelId);
 }
 
+type MeasuredStep = Pick<Awaited<ReturnType<AnalyticsStore['queryFunnel']>>['steps'][number], 'actors' | 'conversionFromStart'>;
+
+export function funnelConversionRate(
+    steps: readonly MeasuredStep[] | undefined,
+    step = steps?.at(-1),
+): number | null {
+    return steps?.[0]?.actors ? step?.conversionFromStart ?? null : null;
+}
+
 export async function readAnalyticsFunnel(
     store: Pick<AnalyticsStore, 'queryFunnel'>,
     { comparisonBucketMs, ...input }: Parameters<AnalyticsStore['queryFunnel']>[0] & { comparisonBucketMs?: number },
@@ -40,10 +49,10 @@ export async function readAnalyticsFunnel(
     ]);
     return {
         ...current,
-        previousConversionFromStart: previous.steps[0]?.actors ? previous.steps.at(-1)!.conversionFromStart : null,
+        previousConversionFromStart: funnelConversionRate(previous.steps),
         conversionBuckets: trend.conversionBuckets ?? [],
         previousConversionBuckets: previousTrend.conversionBuckets ?? [],
-        previousStepConversions: previous.steps.map(step => previous.steps[0]?.actors ? step.conversionFromStart : null),
+        previousStepConversions: previous.steps.map(step => funnelConversionRate(previous.steps, step)),
     };
 }
 
