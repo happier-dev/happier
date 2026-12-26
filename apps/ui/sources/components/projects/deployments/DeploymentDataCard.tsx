@@ -18,10 +18,14 @@ import { projectDeploymentEnvironmentTabResult, useDeploymentCollection } from '
 type DeployedImages = NonNullable<DeploymentReceiptDetailV1['content']>['images'];
 
 /**
- * The databases a person's own Compose file runs. The stored text names them; a file in a repository or folder is read
- * from what the serving deployment runs. Null while that isn't known.
+ * Stored Compose text or the serving receipt can identify database services.
+ * When the definition is redacted, an image match identifies a service but cannot establish an empty roster.
  */
-function useComposeDatabases(content: DeploymentEnvironmentReadDetailV1['content'], images: DeployedImages | undefined) {
+function useComposeDatabases(
+  content: DeploymentEnvironmentReadDetailV1['content'],
+  images: DeployedImages | undefined,
+  discovered: DeploymentDataServiceReadItemV1['databaseTargets'] | undefined,
+) {
   const definition = content?.definition;
   const document = definition?.kind === 'stored' ? definition.document : null;
   const [read, setRead] = React.useState<Readonly<{ document: string; images: ReadonlyMap<string, string> }> | null>(null);
@@ -33,17 +37,21 @@ function useComposeDatabases(content: DeploymentEnvironmentReadDetailV1['content
     return () => { current = false; };
   }, [document]);
   return React.useMemo(() => {
-    if (!definition || definition.kind !== 'stored' && !definition.compose) return [];
-    const running: ReadonlyMap<string, string> | null = definition.kind === 'stored' ? read?.document === document ? read.images : null
+    if (definition && definition.kind !== 'stored' && !definition.compose) return [];
+    const running: ReadonlyMap<string, string> | null = definition?.kind === 'stored' ? read?.document === document ? read.images : null
       : images ? new Map(images.map(image => [image.service, image.registryReference ?? image.requestedReference ?? ''])) : null;
     if (!running) return null;
-    const known = new Set(content.template?.data?.map(data => data.service));
-    const selected = definition.kind === 'stored' ? definition.services : [];
-    return [...running].flatMap(([service, image]) => {
+    const known = new Set(content?.template?.data?.map(data => data.service));
+    for (const { target } of discovered ?? []) {
+      if (target.kind === 'deployment_service') known.add(target.serviceId);
+    }
+    const selected = definition?.kind === 'stored' ? definition.services : [];
+    const rows = [...running].flatMap(([service, image]) => {
       const engine = readImageDatabaseEngine(image);
       return engine && !known.has(service) && (!selected.length || selected.includes(service)) ? [{ service, engine }] : [];
     });
-  }, [content, definition, document, images, read]);
+    return content === null && rows.length === 0 ? null : rows;
+  }, [content, definition, discovered, document, images, read]);
 }
 
 /** Cross-Environment references name an export, which identifies the underlying service. */
@@ -102,7 +110,8 @@ export function DeploymentDataCard(props: Readonly<{
   const databases = props.detail.content?.template?.data;
   const referenced = useReferencedDatabases(props.detail, props.controller, props.presented !== false);
   const discovered = props.discoveredDatabases ?? [];
-  const fromCompose = useComposeDatabases(props.detail.content, props.images);
+  const redacted = props.detail.content === null;
+  const fromCompose = useComposeDatabases(props.detail.content, props.images, props.discoveredDatabases);
   const composePending = fromCompose === null;
   const hasData = (databases?.length ?? 0) > 0 || discovered.length > 0 || (fromCompose?.length ?? 0) > 0;
   const targets = React.useMemo(() => props.detail.targetLinks.filter(link => link.targetLink.role === 'data'), [props.detail.targetLinks]);
@@ -119,7 +128,7 @@ export function DeploymentDataCard(props: Readonly<{
   const discoveredFailed = props.discoveredState?.kind === 'failed' ? props.discoveredState : null;
   return (
     <ItemGroup testID={id} title={t('projects.deployments.dataTitle')}
-      description={t('projects.deployments.overviewStatus.dataDescription')}
+      description={redacted ? undefined : t('projects.deployments.overviewStatus.dataDescription')}
       // An empty card's one next action is its empty state's; a filled card adds from the header.
       action={props.onAdd && hasRows ? <SectionActionButton testID={`${id}.add`} title={t('projects.deployments.dataAdd')}
         destination onPress={props.onAdd} /> : undefined}>
@@ -131,7 +140,7 @@ export function DeploymentDataCard(props: Readonly<{
         {...(props.onOpen && props.deployedServices?.includes(data.service) !== false ? { testID: `${id}.database.${data.service}`, onPress: () => props.onOpen?.(data.service) } : { mode: 'info' as const })} />)}
       {/* Facts only: Happier's database page needs the connection a template saves. Its service row opens under What runs. */}
       {fromCompose?.map(data => <Item key={`compose:${data.service}`} title={databaseEngineTitle(data)} mode="info"
-        subtitle={t('projects.deployments.overviewStatus.dataFromCompose', { service: data.service })} subtitleLines={0} />)}
+        subtitle={redacted ? data.service : t('projects.deployments.overviewStatus.dataFromCompose', { service: data.service })} subtitleLines={0} />)}
       {discovered.map(descriptor => {
         if (descriptor.target.kind !== 'deployment_service') return null;
         const serviceId = descriptor.target.serviceId;
@@ -171,7 +180,9 @@ export function DeploymentDataCard(props: Readonly<{
         action={referenced.retryable ? { label: t('common.retry'), onPress: referenced.retry } : undefined} /> : null}
       {!hasRows && !(composePending && props.detail.content?.definition.kind === 'stored') && (targets.length === 0 || choices.kind === 'ready')
         && !loading && !discoveredFailed && referenced?.status !== 'unavailable' ? <SurfaceStateCard testID={`${id}.empty`} size="line" kind="empty"
-        title={t(composePending ? 'projects.deployments.overviewStatus.dataComposePending' : 'projects.deployments.dataEmptyShort')}
+        title={t(composePending
+          ? (redacted ? 'common.unavailable' : 'projects.deployments.overviewStatus.dataComposePending')
+          : 'projects.deployments.dataEmptyShort')}
         {...(props.onAdd ? { action: { label: t('projects.deployments.dataAdd'), onPress: props.onAdd } } : {})} /> : null}
       {hasData && props.detail.content?.backup && props.onBackups ? <Item testID={`${id}.backups`}
         title={t('projects.deployments.dataBackups')} onPress={props.onBackups} /> : null}

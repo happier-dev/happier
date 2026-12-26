@@ -404,7 +404,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     // The running release's addresses are read only for Variables that point at another service.
     const referencesOpen = tab === 'variables' && runtime?.targetKind === 'ownServer' && isDeploymentReadDemandActiveV1(props.demand)
       && (detail?.content?.bindings.some(binding => binding.purpose === 'variable' && binding.source.kind === 'reference') ?? false);
-    const needsReceipt = overview || settings || tab === 'domains' || tab === 'telemetry' || referencesOpen
+    const needsReceipt = redactedOwnServer || overview || settings || tab === 'domains' || tab === 'telemetry' || referencesOpen
       || !!props.readLogs || !!props.disposition || !!props.deploy || runtime?.source.kind === 'plugin'
       || (!!props.promote && detail?.environment.protection === 'nonProduction');
     const receipt = useReceiptRead(needsReceipt ? props.controller : null, props.environmentId, activeId, props.demand);
@@ -675,7 +675,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     }
 
     // Link-only Guest redacted view (Q020 M1): private Environment content is withheld,
-    // so show only a safe non-leaking title and the granted Data Link(s) without edit/deploy/settings controls.
+    // so the Data card draws its facts from the granted Links and the admitted serving receipt.
     if (detail.content === null) {
       const grantedLinkName = detail.targetLinks
         .map(row => readPlatformResourceName(row.content))
@@ -711,6 +711,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             detail={detail}
             lifetime={props.lifetime}
             presented={props.demand.mounted && props.demand.visible}
+            images={redactedOwnServer ? activeReceipt?.content?.images : undefined}
             onOpen={props.onOpenDatabase}
             {...(discoveredDatabases ? { discoveredDatabases } : {})}
             {...(discoveredState ? { discoveredState } : {})}

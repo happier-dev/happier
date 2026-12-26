@@ -228,6 +228,36 @@ it('does not claim an app has no database while its repository Compose file is s
   } finally { await screen.unmount(); }
 });
 
+it('keeps Compose databases unknown for a View guest until the serving images can be read', async () => {
+  const runtimeTargetLink = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'serving-deployment' });
+  const header = createDeploymentEnvironmentHeaderV1({
+    id: runtimeTargetLink.environmentId, runtimeTargetLinkId: runtimeTargetLink.id, contentRedacted: true,
+    buildMachineId: undefined,
+    capabilities: { role: 'reader', read: true, deploy: false, editData: false, manage: false,
+      manageBindings: false, manageTargets: false, delete: false },
+  });
+  const detail = { ...readDetail({ environment: header, content: null, secretScope: undefined,
+    targetLinks: [{ targetLink: runtimeTargetLink }] }), runtimeTargetLink };
+  const page = (images?: React.ComponentProps<typeof DeploymentDataCard>['images']) => <DeploymentDataCard
+    scope={{ serverId: 'home', accountId: 'guest' }} detail={detail} images={images} onOpen={vi.fn()} />;
+  const screen = await renderScreen(page());
+  const digest = `sha256:${'c'.repeat(64)}`;
+  try {
+    expect(screen.getTextContent()).not.toContain(t('projects.deployments.dataEmptyShort'));
+    expect(screen.getTextContent()).toContain(t('common.unavailable'));
+    await act(async () => screen.update(page([{ service: 'web', requestedReference: 'nginx:1-alpine',
+      platform: 'linux/amd64', configDigest: digest, manifestDigest: digest }])));
+    expect(screen.getTextContent()).toContain(t('common.unavailable'));
+    await act(async () => screen.update(page([{ service: 'db', requestedReference: 'postgres:16-alpine',
+      platform: 'linux/amd64', configDigest: digest, manifestDigest: digest }])));
+    expect(screen.findAllByType(Item).map(row => row.props)).toEqual([expect.objectContaining({
+      title: 'PostgreSQL', mode: 'info', subtitle: 'db',
+    })]);
+    expect(screen.findAllByType(Item)[0]?.props.onPress).toBeUndefined();
+    expect(screen.findByTestId('project-deployments.environment.data.empty')).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
 function nativeDatabaseContent() {
   const { content } = createDeploymentEnvironmentDetailV1();
   return { ...content, template: {
