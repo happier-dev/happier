@@ -1,10 +1,11 @@
 import { encodeBase64 } from 'privacy-kit';
 import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '@happier-dev/protocol/changes';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { MachineAccessRecipientCensusResponseV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { TeamRoleV1 } from '@happier-dev/protocol/teams';
-import { iterateResourceGrantPrincipalAccountIdsFromFacts, type ResourceGrantPrincipalFacts } from '@/app/teams/resourceGrantAccess';
+import { iterateResourceGrantPrincipalAccountIdsFromFacts, projectResourceRecipientEnvelope,
+    type ResourceGrantPrincipalFacts, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
@@ -146,24 +147,21 @@ type RecipientEnvelope = Readonly<{
     recipientContentPublicKeyFingerprint: string | null;
 }>;
 
-/** Reads and worklists agree on exact stored recipient/owner bindings. */
+/** Machine copies belong to the current owner envelope. */
 export function readMachineRecipientEnvelope(
+    account: RecipientReadinessRow,
     envelope: RecipientEnvelope | null,
     ownerFingerprint: string | null,
-    readReadiness: () => AccountRecipientEnvelopeReadiness,
+    readiness: AccountRecipientEnvelopeReadiness | undefined,
     currentRecipient: CurrentAccountResourceRecipient | undefined,
-    acceptsClassical: boolean,
-): Uint8Array | null {
-    if (!envelope?.encryptedDataKey || envelope.machineOwnerEnvelopeFingerprint !== ownerFingerprint) return null;
-    const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
-    if (tag === ENCRYPTED_DATA_KEY_OTHER_TAG) {
-        return currentRecipient?.recipient.bindingFingerprint === envelope.recipientContentPublicKeyFingerprint
-            ? envelope.encryptedDataKey : null;
-    }
-    if (tag !== ENCRYPTED_DATA_KEY_LEGACY_TAG || !acceptsClassical) return null;
-    const readiness = readReadiness();
-    return readiness.status === 'available' && envelope.recipientContentPublicKeyFingerprint === readiness.binding.contentPublicKeyFingerprint
-        ? envelope.encryptedDataKey : null;
+    use: ResourceRecipientEnvelopeUse,
+): Uint8Array<ArrayBuffer> | null {
+    if (!envelope?.encryptedDataKey || !envelope.recipientContentPublicKeyFingerprint
+        || envelope.machineOwnerEnvelopeFingerprint !== ownerFingerprint) return null;
+    return projectResourceRecipientEnvelope(account, {
+        encryptedDataKey: envelope.encryptedDataKey,
+        recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+    }, readiness, currentRecipient, use, use === 'current_only' ? 'other' : undefined);
 }
 
 /** One binding/envelope predicate for summary and paged recipient projections. */
@@ -171,11 +169,11 @@ function projectMachineRecipientWork(account: RecipientReadinessRow, envelope: R
     ownerFingerprint: string | null, readiness: AccountRecipientEnvelopeReadiness,
     currentRecipient: CurrentAccountResourceRecipient | undefined): Recipient {
     const publicFingerprint = readiness.status === 'available' ? readiness.binding.contentPublicKeyFingerprint : null;
-    const currentKey = readMachineRecipientEnvelope(envelope, ownerFingerprint, () => readiness, currentRecipient, false);
+    const currentKey = readMachineRecipientEnvelope(account, envelope, ownerFingerprint, readiness, currentRecipient, 'current_only');
     const current = currentKey !== null;
     return { recipientAccountId: account.id, contentKey: projectRecipientContentKey(account, readiness),
         contentPublicKeyFingerprint: publicFingerprint, current,
-        encryptedDataKey: currentKey ? encodeBase64(new Uint8Array(currentKey)) : null,
+        encryptedDataKey: currentKey ? encodeBase64(currentKey) : null,
         recipientContentPublicKeyFingerprint: current ? envelope?.recipientContentPublicKeyFingerprint ?? null : null };
 }
 
@@ -216,7 +214,6 @@ async function* readMachineRecipientRowsInTx(tx: Tx, input: RecipientWorkInput) 
 /** The access owner supplies only admitted Manage targets. One pending recipient answers the summary. */
 export async function readMachineRecipientWorkSummariesInTx(tx: Tx, input: RecipientWorkInput) {
     const result = new Map<string, { cursor: number; pending: boolean }>();
-    const readinessFor = createAccountRecipientEnvelopeReadinessReadScope();
     for await (const rows of readMachineRecipientRowsInTx(tx, input)) {
         const otherRecipients = await readStoredOtherRecipientsInTx(tx, rows);
         const currentByMachine = new Map<string, Set<string>>();
@@ -229,8 +226,8 @@ export async function readMachineRecipientWorkSummariesInTx(tx: Tx, input: Recip
             if (summary.pending || !isEffectiveKeyAudienceRecipient(row)) continue;
             const current = currentByMachine.get(row.machineId) ?? new Set<string>();
             if (current.has(row.id)) continue;
-            summary.pending = readMachineRecipientEnvelope(row, input.ownerFingerprints.get(row.machineId) ?? null,
-                () => readinessFor(row), otherRecipients.get(row.id), false) === null;
+            summary.pending = readMachineRecipientEnvelope(row, row, input.ownerFingerprints.get(row.machineId) ?? null,
+                undefined, otherRecipients.get(row.id), 'current_only') === null;
             if (!summary.pending) {
                 current.add(row.id);
                 currentByMachine.set(row.machineId, current);

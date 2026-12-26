@@ -19,6 +19,13 @@ import { db } from '@/storage/db';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, AccountRecoveryHistoryReadResponseV1Schema } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { openAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createEncryptionFixtureAccount, sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { encryptWithDataKey } from '../../../../../../cli/src/api/encryption';
@@ -1071,6 +1078,90 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             expect(await db.machineKeyEnvelope.count({ where: { machineId: machine.id } })).toBe(0);
             expect(paths.some(path => path.startsWith('POST ') || path.startsWith('PATCH '))).toBe(false);
         });
+    });
+
+    it('opens the shared Machine copy after the recipient replaces their recovery key', async () => {
+        const ownerKeys = tweetnacl.box.keyPair();
+        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(ownerKeys.publicKey), encryptionMode: 'e2ee' } });
+        const other = await createEncryptionFixtureAccount('e2ee');
+        const dataKey = tweetnacl.randomBytes(32);
+        const metadata = { host: 'shared workstation', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier' };
+        const ownerWrap = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
+            recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
+            metadata: privacyKit.encodeBase64(encryptWithDataKey(metadata, dataKey)), dataEncryptionKey: new Uint8Array(ownerWrap),
+        } });
+        await withAuthenticatedTestApp(async app => {
+            await machinesRoutes(app);
+            registerAccountEncryptionRoutes(app);
+        }, async app => {
+            const signIn = async (accountId: string) => ({
+                authorization: `Bearer ${await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' })}`,
+                'x-happier-account-stored-content-protocol': '4',
+            });
+            const base = `/v1/machines/${machine.id}`;
+            const ownerHeaders = await signIn(owner.id);
+            const readCensus = async () => {
+                const response = await app.inject({ method: 'GET', url: `${base}/data-key-envelopes`, headers: ownerHeaders });
+                expect(response.statusCode).toBe(200);
+                return MachineAccessRecipientCensusResponseV1Schema.parse(response.json());
+            };
+            const read = (headers: Awaited<ReturnType<typeof signIn>>) => app.inject({ method: 'GET', url: base, headers });
+            let wrappedKey: string | undefined;
+            const rotated = await createRotatedE2eeAccount({ beforeRotation: async accountId => {
+                await makeShareEligibleForTest(owner.id, accountId);
+                const saved = await app.inject({ method: 'PUT', url: `${base}/access`, headers: ownerHeaders,
+                    payload: { principal: { kind: 'account', accountId }, level: 'view' } });
+                expect(saved.statusCode).toBe(200);
+                expect(MachineAccessMutationResultV1Schema.parse(saved.json()).kind).toBe('saved');
+
+                const census = await readCensus();
+                const recipientKey = await sealEnrolledRecipientKey(accountId, dataKey, 'machine');
+                const committed = await app.inject({ method: 'PATCH', url: `${base}/data-key-envelopes`, headers: ownerHeaders, payload: {
+                    expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint,
+                    expectedCallerDataEncryptionKey: census.callerDataEncryptionKey,
+                    expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
+                    recipientKeyEnvelopes: [recipientKey],
+                } });
+                expect(committed.statusCode).toBe(200);
+                expect(committed.json()).toMatchObject({ appliedRecipientAccountIds: [accountId] });
+                const before = await read(await signIn(accountId));
+                expect(before.statusCode).toBe(200);
+                expect(before.json().machine.dataEncryptionKey === recipientKey.encryptedDataKey).toBe(true);
+                wrappedKey = recipientKey.encryptedDataKey;
+            } });
+
+            const recipientHeaders = await signIn(rotated.accountId);
+            const after = await read(recipientHeaders);
+            expect(after.statusCode).toBe(200);
+            const opening = after.json<{ machine: { dataEncryptionKey: string | null; access: { accessState: string } } }>().machine;
+            expect(opening.dataEncryptionKey === wrappedKey, 'the Machine still returns the recipient copy').toBe(true);
+            expect(opening.access.accessState).toBe('ready');
+            expect((await readCensus()).recipients.find(row => row.recipientAccountId === rotated.accountId)?.encryptedDataKey).toBeNull();
+            expect((await read(ownerHeaders)).json().machine.recipientWorkPending).toBe(true);
+
+            const homeId = await getOrCreateServerIdentityId();
+            const response = await app.inject({ method: 'POST', url: ACCOUNT_RECOVERY_HISTORY_PATH_V1, headers: recipientHeaders,
+                payload: { homeId, accountId: rotated.accountId } });
+            expect(response.statusCode).toBe(200);
+            const { binding, historyCapsule } = AccountRecoveryHistoryReadResponseV1Schema.parse(response.json());
+            const history = openAccountRecoveryHistoryV1({ contentRoot: rotated.rotatedRoot, capsule: privacyKit.decodeBase64(historyCapsule, 'base64url'),
+                scope: { homeId, accountId: rotated.accountId, locator: privacyKit.decodeBase64(binding.ed25519Pk, 'base64url') } });
+            const predecessorRoot = history?.predecessorContentRoots[0];
+            if (!predecessorRoot || !opening.dataEncryptionKey) throw new Error('Expected the retained Machine key and its recovery history');
+            const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(predecessorRoot));
+            const opened = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(opening.dataEncryptionKey),
+                recipient, purpose: 'machine', kem: await loadXWingDraft11() });
+            expect(opened !== null && privacyKit.encodeBase64(opened) === privacyKit.encodeBase64(dataKey)).toBe(true);
+
+            expect((await read(await signIn(other.id))).statusCode).toBe(404);
+            const removed = await app.inject({ method: 'DELETE', url: `${base}/access`, headers: ownerHeaders,
+                payload: { principal: { kind: 'account', accountId: rotated.accountId } } });
+            expect(removed.statusCode).toBe(200);
+            expect(MachineAccessMutationResultV1Schema.parse(removed.json()).kind).toBe('removed');
+            expect((await read(recipientHeaders)).statusCode).toBe(404);
+        }, { authentication: 'real' });
     });
 
     it('retains legacy owner content while withholding pending recipients and their unrelated audience census', async () => {

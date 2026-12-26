@@ -19,7 +19,7 @@ import { artifactTeamAudienceMembershipWhere, artifactTeamAudiencePairKey, readA
 import { resolveTeamMembershipContextsInTx, type TeamMembershipLifetimeContext } from "@/app/teams/memberships/effectiveMembership";
 import { qualifyTeamProjectionReadAuthenticationsInTx, resolveTeamActorContextsInTx,
     type TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
-import { projectResourceCensusAccount, projectResourceCensusContentKey } from "@/app/teams/resourceGrantAccess";
+import { projectResourceCensusAccount, projectResourceCensusContentKey, projectResourceRecipientEnvelope } from "@/app/teams/resourceGrantAccess";
 import { toTeamViewer } from "@/app/teams/viewer";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { acquireAccountEncryptionTransitionFenceInTx, deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
@@ -572,25 +572,29 @@ function projectKeys(input: RunKeyProjectionInput, access: WorkflowRunAccess,
         const { readiness, currentRecipient: signed } = recipient;
         const predecessorFingerprint = readiness.status === "available" ? readiness.binding.contentPublicKeyFingerprint : null;
         const envelope = byAccount.get(recipientAccount.id);
+        const isCaller = recipientAccount.id === input.actorAccountId;
         let encryptedDataKey: string | null = null;
         if (!plain && envelope) {
-            const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
-            const readerFingerprint = tag === ENCRYPTED_DATA_KEY_OTHER_TAG || tag === ENCRYPTED_DATA_KEY_SELF_TAG ? signed?.recipient.bindingFingerprint : predecessorFingerprint;
-            const fingerprintMatches = readerFingerprint === envelope.recipientContentPublicKeyFingerprint;
             if (recipientAccount.id === access.ownerAccountId) {
                 ownerKeyComputed = true;
+                const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
                 if (tag !== null) {
                     const encoded = privacyKit.encodeBase64(new Uint8Array(envelope.encryptedDataKey));
                     ownerKey = encoded;
                     // The owner protects old wraps with its recovery material and new wraps with the admitted X-Wing key.
-                    if (fingerprintMatches || tag === ENCRYPTED_DATA_KEY_OTHER_TAG || tag === ENCRYPTED_DATA_KEY_SELF_TAG) encryptedDataKey = encoded;
+                    if (tag === ENCRYPTED_DATA_KEY_OTHER_TAG || tag === ENCRYPTED_DATA_KEY_SELF_TAG
+                        || predecessorFingerprint === envelope.recipientContentPublicKeyFingerprint) encryptedDataKey = encoded;
                 }
-            } else if (fingerprintMatches && tag !== null) {
-                encryptedDataKey = privacyKit.encodeBase64(new Uint8Array(envelope.encryptedDataKey));
+                if (isCaller) callerDataEncryptionKey = encryptedDataKey;
+            } else {
+                const currentKey = projectResourceRecipientEnvelope(recipientAccount, envelope, readiness, signed, 'current_only');
+                encryptedDataKey = currentKey ? privacyKit.encodeBase64(currentKey) : null;
+                if (isCaller) {
+                    const storedKey = currentKey ? null
+                        : projectResourceRecipientEnvelope(recipientAccount, envelope, readiness, signed, 'ordinary_read');
+                    callerDataEncryptionKey = storedKey ? privacyKit.encodeBase64(storedKey) : encryptedDataKey;
+                }
             }
-        }
-        if (recipientAccount.id === input.actorAccountId) {
-            callerDataEncryptionKey = encryptedDataKey;
         }
         return { recipientAccountId: recipientAccount.id, contentKey: projectResourceCensusContentKey(recipient),
             contentPublicKeyFingerprint: signed?.recipient.bindingFingerprint ?? predecessorFingerprint,

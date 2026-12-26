@@ -612,13 +612,13 @@ async function accessFromFactsInTx(tx: Tx, row: MachineAccessFactInput, actorAcc
         accessState = 'refused'; reason = 'content_unpublished';
     }
     if (accessState === 'ready' && !owned && encryptionMode === 'e2ee') {
-        const { readiness, envelopes, currentRecipient } = material ?? await readRecipientAccessMaterialInTx(tx, actorAccountId, [row.id]);
+        const { recipient, readiness, envelopes, currentRecipient } = material ?? await readRecipientAccessMaterialInTx(tx, actorAccountId, [row.id]);
         if (readiness?.status === 'unavailable' && readiness.reason === 'plain_account') {
             accessState = 'refused'; reason = 'recipient_encryption_incompatible';
         } else {
-            const callerKey = row.dataEncryptionKey && readiness
-                ? readMachineRecipientEnvelope(envelopes.get(row.id) ?? null, computeMachineOwnerEnvelopeFingerprintV1(row.dataEncryptionKey),
-                    () => readiness, currentRecipient, true)
+            const callerKey = row.dataEncryptionKey && recipient
+                ? readMachineRecipientEnvelope(recipient, envelopes.get(row.id) ?? null, computeMachineOwnerEnvelopeFingerprintV1(row.dataEncryptionKey),
+                    readiness ?? undefined, currentRecipient, 'ordinary_read')
                 : null;
             if (callerKey) accessState = 'ready';
             else if (readiness?.status === 'available' || currentRecipient) {
@@ -863,7 +863,7 @@ type ReadAccessibleMachineOpeningsCommonInput = Readonly<{
 }>;
 
 /** Acquire row material and its opening together; callers never reacquire admitted content. */
-/** Caller-openable key from one access derivation: the custodian's envelope or the caller's current recipient envelope. */
+/** Caller-openable key from one access derivation: the custodian's envelope or the caller's stored recipient envelope. */
 function callerDataEncryptionKeyFromFacts(row: Pick<MachineFacts, 'id' | 'dataEncryptionKey'>, facts: MachineAccessFacts,
     material: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>> | undefined): Uint8Array<ArrayBuffer> | null {
     const key = facts.owned ? row.dataEncryptionKey

@@ -587,7 +587,7 @@ export type ResourceRecipientEnvelopeUse = 'ordinary_read' | 'current_only';
 
 /** Carry the stored recipient bytes after the resource owner has admitted the caller. */
 export function projectResourceRecipientEnvelope(account: ResourceRecipientReadAccount, envelope: ResourceStoredRecipientEnvelope,
-    readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account),
+    readiness?: AccountRecipientEnvelopeReadiness,
     currentRecipient?: CurrentAccountResourceRecipient,
     use: ResourceRecipientEnvelopeUse = 'current_only',
     suite?: 'other'): Uint8Array<ArrayBuffer> | null {
@@ -599,15 +599,16 @@ export function projectResourceRecipientEnvelope(account: ResourceRecipientReadA
         // client matches historical custody through its authenticated recovery history.
         return new Uint8Array(envelope.encryptedDataKey);
     }
-    const fingerprint = tag === ENCRYPTED_DATA_KEY_OTHER_TAG ? recipient?.bindingFingerprint
-        : tag === ENCRYPTED_DATA_KEY_LEGACY_TAG && readiness.status === 'available' ? readiness.binding.contentPublicKeyFingerprint
-        : undefined;
+    const classical = tag === ENCRYPTED_DATA_KEY_LEGACY_TAG
+        ? readiness ?? deriveAccountRecipientEnvelopeReadinessFromRow(account) : undefined;
+    const fingerprint = recipient?.bindingFingerprint
+        ?? (classical?.status === 'available' ? classical.binding.contentPublicKeyFingerprint : undefined);
     return fingerprint === envelope.recipientContentPublicKeyFingerprint ? new Uint8Array(envelope.encryptedDataKey) : null;
 }
 
 /** A receipt or owed census credits only the active suite and exact current recipient. */
 export function projectCurrentResourceRecipientEnvelope(account: ResourceRecipientReadAccount, envelope: ResourceStoredRecipientEnvelope,
-    readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account),
+    readiness?: AccountRecipientEnvelopeReadiness,
     currentRecipient?: CurrentAccountResourceRecipient): Uint8Array<ArrayBuffer> | null {
     return projectResourceRecipientEnvelope(account, envelope, readiness, currentRecipient, 'current_only', 'other');
 }
