@@ -2636,8 +2636,9 @@ async function prepareReplacementLinkMove(mode: 'plain' | 'e2ee') {
         sourceIntent, requestKey: randomUUID(),
     }, source.id);
     const sourceDeployment = DeploymentActionOutputSchemasV1['deployments.deploy'].parse(existing);
-    expect(sourceDeployment).toMatchObject({ ok: true, state: 'succeeded' });
     if (!sourceDeployment.ok) throw new Error(sourceDeployment.error);
+    if (!('state' in sourceDeployment)) throw new Error('source_deployment_pending');
+    expect(sourceDeployment.state).toBe('succeeded');
     const current = await environment.read();
     const currentSourceLink = await environment.readLink();
     const request = WorkflowRunStartRequestV1Schema.parse({
