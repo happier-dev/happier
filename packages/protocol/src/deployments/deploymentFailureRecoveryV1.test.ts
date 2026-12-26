@@ -34,6 +34,13 @@ it('says a connected Vercel key has no access to the chosen Team, and leads to t
     expect(recovery?.remedy).toMatch(/Vercel.*Team/);
 });
 
+it('leads a service that stopped right after its start to its log, whichever way the app is built', () => {
+    const recovery = readDeploymentFailureRecoveryV1('deployment_failed', { failure: { code: 'native_failed', nativeActivation: { service: 'web', exitStatus: 1 } } });
+    expect(recovery.nextAction).toMatchObject({ destination: 'logs' });
+    expect(recovery.remedy).toMatch(/web.*1/);
+    expect(recovery.remedy).not.toContain('Compose');
+});
+
 it('leads a deploy refused over its secrets to Variables', () => {
     for (const code of ['secret_scope_resource_revision_changed', 'secret_scope_resource_unavailable', 'secret_scope_grants_required']) {
         expect(readDeploymentRefusalRecoveryV1(code), code).toMatchObject({ nextAction: { destination: 'variables' } });

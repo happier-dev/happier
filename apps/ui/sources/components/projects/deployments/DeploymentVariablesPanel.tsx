@@ -629,7 +629,8 @@ export const DeploymentVariablesPanel = React.memo(
             tone="warning"
             title={t(referenceShown.has('redeploy_required') ? 'projects.deployments.editors.rotatedAndAddressTitle'
               : 'projects.deployments.editors.rotatedTitle')}
-            description={t(referenceShown.has('redeploy_required') ? 'projects.deployments.editors.rotatedAndAddressBody'
+            description={t(stale.length === 0 ? 'projects.deployments.editors.secretRotated'
+              : referenceShown.has('redeploy_required') ? 'projects.deployments.editors.rotatedAndAddressBody'
               : 'projects.deployments.editors.rotatedBody')}
             action={rebindRotated ? {
               label: t('projects.deployments.editors.useNewRevision'),

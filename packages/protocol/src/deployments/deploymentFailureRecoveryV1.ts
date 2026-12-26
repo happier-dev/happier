@@ -554,12 +554,11 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     const failure = isRecord(details.failure) ? details.failure : undefined;
     const activation = DeploymentNativeActivationFailureV1Schema.safeParse(failure?.nativeActivation ?? details.nativeActivation).data;
     if (activation) {
-        const exit = `Service ${activation.service} exited with code ${activation.exitStatus}.`;
         return activation.missingVariable
             ? namedRecovery({ id: 'service_exited_variable_missing', values: { service: activation.service, exitStatus: activation.exitStatus, variable: activation.missingVariable } },
-                `${exit} ${activation.missingVariable} is not set. Set it in this Environment's Variables.`, 'variables', 'Open Variables')
+                `Service ${activation.service} exited with code ${activation.exitStatus}. ${activation.missingVariable} is not set. Set it in this Environment's Variables.`, 'variables', 'Open Variables')
             : namedRecovery({ id: 'service_exited', values: { service: activation.service, exitStatus: activation.exitStatus } },
-                `${exit} Check the service definition in the Compose file.`, 'source', 'Open Compose source');
+                `Service ${activation.service} stopped with code ${activation.exitStatus} right after it started. Its log shows why.`, 'logs', 'Open deployment logs');
     }
     const sourceAdmission = isRecord(details.sourceAdmission) ? details.sourceAdmission
         : isRecord(failure?.sourceAdmission) ? failure.sourceAdmission : undefined;
