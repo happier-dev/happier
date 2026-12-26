@@ -5,6 +5,8 @@ import type {
 import { AgentRuntimeJsonValueSchema, readAgentSessionRuntimeRetryAttempt } from '@happier-dev/plugin-sdk/agents/runtime';
 import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 
+import { parsePiBlockingExtensionUiRequest, parsePiExtensionUserInput } from './extensionUi.js';
+
 type WithoutHostEnvelope<T> = T extends { sequence: number; sessionId: string; emittedAtMs: number }
   ? Omit<T, 'sequence' | 'sessionId' | 'emittedAtMs'> & Readonly<{ emittedAtMs?: number }>
   : never;
@@ -424,10 +426,12 @@ export function createPiRuntimeEventProjector(onUnreadEvent?: (type: string) => 
           text,
         }];
       }
-      if (raw && type === 'message_start' && isRecord(raw.message) && raw.message.role === 'assistant') {
-        clearAssistantSnapshotState();
-        accumulatedThinkingText = '';
-        assistantMessageId(context);
+      if (raw && type === 'message_start') {
+        if (isRecord(raw.message) && raw.message.role === 'assistant') {
+          clearAssistantSnapshotState();
+          accumulatedThinkingText = '';
+          assistantMessageId(context);
+        }
         return [];
       }
       if (raw && type === 'message_update') {
@@ -457,7 +461,7 @@ export function createPiRuntimeEventProjector(onUnreadEvent?: (type: string) => 
           return projectSnapshotDelta('assistant', text, context);
         }
 
-        const events = projectPiRuntimeEvents(record, context);
+        const events = projectPiRuntimeEvents(record, context) ?? [];
         for (const event of events) {
           if (event.kind !== 'message-delta') continue;
           if (event.channel === 'reasoning') {
@@ -501,7 +505,12 @@ export function createPiRuntimeEventProjector(onUnreadEvent?: (type: string) => 
         accumulatedThinkingText = '';
       }
       if (!raw || (type !== 'compaction_start' && type !== 'compaction_end')) {
-        return projectPiRuntimeEvents(record, context);
+        const events = projectPiRuntimeEvents(record, context);
+        if (events !== null) return events;
+        if (type === 'extension_ui_request'
+          && (parsePiExtensionUserInput(record) !== null || parsePiBlockingExtensionUiRequest(record) !== null)) return [];
+        if (type) onUnreadEvent?.(type);
+        return [];
       }
 
       const trigger = readCompactionTrigger(raw.reason);
@@ -552,12 +561,12 @@ export function readPiRuntimeRecordType(record: unknown): string | null {
   return raw ? readString(raw.type) : null;
 }
 
-export function projectPiRuntimeEvents(
+function projectPiRuntimeEvents(
   record: unknown,
   context: PiRuntimeEventProjectionContext,
-): PiRuntimeEvent[] {
+): PiRuntimeEvent[] | null {
   const raw = isRecord(record) ? record : null;
-  if (!raw) return [];
+  if (!raw) return null;
   const type = readString(raw.type);
   if (type === 'auto_retry_start') {
     const base = turnEventBase(context);
@@ -569,5 +578,5 @@ export function projectPiRuntimeEvents(
   if (type === 'tool_execution_start') return projectToolStartEvent(raw, context);
   if (type === 'tool_execution_end') return projectToolEndEvent(raw, context);
   if (type === 'tool_execution_update') return projectToolUpdateEvent(raw, context);
-  return [];
+  return null;
 }

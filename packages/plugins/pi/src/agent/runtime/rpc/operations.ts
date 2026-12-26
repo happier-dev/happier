@@ -906,7 +906,8 @@ function createRuntimeOperations(params: Readonly<{
       if (turn) params.observeAssistantUsage?.(record, turn.turnId, observedAtMs);
       return;
     }
-    if (turn && type === PI_MCP_DELIVERY_RECORD_TYPE) {
+    if (type === PI_MCP_DELIVERY_RECORD_TYPE) {
+      if (!turn) return;
       if (!Array.isArray(record.tools) || !record.tools.every((name): name is string => typeof name === 'string')) {
         nativeMcpInventoryIncomplete = true;
         return;
@@ -959,23 +960,6 @@ function createRuntimeOperations(params: Readonly<{
       activeTurnProviderFailure = providerFailure;
       retryingTurnProviderFailure = null;
     }
-    const projectedEvents = runtimeEventProjector.project(record, {
-      turnId: turn?.turnId ?? null,
-      agentSessionId: sessionId,
-      stopping: turn !== null && pendingCancellation?.turnId === turn.turnId,
-      nowMs: () => Date.now(),
-    });
-    if (projectedEvents.some((event) => event.kind === 'message-delta')) {
-      activeTurnAssistantMessageObserved = true;
-    }
-    for (const event of projectedEvents) {
-      params.publishRuntimeEvent(event);
-    }
-    if (projectedEvents.some((event) => (
-      event.kind === 'context-compaction' && event.phase === 'completed'
-    ))) {
-      params.observeUsage?.();
-    }
     if (
       replayingPromptAckFailureRecords
       && !activeTurnStartObserved
@@ -1002,7 +986,8 @@ function createRuntimeOperations(params: Readonly<{
       activeTurnProviderFailure = null;
       return;
     }
-    if (type === 'auto_retry_end' && record.success === false) {
+    if (type === 'auto_retry_end') {
+      if (record.success !== false) return;
       activeTurnProviderFailure ??= retryingTurnProviderFailure;
       if (turn && pendingCancellation?.turnId === turn.turnId) {
         pendingCancellation.finalBoundaryObserved = true;
@@ -1024,6 +1009,24 @@ function createRuntimeOperations(params: Readonly<{
         return;
       }
       settleTurnComplete(activeTurn?.agentTurnId ?? null);
+      return;
+    }
+    const projectedEvents = runtimeEventProjector.project(record, {
+      turnId: turn?.turnId ?? null,
+      agentSessionId: sessionId,
+      stopping: turn !== null && pendingCancellation?.turnId === turn.turnId,
+      nowMs: () => Date.now(),
+    });
+    if (projectedEvents.some((event) => event.kind === 'message-delta')) {
+      activeTurnAssistantMessageObserved = true;
+    }
+    for (const event of projectedEvents) {
+      params.publishRuntimeEvent(event);
+    }
+    if (projectedEvents.some((event) => (
+      event.kind === 'context-compaction' && event.phase === 'completed'
+    ))) {
+      params.observeUsage?.();
     }
   }
 
