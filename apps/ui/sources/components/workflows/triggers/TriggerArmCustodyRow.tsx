@@ -105,6 +105,7 @@ function readSavedArmKind(arming: AutomationArmingReadbackV1): ArmKind {
 export type TriggerCustody = Readonly<{
   value: string;
   description: string;
+  roleChangeNotice?: string;
   /** A step, its account or the preset's setup certainly can't be used there, so the trigger can't be turned on; the description says which. */
   cannotStart?: true;
   action: Readonly<{ id: 'allow' | 'retry' | 'save' | 'preset'; title: string; loading: boolean; onPress: () => void }> | null;
@@ -336,15 +337,15 @@ export function useTriggerPresetCustody(props: Readonly<{
     const names = (steps: typeof failingSteps) => [...new Set(steps.map(workflowFailingStepName))].map(name => `“${name}”`);
     const otherSteps = names(failingSteps.filter(step => !step.roleUnavailable)).join(', ');
     const roleSteps = joinList(names(failingSteps.filter(step => step.roleUnavailable)));
-    const outdated = props.kept?.armedRolesOutdated ? t('workflows.triggers.custody.roleChanged')
-      : props.outdated ? t('workflows.triggers.custody.olderVersion') : null;
+    const roleChangeNotice = props.kept?.armedRolesOutdated && !props.off ? t('workflows.triggers.custody.roleChanged') : undefined;
+    const outdated = roleChangeNotice ?? (props.outdated ? t('workflows.triggers.custody.olderVersion') : null);
     const notes = [...(outdated && !props.off ? [outdated] : []),
       ...(keptAccounts === 'outdated' ? [t('workflows.triggers.custody.olderAccounts')] : []),
       ...(otherSteps ? [t('workflows.triggers.custody.failingSteps', { steps: otherSteps })] : []),
       ...(roleSteps ? [t('workflows.triggers.custody.roleUnavailable', { steps: roleSteps })] : [])];
     if (!custody) return requester && notes.length > 0
-      ? { value: formatRequesterRunsOn(requester.owner, requester.machine), description: notes.join('\n'), action: null } : null;
-    const saved = notes.length ? { ...custody, description: [custody.description, ...notes].join('\n') } : custody;
+      ? { value: formatRequesterRunsOn(requester.owner, requester.machine), description: notes.join('\n'), roleChangeNotice, action: null } : null;
+    const saved = notes.length ? { ...custody, description: [custody.description, ...notes].join('\n'), roleChangeNotice } : custody;
     // First whether this Home may hold the Workflow at all, then each account its steps use there.
     if (saved.action || props.off) return saved;
     if (signIns.ask) {

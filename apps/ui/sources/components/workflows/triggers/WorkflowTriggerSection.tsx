@@ -704,12 +704,15 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     readInputSchema: () => readTriggerInputSchema(when, edited === undefined ? row.payloadSchema : undefined),
                     renderOutput: () => renderHistory(row),
                     historyHref,
-                    renderRows: () => when?.kind === 'schedule' && row.kind === 'new' && usesAttachedScheduleSettings ? <>
-                            {blocks[index]}
-                            <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
+                    renderRows: () => <>
+                        {row.enabled && row.kind === 'saved' && row.trigger.kind === 'schedule' && shownCustody?.roleChangeNotice
+                            ? <SurfaceFreshnessLine tone="warning" reason={shownCustody.roleChangeNotice} /> : null}
+                        {blocks[index]}
+                        {when?.kind === 'schedule' && row.kind === 'new' && usesAttachedScheduleSettings
+                            ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                                 runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
-                                onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
-                        </> : blocks[index] };
+                                onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null}
+                    </> };
             }),
             ...pendingRows.map(({ item, title, nativeSourceName, incomplete, folderSetup }, index): WorkflowTriggerSentenceLine => ({ key: `new:${item.clientId}`,
                 startId: readWorkflowTriggerStartId(item.when), startTitle: title, detail: nativeSourceName ?? null, enabled: item.enabled ?? true, incomplete,
@@ -963,10 +966,11 @@ type WorkflowTriggerCustodyProps = Readonly<{ testIDPrefix: string; custody: Tri
 
 /**
  * Under the sentence's "on ⟨Machine⟩" line: why that Machine can't watch yet (R15), and the custody row only while it
- * holds a choice for the person or a step can't run there. The card states the custody in every case.
+ * holds a choice for the person, the schedule needs saving again after a Role change, or a step can't run there.
+ * The card states the custody in every case.
  */
 function WorkflowTriggerSentenceStatus(props: WorkflowTriggerCustodyProps & Readonly<{ pendingReason: string; pendingWait: React.ReactElement | null }>) {
-    const custody = props.custody?.action || props.custody?.cannotStart ? props.custody : null;
+    const custody = props.custody?.action || props.custody?.cannotStart || props.custody?.roleChangeNotice ? props.custody : null;
     if (!props.pendingReason && !props.pendingWait && !custody) return null;
     return (
         <WorkflowSentenceWhereStatusPlace>

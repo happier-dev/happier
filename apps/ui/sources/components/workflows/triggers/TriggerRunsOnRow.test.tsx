@@ -9,6 +9,7 @@ import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/cata
 import { applyAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
 import { applySavedSecretCatalogPage } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { SelectionList } from '@/components/ui/selectionList';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -26,6 +27,7 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
 
 const { TriggerRunsOnRow } = await import('./TriggerRunsOnRow');
 const { useTriggerPresetCustody } = await import('./TriggerArmCustodyRow');
+const { WorkflowTriggerSection } = await import('./WorkflowTriggerSection');
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 const machines = ['studio', 'linux'].map((id) => createMachineFixture({ id, activeAt: Date.now() }));
 
@@ -48,6 +50,36 @@ afterEach(async () => {
 });
 
 describe('trigger Runs on', () => {
+    it('says to save again in the Canvas schedule and its details when the kept Role changed', async () => {
+        if (!home) throw new Error('Expected a bound Home');
+        const shared = createMachineFixture({ id: 'studio', accessClass: 'full', access: {
+            custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready',
+        } });
+        storage.getState().applyMachines([shared], true, { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
+        const project = { machineId: shared.id, directory: '/repo' };
+        const now = Date.now();
+        const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'harbor', revision: 6, enabled: true, health: 'available',
+            project, placements: [project], armedWorkflowOutdated: true, armedRolesOutdated: true,
+            context: { executionTarget: { kind: 'session' }, armedWorkflow: { bodyVersions: {}, rolesDigest: 'saved-role-version',
+                holder: { kind: 'computer', accountId: 'machine-owner', machineId: shared.id, installationId: 'there' } } },
+            triggers: [{ id: 'timer', revision: 1, enabled: true, kind: 'schedule', createdAt: now, updatedAt: now,
+                nextRunAt: now + 10_800_000, triggerDefinitionEnvelope: null,
+                schedule: { kind: 'interval', everyMs: 10_800_000, scheduleExpr: null, timezone: null } }],
+        });
+        const render = (record: typeof set) => <WorkflowTriggerSection testIDPrefix="role-schedule" presentation="sentence"
+            set={record} draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={vi.fn()} status="ready"
+            onRetry={vi.fn()} whereTarget={project} whereSummary={null} inputs={[]} />;
+        const warning = t('workflows.triggers.custody.roleChanged');
+        const screen = await renderScreen(render(set));
+        expect(screen.getTextContent()).toContain(warning);
+        await screen.pressByTestIdAsync('role-schedule-sentence-trigger:saved:timer-detail');
+        const detail = screen.findHostByTestId('role-schedule-sentence-trigger:saved:timer-detail-step-io');
+        expect(detail?.findAll(node => node.children.includes(warning)).length ?? 0).toBeGreaterThan(0);
+
+        await screen.update(render({ ...set, armedRolesOutdated: undefined }));
+        expect(screen.getTextContent()).not.toContain(warning);
+    });
     it('offers Happier Cloud beside Machine for a supported source schedule', async () => {
         const target = { machineId: 'studio', directory: '/repo' };
         const onChange = vi.fn();
