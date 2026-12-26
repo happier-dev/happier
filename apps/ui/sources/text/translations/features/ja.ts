@@ -1092,7 +1092,7 @@ const deploymentSettingsTranslations = {
     rolloutStrategy: '方式',
     rolloutRecreateShort: 'その場で再起動',
     rolloutStartFirstShort: '新しいものを先に',
-    rolloutStartFirstRailpackUnavailable: 'この方式にはヘルスチェックが必要ですが、Compose ファイルがないアプリにはありません。',
+    rolloutStartFirstRailpackUnavailable: '「新しいものを先に」にはヘルスチェックが必要ですが、Compose ファイルがないアプリにはありません。',
     previewsTitle: 'プレビュー',
     previewsOn: "新しいプルリクエストでオン。オンにした時点で開いているプルリクエストは対象外です。",
     previewsOff: 'オフ',

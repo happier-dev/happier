@@ -197,7 +197,7 @@ describe('SegmentedChoiceItem', () => {
             />,
         );
         const { Item } = await import('./Item');
-        expect(screen.findAllByType(Item)[0]?.props.subtitle).toBe('Turn on “Remember” to choose. Needs the Voice agent.');
+        expect(screen.findAllByType(Item)[0]?.props.subtitle).toBe('Turn on “Remember” to choose.\nNeeds the Voice agent.');
         expect(screen.findByTestId('restore:resume')!.props.accessibilityLabel).toBe('Resuming the agent, Needs the Voice agent.');
     });
 

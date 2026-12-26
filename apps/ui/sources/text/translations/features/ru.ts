@@ -1102,7 +1102,7 @@ const deploymentSettingsTranslations = {
     rolloutStrategy: 'Стратегия',
     rolloutRecreateShort: 'Перезапуск на месте',
     rolloutStartFirstShort: 'Сначала новые',
-    rolloutStartFirstRailpackUnavailable: 'Для этой стратегии нужна проверка работоспособности, которой нет у приложений без файла Compose.',
+    rolloutStartFirstRailpackUnavailable: 'Для «Сначала новые» нужна проверка работоспособности, которой нет у приложений без файла Compose.',
     previewsTitle: 'Превью',
     previewsOn: "Включено для новых pull request. При включении уже открытые pull request пропускаются.",
     previewsOff: 'Выключено',

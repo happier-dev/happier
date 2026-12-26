@@ -1106,7 +1106,7 @@ const deploymentSettingsTranslations = {
     rolloutStrategy: '策略',
     rolloutRecreateShort: '原地重新啟動',
     rolloutStartFirstShort: '先啟動新副本',
-    rolloutStartFirstRailpackUnavailable: '此策略需要健康檢查，而沒有 Compose 檔案的應用程式不具備健康檢查。',
+    rolloutStartFirstRailpackUnavailable: '「先啟動新副本」需要健康檢查，而沒有 Compose 檔案的應用程式不具備健康檢查。',
     previewsTitle: '預覽',
     previewsOn: "為新的拉取請求開啟。開啟時會略過已開啟的拉取請求。",
     previewsOff: '關閉',

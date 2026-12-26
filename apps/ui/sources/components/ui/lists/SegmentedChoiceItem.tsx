@@ -88,8 +88,8 @@ export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItem
     const subtitle = unavailableReasons.length === 0
         ? description
         : typeof description === 'string' || description == null
-            ? [description, ...unavailableReasons].filter(Boolean).join(' ')
-            : <>{description}{` ${unavailableReasons.join(' ')}`}</>;
+            ? [description, ...unavailableReasons].filter(Boolean).join('\n')
+            : <>{description}{`\n${unavailableReasons.join('\n')}`}</>;
     const bar = (
         <SegmentedChoiceBar<T>
             tabs={tabs}

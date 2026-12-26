@@ -1097,7 +1097,7 @@ const deploymentSettingsTranslations = {
     rolloutStrategy: 'Strategia',
     rolloutRecreateShort: 'Riavvia sul posto',
     rolloutStartFirstShort: 'Prima le nuove',
-    rolloutStartFirstRailpackUnavailable: 'Questa strategia richiede un controllo di integrità, che le app senza un file Compose non hanno.',
+    rolloutStartFirstRailpackUnavailable: '«Prima le nuove» richiede un controllo di integrità, che le app senza un file Compose non hanno.',
     previewsTitle: 'Anteprime',
     previewsOn: "Attive per le nuove pull request. Quando le attivi, le pull request già aperte vengono saltate.",
     previewsOff: 'Disattivate',

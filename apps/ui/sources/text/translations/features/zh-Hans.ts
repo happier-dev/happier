@@ -1085,7 +1085,7 @@ const deploymentSettingsTranslations = {
     rolloutStrategy: '策略',
     rolloutRecreateShort: '原地重启',
     rolloutStartFirstShort: '先启动新副本',
-    rolloutStartFirstRailpackUnavailable: '此策略需要健康检查，而没有 Compose 文件的应用不具备健康检查。',
+    rolloutStartFirstRailpackUnavailable: '“先启动新副本”需要健康检查，而没有 Compose 文件的应用不具备健康检查。',
     previewsTitle: '预览',
     previewsOn: "为新的拉取请求开启。开启时会跳过已经打开的拉取请求。",
     previewsOff: '关闭',
