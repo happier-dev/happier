@@ -90,36 +90,26 @@ describe('registerSessionHandlers attachments uploads', () => {
         t: 'session_attachment_upload_v1', sessionId: 'session-b',
         messageLocalId: 'message-a', fileName: 'notes.txt', sizeBytes: 0,
       })).toMatchObject({ success: false });
-      const { createEncryptedTransferChunkEnvelope } = await import('@happier-dev/transfers/node');
-      const chunk = createEncryptedTransferChunkEnvelope({
-        transferId: init.uploadId, sequence: 0, payload: bytes, recipientPublicKeyBase64: init.recipientPublicKeyBase64,
-      });
-      expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: init.uploadId, index: 0, ...chunk })).toMatchObject({ success: true });
+      expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: init.uploadId, index: 0, contentBase64: bytes.toString('base64') })).toMatchObject({ success: true });
       const finalized = await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: init.uploadId });
       expect(finalized).toMatchObject({ success: true, attachmentHandle: { v: 1, sessionId: 'session-a', id: expect.any(String) } });
       const destination = isAbsolute(finalized.path) ? finalized.path : join(workingDirectory, finalized.path);
       expect(destination.startsWith(join(workingDirectory, '.happier', 'attachments'))).toBe(true);
       expect(await readFile(destination)).toEqual(bytes);
-      const { createTransferRecipientKeyPair } = await import('@happier-dev/transfers/node');
-      const recipient = createTransferRecipientKeyPair();
       expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, {
-        t: 'session_file_download_v1', path: finalized.path, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
+        t: 'session_file_download_v1', path: finalized.path,
       })).toMatchObject({ success: false });
       expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, {
         t: 'session_attachment_download_v1', attachmentHandle: { ...finalized.attachmentHandle, sessionId: 'session-b' },
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       })).toMatchObject({ success: false });
       expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, {
         t: 'session_attachment_download_v1', attachmentHandle: { ...finalized.attachmentHandle, id: 'unissued-id' },
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       })).toMatchObject({ success: false });
       expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, {
         t: 'session_attachment_download_v1', attachmentHandle: { ...finalized.attachmentHandle, id: '../../outside.txt' },
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       })).toMatchObject({ success: false });
       expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, {
         t: 'session_attachment_download_v1', attachmentHandle: finalized.attachmentHandle, path: '/outside/secret.txt',
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       })).toMatchObject({ success: false });
       const otherHandlers = new Map<string, RpcHandler>();
       const otherRegistration = registerSessionHandlers({ registerHandler(method, handler) { otherHandlers.set(method, handler); } },
@@ -129,19 +119,16 @@ describe('registerSessionHandlers attachments uploads', () => {
         if (!otherPreview) throw new Error('Missing other Session preview handler');
         expect(await otherPreview({
           t: 'session_attachment_download_v1', attachmentHandle: { ...finalized.attachmentHandle, sessionId: 'session-b' },
-          recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
         })).toMatchObject({ success: false });
       } finally { await otherRegistration.dispose(); }
       const preview = await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, {
         t: 'session_attachment_download_v1', attachmentHandle: finalized.attachmentHandle,
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       });
       expect(preview).toMatchObject({ success: true, sizeBytes: bytes.length, name: 'notes.txt' });
       await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT, { downloadId: preview.downloadId });
       await registration.dispose();
       await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, {
         t: 'session_attachment_download_v1', attachmentHandle: finalized.attachmentHandle,
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       })).rejects.toMatchObject({ code: 'filesystem_identity_custody_unavailable' });
       expect(await readFile(destination)).toEqual(bytes);
     } finally {

@@ -69,7 +69,7 @@ import type { Socket } from 'socket.io-client';
 
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import nacl from 'tweetnacl';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -720,7 +720,6 @@ const externalRpcRequests: Array<Readonly<{ serverUrl?: string; targetId: string
 const composerMediaCaptureIds = new Set<string>();
 let legacyAttachmentUpload: {
   sessionId?: string;
-  recipient: ReturnType<typeof import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption').createTransferRecipientKeyPair>;
   uploads: Array<{ uploadId: string; attachmentId: string; path: string; bytes: number[]; messageLocalId: string }>;
 } | undefined;
 
@@ -911,16 +910,12 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
           path: `/target/note-${ordinal}.txt`, bytes: [] as number[], messageLocalId: request.messageLocalId };
         legacyAttachmentUpload.uploads.push(upload);
         result = { success: true, uploadId: upload.uploadId, chunkSizeBytes: 2,
-          recipientPublicKeyBase64: legacyAttachmentUpload.recipient.recipientPublicKeyBase64, expiresAt: Date.now() + 60_000 };
+          expiresAt: Date.now() + 60_000 };
       } else if (legacyAttachmentUpload && method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) {
-        // Session RPC is the genuine network edge; chunk decryption and its actual codec remain real.
-        const request = rpc.params as { uploadId: string; index: number; payloadBase64: string; encryptedDataKeyEnvelopeBase64: string };
-        const { decryptEncryptedTransferChunkEnvelope } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
+        const request = rpc.params as { uploadId: string; contentBase64: string };
         const upload = legacyAttachmentUpload.uploads.find(upload => upload.uploadId === request.uploadId);
         if (!upload) throw new Error('Unknown attachment upload');
-        upload.bytes.push(...await decryptEncryptedTransferChunkEnvelope({ transferId: request.uploadId,
-          sequence: request.index, payloadBase64: request.payloadBase64, encryptedDataKeyEnvelopeBase64: request.encryptedDataKeyEnvelopeBase64,
-          recipientSecretKeySeed: legacyAttachmentUpload.recipient.recipientSecretKeySeed }));
+        upload.bytes.push(...decodeBase64(request.contentBase64));
         result = { success: true };
       } else if (legacyAttachmentUpload && method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) {
         const request = rpc.params as { uploadId: string };
@@ -8933,9 +8928,8 @@ describe('SessionView (direct sessions)', () => {
       const { homeServerId } = await restorePresentUserComposerHome();
       const peer = createSessionFixture({ id: 'peer-session', serverId: canonicalDraftScope.serverId });
       homes.answer(homeServerId, '/v2/sessions/peer-session', { body: createPlainSessionByIdResponseFixture(peer) });
-      const { createTransferRecipientKeyPair } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
       const { sessionAttachmentsUploadFile } = await import('@/sync/domains/transfers/ops/uploadSessionAttachment');
-      legacyAttachmentUpload = { recipient: createTransferRecipientKeyPair(), uploads: [] };
+      legacyAttachmentUpload = { uploads: [] };
       const target = { ...canonicalDraftScope, sessionId: peer.id };
       const transferContext = sync.getSessionAttachmentTransferContext(peer.id, { purpose: 'attachmentUpload', target });
       expect(transferContext).toBeDefined();
@@ -8964,8 +8958,7 @@ describe('SessionView (direct sessions)', () => {
       const { homeServerId, serverId } = await restorePresentUserComposerHome();
       try {
         const { transferFeatures, transferMachine } = await import('@/components/sessions/files/sessionFileTransferTestkit');
-        const { createTransferRecipientKeyPair } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
-        legacyAttachmentUpload = { sessionId: 's1', recipient: createTransferRecipientKeyPair(), uploads: [] };
+        legacyAttachmentUpload = { sessionId: 's1', uploads: [] };
         featureEnabledState['attachments.uploads'] = true;
         storageState.machines['machine-1'] = { ...transferMachine({ id: 'machine-1', storageMode: 'plain', activeAt: Date.now() }), ...(sharedStopped ? { access } : {}) };
         if (sharedStopped) storageState.sessions.s1 = createSessionFixture({ ...storageState.sessions.s1, active: false });
@@ -9108,8 +9101,7 @@ describe('SessionView (direct sessions)', () => {
     const { homeServerId, serverId } = await restorePresentUserComposerHome();
     if (withLegacy) {
       const { transferFeatures, transferMachine } = await import('@/components/sessions/files/sessionFileTransferTestkit');
-      const { createTransferRecipientKeyPair } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
-      legacyAttachmentUpload = { recipient: createTransferRecipientKeyPair(), uploads: [] };
+      legacyAttachmentUpload = { uploads: [] };
       featureEnabledState['attachments.uploads'] = true;
       storageState.machines['machine-1'] = transferMachine({ id: 'machine-1', storageMode: 'plain', activeAt: Date.now() });
       const features = createRootLayoutFeaturesResponse({ features: { machines: transferFeatures().features.machines },

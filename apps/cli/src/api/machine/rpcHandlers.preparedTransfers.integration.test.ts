@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { PreparedTransferRpcResponseV1Schema, type PreparedTransferRpcRequestV1 } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
-import { createEncryptedTransferChunkEnvelope, createFiniteTransferRecipient, createTransferRecipientKeyPair, createTransferManifestHash, decryptEncryptedTransferChunkEnvelope, openFiniteTransfer, startFiniteTransfer } from '@happier-dev/transfers/node';
+import { createFiniteTransferRecipient, createTransferManifestHash, openFiniteTransfer, startFiniteTransfer } from '@happier-dev/transfers/node';
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { configuration } from '@/configuration';
@@ -60,8 +60,8 @@ it('keeps restore upload custody and raw downloads when the prepared carrier reg
     rawTransferHandlers.set(method, handler as RpcHandler<unknown, unknown>);
     manager.registerHandler(method, handler);
   } };
-  // This host-owned registration fixes the requester before the finite upload;
-  // crypto, transfer storage, completion and the full Machine registration stay real.
+  // This host-owned registration fixes the requester before the classic upload;
+  // transfer storage, completion and the full Machine registration stay real.
   registerTransferUploadRpcHandlers(registrar, { workingDirectory: directory, store, requesterAccountId: 'account' });
   registerTransferDownloadRpcHandlers(registrar, { workingDirectory: directory, store });
   const registration = registerMachineRpcHandlers({ rpcHandlerManager: manager, handlers: {
@@ -73,12 +73,9 @@ it('keeps restore upload custody and raw downloads when the prepared carrier reg
     const bytes = Buffer.from([0, 255, 128, 10]);
     const opened: unknown = await manager.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
       { t: 'deployment_restore_upload_v1', environmentId: 'environment', sizeBytes: bytes.length });
-    if (!opened || typeof opened !== 'object' || !('uploadId' in opened) || typeof opened.uploadId !== 'string'
-      || !('recipientPublicKeyBase64' in opened) || typeof opened.recipientPublicKeyBase64 !== 'string') throw new Error('Restore upload was not opened');
-    const chunk = createEncryptedTransferChunkEnvelope({ transferId: opened.uploadId, sequence: 0,
-      payload: bytes, recipientPublicKeyBase64: opened.recipientPublicKeyBase64 });
+    if (!opened || typeof opened !== 'object' || !('uploadId' in opened) || typeof opened.uploadId !== 'string') throw new Error('Restore upload was not opened');
     await expect(manager.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: opened.uploadId, index: 0,
-      payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64 }))
+      contentBase64: bytes.toString('base64') }))
       .resolves.toEqual({ success: true });
     await expect(manager.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: opened.uploadId }))
       .resolves.toMatchObject({ success: true, transferId: opened.uploadId, sizeBytes: bytes.length });
@@ -91,15 +88,12 @@ it('keeps restore upload custody and raw downloads when the prepared carrier reg
       .resolves.toEqual({ success: true });
 
     await writeFile(join(directory, 'download.bin'), bytes);
-    const recipient = createTransferRecipientKeyPair();
     const download: unknown = await manager.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT,
-      { t: 'session_file_download_v1', path: 'download.bin', recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 });
+      { t: 'session_file_download_v1', path: 'download.bin' });
     if (!download || typeof download !== 'object' || !('downloadId' in download) || typeof download.downloadId !== 'string') throw new Error('Raw download was not opened');
-    const downloaded = z.object({ success: z.literal(true), payloadBase64: z.string(), encryptedDataKeyEnvelopeBase64: z.string() })
+    const downloaded = z.object({ success: z.literal(true), contentBase64: z.string() })
       .parse(await manager.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, { downloadId: download.downloadId, index: 0 }));
-    expect(decryptEncryptedTransferChunkEnvelope({ transferId: download.downloadId, sequence: 0,
-      payloadBase64: downloaded.payloadBase64, encryptedDataKeyEnvelopeBase64: downloaded.encryptedDataKeyEnvelopeBase64,
-      recipientSecretKeySeed: recipient.recipientSecretKeySeed })).toEqual(bytes);
+    expect(Buffer.from(downloaded.contentBase64, 'base64')).toEqual(bytes);
     await expect(manager.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, { downloadId: download.downloadId }))
       .resolves.toEqual({ success: true });
   } finally {

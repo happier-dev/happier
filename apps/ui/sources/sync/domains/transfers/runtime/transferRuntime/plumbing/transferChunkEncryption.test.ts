@@ -8,9 +8,9 @@ import {
 import {
     createEncryptedTransferChunkEnvelope,
     decryptEncryptedTransferChunkEnvelope,
-} from './transferChunkEncryption';
+} from './voiceTransferChunkEncryption';
 
-describe('transferChunkEncryption', () => {
+describe('voiceTransferChunkEncryption', () => {
     it.each(transferChunkEncryptionVectors)('matches the shared Node/Web vector %s', async (vector) => {
         const envelope = await createEncryptedTransferChunkEnvelope({
             transferId: vector.transferId,

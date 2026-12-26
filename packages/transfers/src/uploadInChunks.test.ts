@@ -2,7 +2,7 @@ import { setImmediate } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { uploadInChunks } from './uploadInChunks';
-import { createEncryptedTransferChunkEnvelope, createTransferRecipientKeyPair } from './node/transferChunkEncryption';
+import { createEncryptedTransferChunkEnvelope, createTransferRecipientKeyPair } from './node/voiceTransferChunkEncryption';
 
 it('retains the native encryption preparation cause for the transfer caller', async () => {
     const payload = Buffer.from([0, 255, 42]);

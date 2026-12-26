@@ -26054,7 +26054,7 @@ describe("external Action execution authorization", () => {
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
                 expect(authorization.binding).toMatchObject({ actionId, target, authentication: { kind: 'terminal' } });
                 for (const [rpc, params] of [
-                    [RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT, { path, recipientPublicKeyBase64: encodeBase64(tweetnacl.box.keyPair().publicKey, 'base64') }],
+                    [RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT, { path }],
                     [RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_CHUNK, { downloadId: 'download', index: 0 }],
                     [RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_FINALIZE, { downloadId: 'download' }],
                     [RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_ABORT, { downloadId: 'download' }],
@@ -26138,7 +26138,7 @@ describe("external Action execution authorization", () => {
             }),
         });
         const transfers = registerMachinePromptAssetTransferRpcHandlers({ rpcHandlerManager: manager,
-            adapterRegistry: new Map(), foundSkills: { home, agents } });
+            foundSkills: { home, agents } });
         const prepared = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
         registerMachinePreparedTransferRpcHandlers({ rpcHandlerManager: manager, request: prepared.requestPreparedTransfer,
             readHomeId: getOrCreateServerIdentityId });
@@ -26194,6 +26194,10 @@ describe("external Action execution authorization", () => {
                     externalActionExecution: execution });
                 if (tamper) { expect(reply).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' }); return; }
                 phases.push(rpc);
+                if (methods.some(method => method === rpc)) {
+                    expect(typeof params).toBe('string');
+                    expect(reply).toMatchObject({ ok: true, result: expect.any(String) });
+                }
                 return await socketRpcCodec.decodeResult(content, reply, callId);
             };
             const preparedCall = async (payload: ReturnType<typeof PreparedTransferRpcRequestV1Schema.parse>) => {
@@ -26234,8 +26238,7 @@ describe("external Action execution authorization", () => {
                     authorization = ExternalActionExecutionAuthorizationV1Schema.parse(await issued.json());
                     const recipient = await createFiniteTransferRecipient();
                     for (const tamper of ['root', 'target', 'body'] as const) {
-                        await call(RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT, { path,
-                            recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 }, tamper);
+                        await call(RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT, { path }, tamper);
                         expect(transfers.downloadStore.listDownloadSessionIds()).toEqual([]);
                     }
                     const before = await db.artifact.count({ where: { accountId: fixture.account.id } });

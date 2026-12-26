@@ -22,7 +22,7 @@ import { isDeploymentRestoreUploadKind, resolveDeploymentRestoreUploadTarget } f
 import { bindWorkspaceSourceRegistrar } from '@/workspaces/source/workspaceSource';
 
 type TransferUploadInitResponse =
-  | Readonly<{ success: true; uploadId: string; chunkSizeBytes: number; recipientPublicKeyBase64: string; expiresAt?: number }>
+  | Readonly<{ success: true; uploadId: string; chunkSizeBytes: number; expiresAt?: number }>
   | Readonly<{ success: false; error: string; errorCode?: string }>;
 
 type TransferUploadFinalizeResponse =
@@ -169,7 +169,6 @@ export function registerTransferUploadRpcHandlers(
       success: true,
       uploadId: session.uploadId,
       chunkSizeBytes: session.chunkSizeBytes,
-      recipientPublicKeyBase64: session.recipientPublicKeyBase64 ?? '',
       ...(deps.sessionAttachment ? { expiresAt: session.expiresAt } : {}),
     }),
     buildFinalizeMissingUploadIdResponse: () => ({ success: false, error: 'Missing uploadId' }),
@@ -188,6 +187,5 @@ export function registerTransferUploadRpcHandlers(
       ...(finalized.result === undefined ? {} : { result: finalized.result }),
       ...(deps.sessionAttachment ? { attachmentHandle: { v: 1 as const, sessionId: deps.sessionAttachment.sessionId, id: uploadId } } : {}),
     }),
-    enableChunkEncryption: true,
   });
 }

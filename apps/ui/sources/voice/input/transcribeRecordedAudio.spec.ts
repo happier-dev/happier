@@ -7,7 +7,7 @@ import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionAc
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createExpoFileSystemFileMock } from '@/dev/testkit/mocks/expoFileSystem';
-import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
+import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption';
 import { DaemonVoiceInferenceSttTranscribeResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { DaemonVoiceSpeechTranscribeResponseSchema, DaemonVoiceSpeechTranscribeUploadFinalizeResponseSchema } from '@happier-dev/protocol/daemon/voiceSpeech';
 import { createHash } from 'node:crypto';

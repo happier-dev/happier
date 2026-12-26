@@ -404,7 +404,7 @@ describe('machineRpcWithServerScope', () => {
         features = transferFeatures();
         const { a } = await openHomes();
         await applyMachines('source-machine', 'destination-machine');
-        const { createFiniteTransferRecipient, openFiniteTransfer, startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
+        const { createFiniteTransferRecipient, openFiniteTransfer, startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/finiteTransferCrypto');
         const binary = new Uint8Array([0, 255, 128, 42]);
         const bytes = mode === 'file' ? binary : new TextEncoder().encode('{"entry":".hidden/binary.dat","blob":"copy-blob"}');
         const hash = async (payload: Uint8Array<ArrayBuffer>) => Array.from(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', payload)), byte => byte.toString(16).padStart(2, '0')).join('');

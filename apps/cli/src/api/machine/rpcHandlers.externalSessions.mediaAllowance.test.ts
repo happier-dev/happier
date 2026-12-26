@@ -5,10 +5,6 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import {
-  createTransferRecipientKeyPair,
-  decryptEncryptedTransferChunkEnvelope,
-} from '@happier-dev/transfers/node';
 import { createTransientSessionMediaReadAllowance } from '@/session/media/readAllowance';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerOwnerFilesystemRpcHandlers as registerFileSystemHandlers } from '@/rpc/handlers/fileSystem.testkit';
@@ -59,9 +55,8 @@ describe('external session transcript media read allowance', () => {
       accessPolicy: { kind: 'restrictedRoots', roots: [workingDirectory] },
       getAdditionalAllowedReadFiles: () => allowance.readAllowedReadFiles(),
     });
-    const recipient = createTransferRecipientKeyPair();
     const download = (path: string) => rpc.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, {
-      t: 'session_file_download_v1', path, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
+      t: 'session_file_download_v1', path,
     });
     try {
       await expect(rpc.invokeLocal(RPC_METHODS.READ_FILE, { path: providerMediaPath })).resolves.toMatchObject({ success: false });
@@ -76,12 +71,7 @@ describe('external session transcript media read allowance', () => {
       const { downloadId } = init as { downloadId: string };
       const chunk = await rpc.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, { downloadId, index: 0 });
       expect(chunk).toMatchObject({ success: true, isLast: true });
-      const encrypted = chunk as { payloadBase64: string; encryptedDataKeyEnvelopeBase64: string };
-      expect(decryptEncryptedTransferChunkEnvelope({
-        transferId: downloadId, sequence: 0, payloadBase64: encrypted.payloadBase64,
-        encryptedDataKeyEnvelopeBase64: encrypted.encryptedDataKeyEnvelopeBase64,
-        recipientSecretKeySeed: recipient.recipientSecretKeySeed,
-      })).toEqual(providerMediaBytes);
+      expect(chunk).toMatchObject({ contentBase64: providerMediaBytes.toString('base64') });
       await rpc.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, { downloadId });
       await expect(rpc.invokeLocal(RPC_METHODS.READ_FILE, { path: siblingMediaPath })).resolves.toMatchObject({ success: false });
       await expect(download(siblingMediaPath)).resolves.toMatchObject({ success: false });
@@ -232,11 +222,9 @@ describe('external session transcript media read allowance', () => {
 
       const deniedReferencedAfterRefusal = await rpcHandlerManager.invokeLocal(RPC_METHODS.READ_FILE, { path: providerMediaPath });
       expect(deniedReferencedAfterRefusal).toMatchObject({ success: false });
-      const recipient = createTransferRecipientKeyPair();
       const transferInit = await rpcHandlerManager.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, {
         t: 'session_file_download_v1',
         path: providerMediaPath,
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       });
       expect(transferInit).toMatchObject({ success: false });
       await expect(readFile(providerMediaPath)).resolves.toEqual(providerMediaBytes);

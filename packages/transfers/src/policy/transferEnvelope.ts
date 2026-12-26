@@ -1,10 +1,8 @@
 
 import { isFiniteTransferRecipientPublicKeyBase64, type FiniteCarrierAdmission } from '../finiteTransferEncryption.js';
 
-export type TransferEnvelopeFormat = 'chunk_envelope_v1' | 'finite_manifest_v1';
-export type TransferEnvelope =
-    | Readonly<{ format: 'chunk_envelope_v1' }>
-    | Readonly<{ format: 'finite_manifest_v1'; admission: FiniteCarrierAdmission }>;
+export type TransferEnvelopeFormat = 'finite_manifest_v1';
+export type TransferEnvelope = Readonly<{ format: TransferEnvelopeFormat; admission: FiniteCarrierAdmission }>;
 
 const unavailableTransferEnvelope = Object.freeze({ format: 'unavailable', errorCode: 'machine_carrier_unavailable' } as const);
 
@@ -30,8 +28,6 @@ export function bindPreparedUploadEnvelope(input: Readonly<{
     recipientPublicKeyBase64: string;
     admission: FiniteCarrierAdmission | undefined;
 }>): TransferEnvelope | typeof unavailableTransferEnvelope {
-    const format = isFiniteTransferRecipientPublicKeyBase64(input.recipientPublicKeyBase64)
-        ? 'finite_manifest_v1' : 'chunk_envelope_v1';
-    if (format !== 'finite_manifest_v1') return unavailableTransferEnvelope;
-    return bindTransferEnvelope(input.admission, format);
+    if (!isFiniteTransferRecipientPublicKeyBase64(input.recipientPublicKeyBase64)) return unavailableTransferEnvelope;
+    return bindTransferEnvelope(input.admission);
 }

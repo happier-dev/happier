@@ -145,7 +145,7 @@ async function copyPreparedFilesystemFileBytes(params: OwnedCopyParams): Promise
                 },
                 close: async () => {
                     if (!session || !writer || receivedBytes !== session.expectedSizeBytes) throw new Error('Copy source is incomplete');
-                    if (bufferedBytes > 0 || (index === 0 && !writer.finite)) await sendBufferedChunk();
+                    if (bufferedBytes > 0) await sendBufferedChunk();
                     const start = await writer.prepareFinalize();
                     finalized = await finalizeDirectImportSession({ baseUrl: session.baseUrls[0]!, request: session.request, carrierKind: session.carrierKind,
                         signal: params.signal, ...(start ? { start } : {}) });
@@ -239,7 +239,7 @@ async function copyPreparedFilesystemEntry(params: OwnedCopyParams): Promise<Fil
                             if (buffered === buffer.byteLength) await flush(); }
                     }, close: async () => {
                         if (received !== descriptor.sizeBytes) throw new Error('Entry payload is incomplete');
-                        if (buffered > 0 || (sequence === 0 && !writer.finite)) await flush();
+                        if (buffered > 0) await flush();
                         const start = await writer.prepareFinalize();
                         const finalized = await finalizeDirectImportSession({ baseUrl: session.baseUrls[0]!, request: session.request, carrierKind: session.carrierKind,
                             signal: params.signal, ...(start ? { start } : {}) });

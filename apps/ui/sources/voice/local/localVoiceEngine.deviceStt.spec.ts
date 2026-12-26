@@ -5,6 +5,7 @@ import { warmLocalVoiceEngineHarnessGraph } from './localVoiceEngine.testHarness
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readStoredSessionMessages } from '@happier-dev/session-core/messages';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { SessionAttachmentUploadInitRequestV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentUploadInitRequestV1';
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { createDeferred, createSessionMessagesFixture, waitForTestEvent } from '@/dev/testkit';
@@ -880,9 +881,6 @@ describe('local voice engine device STT (experimental)', () => {
         'delivers direct Session speech with Computer sharing: %s', async (scenario) => {
         const raster = installImageAnnotationCanvasBoundary({ width: 40, height: 30,
             pixels: new Uint8ClampedArray(40 * 30 * 4), decodeFailed: scenario === 'capture failed' });
-        const { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } = await import(
-            '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
-        const recipient = createTransferRecipientKeyPair();
         const uploadTargets: string[] = [];
         const transferred: number[] = [];
         const answerSessionRpc = sessionRpcWithServerScope.getMockImplementation()!;
@@ -891,14 +889,11 @@ describe('local voice engine device STT (experimental)', () => {
                 const input = SessionAttachmentUploadInitRequestV1Schema.parse(request.payload);
                 expect(input.fileName).toBe('Screenshot.png');
                 uploadTargets.push(request.sessionId);
-                return { success: true, uploadId: 'uploaded-picture', chunkSizeBytes: 64,
-                    recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
+                return { success: true, uploadId: 'uploaded-picture', chunkSizeBytes: 64 };
             }
             if (request.method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) {
-                const chunk = request.payload as { uploadId: string; index: number; payloadBase64: string; encryptedDataKeyEnvelopeBase64: string };
-                transferred.push(...await decryptEncryptedTransferChunkEnvelope({ transferId: chunk.uploadId, sequence: chunk.index,
-                    payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64,
-                    recipientSecretKeySeed: recipient.recipientSecretKeySeed }));
+                const { contentBase64 } = request.payload as { contentBase64: string };
+                transferred.push(...decodeBase64(contentBase64));
                 return { success: true };
             }
             if (request.method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) {

@@ -64,7 +64,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcHandler } from '@/api/rpc/types';
-import { createEncryptedTransferChunkEnvelope, TransferSessionStore } from '@happier-dev/transfers/node';
+import { TransferSessionStore } from '@happier-dev/transfers/node';
 import { registerTransferUploadRpcHandlers } from '@/transfers/rpc/registerTransferUploadRpcHandlers';
 import { acquireDeploymentRestoreUpload } from '@/transfers/targets/deploymentRestoreUpload';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
@@ -4166,13 +4166,9 @@ describe('own-server target at the Action host boundary', () => {
                     try {
                         const initialized = await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
                             { t: 'deployment_restore_upload_v1', environmentId: environment.environment.id, sizeBytes: sourceBytes.length });
-                        if (!isRecord(initialized) || typeof initialized.uploadId !== 'string'
-                            || typeof initialized.recipientPublicKeyBase64 !== 'string') throw new Error('Expected finite upload');
-                        const chunk = createEncryptedTransferChunkEnvelope({ transferId: initialized.uploadId, sequence: 0,
-                            payload: sourceBytes, recipientPublicKeyBase64: initialized.recipientPublicKeyBase64 });
+                        if (!isRecord(initialized) || typeof initialized.uploadId !== 'string') throw new Error('Expected restore upload');
                         expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: initialized.uploadId,
-                            index: 0, payloadBase64: chunk.payloadBase64,
-                            encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64 })).toMatchObject({ success: true });
+                            index: 0, contentBase64: sourceBytes.toString('base64') })).toMatchObject({ success: true });
                         expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: initialized.uploadId }))
                             .toMatchObject({ success: true, transferId: initialized.uploadId });
                         const artifact = uploads.readCompletedUpload(initialized.uploadId);

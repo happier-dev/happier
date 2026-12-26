@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import xWingDraft11Fixture from '../../../../../packages/protocol/src/crypto/fixtures/xWingDraft11Vectors.json';
 import * as node from '@happier-dev/transfers/node';
-import * as ui from '../../../../../apps/ui/sources/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
+import * as ui from '../../../../../apps/ui/sources/sync/domains/transfers/runtime/transferRuntime/plumbing/finiteTransferCrypto';
+import { decryptEncryptedTransferChunkEnvelope as decryptUiClassicChunk } from '../../../../../apps/ui/sources/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption';
 
 const vector = xWingDraft11Fixture.kem[0];
 const fromHex = (hex: string) => new Uint8Array(Buffer.from(hex, 'hex'));
@@ -23,10 +24,13 @@ const manifest = {
 describe('finite transfer manifest and symmetric chunks', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it.each([{ name: 'Node', reader: node }, { name: 'UI', reader: ui }])('opens the released 0.2 chunk format on $name', async ({ reader }) => {
+  it.each([
+    { name: 'Node', decrypt: node.decryptEncryptedTransferChunkEnvelope },
+    { name: 'UI', decrypt: decryptUiClassicChunk },
+  ])('opens the released 0.2 chunk format on $name', async ({ decrypt }) => {
     vi.stubGlobal('crypto', webcrypto);
     // Emitted by cli-v0.2.26 (59cc5917bcf) with fixed randomness and recipient seed.
-    const bytes = await reader.decryptEncryptedTransferChunkEnvelope({
+    const bytes = await decrypt({
       transferId: 'predecessor-transfer',
       sequence: 2,
       payloadBase64: 'AAwMDAwMDAwMDAwMDG/XYP4ksEZ7R1VZ7avCY6KxHFDJ',

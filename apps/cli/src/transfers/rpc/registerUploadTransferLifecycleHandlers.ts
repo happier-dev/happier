@@ -1,6 +1,5 @@
 import type { RpcHandlerContext, RpcHandlerInvoker, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { configuration } from '@/configuration';
-import { createTransferRecipientKeyPair } from '@happier-dev/transfers/node';
 import { logger } from '@/ui/logger';
 import { carryActionFailureDiagnostic, readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 
@@ -61,8 +60,6 @@ export function registerUploadTransferLifecycleHandlers<TInitResponse, TFinalize
     sha256: string;
     uploadId: string;
   }>) => TFinalizeResponse;
-  enableChunkEncryption?: boolean;
-  maxEncryptedDataKeyEnvelopeBytes?: number;
 }>): RpcHandlerInvoker {
   const lifecycle = createTransferSessionLifecycle({
     store: params.store,
@@ -76,19 +73,10 @@ export function registerUploadTransferLifecycleHandlers<TInitResponse, TFinalize
       return resolved.response;
     }
 
-    const recipientKeyPair = params.enableChunkEncryption
-      ? createTransferRecipientKeyPair()
-      : null;
     const session = await openUploadTransferSession({
       lifecycle,
       target: resolved.target,
       sha256Expected: resolved.sha256Expected,
-      ...(recipientKeyPair
-        ? {
-            recipientSecretKeySeed: recipientKeyPair.recipientSecretKeySeed,
-            recipientPublicKeyBase64: recipientKeyPair.recipientPublicKeyBase64,
-          }
-        : {}),
     });
 
     logger.debug('[TRANSFER] upload lifecycle', {
@@ -108,10 +96,6 @@ export function registerUploadTransferLifecycleHandlers<TInitResponse, TFinalize
       uploadId: typeof data?.uploadId === 'string' ? data.uploadId : '',
       index: typeof data?.index === 'number' ? data.index : Number(data?.index),
       contentBase64: typeof data?.contentBase64 === 'string' ? data.contentBase64 : undefined,
-      payloadBase64: typeof data?.payloadBase64 === 'string' ? data.payloadBase64 : undefined,
-      encryptedDataKeyEnvelopeBase64: typeof data?.encryptedDataKeyEnvelopeBase64 === 'string'
-        ? data.encryptedDataKeyEnvelopeBase64
-        : undefined,
     });
     const cause = readActionOutputDiagnostic(result)?.failureCause;
     if (cause) logger.warnLocalFile('[TRANSFER] Upload chunk write failed', cause);

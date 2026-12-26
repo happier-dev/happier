@@ -4,7 +4,7 @@ import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cl
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
-import { createEncryptedTransferChunkEnvelope, createFiniteUploadSender } from '@happier-dev/transfers/node';
+import { createFiniteUploadSender } from '@happier-dev/transfers/node';
 import { bindPreparedUploadEnvelope, bindTransferEnvelope, selectTransferEnvelopeFormat, uploadInChunks, type FiniteCarrierAdmission, type TransferEnvelope } from '@happier-dev/transfers';
 import {
   FilesystemUploadOutputSchema, FilesystemDownloadOutputSchema, FilesystemCopyOutputSchema,
@@ -93,10 +93,9 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
           : { success: false, status: input.signal?.aborted ? 'cancelled' : 'failed', error, ...(errorCode ? { errorCode } : {}) };
       try {
         const format = selectTransferEnvelopeFormat();
-        const openTunnel = () => params.openMachineTunnel({ targetMachineId: input.targetMachineId,
+        tunnel = await params.openMachineTunnel({ targetMachineId: input.targetMachineId,
           ...(input.serverId ? { serverId: input.serverId } : {}), ...(input.signal ? { signal: input.signal } : {}) });
-        if (format === 'finite_manifest_v1') tunnel = await openTunnel();
-        const earlyEnvelope = bindTransferEnvelope(tunnel?.finiteAdmission, format);
+        const earlyEnvelope = bindTransferEnvelope(tunnel.finiteAdmission, format);
         if (earlyEnvelope.format === 'unavailable') return failure('Machine transfer carrier is unavailable', earlyEnvelope.errorCode, true);
         file = await open(input.sourcePath, 'r');
         const stat = await file.stat();
@@ -116,7 +115,6 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         acceptedImport = true;
         preparedUploadId = receipt.prepared.uploadId;
         if (receipt.sourceId !== sourceId || receipt.prepared.expectedSizeBytes !== stat.size) throw new Error('Prepared upload source identity does not match');
-        tunnel ??= await openTunnel();
         const candidate = receipt.prepared.endpointCandidates[0];
         if (!candidate) throw new Error('Prepared upload endpoints are unavailable');
         const url = carrierUrl(candidate.url, tunnel.localPort);
@@ -443,15 +441,14 @@ async function uploadPreparedFile(input: Readonly<{ file: Awaited<ReturnType<typ
   prepared: Extract<FilesystemUploadOutput, { success: true; status: 'accepted' }>['prepared']; endpoint: string; signal?: AbortSignal;
   envelope: TransferEnvelope;
   abort: (input: Readonly<{ uploadId: string }>) => Promise<unknown> }>) {
-  const finite = input.envelope.format === 'finite_manifest_v1' ? createFiniteUploadSender(input.prepared, input.envelope.admission) : null;
+  const sender = createFiniteUploadSender(input.prepared, input.envelope.admission);
   return await uploadInChunks({ totalBytes: input.prepared.expectedSizeBytes, signal: input.signal,
     init: async () => ({ success: true, ...input.prepared }),
     readBytes: async (offset, length) => { const bytes = Buffer.alloc(length); const { bytesRead } = await input.file.read(bytes, 0, length, offset); return bytes.subarray(0, bytesRead); },
-    prepareChunk: async ({ uploadId, index, bytes }) => ({ index, ...(finite ? await finite.prepareChunk(index, bytes)
-      : createEncryptedTransferChunkEnvelope({ transferId: uploadId, sequence: index, payload: Buffer.from(bytes), recipientPublicKeyBase64: input.prepared.recipientPublicKeyBase64 })) }),
+    prepareChunk: async ({ index, bytes }) => ({ index, ...await sender.prepareChunk(index, bytes) }),
     sendChunk: async (chunk, signal) => ChunkSchema.parse(await postJson(appendEndpoint(input.endpoint, `chunks/${chunk.index}`), { payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64 }, signal ?? undefined, 'PUT')),
     finalize: async (_, signal) => {
-      const start = await finite?.prepareFinalize();
+      const start = await sender.prepareFinalize();
       try { return FinalizeSchema.parse(await postJson(appendEndpoint(input.endpoint, 'finalize'), start, signal ?? undefined, 'POST', undefined, true)); }
       catch (error) {
         if (error instanceof CredentialRequestRedirectError) throw error;

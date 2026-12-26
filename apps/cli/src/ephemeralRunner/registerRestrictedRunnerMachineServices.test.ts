@@ -12,7 +12,6 @@ import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createLocalServicesDaemonRuntime } from '@/daemon/local/services/runtime';
 import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import type { PtyProcess } from '@/terminal/pty/provider';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { LocalServicePreviewResourceV1Schema, LocalServicePreviewSnapshotRowV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
 
 import * as serverProfiles from '@/server/serverProfiles';
@@ -188,23 +187,15 @@ describe('restricted Runner ordinary Machine services', () => {
       path: 'attachments/proof.txt',
       sizeBytes: attachmentContent.byteLength,
       overwrite: false,
-    }, context) as { success: true; uploadId: string; recipientPublicKeyBase64: string };
+    }, context) as { success: true; uploadId: string };
     expect(uploadInit).toMatchObject({
       success: true,
       uploadId: expect.any(String),
-      recipientPublicKeyBase64: expect.any(String),
-    });
-    const encryptedChunk = createEncryptedTransferChunkEnvelope({
-      transferId: uploadInit.uploadId,
-      sequence: 0,
-      payload: attachmentContent,
-      recipientPublicKeyBase64: uploadInit.recipientPublicKeyBase64,
     });
     await expect(handlers.get(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK)?.({
       uploadId: uploadInit.uploadId,
       index: 0,
-      payloadBase64: encryptedChunk.payloadBase64,
-      encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
+      contentBase64: attachmentContent.toString('base64'),
     }, context)).resolves.toMatchObject({ success: true });
     await expect(handlers.get(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE)?.({
       uploadId: uploadInit.uploadId,

@@ -4,7 +4,6 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { sessionAttachmentsUploadFile, type AttachmentsUploadConfig } from './uploadSessionAttachment';
 import type { SessionAttachmentTransferContext, SessionAttachmentsUploadFinalizeResponse } from '../runtime/transferRuntime/families/sessionAttachmentTransfers';
 import { isTransferFinalizeRecoveryFailure } from '../runtime/transferRuntime/plumbing/directTransferFinalizeRecovery';
-import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '../runtime/transferRuntime/plumbing/transferChunkEncryption';
 import { uploadAttachmentDraftsToSession } from '@/components/sessions/attachments/uploadAttachmentDraftsToSession';
 import { classifyTransferFailure } from '../runtime/transferRuntime/plumbing/transferFailureCode';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
@@ -59,29 +58,22 @@ function webFile(): File {
 }
 
 function createSessionTransport() {
-    const recipient = createTransferRecipientKeyPair();
     const uploadedBytes: number[] = [];
     const finalize = vi.fn(async (): Promise<unknown> => finalized);
-    // This session-bound call is the network edge; encryption, chunking,
+    // This session-bound call is the network edge; chunking,
     // progress, source custody and finalize recovery run through real owners.
     const call = vi.fn(async (method: string, request: unknown): Promise<unknown> => {
         if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) {
             return {
                 success: true, uploadId: 'upload-1', chunkSizeBytes: 2,
-                recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
                 expiresAt: Date.now() + 60_000,
             };
         }
         if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) {
             const chunk = request as {
-                uploadId: string; index: number; payloadBase64: string; encryptedDataKeyEnvelopeBase64: string;
+                uploadId: string; index: number; contentBase64: string;
             };
-            uploadedBytes.push(...await decryptEncryptedTransferChunkEnvelope({
-                transferId: chunk.uploadId, sequence: chunk.index,
-                payloadBase64: chunk.payloadBase64,
-                encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64,
-                recipientSecretKeySeed: recipient.recipientSecretKeySeed,
-            }));
+            uploadedBytes.push(...Buffer.from(chunk.contentBase64, 'base64'));
             return { success: true };
         }
         if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) return await finalize();
@@ -140,8 +132,7 @@ describe('uploadSessionAttachment', () => {
                     vcsIgnoreStrategy: 'git_info_exclude', vcsIgnoreWritesEnabled: true });
                 paths.push(String(request.relativePath));
                 if (request.relativePath === 'draft-folder/project') expect(request.directoryEntries).toEqual(['empty']);
-                return { success: true, uploadId: 'folder-upload', chunkSizeBytes: 8,
-                    recipientPublicKeyBase64: createTransferRecipientKeyPair().recipientPublicKeyBase64 };
+                return { success: true, uploadId: 'folder-upload', chunkSizeBytes: 8 };
             }
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) {
                 return { ...finalized, path: `.happier/uploads/messages/m1/${paths.at(-1)}` };
@@ -178,8 +169,7 @@ describe('uploadSessionAttachment', () => {
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) {
                 const id = String(paths.size);
                 paths.set(id, String(request.relativePath));
-                return { success: true, uploadId: id, chunkSizeBytes: 8, expiresAt: Date.now() + 60_000,
-                    recipientPublicKeyBase64: createTransferRecipientKeyPair().recipientPublicKeyBase64 };
+                return { success: true, uploadId: id, chunkSizeBytes: 8, expiresAt: Date.now() + 60_000 };
             }
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) {
                 const id = String(request.uploadId);

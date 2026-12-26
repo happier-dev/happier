@@ -1,5 +1,4 @@
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
-import { parseTransferRecipientPublicKeyBase64 } from '@happier-dev/transfers/node';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionAttachmentDownloadInitRequestV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import type { SessionAttachmentDownloadInitRequestV1 } from '@happier-dev/protocol';
@@ -22,7 +21,6 @@ type SessionFileDownloadInitRequest = Readonly<{
   t: 'session_file_download_v1';
   path: string;
   asZip?: boolean;
-  recipientPublicKeyBase64?: string;
 }>;
 type TransferDownloadInitRequest = SessionFileDownloadInitRequest | ComposerMediaStageDownloadInitRequest | SessionAttachmentDownloadInitRequestV1;
 
@@ -69,11 +67,6 @@ export function registerTransferDownloadRpcHandlers(
         if (!parsed.success || !issued) {
           return { kind: 'rejected', response: { success: false, error: 'Session attachment handle is unavailable' } };
         }
-        try {
-          parseTransferRecipientPublicKeyBase64(parsed.data.recipientPublicKeyBase64);
-        } catch {
-          return { kind: 'rejected', response: { success: false, error: 'Invalid recipientPublicKeyBase64' } };
-        }
         const source = await resolveWorkspaceFileDownloadSource({
           workingDirectory: deps.workingDirectory,
           accessPolicy: deps.accessPolicy,
@@ -86,7 +79,6 @@ export function registerTransferDownloadRpcHandlers(
         return {
           kind: 'accepted',
           source: { ...source.source, name: issued.mimeType === 'inode/directory' ? source.source.name : issued.name },
-          recipientPublicKeyBase64: parsed.data.recipientPublicKeyBase64,
           diagnosticContext: { transferKind: 'session_attachment' },
         };
       }
@@ -100,30 +92,6 @@ export function registerTransferDownloadRpcHandlers(
         };
       }
 
-      const recipientPublicKeyBase64 = typeof request.recipientPublicKeyBase64 === 'string'
-        ? request.recipientPublicKeyBase64.trim()
-        : '';
-      if (!recipientPublicKeyBase64) {
-        return {
-          kind: 'rejected',
-          response: {
-            success: false,
-            error: 'Missing recipientPublicKeyBase64',
-          },
-        };
-      }
-      try {
-        // Validate early so init fails closed instead of crashing later during chunk encryption.
-        parseTransferRecipientPublicKeyBase64(recipientPublicKeyBase64);
-      } catch (error) {
-        return {
-          kind: 'rejected',
-          response: {
-            success: false,
-            error: error instanceof Error ? error.message : 'Invalid recipientPublicKeyBase64',
-          },
-        };
-      }
       const source = request.t === 'composer_media_stage_inspect_v1'
         ? deps.composerMediaStage
           ? await resolveComposerMediaStageDownloadSource({
@@ -147,7 +115,6 @@ export function registerTransferDownloadRpcHandlers(
       return {
         kind: 'accepted',
         source: source.source,
-        recipientPublicKeyBase64,
         diagnosticContext: {
           transferKind: request.t === 'composer_media_stage_inspect_v1'
             ? 'composer_media_stage'

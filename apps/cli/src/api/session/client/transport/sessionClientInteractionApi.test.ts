@@ -29,7 +29,6 @@ import { readFile } from 'node:fs/promises';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcRequest } from '@/api/rpc/types';
@@ -225,11 +224,8 @@ describe('createSessionClientInteractionApi diagnostics', () => {
           workspaceRelativeDir: '.happier/attachments', vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false };
         const init = await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, request);
         expect(init).toMatchObject({ success: true });
-        if (!init || typeof init !== 'object' || !('uploadId' in init) || typeof init.uploadId !== 'string'
-          || !('recipientPublicKeyBase64' in init) || typeof init.recipientPublicKeyBase64 !== 'string') throw new Error('Upload unavailable');
-        const chunk = createEncryptedTransferChunkEnvelope({ transferId: init.uploadId, sequence: 0,
-          payload: bytes, recipientPublicKeyBase64: init.recipientPublicKeyBase64 });
-        expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: init.uploadId, index: 0, ...chunk }))
+        if (!init || typeof init !== 'object' || !('uploadId' in init) || typeof init.uploadId !== 'string') throw new Error('Upload unavailable');
+        expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: init.uploadId, index: 0, contentBase64: bytes.toString('base64') }))
           .toMatchObject({ success: true });
         const finalized = await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: init.uploadId });
         expect(finalized).toMatchObject({ success: true });

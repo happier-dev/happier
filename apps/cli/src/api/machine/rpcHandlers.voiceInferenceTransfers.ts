@@ -5,7 +5,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { configuration } from '@/configuration';
 import { createTransferRecipientKeyPair } from '@happier-dev/transfers/node';
-import { createTransferSessionLifecycle } from '@happier-dev/transfers/node';
+import { createVoiceTransferSessionLifecycle } from '@happier-dev/transfers/node';
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 import {
   resolveVoiceInferenceAcceptedInputMimeTypes,
@@ -75,7 +75,7 @@ export function registerMachineVoiceInferenceTransferRpcHandlers(params: Readonl
     // retires the entry, the descriptor and the temp file together.
     expiryTrigger: 'self',
   });
-  const uploadLifecycle = createTransferSessionLifecycle({
+  const uploadLifecycle = createVoiceTransferSessionLifecycle({
     store: uploadStore,
     chunkSizeBytes: configuration.filesTransferChunkBytes,
   });

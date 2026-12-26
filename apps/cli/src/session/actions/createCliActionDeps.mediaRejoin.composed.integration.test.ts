@@ -5,7 +5,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -117,12 +116,10 @@ describe('host media Action retry through HTTP and SQLite input custody', () => 
             t: 'session_attachment_upload_v1', sessionId: session.id, messageLocalId: localId,
             fileName: file.name, sizeBytes: file.bytes.length, uploadLocation: 'workspace',
             workspaceRelativeDir: '.happier/uploads', vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false,
-          }) as { success: boolean; uploadId: string; recipientPublicKeyBase64: string };
+          }) as { success: boolean; uploadId: string };
           expect(init.success).toBe(true);
-          const encrypted = createEncryptedTransferChunkEnvelope({ transferId: init.uploadId, sequence: 0,
-            payload: file.bytes, recipientPublicKeyBase64: init.recipientPublicKeyBase64 });
           expect(await call(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: init.uploadId, index: 0,
-            payloadBase64: encrypted.payloadBase64, encryptedDataKeyEnvelopeBase64: encrypted.encryptedDataKeyEnvelopeBase64 }))
+            contentBase64: file.bytes.toString('base64') }))
             .toEqual({ success: true });
           const finalized = await call(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: init.uploadId }) as {
             success: boolean; path: string; attachmentHandle: unknown;

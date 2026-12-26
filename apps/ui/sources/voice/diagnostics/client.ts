@@ -14,7 +14,7 @@ import {
   VoiceCredentialClientError,
 } from '@/voice/credentials/selectedMachineClient';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
-import { downloadBulkPayloadViaMachineRpcToDestination } from '@/sync/domains/transfers/runtime/transferRuntime/carriers/downloadBulkPayloadViaMachineRpcToDestination';
+import { downloadVoicePayloadViaMachineRpcToDestination } from '@/sync/domains/transfers/runtime/transferRuntime/carriers/downloadBulkPayloadViaMachineRpcToDestination';
 import type { BulkTransferFileDestination } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 
@@ -80,7 +80,7 @@ export function createVoiceDiagnosticsClient(
       // Init publishes a `downloadId` that only the resolving daemon can serve;
       // chunk, finalize and abort stay on that machine for the whole export.
       const bound = machine.bindOperation?.() ?? machine;
-      return await downloadBulkPayloadViaMachineRpcToDestination({
+      return await downloadVoicePayloadViaMachineRpcToDestination({
         destination: input.destination,
         init: async ({ recipientPublicKeyBase64 }) => parseResponse(
           VoiceSpeechDiagnosticArtifactDownloadInitResponseV1Schema,

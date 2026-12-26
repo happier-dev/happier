@@ -108,7 +108,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     const { storage } = await import('@/sync/domains/state/storage');
     const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
     const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-    const { createEncryptedTransferChunkEnvelope, createFiniteTransferRecipient, openFiniteTransfer, startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
+    const { createFiniteTransferRecipient, openFiniteTransfer, startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/finiteTransferCrypto');
     const { createTransferManifestHasher } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferManifestHasher');
 
     const name = options.name ?? 'clip.mp4';
@@ -261,7 +261,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         const totalChunks = Math.max(1, Math.ceil(bytes.byteLength / chunkSize));
         if (match[2] === 'open') {
             const manifest = { transferId, manifestHash, totalChunks, sizeBytes: advertisedSizeBytes };
-            if (!isFiniteTransferRecipientPublicKeyBase64(recipientPublicKeyBase64)) return json(manifest);
+            if (!isFiniteTransferRecipientPublicKeyBase64(recipientPublicKeyBase64)) return json({ error: 'Invalid transfer recipient' }, 400);
             const existing = finiteDownloads.get(transferId);
             if (existing?.recipient === recipientPublicKeyBase64) return json(existing.sender.manifest);
             const sender = await startFiniteTransfer({
@@ -284,9 +284,8 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
             if (sequence >= totalChunks) throw new Error(`Unexpected prepared transfer chunk: ${path}`);
             const payload = servedDownloadBytes.subarray(sequence * chunkSize, (sequence + 1) * chunkSize);
             const finite = finiteDownloads.get(transferId);
-            if (finite) return json({ transferId, kind: 'chunk', sequence, payloadBase64: await finite.sender.sealChunk(sequence, payload) });
-            const envelope = await createEncryptedTransferChunkEnvelope({ transferId, sequence, payload, recipientPublicKeyBase64 });
-            return json({ transferId, kind: 'chunk', sequence, ...envelope });
+            if (!finite) return json({ error: 'Transfer has not been opened' }, 401);
+            return json({ transferId, kind: 'chunk', sequence, payloadBase64: await finite.sender.sealChunk(sequence, payload) });
         } finally { deferred?.settle(); }
     }
     // Fault injection stays at the actual HTTP response boundary, after the

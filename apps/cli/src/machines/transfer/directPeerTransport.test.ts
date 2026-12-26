@@ -186,7 +186,7 @@ describe('direct peer machine transfer', () => {
       expect.soft(response.status).toBe(401);
       expect.soft(await response.json()).toMatchObject({ errorCode: 'machine_carrier_unavailable' });
       await expect.soft(requestDirectPeerTransferToFile({
-        envelope: { format: 'chunk_envelope_v1' }, transferId, endpointCandidates: bare.endpointCandidates,
+        transferId, endpointCandidates: bare.endpointCandidates,
         destinationPath: join(destinationDirectory, 'bare'),
       })).rejects.toMatchObject({ code: 'machine_carrier_unavailable' });
       expect(await readdir(destinationDirectory)).toEqual(['admitted']);

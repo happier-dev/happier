@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { Server } from 'socket.io';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { computeCanonicalDomainSeparatedHexDigest } from '@happier-dev/protocol';
 import { RawIngressStructuredInputV1Schema, readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { verifySessionStructuredImageInput } from './resolveTrustedSessionAttachmentLocalImagePaths';
@@ -263,12 +262,10 @@ describe('issued Session attachments at target intake', () => {
           fileName: relativePath.split('/').at(-1), relativePath: `draft-1/project/${relativePath}`,
           sizeBytes: bytes.length,
           uploadLocation: 'workspace', workspaceRelativeDir: '.uploads', vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false,
-        }) as { success: boolean; uploadId: string; recipientPublicKeyBase64: string };
+        }) as { success: boolean; uploadId: string };
         expect(init.success, diagnostic(init, 'directory.file.upload.init')).toBe(true);
-        const chunk = createEncryptedTransferChunkEnvelope({ transferId: init.uploadId, sequence: 0,
-          payload: bytes, recipientPublicKeyBase64: init.recipientPublicKeyBase64 });
         expect(await call(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: init.uploadId, index: 0,
-          payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64 })).toEqual({ success: true });
+          contentBase64: bytes.toString('base64') })).toEqual({ success: true });
         const finalized = await call(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: init.uploadId }) as {
           success: boolean; attachmentHandle: unknown;
         };
@@ -342,12 +339,10 @@ describe('issued Session attachments at target intake', () => {
         fileName: name, sizeBytes: bytes.length,
         uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads',
         vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false,
-      }) as { success: boolean; uploadId: string; recipientPublicKeyBase64: string };
+      }) as { success: boolean; uploadId: string };
       expect(init.success, diagnostic(init, 'file.upload.init')).toBe(true);
-      const encrypted = createEncryptedTransferChunkEnvelope({ transferId: init.uploadId, sequence: 0,
-        payload: bytes, recipientPublicKeyBase64: init.recipientPublicKeyBase64 });
       expect(await call(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: init.uploadId, index: 0,
-        payloadBase64: encrypted.payloadBase64, encryptedDataKeyEnvelopeBase64: encrypted.encryptedDataKeyEnvelopeBase64 })).toEqual({ success: true });
+        contentBase64: bytes.toString('base64') })).toEqual({ success: true });
       const finalized = await call(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: init.uploadId }) as {
         success: boolean; path: string; attachmentHandle: unknown;
       };

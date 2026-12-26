@@ -124,7 +124,7 @@ describe('registry RPC production registration',()=>{
       expect(RegistryFetchResponseV1Schema.parse(await handler({op:'files',kind:'skill',sourceId:'token-repo',itemId:'',version:'1'.repeat(40)},foreign)))
         .toMatchObject({op:'error',status:{state:'auth_failed'}});
       const download=handlers.get(RPC_METHODS.DAEMON_REGISTRIES_DOWNLOAD_INIT);if(!download)throw new Error('production registry download registration missing');
-      expect(await download({kind:'skill',sourceId:'token-repo',itemId:'',version:'1'.repeat(40),recipientPublicKeyBase64:Buffer.from(publicKey).toString('base64')},foreign))
+      expect(await download({kind:'skill',sourceId:'token-repo',itemId:'',version:'1'.repeat(40)},foreign))
         .toMatchObject({success:false,error:'auth_failed'});
       expect(observations).toEqual([]);
       expect(RegistryFetchResponseV1Schema.parse(await handler({op:'list',kind:'skill',sourceId:'public-repo'},foreign)))
@@ -132,7 +132,7 @@ describe('registry RPC production registration',()=>{
       const publicFiles=RegistryFetchResponseV1Schema.parse(await handler({op:'files',kind:'skill',sourceId:'public-repo',itemId:'',version:'1'.repeat(40)},foreign));
       if(publicFiles.op!=='files')throw new Error('Expected public shared registry files');
       expect(Buffer.from(publicFiles.files[0]!.contentBase64,'base64')).toEqual(Buffer.from(skillBytes));
-      const publicDownload=await download({kind:'skill',sourceId:'public-repo',itemId:'',version:'1'.repeat(40),recipientPublicKeyBase64:Buffer.from(publicKey).toString('base64')},foreign);
+      const publicDownload=await download({kind:'skill',sourceId:'public-repo',itemId:'',version:'1'.repeat(40)},foreign);
       expect(publicDownload).toMatchObject({success:true});
       const abort=handlers.get(RPC_METHODS.DAEMON_REGISTRIES_DOWNLOAD_ABORT);if(!abort)throw new Error('production registry abort registration missing');
       await abort({downloadId:publicDownload.downloadId},foreign);

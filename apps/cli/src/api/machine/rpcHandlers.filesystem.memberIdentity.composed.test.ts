@@ -4,7 +4,6 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents/resolution';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { createInstalledFilesystemMachineFixture } from '@/daemon/testkit/installedFilesystemMachineFixture';
@@ -370,18 +369,15 @@ describe.skipIf(process.platform !== 'linux')('installed Machine filesystem nati
     assertNativeInvocation(f, legacy);
   }, 120_000);
 
-  it('retains one native process across registered encrypted upload phases with one admission per RPC and local copied-ID refusal', async () => {
+  it('retains one native process across registered upload phases with one admission per RPC and local copied-ID refusal', async () => {
     const f = await fixture();
     const bytes = Buffer.from([0, 255, 128, 1]);
     const result = await f.invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
       { path: join(f.member, 'uploaded.dat'), sizeBytes: bytes.length, overwrite: false });
     expect(result).toMatchObject({ success: true });
-    const opened = z.object({ success: z.literal(true), uploadId: z.string(), recipientPublicKeyBase64: z.string() }).parse(result);
+    const opened = z.object({ success: z.literal(true), uploadId: z.string() }).parse(result);
     expect(f.frames).toHaveLength(1);
-    const encrypted = createEncryptedTransferChunkEnvelope({ transferId: opened.uploadId, sequence: 0,
-      payload: bytes, recipientPublicKeyBase64: opened.recipientPublicKeyBase64 });
-    const chunk = { uploadId: opened.uploadId, index: 0, payloadBase64: encrypted.payloadBase64,
-      encryptedDataKeyEnvelopeBase64: encrypted.encryptedDataKeyEnvelopeBase64 };
+    const chunk = { uploadId: opened.uploadId, index: 0, contentBase64: bytes.toString('base64') };
     await expect(f.invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, chunk, 'member-b'))
       .resolves.toMatchObject({ success: false, errorCode: 'FILESYSTEM_TRANSFER_SCOPE_MISMATCH' });
     await expect(f.invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, chunk)).resolves.toMatchObject({ success: true });

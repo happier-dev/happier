@@ -47,7 +47,7 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{ bytes?
     const exports = new Map<string, ExportPublication>();
     // The carrier the Home admitted for this transfer: its grant and Account, and the Home that issued it.
     let lastGrant: { grantId: string; accountId: string } | null = null;
-    const finiteSenders = new Map<string, Awaited<ReturnType<typeof import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption').startFiniteTransfer>>>();
+    const finiteSenders = new Map<string, Awaited<ReturnType<typeof import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/finiteTransferCrypto').startFiniteTransfer>>>();
     const prepares: FileViewRpcRequest[] = [];
     const preparedPaths: string[] = [];
     const httpRequests: Array<{ url: string; signal: AbortSignal | null | undefined }> = [];
@@ -98,7 +98,7 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{ bytes?
             const { createTransferManifestHasher } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferManifestHasher');
             const hasher = createTransferManifestHasher(); hasher.update(exported.bytes);
             // The producer side of the finite envelope the client binds to its verified carrier admission.
-            const { startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
+            const { startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/finiteTransferCrypto');
             const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
             const { resolvePortableServerIdentityForRoutingId } = await import('@/sync/domains/server/resolvePortableServerIdentityForRoutingId');
             const homeId = resolvePortableServerIdentityForRoutingId(getActiveServerSnapshot().serverId);

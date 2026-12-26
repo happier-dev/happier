@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createEncryptedTransferChunkEnvelope, TransferSessionStore } from '@happier-dev/transfers/node';
+import { TransferSessionStore } from '@happier-dev/transfers/node';
 import { readFile, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
@@ -23,7 +23,7 @@ describe('generic upload request admission', () => {
       machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
         installationId: 'installation', role: 'manage', encryptionMode: 'plain' } };
     // Transport boundary supplies the already admitted invocation. Domain
-    // transfer, encryption, filesystem and expiry owners run unchanged.
+    // transfer, filesystem and expiry owners run unchanged.
     const invoke = async (method: string, input: unknown) => {
       const handler = handlers.get(method);
       if (!handler) throw new Error('Missing transfer handler');
@@ -34,14 +34,13 @@ describe('generic upload request admission', () => {
       const init = await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
         { t: 'deployment_restore_upload_v1', environmentId: 'environment', sizeBytes: bytes.length });
       expect(init).toMatchObject({ success: true, uploadId: expect.any(String) });
-      if (!init || typeof init !== 'object' || !('uploadId' in init) || typeof init.uploadId !== 'string'
-        || !('recipientPublicKeyBase64' in init) || typeof init.recipientPublicKeyBase64 !== 'string') throw new Error('Missing upload');
-      const chunk = createEncryptedTransferChunkEnvelope({ transferId: init.uploadId, sequence: 0,
-        payload: bytes, recipientPublicKeyBase64: init.recipientPublicKeyBase64 });
+      if (!init || typeof init !== 'object' || !('uploadId' in init) || typeof init.uploadId !== 'string') {
+        throw new Error('Missing upload');
+      }
       expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: init.uploadId }))
         .toMatchObject({ success: false });
       expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: init.uploadId, index: 0,
-        payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64 }))
+        contentBase64: bytes.toString('base64') }))
         .toMatchObject({ success: true });
       const done = await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: init.uploadId });
       expect(done).toMatchObject({ success: true, transferId: init.uploadId, sizeBytes: bytes.length, sha256: expect.any(String) });
@@ -99,25 +98,22 @@ describe('generic upload request admission', () => {
       }
       const initialized = await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, request, owner);
       expect(initialized).toMatchObject({ success: true });
-      if (!initialized || typeof initialized !== 'object' || !('uploadId' in initialized) || typeof initialized.uploadId !== 'string'
-        || !('recipientPublicKeyBase64' in initialized) || typeof initialized.recipientPublicKeyBase64 !== 'string') {
+      if (!initialized || typeof initialized !== 'object' || !('uploadId' in initialized) || typeof initialized.uploadId !== 'string') {
         throw new Error('Missing owner upload');
       }
       const uploadId = initialized.uploadId;
-      const chunk = createEncryptedTransferChunkEnvelope({ transferId: uploadId, sequence: 0,
-        payload: Buffer.from([0, 255, 128, 10]), recipientPublicKeyBase64: initialized.recipientPublicKeyBase64 });
+      const bytes = Buffer.from([0, 255, 128, 10]);
+      const chunk = { uploadId, index: 0, contentBase64: bytes.toString('base64') };
       for (const context of denied) for (const method of [RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
         RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT]) {
-        expect(await invoke(method, { uploadId, index: 0, payloadBase64: chunk.payloadBase64,
-          encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64 }, context))
+        expect(await invoke(method, method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK ? chunk : { uploadId }, context))
           .toMatchObject({ success: false, errorCode: 'filesystem_identity_custody_unavailable' });
       }
       await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
-      expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId, index: 0,
-        payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64 }, owner))
+      expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, chunk, owner))
         .toEqual({ success: true });
       expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId }, owner)).toMatchObject({ success: true });
-      expect(await readFile(path)).toEqual(Buffer.from([0, 255, 128, 10]));
+      expect(await readFile(path)).toEqual(bytes);
       const cleanup = await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, { ...request, path: join(workingDirectory, 'cleanup.bin') }, owner);
       if (!cleanup || typeof cleanup !== 'object' || !('uploadId' in cleanup)) throw new Error('Missing owner cleanup handle');
       expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT, { uploadId: cleanup.uploadId }, owner)).toEqual({ success: true });

@@ -1,7 +1,8 @@
 import { createServer } from 'node:http';
 import { Server } from 'socket.io';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { FeaturesResponseSchema, type FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
   SOCKET_RPC_EVENTS,
   type SocketRpcRequestPayload,
@@ -40,6 +41,8 @@ import { createBrowserContextAnnotationAdapter } from '@/sync/domains/browser/co
 import { createBrowserContextState } from '@/sync/domains/browser/context/state';
 import { applyBrowserControlEvent, createBrowserControlState } from '@/sync/domains/browser/control/reducer';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
+import { createWorkspaceFileTransferRpcCaller } from '@/sync/domains/transfers/runtime/transferRuntime/families/workspaceFileTransferRpcCaller';
+import { createSelectedVoiceMachineClient } from '@/voice/credentials/selectedMachineClient';
 
 // Real scoped context, captured read transport, HTTP Machine-row batch, Socket.IO
 // carrier, RPC codec and Sync's applied Machine projection; only device credential
@@ -72,6 +75,7 @@ afterEach(async () => {
   publishAppliedActiveServerRuntimeAvailability(false);
   getStorage().setState({
     machines: initialStorage.machines,
+    profileScope: initialStorage.profileScope,
     machineListByServerId: initialStorage.machineListByServerId,
     machineListStatusByServerId: initialStorage.machineListStatusByServerId,
   });
@@ -98,6 +102,9 @@ async function createActiveHome(
     refuse?: () => boolean;
     refusal?: Readonly<{ errorCode: string; failureCause?: unknown }>;
     result?: unknown;
+    features?: FeaturesResponse;
+    resultForMethod?: (method: string) => unknown;
+    observeWire?: (request: SocketRpcRequestPayload, acknowledgement: unknown) => void;
   }> = {},
 ) {
   const row = createPlainMachineRowFixture({ id: MACHINE, accountId: ACCOUNT });
@@ -115,7 +122,9 @@ async function createActiveHome(
     if (currentness) { response.end(await currentness.text()); return; }
     if (request.url === '/health' || request.url === '/v1/auth/ping')
       response.end('{}');
-    else if (request.url === '/v1/machines/read-batch') {
+    else if (options.features && (request.url === '/v1/features' || request.url === '/v1/features/authenticated')) {
+      response.end(JSON.stringify(options.features));
+    } else if (request.url === '/v1/machines/read-batch') {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       response.end(
@@ -128,6 +137,8 @@ async function createActiveHome(
       response.end('{}');
     }
   });
+  const reply = (method: string, key: string) =>
+    options.resultForMethod?.(method) ?? options.result ?? { success: true, key };
   const decode: Decoder = async (packet) => {
     if (options.refuse?.() ?? Boolean(options.refusal))
       return {
@@ -151,7 +162,7 @@ async function createActiveHome(
             ok: true,
             result: await socketRpcCodec.encodeResponse(
               { mode: 'e2ee', cipher },
-              { success: true, key: label },
+              reply(packet.method, label),
               decoded.callId,
             ),
           },
@@ -171,7 +182,7 @@ async function createActiveHome(
         ok: true,
         result: await socketRpcCodec.encodeResponse(
           { mode: 'plain' },
-          options.result ?? { success: true, key: 'plain' },
+          reply(packet.method, 'plain'),
           decoded.callId,
         ),
       },
@@ -181,8 +192,11 @@ async function createActiveHome(
   relay.on('connection', (socket) =>
     socket.on(
       SOCKET_RPC_EVENTS.CALL,
-      async (packet: SocketRpcRequestPayload, ack: (value: unknown) => void) =>
-        ack((await decode(packet)).ack),
+      async (packet: SocketRpcRequestPayload, ack: (value: unknown) => void) => {
+        const { ack: acknowledgement } = await decode(packet);
+        options.observeWire?.(packet, acknowledgement);
+        ack(acknowledgement);
+      },
     ),
   );
   await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
@@ -309,6 +323,88 @@ describe('Browser consumers preserve the real scoped RPC refusal', () => {
       await applySync(home, createMachineFixture({ id: MACHINE, storageMode: 'plain', access: ownAccess('plain') }));
       expect(await annotate(home)).toEqual({ ...failure, error: failure.errorCode });
     } finally { await home.close(); }
+  });
+});
+
+describe('Classic transfer chunks through the Home', () => {
+  it.each(['e2ee', 'plain'] as const)('uses the %s Machine envelope for restore and voice chunks', async (mode) => {
+    stored.token = tokenFor(ACCOUNT);
+    const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(81)) : null;
+    const dataKey = new Uint8Array(32).fill(82);
+    const raw = 'classic-transfer-bytes-fixture';
+    const bytes = Buffer.from(raw);
+    const payloadBase64 = bytes.toString('base64');
+    // Use unsealed chunk contents inside the Machine envelope to isolate what the
+    // outer carrier exposes without depending on the chunk's legacy format.
+    const upload = { uploadId: 'upload-1', index: 0, payloadBase64 };
+    const download = { downloadId: 'download-1', index: 0 };
+    const uploaded = { success: true };
+    const downloaded = { success: true, isLast: true, payloadBase64 };
+
+    await encryption?.initializeMachines(new Map([[MACHINE, dataKey]]));
+    const cipher = encryption?.getMachineEncryption(MACHINE);
+    const wire: Array<{ request: SocketRpcRequestPayload; acknowledgement: unknown }> = [];
+    const downloadMethods = [
+      `${MACHINE}:${RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_ARTIFACT_DOWNLOAD_CHUNK}`,
+      `${MACHINE}:${RPC_METHODS.DAEMON_VOICE_SPEECH_DOWNLOAD_CHUNK}`,
+    ];
+    const home = await createActiveHome({
+      ciphers: () => cipher ? [['e2ee', cipher]] : [],
+      features: FeaturesResponseSchema.parse({
+        features: { machines: { enabled: true, liveStream: { enabled: true, serverRouted: { enabled: true } } } },
+        capabilities: { machines: { liveStream: { serverRouted: { caps: { maxFrameBytes: 16_000 }, disabledReason: null } } } },
+      }),
+      resultForMethod: method => downloadMethods.includes(method) ? downloaded : uploaded,
+      observeWire: (request, acknowledgement) => wire.push({ request, acknowledgement }),
+    });
+    try {
+      const dataEncryptionKey = encryption && Buffer.from(
+        await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }),
+      ).toString('base64');
+      await applySync(home, createMachineFixture({
+        id: MACHINE,
+        storageMode: mode,
+        access: ownAccess(mode),
+        ...(dataEncryptionKey ? { dataEncryptionKey } : {}),
+      }), { encryption });
+      const scope = { serverId: home.profile.id, accountId: ACCOUNT, machineId: MACHINE };
+      getStorage().setState({ profileScope: { serverId: scope.serverId, accountId: scope.accountId } });
+      publishAppliedActiveServerRuntimeAvailability(true);
+      const restore = createWorkspaceFileTransferRpcCaller(scope);
+      const voice = createSelectedVoiceMachineClient({ resolveMachineId: () => MACHINE }).bindOperation();
+      const restoreMethod = RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK;
+      await expect(restore.call({ machineMethod: restoreMethod, request: upload })).resolves.toEqual(uploaded);
+      const speechUpload = RPC_METHODS.DAEMON_VOICE_SPEECH_TRANSCRIBE_UPLOAD_CHUNK;
+      await expect(voice.invoke(speechUpload, upload)).resolves.toEqual(uploaded);
+      const inferenceUpload = RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK;
+      await expect(machineRpcWithServerScope({ ...scope, method: inferenceUpload, payload: upload })).resolves.toEqual(uploaded);
+      const diagnostics = RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_ARTIFACT_DOWNLOAD_CHUNK;
+      await expect(voice.invoke(diagnostics, download)).resolves.toEqual(downloaded);
+      const speechDownload = RPC_METHODS.DAEMON_VOICE_SPEECH_DOWNLOAD_CHUNK;
+      await expect(voice.invoke(speechDownload, download)).resolves.toEqual(downloaded);
+
+      const methods = [restoreMethod, speechUpload, inferenceUpload, diagnostics, speechDownload];
+      const requests = [upload, upload, upload, download, download];
+      const results = [uploaded, uploaded, uploaded, downloaded, downloaded];
+      expect(wire.map(({ request }) => request.method)).toEqual(methods.map(method => `${MACHINE}:${method}`));
+      expect(home.calls).toEqual(requests.map(params => ({ mode, params })));
+      for (const [index, { request, acknowledgement }] of wire.entries()) {
+        if (mode === 'e2ee') {
+          expect(request.params).toEqual(expect.any(String));
+          expect(acknowledgement).toEqual({ ok: true, result: expect.any(String) });
+          const frames = JSON.stringify({ request, acknowledgement });
+          expect(frames).not.toContain(raw);
+          expect(frames).not.toContain(payloadBase64);
+          expect(frames).not.toContain([...bytes].join(','));
+        } else {
+          expect(request.params).toEqual(requests[index]);
+          expect(acknowledgement).toEqual({ ok: true, result: results[index] });
+        }
+      }
+    } finally {
+      await home.close();
+      encryption?.retireAccountMaterial();
+    }
   });
 });
 

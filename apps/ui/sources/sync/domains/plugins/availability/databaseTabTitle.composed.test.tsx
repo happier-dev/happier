@@ -100,9 +100,16 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
     params: () => ({}), segments: () => route.pathname.split('/').filter(Boolean) }).module);
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
-    const { createPluginArtifactTransferBoundary } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
-    const artifacts = createPluginArtifactTransferBoundary(input => packaged.machineRpc(input));
-    return createServerScopedMachineRpcBoundaryMock(async input => artifacts.handles(input.method) ? artifacts.request(input) : packaged.machineRpc(input));
+    const { createPluginArtifactTransferBoundary, isPluginArtifactTransferRpc } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
+    let artifacts: ReturnType<typeof createPluginArtifactTransferBoundary> | undefined;
+    return createServerScopedMachineRpcBoundaryMock(async input => {
+        if (!isPluginArtifactTransferRpc(input.method)) return packaged.machineRpc(input);
+        artifacts ??= createPluginArtifactTransferBoundary(request => packaged.machineRpc(request), {
+            homeId: SERVER_IDENTITY,
+            accountId: ACCOUNT_ID,
+        });
+        return artifacts.request(input);
+    });
 });
 
 const account = createProviderSettingsAccountHarness();

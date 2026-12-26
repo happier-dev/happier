@@ -17,7 +17,6 @@ import { createPluginFileSystemService } from './filesystem';
 import type { PluginInvocationServicesSeed } from './types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcHandlerInvoker } from '@/api/rpc/types';
-import { createTransferRecipientKeyPair } from '@happier-dev/transfers/node';
 import { registerComposerMediaStageLifecycleRpcHandlers } from '@/transfers/rpc/registerComposerMediaStageLifecycleRpcHandlers';
 import { registerTransferUploadRpcHandlers } from '@/transfers/rpc/registerTransferUploadRpcHandlers';
 import { TransferSessionStore } from '@happier-dev/transfers/node';
@@ -297,7 +296,6 @@ describe('stable plugin Composer content owner', () => {
     });
 
     it('aborts the incumbent upload session when cancellation arrives during chunk transfer', async () => {
-        const recipient = createTransferRecipientKeyPair();
         const chunkStarted = createDeferred<void>();
         const finishChunk = createDeferred<void>();
         const calls: string[] = [];
@@ -309,7 +307,6 @@ describe('stable plugin Composer content owner', () => {
                         success: true,
                         uploadId: 'upload-cancelled',
                         chunkSizeBytes: PNG_BYTES.byteLength,
-                        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
                     };
                 }
                 if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) {

@@ -23,7 +23,6 @@ type DownloadChunkRequest = Readonly<{ downloadId: string; index: number }>;
 
 type DownloadChunkResponse =
   | Readonly<{ success: true; contentBase64: string; isLast: boolean }>
-  | Readonly<{ success: true; payloadBase64: string; encryptedDataKeyEnvelopeBase64: string; isLast: boolean }>
   | Readonly<{ success: false; error: string }>;
 
 type DownloadFinalizeRequest = Readonly<{ downloadId: string }>;
@@ -37,7 +36,6 @@ type ResolvedDownloadInit<TInitResponse> =
   | Readonly<{
       kind: 'accepted';
       source: DownloadTransferSource;
-      recipientPublicKeyBase64?: string;
       diagnosticContext: TransferLifecycleDiagnosticContext;
     }>;
 
@@ -72,7 +70,6 @@ export function registerDownloadTransferLifecycleHandlers<TInitResponse>(params:
       const session = await openDownloadTransferSession({
         lifecycle,
         source: resolved.source,
-        recipientPublicKeyBase64: resolved.recipientPublicKeyBase64,
       });
 
       logger.debug('[TRANSFER] download lifecycle', {

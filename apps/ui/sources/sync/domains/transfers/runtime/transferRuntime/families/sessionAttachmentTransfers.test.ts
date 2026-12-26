@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createSessionAttachmentTransferRouting, downloadDaemonSessionAttachmentToDestination, uploadDaemonSessionAttachmentFromReader } from './sessionAttachmentTransfers';
-import { createEncryptedTransferChunkEnvelope } from '../plumbing/transferChunkEncryption';
 import { isTransferFinalizeRecoveryFailure } from '../plumbing/directTransferFinalizeRecovery';
 
 describe('session-bound attachment carrier', () => {
@@ -14,8 +12,7 @@ describe('session-bound attachment carrier', () => {
         const call = async <T>(method: string, _request: unknown, signal?: AbortSignal | null): Promise<T> => {
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT || method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT) {
                 if (stallCleanup) cancellation.abort();
-                return { success: true, uploadId: 'upload-a', downloadId: 'download-a', sizeBytes: 0, name: 'notes.txt', chunkSizeBytes: 2,
-                    recipientPublicKeyBase64: Buffer.from(deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(7))).toString('base64') } as T;
+                return { success: true, uploadId: 'upload-a', downloadId: 'download-a', sizeBytes: 0, name: 'notes.txt', chunkSizeBytes: 2 } as T;
             }
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT || method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT) {
                 // The captured Session context owns Account retirement. The
@@ -52,10 +49,9 @@ describe('session-bound attachment carrier', () => {
 
     it.each(['upload', 'download'] as const)('reports a failed %s at once while the Machine does not answer the discard', async direction => {
         const discarded: string[] = [];
-        const recipientPublicKeyBase64 = Buffer.from(deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(7))).toString('base64');
         const call = async <T>(method: string): Promise<T> => {
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT || method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT) {
-                return { success: true, uploadId: 'upload-a', downloadId: 'download-a', sizeBytes: 1, name: 'notes.txt', chunkSizeBytes: 2, recipientPublicKeyBase64 } as T;
+                return { success: true, uploadId: 'upload-a', downloadId: 'download-a', sizeBytes: 1, name: 'notes.txt', chunkSizeBytes: 2 } as T;
             }
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT || method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT) {
                 discarded.push(method);
@@ -86,7 +82,6 @@ describe('session-bound attachment carrier', () => {
         const call = async <T>(method: string, _request: unknown, signal?: AbortSignal | null): Promise<T> => {
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) return {
                 success: true, uploadId: 'upload-a', chunkSizeBytes: 2, expiresAt: 1234,
-                recipientPublicKeyBase64: Buffer.from(deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(7))).toString('base64'),
             } as T;
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE && finalizeCalls++ === 0) return {
                 success: false, error: 'Destination unavailable', errorCode: 'TRANSFER_FINALIZE_RECOVERY_REQUIRED', expiresAt: 1234,
@@ -128,27 +123,24 @@ describe('session-bound attachment carrier', () => {
         expect(uploaded.recovery.isActionable()).toBe(false);
     });
 
-    it('previews a handle using the encrypted download loop without sending a filesystem path', async () => {
-        let recipientPublicKeyBase64 = '';
+    it('previews a handle over Session RPC without sending a filesystem path', async () => {
         let downloadOpen = false;
         const bytes = new Uint8Array([1, 2, 3]);
         const downloaded: number[] = [];
         const handle = { v: 1 as const, sessionId: 'session-a', id: 'attachment-a' };
-        // Genuine network boundary; the transfer encryption and destination logic remain real.
+        // Genuine network boundary; the transfer and destination logic remain real.
         const call = async <T>(method: string, request: unknown): Promise<T> => {
             const routing = createSessionAttachmentTransferRouting('session-a', method);
             expect(routing.t).toBe('session_attachment_download_v1');
             if (method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT) {
                 expect(request).toMatchObject({ t: 'session_attachment_download_v1', attachmentHandle: handle });
                 expect(request).not.toHaveProperty('path');
-                recipientPublicKeyBase64 = (request as { recipientPublicKeyBase64: string }).recipientPublicKeyBase64;
+                expect(request).not.toHaveProperty('recipientPublicKeyBase64');
                 downloadOpen = true;
                 return { success: true, downloadId: 'download-a', chunkSizeBytes: 3, sizeBytes: 3, name: 'notes.png' } as T;
             }
             if (method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK) {
-                return { success: true, isLast: true, ...await createEncryptedTransferChunkEnvelope({
-                    transferId: 'download-a', sequence: 0, payload: bytes, recipientPublicKeyBase64,
-                }) } as T;
+                return { success: true, isLast: true, contentBase64: Buffer.from(bytes).toString('base64') } as T;
             }
             downloadOpen = false;
             return { success: true } as T;
@@ -170,8 +162,7 @@ describe('session-bound attachment carrier', () => {
             expect(createSessionAttachmentTransferRouting('session-a', method).t).toBe('session_attachment_upload_v1');
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) {
                 staged = true;
-                return { success: true, uploadId: 'upload-a', chunkSizeBytes: 2, expiresAt: 1234,
-                    recipientPublicKeyBase64: Buffer.from(deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(7))).toString('base64') } as T;
+                return { success: true, uploadId: 'upload-a', chunkSizeBytes: 2, expiresAt: 1234 } as T;
             }
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE && recoveryRequired) {
                 recoveryRequired = false;
@@ -199,17 +190,20 @@ describe('session-bound attachment carrier', () => {
         let interrupted = true;
         let closed = 0;
         const methods: string[] = [];
+        const chunks: unknown[] = [];
         const call = async <T>(method: string, request: unknown): Promise<T> => {
             methods.push(method);
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) {
                 expect(request).toMatchObject({ t: 'session_attachment_upload_v1' });
                 expect(request).not.toHaveProperty('workingDirectory');
-                return { success: true, uploadId: 'upload-a', chunkSizeBytes: 2,
-                    recipientPublicKeyBase64: Buffer.from(deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(7))).toString('base64') } as T;
+                return { success: true, uploadId: 'upload-a', chunkSizeBytes: 2 } as T;
             }
-            if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK && interrupted) {
-                interrupted = false;
-                throw new Error('connection interrupted');
+            if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) {
+                if (interrupted) {
+                    interrupted = false;
+                    throw new Error('connection interrupted');
+                }
+                chunks.push(request);
             }
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) {
                 return { success: true, path: '/session/notes.txt', sizeBytes: 3, sha256: 'hash',
@@ -226,6 +220,10 @@ describe('session-bound attachment carrier', () => {
         });
         await expect(upload()).rejects.toThrow('connection interrupted');
         expect(await upload()).toMatchObject({ success: true, attachmentHandle: { sessionId: 'session-a' } });
+        expect(chunks).toEqual([
+            { uploadId: 'upload-a', index: 0, contentBase64: 'AQI=' },
+            { uploadId: 'upload-a', index: 1, contentBase64: 'Aw==' },
+        ]);
         expect(closed).toBe(2);
         expect(methods).toContain(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT);
     });

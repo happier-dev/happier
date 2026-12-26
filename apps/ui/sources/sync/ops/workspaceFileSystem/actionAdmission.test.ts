@@ -47,14 +47,14 @@ vi.mock('@/sync/domains/transfers/runtime/transferRuntime/plumbing/machineCarrie
         kind: 'iroh_peer', serverId, carrierKind: 'browser_stream',
         acquire: async () => {
             const finiteAdmission = { homeId: 'srv_filesystem_action', accountId: 'account-a', grantId: 'verified-carrier-grant' };
-            let sender: Awaited<ReturnType<typeof import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption')['startFiniteTransfer']>> | undefined;
+            let sender: Awaited<ReturnType<typeof import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/finiteTransferCrypto')['startFiniteTransfer']>> | undefined;
             return { kind: 'browser_stream', finiteAdmission, release: async () => {}, request: async (input: RequestInfo | URL, init?: RequestInit) => {
                 const path = new URL(String(input)).pathname;
                 const bytes = filesystem.fileBytes;
                 if (!bytes) throw new Error('No fixture bytes');
                 const hash = Buffer.from(await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer)).toString('hex');
                 if (path.endsWith('/open')) {
-                    const { startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
+                    const { startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/finiteTransferCrypto');
                     sender = await startFiniteTransfer({ context: { ...finiteAdmission, transferId: 'bounded-read', direction: 'download' },
                         manifest: { transferId: 'bounded-read', totalChunks: Math.ceil(bytes.length / (512 * 1024)), sizeBytes: bytes.length, manifestHash: `sha256:${hash}` },
                         recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key') ?? '' });

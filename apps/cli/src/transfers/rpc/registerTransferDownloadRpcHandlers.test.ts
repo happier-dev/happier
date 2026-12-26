@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createTransferRecipientKeyPair, TransferSessionStore } from '@happier-dev/transfers/node';
+import { TransferSessionStore } from '@happier-dev/transfers/node';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
@@ -18,8 +18,7 @@ describe('filesystem download RPC custody', () => {
     try {
       await writeFile(join(root, 'present.webm'), Buffer.from([1, 2, 3]));
       const invoke = handlers.get(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT)!;
-      const request = { t: 'session_file_download_v1', path: 'present.webm',
-        recipientPublicKeyBase64: createTransferRecipientKeyPair().recipientPublicKeyBase64 };
+      const request = { t: 'session_file_download_v1', path: 'present.webm' };
       expect(await invoke(request)).toMatchObject({ success: true, sizeBytes: 3 });
       expect(await invoke({ ...request, path: 'missing.webm' })).toMatchObject({ success: false, errorCode: 'not_found' });
     } finally { await store.dispose(); await rm(root, { recursive: true, force: true }); }
@@ -55,8 +54,7 @@ describe('filesystem download RPC custody', () => {
     };
     try {
       await writeFile(join(root, 'private.bin'), Buffer.from([0, 255, 128, 10]), { mode: 0o600 });
-      const request = { t: 'session_file_download_v1', path: join(root, 'private.bin'),
-        recipientPublicKeyBase64: createTransferRecipientKeyPair().recipientPublicKeyBase64 };
+      const request = { t: 'session_file_download_v1', path: join(root, 'private.bin') };
       for (const context of denied) {
         expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, request, context))
           .toMatchObject({ success: false, errorCode: 'filesystem_identity_custody_unavailable' });
@@ -72,7 +70,7 @@ describe('filesystem download RPC custody', () => {
           .toMatchObject({ success: false, errorCode: 'filesystem_identity_custody_unavailable' });
       }
       expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, { downloadId, index: 0 }, owner))
-        .toMatchObject({ success: true, payloadBase64: expect.any(String) });
+        .toMatchObject({ success: true, contentBase64: Buffer.from([0, 255, 128, 10]).toString('base64') });
       expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, { downloadId }, owner)).toEqual({ success: true });
       for (const context of [owner, manager]) {
         const initialized = await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, request, context);

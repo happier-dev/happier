@@ -119,15 +119,12 @@ describe('transfer lifecycle logging privacy', () => {
     }) as Readonly<{
       success: true;
       uploadId: string;
-      recipientPublicKeyBase64: string;
     }>;
     expect(uploadResponse.success).toBe(true);
 
-    const recipient = createTransferRecipientKeyPair();
     const downloadResponse = await downloadInit({
       t: 'session_file_download_v1',
       path: hostileDownloadPath,
-      recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
     }) as Readonly<{ success: true; downloadId: string }>;
     expect(downloadResponse.success).toBe(true);
     await expect(failingDownloadInit({})).resolves.toEqual({
@@ -156,9 +153,7 @@ describe('transfer lifecycle logging privacy', () => {
       hostilePayloadText,
       'supersecret',
       uploadResponse.uploadId,
-      uploadResponse.recipientPublicKeyBase64,
       downloadResponse.downloadId,
-      recipient.recipientPublicKeyBase64,
     ]) {
       expect(log).not.toContain(forbidden);
     }

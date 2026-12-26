@@ -18,6 +18,11 @@ import {
   type SignedDirectRouteGrantV2,
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import {
+  createEncryptedTransferChunkEnvelope,
+  createTransferRecipientKeyPair,
+  decryptEncryptedTransferChunkEnvelope,
+} from '@happier-dev/transfers/node';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import {
   IROH_MACHINE_ADMISSION_PATH,
@@ -820,7 +825,7 @@ describe('peer mediation loopback server', () => {
     }
   });
 
-  it('accepts a signed direct voice upload chunk larger than the legacy 64 KiB body limit', async () => {
+  it('carries a protected Voice chunk larger than 64 KiB over direct HTTP to an encrypted Machine', async () => {
     const grantKeyPair = tweetnacl.sign.keyPair();
     const method = RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK;
     const grant = createSignedMachineRpcGrant({
@@ -830,13 +835,35 @@ describe('peer mediation loopback server', () => {
       allowedMethods: [method],
     });
     const proof = createCurrentProof(grant);
-    const params = {
-      uploadId: 'voice_upload_1',
-      index: 0,
-      payloadBase64: 'A'.repeat(68_948),
-      encryptedDataKeyEnvelopeBase64: 'AQID',
-    };
-    let invokedParams: unknown;
+    const uploadId = 'voice_upload_1';
+    const audio = Buffer.alloc(51_712, 17);
+    const recipient = createTransferRecipientKeyPair();
+    const params = { uploadId, index: 0, ...createEncryptedTransferChunkEnvelope({
+      transferId: uploadId,
+      sequence: 0,
+      payload: audio,
+      recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
+    }) };
+    const rpcHandlerManager = new RpcHandlerManager({
+      scopePrefix: 'machine_1',
+      localMachineId: 'machine_1',
+      encryptionMode: 'e2ee',
+      encryptionKey: new Uint8Array(32).fill(42),
+      encryptionVariant: 'dataKey',
+      logger: () => {},
+    });
+    rpcHandlerManager.registerHandler<typeof params>(method, async (chunk, context) => {
+      expect(context?.contentMode).toBe('e2ee');
+      expect(chunk).toEqual(params);
+      const receivedAudio = decryptEncryptedTransferChunkEnvelope({
+        ...chunk,
+        transferId: chunk.uploadId,
+        sequence: chunk.index,
+        recipientSecretKeySeed: recipient.recipientSecretKeySeed,
+      });
+      expect(Buffer.from(receivedAudio)).toEqual(audio);
+      return { success: true };
+    });
     const app = createPeerMediationLoopbackApp({
       nowMs: () => 2_000,
       expected: {
@@ -850,14 +877,7 @@ describe('peer mediation loopback server', () => {
         keyId: 'grant-key-1',
         publicKey: toBase64Url(grantKeyPair.publicKey),
       }],
-      rpc: {
-        rpcHandlerManager: {
-          invokeLocal: async (_method: string, nextParams: unknown) => {
-            invokedParams = nextParams;
-            return { success: true };
-          },
-        },
-      },
+      rpc: { rpcHandlerManager },
     });
     const requestId = 'request_voice_upload_1';
     const payload = {
@@ -871,26 +891,29 @@ describe('peer mediation loopback server', () => {
       flowKind: 'machine_rpc' as const,
       endpointFingerprint: 'loopback_endpoint_1',
     };
-    expect(Buffer.byteLength(JSON.stringify(payload), 'utf8')).toBeGreaterThan(64 * 1024);
+    const requestBody = JSON.stringify(payload);
+    expect(Buffer.byteLength(requestBody, 'utf8')).toBeGreaterThan(64 * 1024);
+    expect(requestBody).not.toContain(audio.toString('base64'));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/peer-mediation/v2/rpc',
-      payload,
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      v: 2,
-      ok: true,
-      receipt: PEER_MEDIATION_RECEIPTS.rpcDirectCallSucceeded,
-      requestId,
-      method,
-      result: { success: true },
-    });
-    expect(invokedParams).toEqual(params);
-
-    await app.close();
+    try {
+      const address = await app.listen({ host: '127.0.0.1', port: 0 });
+      const response = await fetch(`${address}/peer-mediation/v2/rpc`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: requestBody,
+      });
+      expect(response.status).toBe(200);
+      expect(PeerMachineRpcDirectResponseV2Schema.parse(await response.json())).toMatchObject({
+        v: 2,
+        ok: true,
+        receipt: PEER_MEDIATION_RECEIPTS.rpcDirectCallSucceeded,
+        requestId,
+        method,
+        result: { success: true },
+      });
+    } finally {
+      await app.close();
+    }
   });
 
   it('keeps loopback request bodies bounded above the supported signed transfer envelope', async () => {

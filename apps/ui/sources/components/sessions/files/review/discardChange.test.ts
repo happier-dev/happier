@@ -5,7 +5,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
-import { startFiniteTransfer } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
+import { startFiniteTransfer } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/finiteTransferCrypto';
 import { createTransferManifestHasher } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferManifestHasher';
 import { createExternalActionAccountHttpBoundary, type ExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';

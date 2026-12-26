@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 
 import { BOX_BUNDLE_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/boxBundleFormat';
 import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
@@ -6,7 +6,6 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '
 
 import { TRANSFER_CHUNK_HARD_MAX_BYTES } from './transferChunkSizeLimit.js';
 import { openAes256GcmBytes, sealAes256GcmBytes } from './aes256GcmBytes.js';
-import { createFiniteTransferEncryption, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH } from '../finiteTransferEncryption.js';
 
 const TRANSFER_CHUNK_DATA_KEY_BYTES = 32;
 const TRANSFER_CHUNK_NONCE_BYTES = 12;
@@ -19,34 +18,13 @@ const recipientPublicKeyCache = new Map<string, Uint8Array>();
 
 type RandomBytesFn = (length: number) => Uint8Array;
 
-// Keep in sync with the direct-peer/server-routed open-request guards.
 const TRANSFER_ENCRYPTED_DATA_KEY_ENVELOPE_HARD_MAX_BYTES = 1024;
 const TRANSFER_ENCRYPTED_CHUNK_HARD_MAX_BYTES =
   1 + TRANSFER_CHUNK_NONCE_BYTES + TRANSFER_CHUNK_HARD_MAX_BYTES + TRANSFER_CHUNK_AUTH_TAG_BYTES;
-const TRANSFER_CHUNK_JSON_BODY_OVERHEAD_BYTES = 4 * 1024;
-
-function resolveBase64EncodedCharsUpperBound(bytes: number): number {
-  return Math.ceil(bytes / 3) * 4;
-}
-
-export function resolveEncryptedTransferChunkJsonBodyMaxBytes(): number {
-  return (
-    resolveBase64EncodedCharsUpperBound(TRANSFER_ENCRYPTED_CHUNK_HARD_MAX_BYTES)
-    + Math.max(resolveBase64EncodedCharsUpperBound(TRANSFER_ENCRYPTED_DATA_KEY_ENVELOPE_HARD_MAX_BYTES), FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH)
-    + TRANSFER_CHUNK_JSON_BODY_OVERHEAD_BYTES
-  );
-}
 
 function defaultRandomBytes(length: number): Uint8Array {
   return new Uint8Array(randomBytes(length));
 }
-
-const finiteTransferEncryption = createFiniteTransferEncryption({ randomBytes: defaultRandomBytes, openAes256GcmBytes, sealAes256GcmBytes });
-// One name per export: the CLI's declaration bundler can't read a destructured one.
-export const createFiniteTransferRecipient = finiteTransferEncryption.createFiniteTransferRecipient;
-export const startFiniteTransfer = finiteTransferEncryption.startFiniteTransfer;
-export const openFiniteTransfer = finiteTransferEncryption.openFiniteTransfer;
-export const createFiniteUploadSender = finiteTransferEncryption.createFiniteUploadSender;
 
 function buildTransferChunkAad(params: Readonly<{
   transferId: string;
@@ -99,10 +77,6 @@ export function parseTransferRecipientPublicKeyBase64(recipientPublicKeyBase64: 
   }
 
   return recipientPublicKey;
-}
-
-export function createTransferManifestHash(payload: Buffer): string {
-  return `sha256:${createHash('sha256').update(payload).digest('hex')}`;
 }
 
 export function createTransferRecipientKeyPair(params?: Readonly<{

@@ -4,7 +4,6 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
-import { createEncryptedTransferChunkEnvelope, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -23,7 +22,7 @@ describe('Session native attachment registration', () => {
             const accountId = actor === 'owner' ? 'owner-a' : 'member-a';
             let opens = 0;
             let closed = false;
-            // Only native process pipes are replaced. Dispatch, encrypted chunks,
+            // Only native process pipes are replaced. Dispatch, transfer chunks,
             // filesystem policy, issuance and transcript projection are real owners.
             // Pipes run as the test UID; agentIsolation.real.integration.test.ts
             // separately proves kernel UID separation and the native MCP launch.
@@ -85,8 +84,7 @@ describe('Session native attachment registration', () => {
                 // Releasing the launcher cannot move an admitted transfer back
                 // to daemon-user IO; the successful channel keeps its custody.
                 currentRuntime = null;
-                const chunk = createEncryptedTransferChunkEnvelope({ transferId: init.uploadId, sequence: 0,
-                    payload: bytes, recipientPublicKeyBase64: init.recipientPublicKeyBase64 });
+                const chunk = { contentBase64: bytes.toString('base64') };
                 await refuseForeign(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: init.uploadId, index: 0, ...chunk });
                 expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: init.uploadId, index: 0, ...chunk }))
                     .toMatchObject({ success: true });
@@ -112,20 +110,13 @@ describe('Session native attachment registration', () => {
                 await refuseForeign(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT, { uploadId: abortable.uploadId });
                 expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT, { uploadId: abortable.uploadId }))
                     .toMatchObject({ success: true });
-                const recipient = createTransferRecipientKeyPair();
-                const downloadRequest = {
-                    t: 'session_attachment_download_v1', attachmentHandle: handle,
-                    recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
-                };
+                const downloadRequest = { t: 'session_attachment_download_v1', attachmentHandle: handle };
                 await refuseForeign(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, downloadRequest);
                 const download = await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, downloadRequest);
                 expect(download).toMatchObject({ success: true, sizeBytes: bytes.length });
                 await refuseForeign(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, { downloadId: download.downloadId, index: 0 });
                 const downloaded = await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, { downloadId: download.downloadId, index: 0 });
-                expect(downloaded).toMatchObject({ success: true, isLast: true });
-                expect(decryptEncryptedTransferChunkEnvelope({ transferId: download.downloadId, sequence: 0,
-                    payloadBase64: downloaded.payloadBase64, encryptedDataKeyEnvelopeBase64: downloaded.encryptedDataKeyEnvelopeBase64,
-                    recipientSecretKeySeed: recipient.recipientSecretKeySeed })).toEqual(bytes);
+                expect(downloaded).toEqual({ success: true, contentBase64: bytes.toString('base64'), isLast: true });
                 await refuseForeign(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, { downloadId: download.downloadId });
                 expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, { downloadId: download.downloadId }))
                     .toMatchObject({ success: true });
@@ -139,7 +130,7 @@ describe('Session native attachment registration', () => {
         });
     });
 
-    it.each(["e2ee", "plain"] as const)("takes a guest's %s file into their Session's folder on a computer shared with them", async mode => {
+    it.each(["e2ee", "plain"] as const)("takes a guest's %s file into their Session's folder on a computer shared with them without Machine encryption", async mode => {
         await withTempDir('session-guest-intake-', async root => {
             const installation = await readOrCreateInstallationIdentity();
             const outside = join(root, 'outside');
@@ -173,11 +164,19 @@ describe('Session native attachment registration', () => {
                 const method = `session-a:${name}`;
                 const callId = (calls += 1).toString(16).padStart(32, '0');
                 const content = by.content ?? (mode === 'e2ee' ? contentFor(sessionKey) : { mode: 'plain' as const });
-                const response = await rpc.handleRequest({ method, callerAuthority: 'present_user',
-                    params: await socketRpcCodec.encodeParams(content, input, { method, callId }),
+                const params = await socketRpcCodec.encodeParams(content, input, { method, callId });
+                if (content.mode === 'e2ee' && name === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) {
+                    expect(typeof params).toBe('string');
+                    expect(params).not.toContain(bytes.toString('base64'));
+                }
+                const response = await rpc.handleRequest({ method, params, callerAuthority: 'present_user',
                     machineAdmission: { actorAccountId: by.account ?? 'guest', custodianAccountId: 'owner', machineId: 'machine-a',
-                        installationId: installation.installationId, role: by.role ?? 'use', encryptionMode: mode },
+                        installationId: installation.installationId, role: by.role ?? 'use', encryptionMode: 'plain' },
                 }, undefined, 'authenticated_home_socket');
+                if (content.mode === 'e2ee' && name === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK) {
+                    expect(typeof response).toBe('string');
+                    expect(response).not.toContain(bytes.toString('base64'));
+                }
                 return response && typeof response === 'object' ? response
                     : await socketRpcCodec.decodeResult(content, { ok: true, result: response }, callId);
             };
@@ -206,8 +205,7 @@ describe('Session native attachment registration', () => {
                 // The computer's owner keeps their own access to a Session they can open.
                 expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, { ...request, messageLocalId: 'message-owner' }, { account: 'owner', role: 'manage' }))
                     .toMatchObject({ success: true });
-                const chunk = createEncryptedTransferChunkEnvelope({ transferId: init.uploadId, sequence: 0,
-                    payload: bytes, recipientPublicKeyBase64: init.recipientPublicKeyBase64 });
+                const chunk = { contentBase64: bytes.toString('base64') };
                 expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: init.uploadId, index: 0, ...chunk }))
                     .toMatchObject({ success: true });
                 const finalized = await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: init.uploadId });
@@ -219,13 +217,11 @@ describe('Session native attachment registration', () => {
                 expect(registration.resolveSessionAttachment({ ...handle, sessionId: 'session-b' })).toBeNull();
 
                 // They read back the file they sent, by its handle and nothing else.
-                const recipient = createTransferRecipientKeyPair();
-                const download = { t: 'session_attachment_download_v1', attachmentHandle: handle,
-                    recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
+                const download = { t: 'session_attachment_download_v1', attachmentHandle: handle };
                 await writeFile(join(folder, 'private.txt'), 'not theirs to read here');
                 for (const refused of [
-                    { t: 'session_file_download_v1', path: 'private.txt', recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 },
-                    { path: join(folder, 'private.txt'), recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 },
+                    { t: 'session_file_download_v1', path: 'private.txt' },
+                    { path: join(folder, 'private.txt') },
                     { ...download, attachmentHandle: { ...handle, sessionId: 'session-b' } },
                     { ...download, attachmentHandle: { ...handle, id: 'not-issued-here' } },
                 ]) expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, refused)).not.toMatchObject({ success: true });
@@ -236,9 +232,7 @@ describe('Session native attachment registration', () => {
                 const opened = await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, download);
                 expect(opened).toMatchObject({ success: true, sizeBytes: bytes.length });
                 const downloaded = await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, { downloadId: opened.downloadId, index: 0 });
-                expect(decryptEncryptedTransferChunkEnvelope({ transferId: opened.downloadId, sequence: 0,
-                    payloadBase64: downloaded.payloadBase64, encryptedDataKeyEnvelopeBase64: downloaded.encryptedDataKeyEnvelopeBase64,
-                    recipientSecretKeySeed: recipient.recipientSecretKeySeed })).toEqual(bytes);
+                expect(downloaded).toEqual({ success: true, contentBase64: bytes.toString('base64'), isLast: true });
             } finally { await registration.dispose(); }
         });
     });

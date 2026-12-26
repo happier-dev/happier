@@ -52,20 +52,7 @@ export function registerMachineDownloadTransferRpcHandlers<TRequest>(params: Rea
     store,
     methods: params.methods,
     resolveInit: async (data, context) => {
-      const requestData = data && typeof data === 'object' ? { ...(data as Record<string, unknown>) } : null;
-      const recipientPublicKeyBase64 = typeof requestData?.recipientPublicKeyBase64 === 'string'
-        ? requestData.recipientPublicKeyBase64.trim()
-        : '';
-      if (!recipientPublicKeyBase64) {
-        return {
-          kind: 'rejected',
-          response: { success: false, error: 'Missing recipientPublicKeyBase64' },
-        };
-      }
-      if (requestData) {
-        delete requestData.recipientPublicKeyBase64;
-      }
-      const request = params.parseRequest(requestData);
+      const request = params.parseRequest(data);
       if (!request) {
         return {
           kind: 'rejected',
@@ -84,7 +71,6 @@ export function registerMachineDownloadTransferRpcHandlers<TRequest>(params: Rea
       return {
         kind: 'accepted',
         source: source.source,
-        recipientPublicKeyBase64,
         diagnosticContext: source.diagnosticContext ?? {
           transferKind: 'session_file',
         },

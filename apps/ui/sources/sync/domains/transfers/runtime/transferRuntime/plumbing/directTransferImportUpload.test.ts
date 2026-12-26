@@ -27,7 +27,7 @@ import { uploadBulkPayloadFromFileViaDirectImport as uploadAdmittedBytes } from 
 import { callAdmittedFilesystemTransferActionRpc } from './filesystemTransferActionClient';
 import {
     createFiniteTransferRecipient,
-} from './transferChunkEncryption';
+} from './finiteTransferCrypto';
 
 const { recipientPublicKeyBase64 } = await createFiniteTransferRecipient();
 const finiteAdmission = { homeId: 'home', accountId: 'account', grantId: 'verified-carrier-grant' };

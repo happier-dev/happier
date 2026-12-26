@@ -10,7 +10,7 @@ import {
   DaemonVoiceInferenceSttUploadInitResponseSchema, DaemonVoiceInferenceSttUploadChunkResponseSchema,
   DaemonVoiceInferenceSttUploadFinalizeResponseSchema, DaemonVoiceInferenceSttTranscribeResponseSchema,
 } from '@happier-dev/protocol/daemon/voiceInference';
-const { createTransferRecipientKeyPair } = await import("@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption");
+const { createTransferRecipientKeyPair } = await import("@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption");
 const { storage } = await import("@/sync/domains/state/storage");
 const { getActiveServerSnapshot } = await import("@/sync/domains/server/serverRuntime");
 const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import("@/sync/api/capabilities/serverFeaturesClient");

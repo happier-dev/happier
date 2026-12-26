@@ -5,7 +5,8 @@ import type { PluginSettingsActionResult } from '@happier-dev/plugin-sdk/setting
 import type { SessionVoicePreferenceV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import type { LocalUploadSource } from '@/sync/runtime/files/localUploadSourceReader';
 import { openLocalUploadSourceReader } from '@/sync/runtime/files/localUploadSourceReader';
-import { createTransferRecipientKeyPair, downloadInChunks, uploadInChunks } from '@/sync/domains/transfers/runtime/transferRuntime/carriers/chunkTransferClient';
+import { downloadInChunks, uploadVoiceInChunks } from '@/sync/domains/transfers/runtime/transferRuntime/carriers/chunkTransferClient';
+import { createTransferRecipientKeyPair } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption';
 import { randomUUID } from '@/platform/randomUUID';
 import type { VoiceProviderRegistryEntry } from '@/voice/registry/providerRegistry';
 
@@ -88,7 +89,7 @@ export class BundledSpeechDaemonClient {
       if (!reader.sizeBytes || reader.sizeBytes > DAEMON_VOICE_SPEECH_INPUT_MAX_BYTES) {
         throw new VoiceCredentialClientError('transfer_failed');
       }
-      const uploaded = await uploadInChunks({
+      const uploaded = await uploadVoiceInChunks({
         totalBytes: reader.sizeBytes,
         readBytes: reader.readBytes,
         init: async () => parseCredentialResponse(DaemonVoiceSpeechTranscribeUploadInitResponseSchema, await machine.invoke(

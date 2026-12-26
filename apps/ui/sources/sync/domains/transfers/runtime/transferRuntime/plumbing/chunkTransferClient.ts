@@ -2,7 +2,7 @@ import { uploadInChunks as uploadFiniteChunks } from "@happier-dev/transfers";
 import {
     createEncryptedTransferChunkEnvelope,
     decryptEncryptedTransferChunkEnvelope,
-} from './transferChunkEncryption';
+} from './voiceTransferChunkEncryption';
 import { decodeBase64 } from '@/encryption/base64';
 
 export type ChunkUploadProgress = Readonly<{
@@ -10,7 +10,7 @@ export type ChunkUploadProgress = Readonly<{
     totalBytes: number;
 }>;
 
-export async function uploadInChunks<
+export async function uploadVoiceInChunks<
     TInit extends {
         success: boolean;
         uploadId?: string;

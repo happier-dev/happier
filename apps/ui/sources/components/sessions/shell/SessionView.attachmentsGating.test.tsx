@@ -9,6 +9,7 @@ import { createPlainSessionByIdResponseFixture, createSessionFixture, createSess
 import { createAnsweredMachineFixture, createMachineFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -38,8 +39,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const goalRequests: Array<{ method: string; params: unknown }> = [];
-const attachmentTransfers = new Map<string, { path: string; sizeBytes: number }>();
-let attachmentRecipientPublicKey = '';
+const attachmentTransfers = new Map<string, { path: string; bytes: number[] }>();
 const abortRequests: Array<{ method: string; params: unknown }> = [];
 let abortAcknowledgement: Promise<void> = Promise.resolve();
 let releaseAbortAcknowledgement: (() => void) | undefined;
@@ -64,16 +64,22 @@ installDisconnectedServerSocketBoundary((socket) => {
       if (typeof init.sizeBytes !== 'number') throw new Error('Expected finite attachment size');
       const uploadId = `attachment-upload-${attachmentTransfers.size}`;
       attachmentTransfers.set(uploadId, { path: `.happier/uploads/messages/${String(init.messageLocalId)}/${init.relativePath ?? String(init.fileName)}`,
-        sizeBytes: init.sizeBytes });
-      return { ok: true, result: { success: true, uploadId, chunkSizeBytes: 1024, recipientPublicKeyBase64: attachmentRecipientPublicKey } };
+        bytes: [] });
+      return { ok: true, result: { success: true, uploadId, chunkSizeBytes: 1024 } };
     }
-    if (request.method === `s1:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK}`) return { ok: true, result: { success: true } };
+    if (request.method === `s1:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK}`) {
+      const chunk = request.params as { uploadId: string; contentBase64: string };
+      const upload = attachmentTransfers.get(chunk.uploadId);
+      if (!upload) throw new Error('Attachment upload was not prepared');
+      upload.bytes.push(...decodeBase64(chunk.contentBase64));
+      return { ok: true, result: { success: true } };
+    }
     if (request.method === `s1:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE}`) {
       const params = request.params;
       if (!params || typeof params !== 'object' || !('uploadId' in params) || typeof params.uploadId !== 'string') throw new Error('Expected attachment upload id');
       const uploaded = attachmentTransfers.get(params.uploadId);
       if (!uploaded) throw new Error('Attachment upload was not prepared');
-      return { ok: true, result: { success: true, ...uploaded, sha256: 'fixture-daemon-sha256',
+      return { ok: true, result: { success: true, path: uploaded.path, sizeBytes: uploaded.bytes.length, sha256: 'fixture-daemon-sha256',
         attachmentHandle: { v: 1, sessionId: 's1', id: `handle-${params.uploadId}` } } };
     }
     if (method === RPC_METHODS.CAPABILITIES_DETECT) return { ok: true, result: agentInventory.capabilities };
@@ -341,8 +347,6 @@ describe('SessionView attachments gating', () => {
     abortRequests.length = 0;
     goalRequests.length = 0;
     attachmentTransfers.clear();
-    attachmentRecipientPublicKey = (await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption'))
-      .createTransferRecipientKeyPair().recipientPublicKeyBase64;
     fireAndForgetSpy.mockClear();
     abortAcknowledgement = Promise.resolve();
     releaseAbortAcknowledgement = undefined;
@@ -594,7 +598,7 @@ describe('SessionView attachments gating', () => {
     await waitForHomeGovernance(() => expect(screen.tree.findByType(AgentInput).props.attachmentRowItems)
       .toEqual(expect.arrayContaining([expect.objectContaining({ label: 'project', status: 'uploaded' })])));
     expect(screen.tree.findByType(AgentInput).props.hasSendableAttachments).toBe(true);
-    expect([...attachmentTransfers.values()].some(transfer => transfer.sizeBytes === 3)).toBe(true);
+    expect([...attachmentTransfers.values()]).toContainEqual(expect.objectContaining({ bytes: [1, 2, 3] }));
   });
 
   it('keeps attachment handlers disabled when session-scoped uploads are not active for the viewed session', async () => {

@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import * as base64Module from '@/encryption/base64';
-import { downloadInChunks, uploadInChunks } from './chunkTransferClient';
+import { downloadInChunks, uploadVoiceInChunks } from './chunkTransferClient';
 import {
     createEncryptedTransferChunkEnvelope,
     createTransferRecipientKeyPair,
     decryptEncryptedTransferChunkEnvelope,
-} from './transferChunkEncryption';
+} from './voiceTransferChunkEncryption';
 
 // This suite intentionally lives alongside the transferRuntime plumbing internals so feature code
 // cannot reach chunk-transfer plumbing outside the canonical boundary.
@@ -29,7 +29,7 @@ describe('chunkTransferClient', () => {
         const abortSpy = vi.fn(async (_req: { uploadId: string }) => ({ success: true as const }));
         const progressSpy = vi.fn();
 
-        const res = await uploadInChunks({
+        const res = await uploadVoiceInChunks({
             totalBytes: bytes.byteLength,
             readBytes: async (offset, length) => bytes.slice(offset, offset + length),
             init: initSpy,
@@ -84,7 +84,7 @@ describe('chunkTransferClient', () => {
         }) => ({ success: true as const }));
         const onProgress = vi.fn();
 
-        await expect(uploadInChunks({
+        await expect(uploadVoiceInChunks({
             totalBytes: bytes.byteLength,
             initialChunkIndex: 1,
             readBytes,
@@ -133,7 +133,7 @@ describe('chunkTransferClient', () => {
         const abortSpy = vi.fn(async (_req: { uploadId: string }) => ({ success: true as const }));
 
         const controller = new AbortController();
-        const res = await uploadInChunks({
+        const res = await uploadVoiceInChunks({
             totalBytes: bytes.byteLength,
             readBytes: async (offset, length) => bytes.slice(offset, offset + length),
             init: initSpy,
@@ -160,7 +160,7 @@ describe('chunkTransferClient', () => {
         const finalizeSpy = vi.fn(async (_req: { uploadId: string }) => ({ success: true as const }));
         const abortSpy = vi.fn(async (_req: { uploadId: string }) => ({ success: true as const }));
 
-        const result = await uploadInChunks({
+        const result = await uploadVoiceInChunks({
             totalBytes: bytes.byteLength,
             readBytes: async (offset, length) => bytes.slice(offset, offset + length),
             init: async () => ({
@@ -198,7 +198,7 @@ describe('chunkTransferClient', () => {
         const finalizeSpy = vi.fn(async (_req: { uploadId: string }) => ({ success: true as const, path: 'file.txt' }));
         const abortSpy = vi.fn(async (_req: { uploadId: string }) => ({ success: true as const }));
 
-        await expect(uploadInChunks({
+        await expect(uploadVoiceInChunks({
             totalBytes: bytes.byteLength,
             readBytes: async (offset, length) => bytes.slice(offset, offset + length),
             init: initSpy,

@@ -25,7 +25,7 @@ import {
   createTransferRecipientKeyPair,
   parseTransferRecipientPublicKeyBase64,
 } from '@happier-dev/transfers/node';
-import { createTransferSessionLifecycle } from '@happier-dev/transfers/node';
+import { createVoiceTransferSessionLifecycle } from '@happier-dev/transfers/node';
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { createVoiceCredentialResolver, type VoiceCredentialResolver } from '@/daemon/voice/credentials/resolver';
@@ -253,8 +253,8 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
   // Nothing else sweeps these stores, so each owns its sessions' deadline.
   const uploadStore = new TransferSessionStore({ ttlMs, expiryTrigger: 'self' });
   const downloadStore = new TransferSessionStore({ ttlMs, expiryTrigger: 'self' });
-  const uploads = createTransferSessionLifecycle({ store: uploadStore, chunkSizeBytes });
-  const downloads = createTransferSessionLifecycle({ store: downloadStore, chunkSizeBytes });
+  const uploads = createVoiceTransferSessionLifecycle({ store: uploadStore, chunkSizeBytes });
+  const downloads = createVoiceTransferSessionLifecycle({ store: downloadStore, chunkSizeBytes });
   const finalizedUploads = createFinalizedUploadHold<FinalizedUpload>(ttlMs);
   let outputRootPromise: Promise<string> | null = null;
   let disposed = false;

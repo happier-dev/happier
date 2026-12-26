@@ -239,7 +239,6 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
             manifestHash = `sha256:${hash.digest('hex')}`;
           }
           return { nextIndex: session.nextIndex, sizeBytes: session.sizeBytes,
-            ...(session.recipientPublicKeyBase64 ? { recipientPublicKeyBase64: session.recipientPublicKeyBase64 } : {}),
             ...(manifestHash ? { manifestHash } : {}) };
         }
         case 'rpc': {

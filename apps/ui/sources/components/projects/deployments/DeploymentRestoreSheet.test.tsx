@@ -14,7 +14,7 @@ import { ACTION_OPERATION_RPC_METHODS_V2, readActionOperationTerminalResultV1 } 
 import { ActionExecuteFailureSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
   act,
   renderScreen,
@@ -481,11 +481,10 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     expect(screen.findByTestId('project-deployments.restore.fact.volume')).not.toBeNull();
   });
 
-  it('uploads a local backup through encrypted finite transfer before checking its opaque source', async () => {
+  it('uploads a local backup through Machine RPC before checking its opaque source', async () => {
     const bytes = new TextEncoder().encode('PGDMP-local-backup');
     const file = Object.assign(new Blob([bytes]), { name: 'backup.dump', lastModified: 0, webkitRelativePath: '' });
     uploadBoundary.pick.mockResolvedValue({ canceled: false, assets: [{ file }] });
-    const recipient = createTransferRecipientKeyPair();
     const uploaded: number[] = [];
     const methods: string[] = [];
     uploadBoundary.rpc.mockImplementation(async (request: { method: string; payload: Record<string, unknown> }) => {
@@ -493,15 +492,12 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       if (request.method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) {
         expect(request.payload).toMatchObject({ t: 'deployment_restore_upload_v1', sizeBytes: bytes.length });
         expect(request.payload).not.toHaveProperty('path');
-        return { success: true, uploadId: 'upload-backup', chunkSizeBytes: 4,
-          recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
+        return { success: true, uploadId: 'upload-backup', chunkSizeBytes: 4 };
       }
       if (request.method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) {
-        const chunk = request.payload;
-        uploaded.push(...await decryptEncryptedTransferChunkEnvelope({ transferId: String(chunk.uploadId),
-          sequence: Number(chunk.index), payloadBase64: String(chunk.payloadBase64),
-          encryptedDataKeyEnvelopeBase64: String(chunk.encryptedDataKeyEnvelopeBase64),
-          recipientSecretKeySeed: recipient.recipientSecretKeySeed }));
+        const { contentBase64 } = request.payload;
+        if (typeof contentBase64 !== 'string') throw new Error('Expected backup chunk content');
+        uploaded.push(...decodeBase64(contentBase64));
         return { success: true };
       }
       if (request.method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) return {

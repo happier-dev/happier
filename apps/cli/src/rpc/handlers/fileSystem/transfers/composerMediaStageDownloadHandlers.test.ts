@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { registerOwnerFilesystemRpcHandlers } from '@/rpc/handlers/fileSystem.testkit';
 import { createComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -83,14 +82,12 @@ describe('Composer media stage download handler', () => {
     });
     await expect(capability({ unexpected: true })).rejects.toThrow('Invalid Composer media capability request');
 
-    const recipient = createTransferRecipientKeyPair();
     const initResponse = await init({
       t: 'composer_media_stage_inspect_v1',
       sessionId: 'session-a',
       handle: finalized.handle,
       offset: 2,
       maxBytes: 5,
-      recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
     }) as Readonly<{ success: boolean; downloadId?: string; sizeBytes?: number; name?: string }>;
     expect(initResponse).toEqual(expect.objectContaining({
       success: true,
@@ -101,18 +98,11 @@ describe('Composer media stage download handler', () => {
 
     const chunkResponse = await chunk({ downloadId: initResponse.downloadId, index: 0 }) as Readonly<{
       success: boolean;
-      payloadBase64?: string;
-      encryptedDataKeyEnvelopeBase64?: string;
+      contentBase64?: string;
       isLast?: boolean;
     }>;
     expect(chunkResponse).toEqual(expect.objectContaining({ success: true, isLast: true }));
-    expect(decryptEncryptedTransferChunkEnvelope({
-      transferId: initResponse.downloadId,
-      sequence: 0,
-      payloadBase64: chunkResponse.payloadBase64 ?? '',
-      encryptedDataKeyEnvelopeBase64: chunkResponse.encryptedDataKeyEnvelopeBase64 ?? '',
-      recipientSecretKeySeed: recipient.recipientSecretKeySeed,
-    })).toEqual(pngBytes.subarray(2, 7));
+    expect(Buffer.from(chunkResponse.contentBase64 ?? '', 'base64')).toEqual(pngBytes.subarray(2, 7));
     await expect(finalize({ downloadId: initResponse.downloadId })).resolves.toEqual({ success: true });
 
     const forgedOwner = { pluginId: owner.pluginId, localId: 'another-composer' };
@@ -121,7 +111,6 @@ describe('Composer media stage download handler', () => {
       handle: { ...finalized.handle, owner: forgedOwner },
       offset: 0,
       maxBytes: 1,
-      recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
     });
     expect(forgedResponse).toEqual({ success: false, error: 'Composer media stage is unavailable' });
     await expect(store.inspectForFinalization({

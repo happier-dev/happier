@@ -1,4 +1,4 @@
-import { createFiniteTransferRecipient, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope, openFiniteTransfer } from '@happier-dev/transfers/node';
+import { createFiniteTransferRecipient, openFiniteTransfer } from '@happier-dev/transfers/node';
 import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, type TransferEnvelope } from '@happier-dev/transfers';
 import { createTransferPayloadFileSink, type TransferPayloadFileResult } from '../transferPayloadFileSink';
 import {
@@ -559,13 +559,9 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
   const now = params.now ?? Date.now;
   const expirySkewMs = readDirectPeerExpirySkewMs();
   const requestTimeoutMs = resolveDirectPeerRequestTimeoutOverrideMs(params.timeoutMs);
-  const finite = params.envelope.format === 'finite_manifest_v1' ? {
-    context: { ...params.envelope.admission, transferId: params.transferId, direction: 'download' as const },
-    recipient: await createFiniteTransferRecipient(),
-  } : null;
-  const legacyRecipient = finite ? null : createTransferRecipientKeyPair();
-  const recipientPublicKeyBase64 = finite?.recipient.recipientPublicKeyBase64 ?? legacyRecipient?.recipientPublicKeyBase64;
-  if (!recipientPublicKeyBase64) throw createInvalidDirectPeerTransferResponseError(params.transferId);
+  const context = { ...params.envelope.admission, transferId: params.transferId, direction: 'download' as const };
+  const recipient = await createFiniteTransferRecipient();
+  const { recipientPublicKeyBase64 } = recipient;
   let finiteReader: Awaited<ReturnType<typeof openFiniteTransfer>> | undefined;
   let openBodyTransmission: DirectPeerOpenRequestBodyTransmission | undefined;
   const resolveOpenBodyTransmission = (): DirectPeerOpenRequestBodyTransmission | undefined => {
@@ -667,21 +663,16 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
           throw createInvalidDirectPeerTransferResponseError(params.transferId);
         }
         const { sizeBytes, encryptedDataKeyEnvelopeBase64: manifestEnvelope } = parsed.data;
-        if (finite) {
-          if (sizeBytes === undefined || !manifestEnvelope) throw createInvalidDirectPeerTransferResponseError(params.transferId);
-          const manifest = { ...parsed.data, sizeBytes, encryptedDataKeyEnvelopeBase64: manifestEnvelope };
-          if (finiteReader && !finiteReader.matchesManifest(manifest)) throw createInvalidDirectPeerTransferResponseError(params.transferId);
-          finiteReader ??= await openFiniteTransfer({ ...finite, manifest });
-        } else if (manifestEnvelope !== undefined) {
-          throw createInvalidDirectPeerTransferResponseError(params.transferId);
-        }
+        if (sizeBytes === undefined || !manifestEnvelope) throw createInvalidDirectPeerTransferResponseError(params.transferId);
+        const manifest = { ...parsed.data, sizeBytes, encryptedDataKeyEnvelopeBase64: manifestEnvelope };
+        if (finiteReader && !finiteReader.matchesManifest(manifest)) throw createInvalidDirectPeerTransferResponseError(params.transferId);
+        finiteReader ??= await openFiniteTransfer({ context, recipient, manifest });
         for (let sequence = 0; sequence < parsed.data.totalChunks; sequence += 1) {
           params.signal?.throwIfAborted();
           const timeoutSignal = AbortSignal.timeout(requestTimeoutMs);
           const chunkResponse = await fetchFn(`${auth.requestUrl}/chunks/${sequence}`, {
             method: 'GET',
             headers: {
-              ...(finite ? {} : headers),
               ...(auth.authorizationHeader ? { authorization: auth.authorizationHeader } : {}),
             },
             signal: params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal,
@@ -709,36 +700,21 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
             throw createInvalidDirectPeerTransferResponseError(params.transferId);
           }
           const payloadBase64 = parsedChunk.data.payloadBase64;
-          const encryptedDataKeyEnvelopeBase64 = parsedChunk.data.encryptedDataKeyEnvelopeBase64 ?? '';
-          if (finiteReader ? encryptedDataKeyEnvelopeBase64 : !encryptedDataKeyEnvelopeBase64) {
+          if (parsedChunk.data.encryptedDataKeyEnvelopeBase64) {
             throw createInvalidDirectPeerTransferResponseError(params.transferId);
           }
           const payloadBase64TrimmedLength = resolveBase64TrimmedLength(payloadBase64);
-          const encryptedDataKeyEnvelopeBase64TrimmedLength = resolveBase64TrimmedLength(encryptedDataKeyEnvelopeBase64);
           const estimatedEncryptedPayloadBytes = estimateBase64DecodedBytes(payloadBase64);
-          const estimatedDataKeyEnvelopeBytes = estimateBase64DecodedBytes(encryptedDataKeyEnvelopeBase64);
 
           const maxEncryptedBytes = params.maxInMemoryPayloadBytes + ENCRYPTED_TRANSFER_CHUNK_OVERHEAD_BYTES;
           const maxEncodedChars = Math.ceil(maxEncryptedBytes / 3) * 4;
-          const maxDataKeyEnvelopeEncodedChars = Math.ceil(ENCRYPTED_TRANSFER_DATA_KEY_ENVELOPE_HARD_MAX_BYTES / 3) * 4;
           if (
             payloadBase64TrimmedLength > maxEncodedChars
             || estimatedEncryptedPayloadBytes > maxEncryptedBytes
-            || estimatedDataKeyEnvelopeBytes > ENCRYPTED_TRANSFER_DATA_KEY_ENVELOPE_HARD_MAX_BYTES
-            || encryptedDataKeyEnvelopeBase64TrimmedLength > maxDataKeyEnvelopeEncodedChars
           ) {
             throw new Error(`${IN_MEMORY_TRANSFER_SIZE_LIMIT_ERROR}:${params.maxInMemoryPayloadBytes}`);
           }
-          let chunk: Buffer;
-          if (finiteReader) {
-            chunk = Buffer.from(await finiteReader.openChunk(sequence, payloadBase64));
-          } else {
-            if (!legacyRecipient) throw createInvalidDirectPeerTransferResponseError(params.transferId);
-            chunk = decryptEncryptedTransferChunkEnvelope({
-              transferId: params.transferId, sequence, payloadBase64, encryptedDataKeyEnvelopeBase64,
-              recipientSecretKeySeed: legacyRecipient.recipientSecretKeySeed,
-            });
-          }
+          const chunk = Buffer.from(await finiteReader.openChunk(sequence, payloadBase64));
           const nextReceivedSizeBytes = receivedSizeBytes + chunk.byteLength;
           if (
             !Number.isSafeInteger(nextReceivedSizeBytes)

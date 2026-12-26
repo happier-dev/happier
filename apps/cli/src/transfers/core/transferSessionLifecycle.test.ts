@@ -4,7 +4,6 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 import {
@@ -487,7 +486,6 @@ describe('transferSessionLifecycle', () => {
         const tempDir = await mkdtemp(join(tmpdir(), 'happier-transfer-lifecycle-download-'));
         const store = new TransferSessionStore({ ttlMs: 30_000 });
         const lifecycle = createTransferSessionLifecycle({ store, chunkSizeBytes: 2 });
-        const recipientKeyPair = createTransferRecipientKeyPair();
 
         try {
             const filePath = join(tempDir, 'source.bin');
@@ -501,7 +499,6 @@ describe('transferSessionLifecycle', () => {
                     sizeBytes: 4,
                     name: 'source.bin',
                 },
-                recipientPublicKeyBase64: recipientKeyPair.recipientPublicKeyBase64,
             });
 
             const firstChunk = await readDownloadTransferChunk({
@@ -514,18 +511,8 @@ describe('transferSessionLifecycle', () => {
             if (!firstChunk.success) {
                 throw new Error(firstChunk.error);
             }
-            if (!('payloadBase64' in firstChunk)) {
-                throw new Error('Expected encrypted chunk response');
-            }
 
-            const decryptedFirstChunk = decryptEncryptedTransferChunkEnvelope({
-                transferId: session.downloadId,
-                sequence: 0,
-                payloadBase64: firstChunk.payloadBase64,
-                encryptedDataKeyEnvelopeBase64: firstChunk.encryptedDataKeyEnvelopeBase64,
-                recipientSecretKeySeed: recipientKeyPair.recipientSecretKeySeed,
-            });
-            expect(decryptedFirstChunk.toString('utf8')).toBe('ab');
+            expect(Buffer.from(firstChunk.contentBase64, 'base64').toString('utf8')).toBe('ab');
 
             expect(store.getDownloadSession(session.downloadId)?.nextIndex).toBe(1);
             expect(store.getDownloadSession(session.downloadId)?.offset).toBe(2);
@@ -648,11 +635,10 @@ describe('transferSessionLifecycle', () => {
         }
     });
 
-    it('closes an encrypted download session when its source ends before the opened size', async () => {
+    it('closes an download session when its source ends before the opened size', async () => {
         const tempDir = await mkdtemp(join(tmpdir(), 'happier-transfer-lifecycle-download-truncated-'));
         const store = new TransferSessionStore({ ttlMs: 30_000 });
         const lifecycle = createTransferSessionLifecycle({ store, chunkSizeBytes: 4 });
-        const recipientKeyPair = createTransferRecipientKeyPair();
 
         try {
             const filePath = join(tempDir, 'source.bin');
@@ -665,7 +651,6 @@ describe('transferSessionLifecycle', () => {
                     sizeBytes: 8,
                     name: 'source.bin',
                 },
-                recipientPublicKeyBase64: recipientKeyPair.recipientPublicKeyBase64,
             });
             const initialExpiry = session.expiresAt;
             await truncate(filePath, 0);
@@ -695,11 +680,10 @@ describe('transferSessionLifecycle', () => {
         }
     });
 
-    it('continues an encrypted download after a progressing short read', async () => {
+    it('continues an download after a progressing short read', async () => {
         const tempDir = await mkdtemp(join(tmpdir(), 'happier-transfer-lifecycle-download-short-read-'));
         const store = new TransferSessionStore({ ttlMs: 30_000 });
         const lifecycle = createTransferSessionLifecycle({ store, chunkSizeBytes: 8 });
-        const recipientKeyPair = createTransferRecipientKeyPair();
 
         try {
             const filePath = join(tempDir, 'source.bin');
@@ -712,7 +696,6 @@ describe('transferSessionLifecycle', () => {
                     sizeBytes: 8,
                     name: 'source.bin',
                 },
-                recipientPublicKeyBase64: recipientKeyPair.recipientPublicKeyBase64,
             });
             await truncate(filePath, 3);
 
@@ -722,16 +705,10 @@ describe('transferSessionLifecycle', () => {
                 index: 0,
             });
             expect(firstChunk).toMatchObject({ success: true, isLast: false });
-            if (!firstChunk.success || !('payloadBase64' in firstChunk)) {
-                throw new Error('Expected encrypted short-read chunk response');
+            if (!firstChunk.success) {
+                throw new Error('Expected short-read chunk response');
             }
-            expect(decryptEncryptedTransferChunkEnvelope({
-                transferId: session.downloadId,
-                sequence: 0,
-                payloadBase64: firstChunk.payloadBase64,
-                encryptedDataKeyEnvelopeBase64: firstChunk.encryptedDataKeyEnvelopeBase64,
-                recipientSecretKeySeed: recipientKeyPair.recipientSecretKeySeed,
-            }).toString('utf8')).toBe('abc');
+            expect(Buffer.from(firstChunk.contentBase64, 'base64').toString('utf8')).toBe('abc');
             expect(store.getDownloadSession(session.downloadId)).toMatchObject({
                 nextIndex: 1,
                 offset: 3,
@@ -744,16 +721,10 @@ describe('transferSessionLifecycle', () => {
                 index: 1,
             });
             expect(finalChunk).toMatchObject({ success: true, isLast: true });
-            if (!finalChunk.success || !('payloadBase64' in finalChunk)) {
-                throw new Error('Expected encrypted final chunk response');
+            if (!finalChunk.success) {
+                throw new Error('Expected final chunk response');
             }
-            expect(decryptEncryptedTransferChunkEnvelope({
-                transferId: session.downloadId,
-                sequence: 1,
-                payloadBase64: finalChunk.payloadBase64,
-                encryptedDataKeyEnvelopeBase64: finalChunk.encryptedDataKeyEnvelopeBase64,
-                recipientSecretKeySeed: recipientKeyPair.recipientSecretKeySeed,
-            }).toString('utf8')).toBe('defgh');
+            expect(Buffer.from(finalChunk.contentBase64, 'base64').toString('utf8')).toBe('defgh');
         } finally {
             await store.dispose();
             await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);

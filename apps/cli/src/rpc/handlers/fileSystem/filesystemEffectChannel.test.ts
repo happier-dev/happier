@@ -4,12 +4,10 @@ import { dirname, join, relative } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
-import tweetnacl from 'tweetnacl';
 import { DaemonFilesystemListRootsResponseSchema } from '@happier-dev/protocol/machines/fileBrowser';
 
 import { bindTransferEnvelope } from '@happier-dev/transfers';
-import { createEncryptedTransferChunkEnvelope, createFiniteUploadSender, createTransferRecipientKeyPair,
-  decryptEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { createFiniteUploadSender } from '@happier-dev/transfers/node';
 import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { configuration } from '@/configuration';
@@ -153,15 +151,13 @@ describe('native filesystem mounted byte corridor', () => {
     });
   });
 
-  it('retains Session attachment custody through encrypted upload, finalization and handle-only previews', async () => {
+  it('retains Session attachment custody through upload, finalization and handle-only previews', async () => {
     await withTempDir('happier-native-attachment-', async root => {
       const member = join(root, 'member-a');
       const neighbor = join(root, 'member-b');
       await mkdir(member); await mkdir(neighbor);
       const channel = await openNativePipe(member, { sessionAttachment: { sessionId: 'session-a' } });
       const foreign = await openNativePipe(neighbor, { sessionAttachment: { sessionId: 'session-b' } });
-      const boxKeys = vi.spyOn(tweetnacl.box.keyPair, 'fromSecretKey');
-      const openBoxes = vi.spyOn(tweetnacl.box, 'open');
       const phases: string[] = [];
       const invoke = (method: string, input: unknown) => {
         phases.push(method);
@@ -185,19 +181,14 @@ describe('native filesystem mounted byte corridor', () => {
 
         // Caller workspace hints cannot replace the host-fixed Session directory.
         phases.length = 0;
-        boxKeys.mockClear();
-        openBoxes.mockClear();
         const opened = z.object({ response: z.object({ success: z.literal(true), uploadId: z.string(),
-          recipientPublicKeyBase64: z.string(), chunkSizeBytes: z.number() }), expiresAt: z.number() }).parse(
+          chunkSizeBytes: z.number() }), expiresAt: z.number() }).parse(
           await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, { ...request,
             workingDirectory: neighbor, workspaceRootPath: neighbor }));
         expect(opened.response.chunkSizeBytes).toBe(chunkSize);
-        expect(boxKeys).toHaveBeenCalledTimes(1);
         for (let index = 0; index < 3; index++) {
-          const encrypted = createEncryptedTransferChunkEnvelope({ transferId: opened.response.uploadId, sequence: index,
-            payload: bytes.subarray(index * chunkSize, (index + 1) * chunkSize), recipientPublicKeyBase64: opened.response.recipientPublicKeyBase64 });
-          expect(encrypted.encryptedDataKeyEnvelopeBase64).toEqual(expect.any(String));
-          await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: opened.response.uploadId, index, ...encrypted }))
+          const contentBase64 = bytes.subarray(index * chunkSize, (index + 1) * chunkSize).toString('base64');
+          await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: opened.response.uploadId, index, contentBase64 }))
             .resolves.toMatchObject({ response: { success: true } });
         }
         const finalized = z.object({ response: z.object({ success: z.literal(true), attachmentHandle: SessionAttachmentHandleV1Schema }),
@@ -210,18 +201,13 @@ describe('native filesystem mounted byte corridor', () => {
         expect(await readFile(finalized.issuedAttachment.filePath)).toEqual(bytes);
         expect(phases).toEqual([RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
           ...Array(3).fill(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK), RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE]);
-        expect(boxKeys).toHaveBeenCalledTimes(4);
-        expect(openBoxes.mock.results.filter(result => result.type === 'return' && result.value instanceof Uint8Array)).toHaveLength(3);
 
-        const recipient = createTransferRecipientKeyPair();
-        const preview = { t: 'session_attachment_download_v1', attachmentHandle: finalized.response.attachmentHandle,
-          recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
+        const preview = { t: 'session_attachment_download_v1', attachmentHandle: finalized.response.attachmentHandle };
         for (const input of [
           { ...preview, attachmentHandle: { ...preview.attachmentHandle, sessionId: 'session-b' } },
           { ...preview, attachmentHandle: { ...preview.attachmentHandle, id: 'forged-handle' } },
           { ...preview, path: finalized.issuedAttachment.filePath },
-          { t: 'session_file_download_v1', path: finalized.issuedAttachment.filePath,
-            recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 },
+          { t: 'session_file_download_v1', path: finalized.issuedAttachment.filePath },
         ]) await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, input))
           .resolves.toMatchObject({ response: { success: false } });
         await expect(foreign.request({ kind: 'rpc', method: RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT,
@@ -244,29 +230,22 @@ describe('native filesystem mounted byte corridor', () => {
         for (const expected of [bytes, replacement]) {
           if (expected === replacement) await writeFile(filePath, replacement);
           phases.length = 0;
-          boxKeys.mockClear();
-          openBoxes.mockClear();
           const { response: { downloadId, chunkSizeBytes } } = z.object({ response: z.object({ success: z.literal(true),
             downloadId: z.string(), chunkSizeBytes: z.number() }) }).parse(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, preview));
           expect(chunkSizeBytes).toBe(chunkSize);
           openedDownloads.add(downloadId);
           const received: Uint8Array[] = [];
           for (let index = 0; index < 3; index++) {
-            const { response } = z.object({ response: z.object({ success: z.literal(true), payloadBase64: z.string(),
-              encryptedDataKeyEnvelopeBase64: z.string(), isLast: z.boolean() }) }).parse(
+            const { response } = z.object({ response: z.object({ success: z.literal(true), contentBase64: z.string(), isLast: z.boolean() }) }).parse(
               await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, { downloadId, index }));
             expect(response.isLast).toBe(index === 2);
-            received.push(decryptEncryptedTransferChunkEnvelope({ transferId: downloadId, sequence: index,
-              payloadBase64: response.payloadBase64, encryptedDataKeyEnvelopeBase64: response.encryptedDataKeyEnvelopeBase64,
-              recipientSecretKeySeed: recipient.recipientSecretKeySeed }));
+            received.push(Buffer.from(response.contentBase64, 'base64'));
           }
           expect(Buffer.concat(received)).toEqual(expected);
           await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, { downloadId }))
             .resolves.toMatchObject({ response: { success: true } });
           expect(phases).toEqual([RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT,
             ...Array(3).fill(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK), RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE]);
-          expect(boxKeys).toHaveBeenCalledTimes(3);
-          expect(openBoxes.mock.results.filter(result => result.type === 'return' && result.value instanceof Uint8Array)).toHaveLength(3);
         }
         expect(openedDownloads.size).toBe(3);
         const editedSource = await openFilesystemEffectDownload(channel, { path: relative(member, filePath), asZip: false });
@@ -298,7 +277,6 @@ describe('native filesystem mounted byte corridor', () => {
           .resolves.toMatchObject({ response: { success: false } });
         expect((await readdir(dirname(filePath))).sort()).toEqual(savedEntries);
       } finally {
-        boxKeys.mockRestore(); openBoxes.mockRestore();
         await foreign.dispose(); await channel.dispose();
       }
     });

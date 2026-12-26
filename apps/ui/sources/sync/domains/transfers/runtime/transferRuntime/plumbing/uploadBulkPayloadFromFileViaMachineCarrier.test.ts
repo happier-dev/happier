@@ -49,7 +49,7 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { isTransferFinalizeRecoveryFailure } from './directTransferFinalizeRecovery';
 import { uploadBulkPayloadFromFileViaMachineCarrier } from './uploadBulkPayloadFromFileViaMachineCarrier';
 import { callAdmittedFilesystemTransferActionRpc } from './filesystemTransferActionClient';
-import { createFiniteTransferRecipient, openFiniteTransfer } from './transferChunkEncryption';
+import { createFiniteTransferRecipient, openFiniteTransfer } from './finiteTransferCrypto';
 
 type FileUploadResponse = Readonly<{
     success: true;

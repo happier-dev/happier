@@ -5,11 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import {
-  createEncryptedTransferChunkEnvelope,
-  createTransferRecipientKeyPair,
-  decryptEncryptedTransferChunkEnvelope,
-} from '@happier-dev/transfers/node';
 
 import { configuration } from '@/configuration';
 import { registerOwnerFilesystemRpcHandlers as registerFileSystemHandlers } from '@/rpc/handlers/fileSystem.testkit';
@@ -41,12 +36,10 @@ async function downloadAllChunks(input: {
   path: string;
   asZip?: boolean;
 }): Promise<Buffer> {
-  const recipientKeyPair = createTransferRecipientKeyPair();
   const initResp = await input.init({
     t: 'session_file_download_v1',
     path: input.path,
     asZip: input.asZip,
-    recipientPublicKeyBase64: recipientKeyPair.recipientPublicKeyBase64,
   });
   expect(initResp).toMatchObject({ success: true });
 
@@ -55,37 +48,22 @@ async function downloadAllChunks(input: {
   for (let index = 0; index < 1000; index += 1) {
     const res = await input.chunk({ downloadId, index });
     expect(res).toMatchObject({ success: true });
-    chunks.push(decryptEncryptedTransferChunkEnvelope({
-      transferId: downloadId,
-      sequence: index,
-      payloadBase64: res.payloadBase64 as string,
-      encryptedDataKeyEnvelopeBase64: res.encryptedDataKeyEnvelopeBase64 as string,
-      recipientSecretKeySeed: recipientKeyPair.recipientSecretKeySeed,
-    }));
+    chunks.push(Buffer.from(res.contentBase64 as string, 'base64'));
     if (res.isLast) break;
   }
   await input.finalize({ downloadId });
   return Buffer.concat(chunks);
 }
 
-function createEncryptedUploadChunkRequest(input: Readonly<{
+function createUploadChunkRequest(input: Readonly<{
   uploadId: string;
   index: number;
   payload: Buffer;
-  recipientPublicKeyBase64: string;
 }>) {
-  const encryptedChunk = createEncryptedTransferChunkEnvelope({
-    transferId: input.uploadId,
-    sequence: input.index,
-    payload: input.payload,
-    recipientPublicKeyBase64: input.recipientPublicKeyBase64,
-  });
-
   return {
     uploadId: input.uploadId,
     index: input.index,
-    payloadBase64: encryptedChunk.payloadBase64,
-    encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
+    contentBase64: input.payload.toString('base64'),
   };
 }
 
@@ -135,35 +113,26 @@ describe('file transfers (download)', () => {
       vcsIgnoreStrategy: 'none',
       vcsIgnoreWritesEnabled: false,
     });
-    expect(uploadInitResp).toMatchObject({ success: true, recipientPublicKeyBase64: expect.any(String) });
+    expect(uploadInitResp).toMatchObject({ success: true, uploadId: expect.any(String) });
 
-    await expect(uploadChunk(createEncryptedUploadChunkRequest({
+    await expect(uploadChunk(createUploadChunkRequest({
       uploadId: uploadInitResp.uploadId,
       index: 0,
       payload: Buffer.from('hey', 'utf8'),
-      recipientPublicKeyBase64: uploadInitResp.recipientPublicKeyBase64,
     }))).resolves.toEqual({ success: true });
 
     const uploadFinalizeResp = await uploadFinalize({ uploadId: uploadInitResp.uploadId });
     expect(uploadFinalizeResp).toMatchObject({ success: true });
 
-    const recipientKeyPair = createTransferRecipientKeyPair();
     const downloadInitResp = await downloadInit({
       t: 'session_file_download_v1',
       path: uploadFinalizeResp.path,
-      recipientPublicKeyBase64: recipientKeyPair.recipientPublicKeyBase64,
     });
     expect(downloadInitResp).toMatchObject({ success: true });
 
     const downloadChunkResp = await downloadChunk({ downloadId: downloadInitResp.downloadId, index: 0 });
     expect(downloadChunkResp).toMatchObject({ success: true, isLast: true });
-    expect(decryptEncryptedTransferChunkEnvelope({
-      transferId: downloadInitResp.downloadId,
-      sequence: 0,
-      payloadBase64: downloadChunkResp.payloadBase64 as string,
-      encryptedDataKeyEnvelopeBase64: downloadChunkResp.encryptedDataKeyEnvelopeBase64 as string,
-      recipientSecretKeySeed: recipientKeyPair.recipientSecretKeySeed,
-    }).toString('utf8')).toBe('hey');
+    expect(Buffer.from(downloadChunkResp.contentBase64 as string, 'base64').toString('utf8')).toBe('hey');
 
     await expect(downloadFinalize({ downloadId: downloadInitResp.downloadId })).resolves.toEqual({ success: true });
   });
@@ -218,7 +187,6 @@ describe('file transfers (download)', () => {
 
       const init = mgr.handlers.get(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT);
       if (!init) throw new Error('expected download init handler');
-      const recipientKeyPair = createTransferRecipientKeyPair();
 
       const zipDir = join(tmpdir(), 'happier', 'file-zips');
       mkdirSync(zipDir, { recursive: true });
@@ -228,7 +196,6 @@ describe('file transfers (download)', () => {
         t: 'session_file_download_v1',
         path: 'folder',
         asZip: true,
-        recipientPublicKeyBase64: recipientKeyPair.recipientPublicKeyBase64,
       })).resolves.toEqual({
         success: false,
         error: 'Zip exceeds entry count limit',
@@ -261,12 +228,10 @@ describe('file transfers (download)', () => {
     const chunk = mgr.handlers.get(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK);
     const finalize = mgr.handlers.get(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE);
     if (!init || !chunk || !finalize) throw new Error('expected download handlers');
-    const recipientKeyPair = createTransferRecipientKeyPair();
 
     const initResp = await init({
       t: 'session_file_download_v1',
       path: 'file.bin',
-      recipientPublicKeyBase64: recipientKeyPair.recipientPublicKeyBase64,
     });
     expect(initResp).toMatchObject({ success: true });
 
@@ -295,39 +260,13 @@ describe('file transfers (download)', () => {
 
     const init = mgr.handlers.get(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT);
     if (!init) throw new Error('expected download init handler');
-    const recipientKeyPair = createTransferRecipientKeyPair();
 
     await expect(init({
       t: 'session_file_download_v1',
       path: 'file.txt',
-      recipientPublicKeyBase64: recipientKeyPair.recipientPublicKeyBase64,
     })).resolves.toEqual({
       success: false,
       error: SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR,
-    });
-  });
-
-  it('fails closed when recipientPublicKeyBase64 is invalid (rejects at init instead of crashing during chunk encryption)', async () => {
-    const workspace = mkdtempSync(join(tmpdir(), 'happier-files-download-'));
-    writeFileSync(join(workspace, 'file.txt'), 'hello\n', 'utf8');
-
-    const store = new TransferSessionStore({ ttlMs: 1000 });
-    const mgr = createRpcHandlerManager();
-    registerTransferDownloadRpcHandlers(mgr as unknown as RpcHandlerManager, {
-      workingDirectory: workspace,
-      store,
-    });
-
-    const init = mgr.handlers.get(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT);
-    if (!init) throw new Error('expected download init handler');
-
-    await expect(init({
-      t: 'session_file_download_v1',
-      path: 'file.txt',
-      recipientPublicKeyBase64: 'not-base64',
-    })).resolves.toEqual({
-      success: false,
-      error: 'Invalid transfer recipient public key',
     });
   });
 
@@ -342,12 +281,10 @@ describe('file transfers (download)', () => {
 
     const init = mgr.handlers.get(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT);
     if (!init) throw new Error('expected download init handler');
-    const recipientKeyPair = createTransferRecipientKeyPair();
 
     await expect(init({
       t: 'session_file_download_v1',
       path: 'file.txt',
-      recipientPublicKeyBase64: recipientKeyPair.recipientPublicKeyBase64,
     })).resolves.toEqual({
       success: false,
       error: SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR,

@@ -3,7 +3,7 @@ import {
     createEncryptedTransferChunkEnvelope,
     createTransferRecipientKeyPair,
     decryptEncryptedTransferChunkEnvelope,
-} from './transferChunkEncryption';
+} from './voiceTransferChunkEncryption';
 import { downloadInChunks } from './chunkTransferClient';
 import { encodeBase64 } from '@/encryption/base64';
 

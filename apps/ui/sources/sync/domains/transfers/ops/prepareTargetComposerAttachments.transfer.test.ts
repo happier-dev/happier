@@ -10,7 +10,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { createFiniteTransferRecipient, openFiniteTransfer, startFiniteTransfer } from '../runtime/transferRuntime/plumbing/transferChunkEncryption';
+import { createFiniteTransferRecipient, openFiniteTransfer, startFiniteTransfer } from '../runtime/transferRuntime/plumbing/finiteTransferCrypto';
 
 const rpc = vi.hoisted(() => vi.fn());
 // Only physical network and native tunnel adapters are replaced. Routing,

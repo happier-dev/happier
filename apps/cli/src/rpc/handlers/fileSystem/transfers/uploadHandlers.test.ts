@@ -8,7 +8,6 @@ import { join } from 'node:path';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { configuration } from '@/configuration';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { registerOwnerFilesystemRpcHandlers as registerFileSystemHandlers } from '@/rpc/handlers/fileSystem.testkit';
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 import { SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR } from '@/transfers/policy/serverRoutedTransferPolicy';
@@ -56,24 +55,15 @@ function registerTrackedFileSystemHandlers(
   fileSystemRegistrations.push(registerFileSystemHandlers(manager, workingDirectory));
 }
 
-function createEncryptedUploadChunkRequest(input: Readonly<{
+function createUploadChunkRequest(input: Readonly<{
   uploadId: string;
   index: number;
   payload: Buffer;
-  recipientPublicKeyBase64: string;
 }>) {
-  const encryptedChunk = createEncryptedTransferChunkEnvelope({
-    transferId: input.uploadId,
-    sequence: input.index,
-    payload: input.payload,
-    recipientPublicKeyBase64: input.recipientPublicKeyBase64,
-  });
-
   return {
     uploadId: input.uploadId,
     index: input.index,
-    payloadBase64: encryptedChunk.payloadBase64,
-    encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
+    contentBase64: input.payload.toString('base64'),
   };
 }
 
@@ -85,7 +75,7 @@ describe('file transfers (upload)', () => {
     const path = join(fixture, 'daemon-sentinel');
     const mgr = new RpcHandlerManager({ scopePrefix: 'machine', localMachineId: 'machine', encryptionMode: 'plain', logger: () => {},
       // Authenticated Home/current Machine admission is the network boundary;
-      // receiving RPC, target resolution, encrypted chunks and publication stay real.
+      // receiving RPC, target resolution, chunks and publication stay real.
       authorizeRequest: async () => ({ ok: true }),
     });
     const registration = registerFileSystemHandlers(mgr, workspace);
@@ -99,11 +89,9 @@ describe('file transfers (upload)', () => {
         t: 'session_file_upload_v1', path, sizeBytes: Buffer.byteLength(content), overwrite: true,
       });
       if (!initialized || typeof initialized !== 'object' || !('uploadId' in initialized)
-        || typeof initialized.uploadId !== 'string' || !('recipientPublicKeyBase64' in initialized)
-        || typeof initialized.recipientPublicKeyBase64 !== 'string') return { initialized };
-      await expect(request(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, createEncryptedUploadChunkRequest({
+        || typeof initialized.uploadId !== 'string') return { initialized };
+      await expect(request(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, createUploadChunkRequest({
         uploadId: initialized.uploadId, index: 0, payload: Buffer.from(content),
-        recipientPublicKeyBase64: initialized.recipientPublicKeyBase64,
       }))).resolves.toMatchObject({ success: true });
       return { initialized, finalized: await request(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: initialized.uploadId }) };
     };
@@ -141,15 +129,14 @@ describe('file transfers (upload)', () => {
 
     expect(initResp).toMatchObject({
       success: true,
-      recipientPublicKeyBase64: expect.any(String),
+      uploadId: expect.any(String),
     });
 
     const uploadId = initResp.uploadId;
-    await chunk(createEncryptedUploadChunkRequest({
+    await chunk(createUploadChunkRequest({
       uploadId,
       index: 0,
       payload: Buffer.from(content, 'utf8'),
-      recipientPublicKeyBase64: initResp.recipientPublicKeyBase64,
     }));
 
     const done = await finalize({ uploadId });
@@ -178,15 +165,14 @@ describe('file transfers (upload)', () => {
     });
     expect(initResp).toMatchObject({
       success: true,
-      recipientPublicKeyBase64: expect.any(String),
+      uploadId: expect.any(String),
     });
 
     const uploadId = initResp.uploadId;
-    await chunk(createEncryptedUploadChunkRequest({
+    await chunk(createUploadChunkRequest({
       uploadId,
       index: 0,
       payload: Buffer.from(content, 'utf8'),
-      recipientPublicKeyBase64: initResp.recipientPublicKeyBase64,
     }));
     const done = await finalize({ uploadId });
     expect(done).toMatchObject({ success: true });
@@ -215,15 +201,14 @@ describe('file transfers (upload)', () => {
     });
     expect(initResp).toMatchObject({
       success: true,
-      recipientPublicKeyBase64: expect.any(String),
+      uploadId: expect.any(String),
     });
 
     const uploadId = initResp.uploadId;
-    await chunk(createEncryptedUploadChunkRequest({
+    await chunk(createUploadChunkRequest({
       uploadId,
       index: 0,
       payload: Buffer.from(content, 'utf8'),
-      recipientPublicKeyBase64: initResp.recipientPublicKeyBase64,
     }));
     const done = await finalize({ uploadId });
 
@@ -260,24 +245,22 @@ describe('file transfers (upload)', () => {
     });
     expect(initResp).toMatchObject({
       success: true,
-      recipientPublicKeyBase64: expect.any(String),
+      uploadId: expect.any(String),
     });
 
     const uploadId = initResp.uploadId;
     vi.setSystemTime(900);
-    expect(await chunk(createEncryptedUploadChunkRequest({
+    expect(await chunk(createUploadChunkRequest({
       uploadId,
       index: 0,
       payload: firstChunk,
-      recipientPublicKeyBase64: initResp.recipientPublicKeyBase64,
     }))).toMatchObject({ success: true });
 
     vi.setSystemTime(1500);
-    expect(await chunk(createEncryptedUploadChunkRequest({
+    expect(await chunk(createUploadChunkRequest({
       uploadId,
       index: 1,
       payload: secondChunk,
-      recipientPublicKeyBase64: initResp.recipientPublicKeyBase64,
     }))).toMatchObject({ success: true });
 
     vi.setSystemTime(2400);
@@ -301,17 +284,16 @@ describe('file transfers (upload)', () => {
     });
     expect(initResp).toMatchObject({
       success: true,
-      recipientPublicKeyBase64: expect.any(String),
+      uploadId: expect.any(String),
     });
 
     await expect(chunk({
       uploadId: initResp.uploadId,
       index: 0,
-      payloadBase64: 'Zm9v*',
-      encryptedDataKeyEnvelopeBase64: 'also-invalid',
+      contentBase64: 'Zm9v*',
     })).resolves.toEqual({
       success: false,
-      error: `Invalid encrypted transfer data key for ${initResp.uploadId}`,
+      error: 'Invalid base64 content',
     });
   });
 
@@ -340,15 +322,14 @@ describe('file transfers (upload)', () => {
     });
     expect(initResp).toMatchObject({
       success: true,
-      recipientPublicKeyBase64: expect.any(String),
+      uploadId: expect.any(String),
     });
 
     const uploadId = initResp.uploadId;
-    await chunk(createEncryptedUploadChunkRequest({
+    await chunk(createUploadChunkRequest({
       uploadId,
       index: 0,
       payload: Buffer.from(content, 'utf8'),
-      recipientPublicKeyBase64: initResp.recipientPublicKeyBase64,
     }));
 
     const firstFinalize = await finalize({ uploadId });
@@ -458,28 +439,24 @@ describe('file transfers (upload)', () => {
     if (!initialized.success) throw new Error(initialized.error);
     expect(initialized).toMatchObject({
       success: true,
-      recipientPublicKeyBase64: expect.any(String),
+      uploadId: expect.any(String),
     });
 
     const uploadId = initialized.uploadId as string;
-    const recipientPublicKeyBase64 = initialized.recipientPublicKeyBase64 as string;
-    await expect(chunk(createEncryptedUploadChunkRequest({
+    await expect(chunk(createUploadChunkRequest({
       uploadId,
       index: 1,
       payload: content.subarray(8),
-      recipientPublicKeyBase64,
     }))).resolves.toEqual({ success: false, error: 'Unexpected chunk index' });
-    await expect(chunk(createEncryptedUploadChunkRequest({
+    await expect(chunk(createUploadChunkRequest({
       uploadId,
       index: 0,
       payload: content.subarray(0, 8),
-      recipientPublicKeyBase64,
     }))).resolves.toEqual({ success: true });
-    await expect(chunk(createEncryptedUploadChunkRequest({
+    await expect(chunk(createUploadChunkRequest({
       uploadId,
       index: 1,
       payload: content.subarray(8),
-      recipientPublicKeyBase64,
     }))).resolves.toEqual({ success: true });
 
     const finalized = await finalize({ uploadId });
@@ -533,7 +510,7 @@ describe('file transfers (upload)', () => {
     if (!initialized.success) throw new Error(initialized.error);
     expect(initialized).toMatchObject({
       success: true,
-      recipientPublicKeyBase64: expect.any(String),
+      uploadId: expect.any(String),
     });
   });
 });

@@ -11,7 +11,6 @@ vi.mock('node:os', async importOriginal => {
 });
 
 import type { Machine } from '@/api/types';
-import { createTransferRecipientKeyPair } from '@happier-dev/transfers/node';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -84,10 +83,8 @@ describe('ApiMachineClient prompt transfer lifecycle', () => {
       expect(lifecycle).toBeTruthy();
       const store = lifecycle.promptAssetTransfers.downloadStore;
       const rpc = (client as unknown as { rpcHandlerManager: RpcInvoker }).rpcHandlerManager;
-      const recipient = createTransferRecipientKeyPair();
       const download = await rpc.invokeLocal(RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT, {
         path: join(homeDir, '.agents', 'skills', 'reviewer'),
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       });
       expect(download).toMatchObject({ success: true, downloadId: expect.any(String) });
       const session = store.getDownloadSession(download.downloadId);
@@ -135,11 +132,9 @@ describe('ApiMachineClient prompt transfer lifecycle', () => {
         op:'list',kind:'skill',sourceId: 'local-skills',
       });
       expect(scan).toMatchObject({ op:'list',page:{items: [expect.objectContaining({ itemId: expect.any(String) })]} });
-      const recipient = createTransferRecipientKeyPair();
       const download = await rpc.invokeLocal(RPC_METHODS.DAEMON_REGISTRIES_DOWNLOAD_INIT, {
         kind:'skill',sourceId: 'local-skills',
         itemId: scan.page.items[0].itemId,version:scan.page.items[0].version,
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       });
       expect(download).toMatchObject({ success: true, downloadId: expect.any(String) });
       const downloadSession = store.getDownloadSession(download.downloadId);
@@ -181,10 +176,8 @@ describe('ApiMachineClient prompt transfer lifecycle', () => {
       const store = lifecycle.promptAssetTransfers.downloadStore;
       const handlerManager = (client as unknown as { rpcHandlerManager: RpcHandlerManager }).rpcHandlerManager;
       const rpc = handlerManager;
-      const recipient = createTransferRecipientKeyPair();
       const download = await rpc.invokeLocal(RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT, {
         path: join(homeDir, '.agents', 'skills', 'reviewer'),
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       });
       expect(download).toMatchObject({ success: true, downloadId: expect.any(String) });
       if (!download || typeof download !== 'object' || !('downloadId' in download) || typeof download.downloadId !== 'string') {

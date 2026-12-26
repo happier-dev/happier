@@ -4,7 +4,6 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { createTransferRecipientKeyPair } from '@happier-dev/transfers/node';
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 
 import { registerMachineDownloadTransferRpcHandlers } from './registerMachineDownloadTransferRpcHandlers';
@@ -59,8 +58,7 @@ describe('registerMachineDownloadTransferRpcHandlers lifecycle ownership', () =>
         throw new Error('expected init handler');
       }
 
-      const recipient = createTransferRecipientKeyPair();
-      const started = await init({ recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 });
+      const started = await init({});
       expect(started).toMatchObject({ success: true, downloadId: expect.any(String) });
       expect(registration.transferSessionStore.getDownloadSession(started.downloadId)).toBeTruthy();
 
@@ -107,8 +105,7 @@ describe('registerMachineDownloadTransferRpcHandlers lifecycle ownership', () =>
         throw new Error('expected init handler');
       }
 
-      const recipient = createTransferRecipientKeyPair();
-      const started = await init({ recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 });
+      const started = await init({});
       expect(started).toMatchObject({ success: true, downloadId: expect.any(String) });
       expect(registration.transferSessionStore).toBe(store);
 

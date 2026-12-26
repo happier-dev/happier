@@ -11,8 +11,7 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { createTransferRecipientKeyPair } from '@/sync/domains/transfers/runtime/transferRuntime/carriers/chunkTransferClient';
-import { createEncryptedTransferChunkEnvelope, decryptEncryptedTransferChunkEnvelope } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
+import { createEncryptedTransferChunkEnvelope, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption';
 
 const fileBoundary = vi.hoisted(() => ({ current: undefined as
   ReturnType<typeof import('@/dev/testkit/mocks/expoFileSystem')['createExpoFileSystemFileMock']> | undefined }));

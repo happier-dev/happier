@@ -207,7 +207,7 @@ export function createVoiceSpeechOutputBoundary(input: Readonly<{ getAccount: ()
       nativeListVoices.mockResolvedValue([{ id: 'af_heart', title: 'Heart', sid: 0 }]);
       let segmentProduced = false;
       let daemonText = '';
-      let encryptedSpeech: Awaited<ReturnType<typeof import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption')['createEncryptedTransferChunkEnvelope']>> | undefined;
+      let encryptedSpeech: Awaited<ReturnType<typeof import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption')['createEncryptedTransferChunkEnvelope']>> | undefined;
       machineRpc.mockReset();
       machineRpc.mockImplementation(async (request: { method: string; payload: { requestId?: string; text?: string; segmentIndex?: number } }) => {
         const output = { codec: 'wav', mimeType: 'audio/wav' };
@@ -235,7 +235,7 @@ export function createVoiceSpeechOutputBoundary(input: Readonly<{ getAccount: ()
           const input = DaemonVoiceSpeechSynthesizeRequestSchema.parse(request.payload);
           const result = await speechSynthesizeRpc(input);
           if ('errorCode' in result) return DaemonVoiceSpeechSynthesizeResponseSchema.parse({ ok: false, errorCode: result.errorCode });
-          const { createEncryptedTransferChunkEnvelope } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
+          const { createEncryptedTransferChunkEnvelope } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption');
           encryptedSpeech = await createEncryptedTransferChunkEnvelope({ transferId: 'speech-download', sequence: 0,
             payload: result.bytes, recipientPublicKeyBase64: input.recipientPublicKeyBase64 });
           return DaemonVoiceSpeechSynthesizeResponseSchema.parse({ ok: true, requestId: input.requestId,

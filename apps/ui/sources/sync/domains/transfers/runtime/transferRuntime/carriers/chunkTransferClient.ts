@@ -4,6 +4,5 @@ export type {
 } from '../plumbing/chunkTransferClient';
 export {
     downloadInChunks,
-    uploadInChunks,
+    uploadVoiceInChunks,
 } from '../plumbing/chunkTransferClient';
-export { createTransferRecipientKeyPair } from '../plumbing/transferChunkEncryption';

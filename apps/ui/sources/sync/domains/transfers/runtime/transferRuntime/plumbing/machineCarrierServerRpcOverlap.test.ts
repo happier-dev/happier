@@ -4,7 +4,7 @@ import { createMachineCarrierServerRpcRequester } from './machineCarrierServerRp
 import { prepareDirectImportSession, sendDirectImportChunk } from './directTransferImportClient';
 import { downloadBulkJsonPayloadViaDirectExport } from './directTransferExportDownload';
 import { createTransferManifestHasher } from './transferManifestHasher';
-import { createFiniteTransferRecipient, startFiniteTransfer } from './transferChunkEncryption';
+import { createFiniteTransferRecipient, startFiniteTransfer } from './finiteTransferCrypto';
 
 const mocks = vi.hoisted(() => ({
     callGuardedMachineRpcWithPolicy: vi.fn(),

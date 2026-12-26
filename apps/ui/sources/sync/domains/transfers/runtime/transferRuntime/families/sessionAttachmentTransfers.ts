@@ -140,7 +140,7 @@ export async function uploadDaemonSessionAttachmentFromReader(params: SessionAtt
                 const { workspaceRootPath: _root, ...request } = params.request;
                 const response = await context.call<
                     | SessionRpcFailure
-                    | { success: true; uploadId: string; chunkSizeBytes: number; recipientPublicKeyBase64: string; expiresAt?: number }
+                    | { success: true; uploadId: string; chunkSizeBytes: number; expiresAt?: number }
                 >(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, { ...request, t: 'session_attachment_upload_v1', sessionId }, signal);
                 if (response.success) expiresAt = response.expiresAt;
                 return response;
@@ -207,10 +207,10 @@ export async function downloadDaemonSessionAttachmentToDestination(params: Reado
     const context = params.transferContext;
     return await downloadBulkPayloadViaMachineRpcToDestination({
         destination: params.destination,
-        init: (recipient, signal) => params.attachmentHandle.sessionId !== context.sessionId
+        init: (signal) => params.attachmentHandle.sessionId !== context.sessionId
             ? Promise.resolve({ success: false, error: 'Session attachment scope is unavailable' })
             : context.call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, {
-            t: 'session_attachment_download_v1', attachmentHandle: params.attachmentHandle, ...recipient,
+            t: 'session_attachment_download_v1', attachmentHandle: params.attachmentHandle,
         }, signal),
         readChunk: (request, signal) => context.call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, request, signal),
         finalize: (request, signal) => context.call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, request, signal),

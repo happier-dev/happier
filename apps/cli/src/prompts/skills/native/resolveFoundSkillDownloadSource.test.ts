@@ -6,7 +6,6 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { registerMachinePromptAssetTransferRpcHandlers } from '@/api/machine/rpcHandlers.promptAssetTransfers';
 import { scanNativeSkillRoots } from './scanNativeSkillRoots';
-import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 import { FoundSkillBundleV1Schema } from '@happier-dev/protocol/prompts/library/skills/foundSkillTransferV1';
 import { readFoundSkillBundle } from './resolveFoundSkillDownloadSource';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -47,7 +46,7 @@ it('keeps the Agent provenance of a default user-root scan when another Agent de
   expect(payload.agents).toEqual(scan.items[0]?.agents);
 });
 
-it('reads real scanner paths of every scope through the registered encrypted download lifecycle', async () => {
+it('reads real scanner paths of every scope through the registered classic download lifecycle', async () => {
   const home = await mkdtemp(join(tmpdir(), 'happier-found-download-')); homes.push(home);
   const agents = [{ agentId: 'test.skill-reader', nativeRoots: {
     user: [['.skills']], project: [['.project-skills']],
@@ -71,23 +70,21 @@ it('reads real scanner paths of every scope through the registered encrypted dow
   } };
   const registration = registerMachinePromptAssetTransferRpcHandlers({ rpcHandlerManager: registrar,
     foundSkills: { home, agents } });
-  const keyPair = createTransferRecipientKeyPair();
   const invoke = async (method: string, data: unknown) => await handlers.get(method)!(data);
   try {
     for (const item of scan.items) {
       const init = await invoke(RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT,
-        { path: item.path, recipientPublicKeyBase64: keyPair.recipientPublicKeyBase64 });
+        { path: item.path });
       expect(init).toMatchObject({ success: true });
       if (!init || typeof init !== 'object' || !('downloadId' in init) || typeof init.downloadId !== 'string') throw new Error('Download init failed');
       const buffers: Buffer[] = [];
       for (let index = 0;; index += 1) {
         const chunk = await invoke(RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_CHUNK, { downloadId: init.downloadId, index });
-        if (!chunk || typeof chunk !== 'object' || !('payloadBase64' in chunk)) throw new Error('Encrypted chunk missing');
-        if (typeof chunk.payloadBase64 !== 'string' || !('encryptedDataKeyEnvelopeBase64' in chunk)
-          || typeof chunk.encryptedDataKeyEnvelopeBase64 !== 'string') throw new Error('Invalid encrypted chunk');
-        buffers.push(Buffer.from(decryptEncryptedTransferChunkEnvelope({ payloadBase64: chunk.payloadBase64,
-          encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64, transferId: init.downloadId, sequence: index,
-          recipientSecretKeySeed: keyPair.recipientSecretKeySeed })));
+        expect(chunk).toEqual({ success: true, contentBase64: expect.any(String), isLast: expect.any(Boolean) });
+        if (!chunk || typeof chunk !== 'object' || !('contentBase64' in chunk) || typeof chunk.contentBase64 !== 'string') {
+          throw new Error('Download chunk missing');
+        }
+        buffers.push(Buffer.from(chunk.contentBase64, 'base64'));
         if ('isLast' in chunk && chunk.isLast) break;
       }
       const payload = FoundSkillBundleV1Schema.parse(JSON.parse(Buffer.concat(buffers).toString('utf8')));
@@ -98,9 +95,9 @@ it('reads real scanner paths of every scope through the registered encrypted dow
       expect(registration.downloadStore.listDownloadSessionIds()).toEqual([]);
     }
     expect(await invoke(RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT,
-      { path: join(home, 'unscanned'), recipientPublicKeyBase64: keyPair.recipientPublicKeyBase64 })).toEqual({ success: false, error: 'not_found', code: 'not_found' });
+      { path: join(home, 'unscanned') })).toEqual({ success: false, error: 'not_found', code: 'not_found' });
     // Preserve the raw dot segment: path.join normalizes it before transport.
     expect(await invoke(RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT,
-      { path: `${home}/.skills/../.skills/fixture`, recipientPublicKeyBase64: keyPair.recipientPublicKeyBase64 })).toEqual({ success: false, error: 'not_found', code: 'not_found' });
+      { path: `${home}/.skills/../.skills/fixture` })).toEqual({ success: false, error: 'not_found', code: 'not_found' });
   } finally { await registration.dispose(); }
 });

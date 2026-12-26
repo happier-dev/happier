@@ -2,7 +2,7 @@ import { installationRecipientAnswerFixture } from '../../../../../../packages/p
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
@@ -370,10 +370,7 @@ describe('submitSessionDraft', () => {
         const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
 
         const { createNativeScreenCaptureAction } = await import('@/sync/ops/actions/screenCaptureActions');
-        const { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } = await import(
-            '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
         const bytes = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX7sAAAAASUVORK5CYII=', 'base64'));
-        const recipient = createTransferRecipientKeyPair();
         const nativeCommands: string[] = [];
         const secureStorage = createDesktopSecureStorageBoundary();
         const transferred: number[] = [];
@@ -428,14 +425,11 @@ describe('submitSessionDraft', () => {
             if (request.method === `${sessionId}:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT}`) {
                 const input = SessionAttachmentUploadInitRequestV1Schema.parse(request.params);
                 expect(input.fileName).toBe('frontmost.png'); uploadCount += 1;
-                return { success: true, uploadId: 'frontmost-upload', chunkSizeBytes: bytes.length,
-                    recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
+                return { success: true, uploadId: 'frontmost-upload', chunkSizeBytes: bytes.length };
             }
             if (request.method === `${sessionId}:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK}`) {
-                const chunk = request.params as { uploadId: string; index: number; payloadBase64: string; encryptedDataKeyEnvelopeBase64: string };
-                transferred.push(...await decryptEncryptedTransferChunkEnvelope({ transferId: chunk.uploadId,
-                    sequence: chunk.index, payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64,
-                    recipientSecretKeySeed: recipient.recipientSecretKeySeed }));
+                const { contentBase64 } = request.params as { contentBase64: string };
+                transferred.push(...decodeBase64(contentBase64));
                 return { success: true };
             }
             if (request.method === `${sessionId}:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE}`) return { success: true,
@@ -477,9 +471,6 @@ describe('submitSessionDraft', () => {
 
     it('uploads selected recording frames and video with clip-relative notes and sends their whole unmounted draft once', async () => {
         const { appendToSessionDraft } = await import('./appendToSessionDraft');
-        const { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } = await import(
-            '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
-        const recipient = createTransferRecipientKeyPair();
         const scope = target();
         const owner = createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId } });
         const names = ['first.png', 'second.png', 'clip.mp4'];
@@ -520,8 +511,7 @@ describe('submitSessionDraft', () => {
                 const input = SessionAttachmentUploadInitRequestV1Schema.parse(request.params);
                 const uploadId = `fresh-upload-${uploads.size + 1}`;
                 uploads.set(uploadId, { request: input, bytes: [] });
-                return { success: true, uploadId, chunkSizeBytes: Math.max(...payloadBytes.map(bytes => bytes.length)),
-                    recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
+                return { success: true, uploadId, chunkSizeBytes: Math.max(...payloadBytes.map(bytes => bytes.length)) };
             }
             if (!request.params || typeof request.params !== 'object' || !('uploadId' in request.params)
                 || typeof request.params.uploadId !== 'string') throw new Error('Expected upload transfer identity');
@@ -531,14 +521,10 @@ describe('submitSessionDraft', () => {
             if (request.method === `${sessionId}:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK}`) {
                 const chunk = request.params;
                 if (!('index' in chunk) || typeof chunk.index !== 'number'
-                    || !('payloadBase64' in chunk) || typeof chunk.payloadBase64 !== 'string'
-                    || !('encryptedDataKeyEnvelopeBase64' in chunk) || typeof chunk.encryptedDataKeyEnvelopeBase64 !== 'string') {
-                    throw new Error('Expected encrypted transfer chunk');
+                    || !('contentBase64' in chunk) || typeof chunk.contentBase64 !== 'string') {
+                    throw new Error('Expected attachment chunk content');
                 }
-                upload.bytes.push(...await decryptEncryptedTransferChunkEnvelope({ transferId: uploadId,
-                    sequence: chunk.index, payloadBase64: chunk.payloadBase64,
-                    encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64,
-                    recipientSecretKeySeed: recipient.recipientSecretKeySeed }));
+                upload.bytes.push(...decodeBase64(chunk.contentBase64));
                 return { success: true };
             }
             if (request.method === `${sessionId}:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE}`) {

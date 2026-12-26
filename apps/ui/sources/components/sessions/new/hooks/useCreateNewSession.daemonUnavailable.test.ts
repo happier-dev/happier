@@ -12,6 +12,7 @@ import { SessionSpawnNewInputV2Schema, type SessionSpawnNewActionAuthoringInputV
 import { type AccountEncryptionCurrentnessResponse} from '@happier-dev/protocol/account/encryptionMode';
 import { projectSessionSpawnNewActionResultV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { createDeferred, createPlainAccountEncryptionCurrentnessFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -374,7 +375,6 @@ const approvalAttachmentModules = await Promise.all([
   import('../attachments/useNewSessionAttachmentsController'),
   import('./screenModel/useNewSessionComposerDocument'),
   import('@/dev/testkit/harness/artifactStoreBoundary'),
-  import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption'),
 ]);
 let actionHomesBoundary: Awaited<ReturnType<typeof serveActionHomes>>;
 let browserStorageBoundary: ReturnType<typeof installLocalStorageMock>;
@@ -578,7 +578,6 @@ async function setupApprovalAttachmentLaunch(askOnUi = true) {
     { useNewSessionAttachmentsController },
     { useNewSessionComposerDocument },
     { createArtifactStoreBoundary },
-    { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope },
   ] = approvalAttachmentModules;
   const { normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
   const { encodePlainMachineStoredContent } = await import('@happier-dev/protocol/machines/machineStoredContent');
@@ -606,7 +605,6 @@ async function setupApprovalAttachmentLaunch(askOnUi = true) {
   const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => context.scope.accountId, encryptionMode: 'plain' });
   const uploadedBytes: number[] = [];
   const submittedMessages: unknown[] = [];
-  const recipient = createTransferRecipientKeyPair();
   const machine = createMachineFixture({ id: 'm1', daemonState: { status: 'running', transfer: {
     supported: { import: true, export: true },
     listenerClasses: { loopback_http: { enabled: false, configured: false, active: false }, tailscale_serve_https: { enabled: false, configured: false, active: false } },
@@ -658,15 +656,13 @@ async function setupApprovalAttachmentLaunch(askOnUi = true) {
     if (method === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ACCEPTED_V1) return { ok: true };
     if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) return {
       success: true, uploadId: 'approval-note-upload',
-      chunkSizeBytes: 2, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64, expiresAt: Date.now() + 60_000,
+      chunkSizeBytes: 2, expiresAt: Date.now() + 60_000,
     };
     if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) {
       const chunk = input;
       if (!chunk || typeof chunk !== 'object' || !('index' in chunk) || typeof chunk.index !== 'number'
-        || !('payloadBase64' in chunk) || !('encryptedDataKeyEnvelopeBase64' in chunk)
-        || typeof chunk.payloadBase64 !== 'string' || typeof chunk.encryptedDataKeyEnvelopeBase64 !== 'string') throw new Error('Invalid encrypted upload chunk');
-      uploadedBytes.push(...await decryptEncryptedTransferChunkEnvelope({ transferId: 'approval-note-upload', sequence: chunk.index,
-        payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64, recipientSecretKeySeed: recipient.recipientSecretKeySeed }));
+        || !('contentBase64' in chunk) || typeof chunk.contentBase64 !== 'string') throw new Error('Expected attachment chunk content');
+      uploadedBytes.push(...decodeBase64(chunk.contentBase64));
       return { success: true };
     }
     if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) return { success: true,

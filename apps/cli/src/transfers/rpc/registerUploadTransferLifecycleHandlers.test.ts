@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -25,18 +25,19 @@ describe('registerUploadTransferLifecycleHandlers (hardening)', () => {
     const logged = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
     try {
       let fail = false;
+      const bytes = route === 'requester' ? new Uint8Array([0, 0x80, 0xff]) : new Uint8Array(0);
       const methods = { init: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, chunk: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
         finalize: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, abort: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT };
       const rpc = registerUploadTransferLifecycleHandlers({ rpcHandlerManager, store,
-        methods, enableChunkEncryption: route === 'requester',
+        methods,
         resolveInit: async () => ({ kind: 'accepted', diagnosticContext: { transferKind: 'session_file' },
-          target: { destPath: join(directory, 'dest.bin'), destDisplayPath: 'dest.bin', expectedSizeBytes: 0, overwrite: false,
+          target: { destPath: join(directory, 'dest.bin'), destDisplayPath: 'dest.bin', expectedSizeBytes: bytes.length, overwrite: false,
             finalizeUpload: async ({ tempPath }) => {
               await copyFile(tempPath, join(directory, ...(fail ? ['missing', 'dest.bin'] : ['dest.bin'])));
-              return { success: true, path: 'dest.bin', sizeBytes: 0 };
+              return { success: true, path: 'dest.bin', sizeBytes: bytes.length };
             } } }),
         buildInitSuccessResponse: ({ session }) => ({ success: true, uploadId: session.uploadId,
-          chunkSizeBytes: session.chunkSizeBytes, recipientPublicKeyBase64: session.recipientPublicKeyBase64 }),
+          chunkSizeBytes: session.chunkSizeBytes }),
         buildFinalizeMissingUploadIdResponse: () => ({ success: false }),
         buildFinalizeMissingSessionResponse: () => ({ success: false }),
         buildFinalizeSizeMismatchResponse: () => ({ success: false }),
@@ -48,11 +49,12 @@ describe('registerUploadTransferLifecycleHandlers (hardening)', () => {
       const invoke = async (method: string, data: unknown) => route === 'local'
         ? rpc.invokeLocal(method, data) : handlers.get(method)!(data);
       const upload = async () => {
-        if (route === 'requester') return await uploadBytesViaLocalRpc({ rpc, bytes: new Uint8Array(0), initRequest: {} });
+        if (route === 'requester') return await uploadBytesViaLocalRpc({ rpc, bytes, initRequest: {} });
         const init = await invoke(methods.init, {}) as { uploadId: string };
         return await invoke(methods.finalize, { uploadId: init.uploadId });
       };
       expect(await upload()).toEqual(route === 'requester' ? { success: true, response: { success: true } } : { success: true });
+      expect(await readFile(join(directory, 'dest.bin'))).toEqual(Buffer.from(bytes));
       fail = true;
       const result = await upload();
       expect(result).toEqual(route === 'requester' ? { success: false, code: 'transfer_failed' } : { success: false, errorCode: 'ENOENT' });
@@ -137,7 +139,7 @@ describe('registerUploadTransferLifecycleHandlers (hardening)', () => {
     }
   });
 
-  it('rejects encrypted chunks that exceed size limits before attempting to decrypt them', async () => {
+  it('rejects oversized classic chunks', async () => {
     const handlers = new Map<string, (data: unknown) => Promise<unknown>>();
     const rpcHandlerManager: RpcHandlerRegistrar = {
       registerHandler(method, handler) {
@@ -170,8 +172,6 @@ describe('registerUploadTransferLifecycleHandlers (hardening)', () => {
         expectedSizeBytes: 1024,
         finalizeUpload: async () => ({ success: true, path: join(tempDir, 'dest.bin'), sizeBytes: 0 }),
         chunkSizeBytes: 1,
-        recipientSecretKeySeed: new Uint8Array(32).fill(9),
-        recipientPublicKeyBase64: Buffer.alloc(32, 1).toString('base64'),
         hash: createHash('sha256'),
       });
 
@@ -182,12 +182,12 @@ describe('registerUploadTransferLifecycleHandlers (hardening)', () => {
       const response = await chunkHandler?.({
         uploadId: session.uploadId,
         index: 0,
-        payloadBase64: oversizedBase64,
-        encryptedDataKeyEnvelopeBase64: oversizedBase64,
+        contentBase64: oversizedBase64,
       });
 
       expect(response).toEqual({ success: false, error: 'Chunk exceeds configured chunk size' });
     } finally {
+      await store.dispose();
       await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
     }
   });

@@ -477,7 +477,7 @@ import { clearPluginMachineExecutionOriginPreferenceFixture, machineAdministrati
 // projection/currentness owner beneath it remain real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { answerMachineProjectionDescribeAtRpcBoundary } = await import('@/dev/testkit/mocks/machineProjectionRpc');
-    const { createPluginArtifactTransferBoundary } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
+    const { createPluginArtifactTransferBoundary, isPluginArtifactTransferRpc } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
     const createAccountArtifacts = (accountId: string) => createPluginArtifactTransferBoundary(
         params => artifactByteRead(params),
         { homeId: APP_SCOPE_FIXTURE.serverIdentityId, accountId },
@@ -493,13 +493,12 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
         artifactsByAccount.set(accountId, artifacts);
         return artifacts.request(params);
     }
-    const { handles: isArtifactTransfer } = createPluginArtifactTransferBoundary(params => artifactByteRead(params));
     const describe = answerMachineProjectionDescribeAtRpcBoundary(
         (machineId, options) => projectionDescribeSpy(machineId, options),
     );
     return {
         machineRpcWithServerScope: (params: ServerScopedMachineRpcParams<unknown>) => (
-            isArtifactTransfer(params.method)
+            isPluginArtifactTransferRpc(params.method)
                 ? readArtifactTransfer(params)
                 : params.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ
                     ? uiResourceRead(params)

@@ -6,7 +6,7 @@ import { createWorkspaceFileTransferRpcCaller } from './runtime/transferRuntime/
 import type { ChunkUploadProgress } from './runtime/transferRuntime/plumbing/chunkTransferClient';
 import { RpcError } from '@/sync/runtime/rpcErrors';
 
-/** A local file enters the existing encrypted finite-transfer owner; restore only receives its opaque handle. */
+/** A local file enters the restore upload owner over Machine RPC; the restore action receives its opaque handle. */
 export async function uploadDeploymentRestoreSource(input: Readonly<{
     serverId: string; accountId: string; machineId: string; environmentId: string; file: LocalUploadSource;
     signal: AbortSignal; onProgress?: (progress: ChunkUploadProgress) => void;

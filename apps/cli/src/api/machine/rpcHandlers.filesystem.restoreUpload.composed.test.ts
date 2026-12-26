@@ -3,7 +3,6 @@ import { readFile } from 'node:fs/promises';
 import { afterAll, describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 
 const nativeOs = nativeFilesystemMemberBoundary();
 
@@ -24,7 +23,7 @@ const setup = process.platform === 'linux' ? await (async () => {
   try {
     const f = await createNativeFilesystemMemberFixture({ registerCleanup: cleanup => cleanups.push(cleanup) });
     const bytes = Buffer.concat([Buffer.from('PGDMP'), Buffer.from([0, 255, 128]), Buffer.from('requester-owned-restore')]);
-    const opened = z.object({ success: z.literal(true), uploadId: z.string(), recipientPublicKeyBase64: z.string() })
+    const opened = z.object({ success: z.literal(true), uploadId: z.string() })
       .parse(await f.invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
       { t: 'deployment_restore_upload_v1', environmentId: 'environment', sizeBytes: bytes.length }));
     return { f, bytes, opened };
@@ -40,10 +39,8 @@ describe.skipIf(process.platform !== 'linux')('completed restore upload requeste
   it('lends completed restore bytes through the actual requester child when daemon scratch reads are denied', async () => {
     if (!setup) throw new Error('Linux requester fixture was not initialized');
     const { f, bytes, opened } = setup;
-    const encrypted = createEncryptedTransferChunkEnvelope({ transferId: opened.uploadId, sequence: 0,
-      payload: bytes, recipientPublicKeyBase64: opened.recipientPublicKeyBase64 });
     await expect(f.invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: opened.uploadId, index: 0,
-      payloadBase64: encrypted.payloadBase64, encryptedDataKeyEnvelopeBase64: encrypted.encryptedDataKeyEnvelopeBase64 }))
+      contentBase64: bytes.toString('base64') }))
       .resolves.toMatchObject({ success: true });
     await expect(f.invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: opened.uploadId }))
       .resolves.toMatchObject({ success: true, transferId: opened.uploadId });

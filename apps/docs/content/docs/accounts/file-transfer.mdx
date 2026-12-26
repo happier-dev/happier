@@ -4,8 +4,8 @@ description: How attachments, workspace files and handoffs travel — directly b
 ---
 
 When you attach a screenshot from your phone to a session running on a desktop,
-the file moves through an encrypted transfer. Workspace files and prompt assets
-also use that pipeline.
+Happier sends the file to the machine running the session. Workspace files and
+prompt assets can also move between your device and a machine.
 
 Which route a transfer takes depends on what is reachable at the time, and you
 do not choose it — but it is worth knowing the difference, because it decides
@@ -33,8 +33,15 @@ to your machine, so where a machine exposes a Tailscale Serve route, the web
 client can use that instead of falling back to the relay.
 
 <Callout type="info">
-  Both routes are encrypted. The difference is not whether your file is
-  protected in transit — it is whether the relay handles the bytes at all.
+  In 0.3 development builds, encryption protects the connection in transit.
+  An encrypted Session keeps attachments sent through its Session connection
+  private from your Home, even on a plaintext machine. Ordinary machine
+  requests follow that machine's encryption mode. Your Home can read
+  plaintext requests it relays. Transfers with their own end-to-end
+  encryption, such as Session handoff, keep their contents private from the
+  relay. Voice diagnostic exports, bundled speech files, and speech-to-text
+  audio uploads also encrypt their audio, including on the desktop app's
+  connection to the daemon on the same computer.
 </Callout>
 
 ## What uses this

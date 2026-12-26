@@ -1,19 +1,12 @@
 import { BOX_BUNDLE_PUBLIC_KEY_BYTES, deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { createFiniteTransferEncryption } from '@happier-dev/transfers';
 
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { openAes256GcmBytes, sealAes256GcmBytes } from '@/encryption/aes256GcmBytes';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { openContextualXWingBox } from '@/sync/encryption/nativeCryptoWorker/openContextualXWingBox';
 
-export const { createFiniteTransferRecipient, startFiniteTransfer, openFiniteTransfer, createFiniteUploadSender } =
-    createFiniteTransferEncryption({
-        randomBytes: getRandomBytes, openAes256GcmBytes, sealAes256GcmBytes, openXWingBox: openContextualXWingBox,
-    });
-
-// Chunk encryption is transfer-plumbing and should stay scoped to transferRuntime/plumbing/**
-// so feature code cannot bypass the canonical bulk transfer entrypoints.
+// Voice RPC can travel over authenticated same-host HTTP without an outer content envelope.
+// Keep audio sealed across both direct and relayed Voice RPC.
 const TRANSFER_CHUNK_DATA_KEY_BYTES = 32;
 const TRANSFER_CHUNK_NONCE_BYTES = 12;
 const TRANSFER_CHUNK_AUTH_TAG_BYTES = 16;

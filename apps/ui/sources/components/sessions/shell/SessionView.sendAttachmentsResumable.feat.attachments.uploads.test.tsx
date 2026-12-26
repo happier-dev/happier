@@ -57,6 +57,7 @@ import { SessionAttachmentUploadInitRequestV1Schema } from '@happier-dev/protoco
 import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ScmDiffSummaryDiscussInputSchema, ScmDiffSummaryResultResponseSchema } from '@happier-dev/protocol/scm';
 import type { Socket } from 'socket.io-client';
@@ -491,10 +492,14 @@ function configureAttachmentSocket(socket: Socket, serverUrl?: string) {
                 preparedUploads.set(uploadId, request);
                 return { ok: true, result: {
                     success: true, uploadId, chunkSizeBytes: 1024,
-                    recipientPublicKeyBase64: Buffer.from(deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(7))).toString('base64'),
                 } };
             }
-            if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) return { ok: true, result: { success: true } };
+            if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) {
+                const chunk = payload.params as { uploadId: string; contentBase64: string };
+                if (!preparedUploads.has(chunk.uploadId)) throw new Error('Unknown prepared attachment upload');
+                if (decodeBase64(chunk.contentBase64).length === 0) throw new Error('Expected attachment chunk content');
+                return { ok: true, result: { success: true } };
+            }
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) {
                 if (!payload.params || typeof payload.params !== 'object' || !('uploadId' in payload.params)
                     || typeof payload.params.uploadId !== 'string') throw new Error('Missing attachment upload identity');

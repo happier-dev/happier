@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { describe, expect, it } from 'vitest';
 
-import { createTransferRecipientKeyPair } from '@happier-dev/transfers/node';
 
 import { createOwnerMachineRpcTestClient } from '../encryptedRpc.testkit';
 import { registerFileSystemHandlers } from './registerFileSystemHandlers';
@@ -42,12 +41,10 @@ describe('registerFileSystemHandlers transfer lifecycle ownership', () => {
       const downloadDir = join(workspace, 'download-dir');
       await mkdir(downloadDir, { recursive: true });
       await writeFile(join(downloadDir, 'source.txt'), 'download me', 'utf8');
-      const recipient = createTransferRecipientKeyPair();
       const downloadInitResult = await call<unknown, unknown>(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, {
         t: 'session_file_download_v1',
         path: 'download-dir',
         asZip: true,
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
       });
       expect(downloadInitResult).toMatchObject({ success: true, downloadId: expect.any(String) });
       const downloadId = (downloadInitResult as { downloadId: string }).downloadId;

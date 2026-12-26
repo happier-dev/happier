@@ -1038,8 +1038,7 @@ describe('authorizeMachineRpcRequest', () => {
         authorizationToken: 'prepared-token', recipientPublicKeyBase64: 'recipient' } };
     try {
       expect(await authorizeMachineRpcRequest(request, boundary)).toEqual({ ok: true });
-      expect(await authorizeMachineRpcRequest({ ...request, params: { t: 'session_file_download_v1', path: '/private/file',
-        recipientPublicKeyBase64: Buffer.from(tweetnacl.box.keyPair().publicKey).toString('base64') } }, boundary))
+      expect(await authorizeMachineRpcRequest({ ...request, params: { t: 'session_file_download_v1', path: '/private/file' } }, boundary))
         .toEqual({ ok: true });
       for (const refused of [
         { ...request, machineAdmission: undefined },

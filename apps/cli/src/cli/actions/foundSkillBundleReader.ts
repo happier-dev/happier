@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 import { FoundSkillBundleV1Schema, FoundSkillDownloadRequestV1Schema, type FoundSkillBundleV1 } from '@happier-dev/protocol/prompts/library/skills/foundSkillTransferV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { readFoundSkillBundle, type FoundSkillReadOptions } from '@/prompts/skills/native/resolveFoundSkillDownloadSource';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 
@@ -9,8 +9,8 @@ export type FoundSkillMachineRpc = (machineId: string, method: string, payload: 
 const failure = z.strictObject({ success: z.literal(false), error: z.string(), code: z.optional(z.string()) });
 const initResponse = z.union([failure, z.strictObject({ success: z.literal(true), downloadId: z.string().check(z.minLength(1)),
   chunkSizeBytes: z.number().check(z.int(), z.positive()), sizeBytes: z.number().check(z.int(), z.nonnegative()), name: z.string() })]);
-const chunkResponse = z.union([failure, z.strictObject({ success: z.literal(true), payloadBase64: z.string(),
-  encryptedDataKeyEnvelopeBase64: z.string(), isLast: z.boolean() })]);
+const chunkResponse = z.union([failure, z.strictObject({ success: z.literal(true),
+  contentBase64: z.string().check(z.refine(value => readCanonicalPaddedBase64DecodedLength(value) !== null)), isLast: z.boolean() })]);
 const closeResponse = z.union([failure, z.strictObject({ success: z.literal(true) })]);
 function fail(code: string): never { throw Object.assign(new Error(code), { code }); }
 
@@ -24,9 +24,8 @@ export function createFoundSkillBundleReader(input: Omit<FoundSkillReadOptions, 
     if (input.machineId !== null && machineId === input.machineId) {
       return await readFoundSkillBundle({ request, home: input.home, agents: input.agents, signal });
     }
-    const recipient = createTransferRecipientKeyPair();
     const opened = initResponse.safeParse(await input.machineRPC(machineId, RPC_METHODS.DAEMON_PROMPT_ASSETS_DOWNLOAD_INIT,
-      { ...request, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 }, signal));
+      request, signal));
     if (!opened.success) return fail('invalid_transfer_response');
     if (!opened.data.success) return fail(opened.data.code ?? opened.data.error);
     const init = opened.data;
@@ -41,12 +40,7 @@ export function createFoundSkillBundleReader(input: Omit<FoundSkillReadOptions, 
           { downloadId: init.downloadId, index }, signal));
         if (!response.success) return fail('invalid_transfer_response');
         if (!response.data.success) return fail(response.data.code ?? response.data.error);
-        let chunk: Buffer;
-        try {
-          chunk = decryptEncryptedTransferChunkEnvelope({ transferId: init.downloadId, sequence: index,
-            payloadBase64: response.data.payloadBase64, encryptedDataKeyEnvelopeBase64: response.data.encryptedDataKeyEnvelopeBase64,
-            recipientSecretKeySeed: recipient.recipientSecretKeySeed });
-        } catch { return fail('invalid_transfer_response'); }
+        const chunk = Buffer.from(response.data.contentBase64, 'base64');
         sizeBytes += chunk.byteLength;
         // The source's declared length owns the transfer, including progress and completion.
         if (sizeBytes > init.sizeBytes || (!response.data.isLast && chunk.byteLength === 0)) return fail('invalid_transfer_response');

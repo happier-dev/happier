@@ -246,7 +246,6 @@ const rpcInvokeResponseSchema = z.strictObject({
 const rpcDescribeDownloadResponseSchema = z.strictObject({
   nextIndex: z.number().check(z.int(), z.nonnegative()),
   sizeBytes: z.number().check(z.int(), z.nonnegative()),
-  recipientPublicKeyBase64: z.optional(z.string()),
   manifestHash: z.optional(z.string()),
 });
 function nativePayloadSource(channel: FilesystemEffectChannel, response: z.infer<typeof sourceDescriptorSchema>): NativeFilesystemPayloadSource {

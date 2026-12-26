@@ -6,7 +6,7 @@ import type { BrowserIrohStream } from './endpointClient';
 import { createBrowserIrohHomeHttpRequester } from './homeTunnelHttp';
 import { createBytesPreviewSource } from '@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource';
 import { sessionAttachmentsUploadFile, type AttachmentsUploadConfig } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
-import { createTransferRecipientKeyPair } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { SessionAttachmentTransferContext } from '@/sync/domains/transfers/runtime/transferRuntime/families/sessionAttachmentTransfers';
 
 const nativeSinkSpy = vi.hoisted(() => ({
@@ -82,19 +82,23 @@ describe('W34-J Pass 5 UI Media Preview, Folder Upload & Browser Iroh Tunnel cos
     });
 
     it('resolves folder attachment entry sizes concurrently instead of 32 serial preflight awaits', async () => {
-        const recipient = createTransferRecipientKeyPair();
+        const attachmentBytes = new Uint8Array([1, 2, 3, 4]);
         const transferContext: SessionAttachmentTransferContext = {
             kind: 'sessionBound',
             sessionId: 's-w34j',
-            call: async <T,>(method: string): Promise<T> => {
+            call: async <T,>(method: string, request: unknown): Promise<T> => {
                 if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) {
                     return {
                         success: true,
                         uploadId: 'u1',
                         chunkSizeBytes: 1024,
                         expiresAt: Date.now() + 60_000,
-                        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
                     } as T;
+                }
+                if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) {
+                    const { contentBase64 } = request as { contentBase64: string };
+                    expect(decodeBase64(contentBase64)).toEqual(attachmentBytes);
+                    return { success: true } as T;
                 }
                 if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) {
                     return {
@@ -117,7 +121,7 @@ describe('W34-J Pass 5 UI Media Preview, Folder Upload & Browser Iroh Tunnel cos
         };
         const entries = Array.from({ length: 32 }, (_, index) => ({
             relativePath: `file-${index}.txt`,
-            source: { kind: 'memory' as const, name: `file-${index}.txt`, bytes: new Uint8Array([1, 2, 3, 4]) },
+            source: { kind: 'memory' as const, name: `file-${index}.txt`, bytes: attachmentBytes },
         }));
 
         const result = await sessionAttachmentsUploadFile({

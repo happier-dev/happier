@@ -273,7 +273,7 @@ describe('prepared transfer Home RPC carrier', () => {
     ] as const)('$name', async ({ artifactFamily, payloadKind }) => {
         const { DaemonPluginUiArtifactBytesReadResponseSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { createPluginArtifactDaemonSource } = await import('@/sync/domains/plugins/availability/artifactDaemonSource');
-        const { startFiniteTransfer } = await import('./transferChunkEncryption');
+        const { startFiniteTransfer } = await import('./finiteTransferCrypto');
         const { createTransferManifestHasher } = await import('./transferManifestHasher');
         const expectsFiles = payloadKind === 'valid' || payloadKind === 'native_home';
         const fileBytes = new Uint8Array(expectsFiles || payloadKind === 'cancelled' ? 4 * 1024 * 1024 : 1).fill(97);
@@ -437,7 +437,7 @@ describe('prepared transfer Home RPC carrier', () => {
         const manifestHash = `sha256:${Buffer.from(await crypto.subtle.digest('SHA-256', bytes.buffer)).toString('hex')}`;
         let closed = false;
         let sender: Awaited<ReturnType<typeof startFiniteTransfer>> | undefined;
-        const { startFiniteTransfer } = await import('./transferChunkEncryption');
+        const { startFiniteTransfer } = await import('./finiteTransferCrypto');
         respond = async request => {
             if (request.method === `${machineId}:${RPC_METHODS.STAT_FILE}`) {
                 return { ok: true, result: { success: true, exists: true, kind: 'file', sizeBytes: bytes.length } };
@@ -555,7 +555,7 @@ describe('prepared transfer Home RPC carrier', () => {
         const teardown = vi.fn();
         const uploadId = 'import / unicode-λ';
         const bytes = new Uint8Array([0, 255, 128, 10]);
-        const { createFiniteTransferRecipient, openFiniteTransfer } = await import('./transferChunkEncryption');
+        const { createFiniteTransferRecipient, openFiniteTransfer } = await import('./finiteTransferCrypto');
         const recipient = await createFiniteTransferRecipient();
         const received: number[] = [];
         respond = async request => {

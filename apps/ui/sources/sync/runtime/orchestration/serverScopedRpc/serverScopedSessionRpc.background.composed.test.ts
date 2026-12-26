@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -104,19 +105,25 @@ it('falls back to the scoped carrier when the focused credential retires before 
     expect(network!.requests.map(({ targetId, token }) => [targetId, token])).toEqual([[sessionId, active.token]]);
 });
 
-it('borrows the exact encrypted Session cipher installed by focused Sync hydration', async () => {
+it('protects attachment chunks with the encrypted Session RPC on a plaintext Machine', async () => {
     network = await installSessionOpsNetworkBoundary();
     const { Encryption } = await import('@/sync/encryption/encryption');
     const { encodeBase64 } = await import('@/encryption/base64');
     const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+    const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
     const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
     const { socketRpcCodec } = await import('@happier-dev/sync-client');
     const sessionId = 'warm-encrypted-session';
+    const machineId = 'machine-1';
     const secret = new Uint8Array(32).fill(27);
     const dataKey = new Uint8Array(32).fill(17);
     const account = await Encryption.create(secret);
-    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey,
-        recipientPublicKey: account.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64');
+    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session', suite: 'self', dataKey, contentRoot: deriveAccountContentRootV2(secret),
+        randomBytes: length => new Uint8Array(length).fill(3),
+    }), 'base64');
     await account.initializeSessions(new Map([[sessionId, dataKey]]));
     const daemon = account.getSessionEncryption(sessionId);
     if (!daemon) throw new Error('Real daemon Session cipher is unavailable');
@@ -128,8 +135,11 @@ it('borrows the exact encrypted Session cipher installed by focused Sync hydrati
     const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
     await setActiveServerId(active.id);
     await restoreConnectionToActiveServer(credentials);
+    const foregroundSocket = network.socketBoundaries.find(boundary =>
+        boundary.serverUrl === active.serverUrl && boundary.options.auth?.clientPurpose === 'sync')?.socket;
+    if (!foregroundSocket) throw new Error('Expected the focused Home socket');
     const path = `/v2/sessions/${sessionId}`;
-    const metadata = await daemon.encryptRaw({ path: '/repo', host: 'test' });
+    const metadata = await daemon.encryptRaw({ path: '/repo', host: 'test', machineId });
     const session = { id: sessionId, createdAt: 1, updatedAt: 2, seq: 0, active: true, activeAt: 2,
         encryptionMode: 'e2ee', dataEncryptionKey: envelope, metadataVersion: 1, metadata, agentStateVersion: 0,
         agentState: null, share: null };
@@ -137,20 +147,61 @@ it('borrows the exact encrypted Session cipher installed by focused Sync hydrati
     network.setHttpResponder(respondToSession);
     const { sync } = await import('@/sync/sync');
     await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId: active.id, hydrateMessages: false });
-    expect(storage.getState().sessions[sessionId]?.metadata?.path).toBe('/repo');
+    expect(storage.getState().sessions[sessionId]?.metadata).toMatchObject({ path: '/repo', machineId });
+    storage.getState().applyMachines([
+        createHydratedPlainMachineFixture({ id: machineId, accountId: active.accountId }),
+    ], false, { sourceServerId: active.id });
+    expect(storage.getState().machines[machineId]?.storageMode).toBe('plain');
+
+    const uploadMethod = RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK;
+    const previewMethod = RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK;
+    const fileText = 'private attachment bytes for the Session transport';
+    const contentBase64 = Buffer.from(fileText).toString('base64');
+    const uploadChunk = { uploadId: 'upload-1', index: 0, contentBase64 };
+    const previewRequest = { downloadId: 'preview-1', index: 0 };
+    const previewChunk = { success: true, contentBase64, isLast: true };
+    const upload = sync.getSessionAttachmentTransferContext(sessionId, {
+        purpose: 'attachmentUpload', target: { serverId: active.id, accountId: active.accountId, sessionId },
+    });
+    const preview = sync.getSessionAttachmentTransferContext(sessionId, { purpose: 'attachmentPreview' });
+    if (!upload || !preview) throw new Error('Expected Session attachment upload and preview carriers');
+
+    const content = { mode: 'e2ee' as const, cipher: daemon };
     network.resetRequests();
     network.setHttpResponder(respondToSession);
     network.setRpcAckResponder(async request => {
         expect(request.token).toBe(credentials.token);
-        if (typeof request.payload !== 'string') throw new Error('Expected encrypted Session RPC params');
-        const content = { mode: 'e2ee' as const, cipher: daemon };
-        const decoded = await socketRpcCodec.decodeRequestParams(content, request.payload, `${request.targetId}:${request.method}`);
-        return { ok: true, result: await socketRpcCodec.encodeResponse(content, decoded.params, decoded.callId) };
+        expect(request.targetId).toBe(sessionId);
+        const decoded = await socketRpcCodec.decodeRequestParams(content, request.payload, `${sessionId}:${request.method}`);
+        if (request.method === uploadMethod) {
+            expect(decoded.params).toEqual(uploadChunk);
+            return { ok: true, result: await socketRpcCodec.encodeResponse(content, { success: true }, decoded.callId) };
+        }
+        expect(request.method).toBe(previewMethod);
+        expect(decoded.params).toEqual(previewRequest);
+        const result = await socketRpcCodec.encodeResponse(content, previewChunk, decoded.callId);
+        expect(typeof result).toBe('string');
+        expect(result).not.toContain(fileText);
+        expect(result).not.toContain(contentBase64);
+        return { ok: true, result };
     });
-    const { sessionRpcWithServerAccountScope } = await import('./serverScopedSessionRpc');
-    await expect(sessionRpcWithServerAccountScope({
-        sessionId, scope: { serverId: active.id, accountId: active.accountId }, method: 'method-test', payload: { approved: true },
-    })).resolves.toEqual({ approved: true });
+
+    await expect(upload.call(uploadMethod, uploadChunk)).resolves.toEqual({ success: true });
+    await expect(preview.call(previewMethod, previewRequest)).resolves.toEqual(previewChunk);
+    const wireCalls = foregroundSocket.emitWithAck.mock.calls.filter(([event]) => event === SOCKET_RPC_EVENTS.CALL);
+    expect(wireCalls).toEqual([
+        [SOCKET_RPC_EVENTS.CALL, expect.objectContaining({
+            method: `${sessionId}:${uploadMethod}`, params: expect.any(String),
+            transferRouting: { t: 'session_attachment_upload_v1', sessionId, method: uploadMethod },
+        })],
+        [SOCKET_RPC_EVENTS.CALL, expect.objectContaining({
+            method: `${sessionId}:${previewMethod}`, params: expect.any(String),
+            transferRouting: { t: 'session_attachment_download_v1', sessionId, method: previewMethod },
+        })],
+    ]);
+    const uploadWire = JSON.stringify(wireCalls[0]?.[1]);
+    expect(uploadWire).not.toContain(fileText);
+    expect(uploadWire).not.toContain(contentBase64);
     expect(network.httpRequests.filter(({ method, url }) => method === 'GET' && new URL(url).pathname === path)).toEqual([]);
     expect(network.socketBoundaries).toEqual([]);
 });

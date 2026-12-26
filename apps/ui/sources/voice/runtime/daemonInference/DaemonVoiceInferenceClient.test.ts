@@ -19,7 +19,7 @@ import {
   DaemonVoiceInferenceSttStreamFinishRequestSchema,
   DaemonVoiceInferenceSttStreamStartRequestSchema,
 } from '@happier-dev/protocol/daemon/voiceInference';
-const { createTransferRecipientKeyPair } = await import("@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption");
+const { createTransferRecipientKeyPair } = await import("@/sync/domains/transfers/runtime/transferRuntime/plumbing/voiceTransferChunkEncryption");
 
 const daemonRpcResponder = vi.fn();
 

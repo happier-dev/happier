@@ -28,7 +28,7 @@ import {
     type MachineCarrierHttpLease,
     type MachineCarrierHttpRequester,
 } from './machineCarrierHttpLease';
-import { createEncryptedTransferChunkEnvelope, createFiniteUploadSender } from './transferChunkEncryption';
+import { createFiniteUploadSender } from './finiteTransferCrypto';
 
 export type ComposerMediaStageUploadRequest = Readonly<{
     t: 'composer_media_stage_upload_v1';
@@ -653,7 +653,7 @@ export async function prepareDirectImportSession(params: Readonly<{
             : { success: false, error: 'Direct import endpoints unavailable' });
     }
 
-    const format = preparedCapabilityOnly ? 'finite_manifest_v1' : selectTransferEnvelopeFormat();
+    const format = selectTransferEnvelopeFormat();
     const envelope = bindPreparedUploadEnvelope({ requiredFormat: format, recipientPublicKeyBase64, admission: preparedCarrier?.finiteAdmission });
     const transport = {
         baseUrls,
@@ -686,19 +686,7 @@ export async function prepareDirectImportSession(params: Readonly<{
 }
 
 export function createDirectImportChunkWriter(session: PreparedDirectImportSession) {
-    const finite = session.envelope.format === 'finite_manifest_v1'
-        ? createFiniteUploadSender(session, session.envelope.admission) : null;
-    return {
-        finite: finite !== null,
-        async prepareChunk(index: number, bytes: Uint8Array) {
-            return finite ? await finite.prepareChunk(index, bytes) : await createEncryptedTransferChunkEnvelope({
-                transferId: session.uploadId, sequence: index, payload: bytes, recipientPublicKeyBase64: session.recipientPublicKeyBase64,
-            });
-        },
-        async prepareFinalize() {
-            return await finite?.prepareFinalize();
-        },
-    };
+    return createFiniteUploadSender(session, session.envelope.admission);
 }
 
 async function putJson(url: string, input: Readonly<{

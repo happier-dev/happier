@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { renderHook } from '@/dev/testkit';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -60,23 +61,25 @@ describe('useAttachmentDraftManager (attachments.uploads)', () => {
         const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
         const { RpcError } = await import('@/sync/runtime/rpcErrors');
         const { uploadAttachmentDraftsToSession } = await import('./uploadAttachmentDraftsToSession');
-        const { createTransferRecipientKeyPair } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
         const { useAttachmentDraftManager } = await import('./useAttachmentDraftManager');
         const { projectAgentInputAttachmentRowItem } = await import('../agentInput/agentInputContracts');
-        const recipient = createTransferRecipientKeyPair();
         const errorCode = 'filesystem_identity_custody_unavailable';
         let refused = true;
         // Only the Session RPC transport is substituted; file reading, upload,
         // failure classification, draft custody and row projection remain real.
-        const call = vi.fn(async (method: string): Promise<unknown> => {
+        const call = vi.fn(async (method: string, request: unknown): Promise<unknown> => {
             if (refused) {
                 if (mode === 'throw') throw new RpcError('Private transport diagnostic', errorCode);
                 return { success: false, error: 'Private transport diagnostic', errorCode };
             }
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) return {
                 success: true, uploadId: 'upload-a', chunkSizeBytes: 3,
-                recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
             };
+            if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) {
+                const { contentBase64 } = request as { contentBase64: string };
+                expect(decodeBase64(contentBase64)).toEqual(new Uint8Array([1, 2, 3]));
+                return { success: true };
+            }
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) return {
                 success: true, path: '.uploads/file.txt', sizeBytes: 3, sha256: 'digest',
                 attachmentHandle: { v: 1, sessionId: 's1', id: 'upload-a' },
@@ -84,7 +87,7 @@ describe('useAttachmentDraftManager (attachments.uploads)', () => {
             return { success: true };
         });
         const transferContext = { kind: 'sessionBound' as const, sessionId: 's1',
-            call: async <T,>(method: string): Promise<T> => await call(method) as T };
+            call: async <T,>(method: string, request: unknown): Promise<T> => await call(method, request) as T };
         const config = { uploadLocation: 'workspace' as const, workspaceRelativeDir: '.uploads',
             vcsIgnoreStrategy: 'none' as const, vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 };
         const hook = await renderHook(() => useAttachmentDraftManager({ enabled: true, maxFileBytes: 1024 }));
@@ -102,7 +105,7 @@ describe('useAttachmentDraftManager (attachments.uploads)', () => {
             expect(projectAgentInputAttachmentRowItem(hook.getCurrent().agentInputAttachments[0]!)).toMatchObject({ status: 'error', errorCode });
             expect(hook.getCurrent().agentInputAttachments[0]?.error).not.toContain('Private transport diagnostic');
             // A non-retryable refusal settles without chunk work, cleanup or re-polling.
-            expect(call.mock.calls).toEqual([[RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT]]);
+            expect(call.mock.calls.map(([method]) => method)).toEqual([RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT]);
             refused = false;
             await act(async () => { await upload(); });
             expect(hook.getCurrent().getDraftsSnapshot()[0]).toMatchObject({ status: 'uploaded', error: undefined, errorCode: undefined });
@@ -112,8 +115,6 @@ describe('useAttachmentDraftManager (attachments.uploads)', () => {
     });
 
     it.each([true, false])('starts folder uploads at intake and checkpoints success=%s', async (success) => {
-        const { createTransferRecipientKeyPair } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
-        const recipient = createTransferRecipientKeyPair();
         const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
         let finish: ((value: unknown) => void) | undefined;
         const finalizing = new Promise<unknown>(resolve => { finish = resolve; });
@@ -121,7 +122,12 @@ describe('useAttachmentDraftManager (attachments.uploads)', () => {
         const call = vi.fn(async (method: string, request: unknown): Promise<unknown> => {
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) {
                 path = `.uploads/messages/m1/${(request as { relativePath: string }).relativePath}`;
-                return { success: true, uploadId: 'u1', chunkSizeBytes: 5, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
+                return { success: true, uploadId: 'u1', chunkSizeBytes: 5 };
+            }
+            if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) {
+                const { contentBase64 } = request as { contentBase64: string };
+                expect(decodeBase64(contentBase64)).toEqual(new Uint8Array(3));
+                return { success: true };
             }
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) {
                 const result = await finalizing as Record<string, unknown>;

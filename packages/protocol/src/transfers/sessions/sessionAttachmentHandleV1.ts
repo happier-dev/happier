@@ -17,7 +17,6 @@ export type SessionAttachmentHandleV1 = Readonly<z.infer<typeof SessionAttachmen
 export const SessionAttachmentDownloadInitRequestV1Schema = lazyZodSchema(() => z.strictObject({
     t: z.literal('session_attachment_download_v1'),
     attachmentHandle: SessionAttachmentHandleV1Schema,
-    recipientPublicKeyBase64: z.string().check(z.minLength(1)),
 }));
 
 export type SessionAttachmentDownloadInitRequestV1 = Readonly<z.infer<typeof SessionAttachmentDownloadInitRequestV1Schema>>;

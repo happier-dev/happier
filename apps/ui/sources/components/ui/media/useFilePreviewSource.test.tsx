@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 import type { ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { FilesystemDownloadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 
@@ -251,19 +252,15 @@ describe('useFilePreviewSource', () => {
             return { preview, uri: preview.getCurrent().uri! };
         };
 
-        /** The hosting daemon's Session RPC answers an attachment download; encryption and the file sink stay real. */
+        /** The hosting daemon's Session RPC answers an attachment download using the real file sink. */
         const answerSessionAttachment = async () => {
             const { sync } = await import('@/sync/sync');
-            const { createEncryptedTransferChunkEnvelope } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
-            let recipientPublicKeyBase64 = '';
-            const call = async <T,>(method: string, request: unknown): Promise<T> => {
+            const call = async <T,>(method: string): Promise<T> => {
                 if (method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT) {
-                    recipientPublicKeyBase64 = (request as { recipientPublicKeyBase64: string }).recipientPublicKeyBase64;
                     return { success: true, downloadId: 'private-download', chunkSizeBytes: 3, sizeBytes: 3, name: 'private.png' } as T;
                 }
                 if (method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK) return { success: true, isLast: true,
-                    ...await createEncryptedTransferChunkEnvelope({ transferId: 'private-download', sequence: 0,
-                        payload: new Uint8Array([1, 2, 3]), recipientPublicKeyBase64 }) } as T;
+                    contentBase64: encodeBase64(new Uint8Array([1, 2, 3])) } as T;
                 return { success: true } as T;
             };
             const context = vi.spyOn(sync, 'getSessionAttachmentTransferContext')

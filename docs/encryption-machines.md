@@ -1831,8 +1831,6 @@ before opening a local source to calculate its digest.
 With the protected writer profile active, Session handoff returns
 `transport_unavailable` when the admitted carrier cannot open. The admitted
 direct carrier serves that format for the agent bundle and managed seed.
-Same-Account classical relay and per-chunk envelope readers remain available
-under the predecessor profile.
 
 The headless filesystem client requires finite admission for downloads and
 copy source reads when the protected writer profile is active. It reports the
@@ -1843,42 +1841,34 @@ uploads, copy destinations, Composer media and Session attachments while
 the protected writer profile is active. If admission is unavailable, the UI
 aborts the staged import before reading or sending data.
 
-### Classic transfer routes
+### Ordinary file transfer RPCs (0.3 development)
 
-The App reads the exact Machine's finite publication before an ordinary
-prepared transfer. Found and Registry skill downloads, Composer media staging
-and inspection, and prepared Computer recordings already use that carrier.
-The publication declares support for the carrier. Each prepared operation
-supplies its own transfer recipient and admission.
+The App reads the exact Machine's finite publication before a prepared
+transfer. Found and Registry skill downloads, remote Composer media staging
+and inspection, and prepared Computer recordings use that carrier. Each
+prepared operation supplies its own transfer recipient and admission.
 
-The following users still reach the classic chunk format:
+Ordinary RPC uploads and downloads carry each chunk in the RPC payload.
+Session attachment uploads and previews through Session RPC follow the
+Session's encryption mode, including when an encrypted Session runs on a
+plaintext Machine. The Session attachment owner issues the opaque handle used
+for previews. Ordinary Machine RPC follows the addressed Machine's content
+mode. Requester-scoped remote Found skill reads and restore-file uploads use
+ordinary Machine RPC.
 
-- Session owners and guests upload attachments and preview them through the
-  Session RPC. Guests can lack the Machine inventory. A prepared Machine upload
-  returns a path. Session preview consumes an opaque handle issued by the
-  Session's attachment owner, and the prepared export has no handle request.
-  Moving the pair requires preserving the Session's requester and file custody.
-- Agents and CLI Actions read Found skills on another computer through their
-  requester-scoped Machine RPC. That caller has no finite publication in its
-  existing transfer input. Reads against its own computer use the local reader.
-- Voice users export captured diagnostic audio through the daemon's confirmed
-  artifact export. The prepared export has no request for that artifact and
-  confirmation. Legacy bundled speech inference audio also has its own stream
-  and result contract.
-- Deployment operators upload restore files through the restore-specific raw
-  Machine RPC. The restore Action consumes the resulting upload handle.
-- Older Apps and computers use their original bulk file, attachment and skill
-  RPCs. The Home retains the classic Machine relay for older computer-to-computer
-  handoff clients. A 0.2 endpoint uses the contracts it shipped. In particular,
-  its asset download uses an asset reference and its attachment upload returns
-  a path. The current Found bundle and Session attachment handle require their
-  own contracts. A daemon can also stage Composer media through a classic local
-  call whose bytes stay inside the process.
+Voice diagnostic exports, bundled speech file transfers, and speech-to-text
+audio uploads retain their existing encrypted chunk format. Authorized
+desktop peer HTTP on the same computer carries JSON parameters and results
+outside the Machine content envelope, so chunk encryption protects the audio
+at that boundary. When Home carries the Voice RPCs, the enclosing RPC follows
+the Machine's content mode.
 
-A recording of Home traffic for a classic transfer can expose the contents of
-files, attachments, skills and voice recordings if the classic key exchange and
-any enclosing transport encryption are later broken. File names and sizes
-follow the protection of the metadata envelope carrying them.
+TLS or Iroh protects the network connection. When Home carries an encrypted
+RPC, the chunk bytes are inside its end-to-end encrypted payload. Home can
+read the payload of a plain RPC it carries. Transfer metadata follows the
+protection of the message that carries it. In-process PCM staging and the
+daemon-local Composer media staging call keep their bytes local. Size, digest,
+order, resume and cancellation remain with their transfer owners.
 
 ## Machine metadata + daemon state
 

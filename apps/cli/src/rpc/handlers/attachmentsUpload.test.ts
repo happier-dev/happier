@@ -6,11 +6,6 @@ import { mkdtemp, readFile, rm, writeFile, mkdir } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { stat } from 'fs/promises';
-import {
-  createEncryptedTransferChunkEnvelope,
-  createTransferRecipientKeyPair,
-  decryptEncryptedTransferChunkEnvelope,
-} from '@happier-dev/transfers/node';
 
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 import { TransferSessionStore } from '@happier-dev/transfers/node';
@@ -21,24 +16,15 @@ import { restoreProcessEnv, snapshotProcessEnv } from '@/testkit/env/envSnapshot
 
 type Handler = (data: unknown) => Promise<unknown> | unknown;
 
-function createEncryptedUploadChunkRequest(input: Readonly<{
+function createUploadChunkRequest(input: Readonly<{
   uploadId: string;
   index: number;
   payload: Buffer;
-  recipientPublicKeyBase64: string;
 }>) {
-  const encryptedChunk = createEncryptedTransferChunkEnvelope({
-    transferId: input.uploadId,
-    sequence: input.index,
-    payload: input.payload,
-    recipientPublicKeyBase64: input.recipientPublicKeyBase64,
-  });
-
   return {
     uploadId: input.uploadId,
     index: input.index,
-    payloadBase64: encryptedChunk.payloadBase64,
-    encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
+    contentBase64: input.payload.toString('base64'),
   };
 }
 
@@ -305,7 +291,7 @@ describe('attachments upload (chunked)', () => {
         vcsIgnoreStrategy: 'git_info_exclude',
         vcsIgnoreWritesEnabled: true,
       });
-      expect(initRes).toMatchObject({ success: true, recipientPublicKeyBase64: expect.any(String) });
+      expect(initRes).toMatchObject({ success: true, uploadId: expect.any(String) });
 
       await expect(stat(join(workingDirectory, '.git'))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
@@ -355,7 +341,7 @@ describe('attachments upload (chunked)', () => {
         vcsIgnoreStrategy: 'git_info_exclude',
         vcsIgnoreWritesEnabled: true,
       });
-      expect(initRes).toMatchObject({ success: true, recipientPublicKeyBase64: expect.any(String) });
+      expect(initRes).toMatchObject({ success: true, uploadId: expect.any(String) });
 
       const excludeContents = await readFile(join(workingDirectory, '.git', 'info', 'exclude'), 'utf8');
       expect(excludeContents).toContain('# existing');
@@ -408,7 +394,7 @@ describe('attachments upload (chunked)', () => {
         vcsIgnoreStrategy: 'gitignore',
         vcsIgnoreWritesEnabled: true,
       });
-      expect(initRes).toMatchObject({ success: true, recipientPublicKeyBase64: expect.any(String) });
+      expect(initRes).toMatchObject({ success: true, uploadId: expect.any(String) });
 
       const ignoreContents = await readFile(join(workingDirectory, '.gitignore'), 'utf8');
       expect(ignoreContents).toContain('# existing');
@@ -468,13 +454,12 @@ describe('attachments upload (chunked)', () => {
           vcsIgnoreStrategy: 'none',
           vcsIgnoreWritesEnabled: false,
         });
-        expect(initResult).toMatchObject({ success: true, recipientPublicKeyBase64: expect.any(String) });
+        expect(initResult).toMatchObject({ success: true, uploadId: expect.any(String) });
 
-        expect(await chunk(createEncryptedUploadChunkRequest({
+        expect(await chunk(createUploadChunkRequest({
           uploadId: initResult.uploadId,
           index: 0,
           payload: Buffer.from('hello world', 'utf8'),
-          recipientPublicKeyBase64: initResult.recipientPublicKeyBase64,
         }))).toEqual({ success: true });
 
         const finalizeResult: any = await finalize({ uploadId: initResult.uploadId });
@@ -541,13 +526,12 @@ describe('attachments upload (chunked)', () => {
         vcsIgnoreStrategy: 'gitignore',
         vcsIgnoreWritesEnabled: true,
       });
-      expect(initResult).toMatchObject({ success: true, recipientPublicKeyBase64: expect.any(String) });
+      expect(initResult).toMatchObject({ success: true, uploadId: expect.any(String) });
 
-      expect(await chunk(createEncryptedUploadChunkRequest({
+      expect(await chunk(createUploadChunkRequest({
         uploadId: initResult.uploadId,
         index: 0,
         payload: Buffer.from('hello', 'utf8'),
-        recipientPublicKeyBase64: initResult.recipientPublicKeyBase64,
       }))).toEqual({ success: true });
 
       const finalizeResult: any = await finalize({ uploadId: initResult.uploadId });
@@ -615,15 +599,13 @@ describe('attachments upload (chunked)', () => {
         vcsIgnoreStrategy: 'git_info_exclude',
         vcsIgnoreWritesEnabled: true,
       });
-      expect(initResult).toMatchObject({ success: true, recipientPublicKeyBase64: expect.any(String) });
+      expect(initResult).toMatchObject({ success: true, uploadId: expect.any(String) });
 
-      const downloadRecipientKeyPair = createTransferRecipientKeyPair();
 
-      expect(await chunk(createEncryptedUploadChunkRequest({
+      expect(await chunk(createUploadChunkRequest({
         uploadId: initResult.uploadId,
         index: 0,
         payload: Buffer.from('hey', 'utf8'),
-        recipientPublicKeyBase64: initResult.recipientPublicKeyBase64,
       }))).toEqual({ success: true });
 
       const finalizeResult: any = await finalize({ uploadId: initResult.uploadId });
@@ -636,7 +618,6 @@ describe('attachments upload (chunked)', () => {
       const downloadInitResult: any = await downloadInit({
         t: 'session_file_download_v1',
         path: finalizeResult.path,
-        recipientPublicKeyBase64: downloadRecipientKeyPair.recipientPublicKeyBase64,
       });
       expect(downloadInitResult).toMatchObject({ success: true });
 
@@ -646,13 +627,7 @@ describe('attachments upload (chunked)', () => {
       });
       expect(downloadChunkResult).toMatchObject({ success: true, isLast: true });
       expect(
-        decryptEncryptedTransferChunkEnvelope({
-          transferId: downloadInitResult.downloadId,
-          sequence: 0,
-          payloadBase64: String(downloadChunkResult.payloadBase64 ?? ''),
-          encryptedDataKeyEnvelopeBase64: String(downloadChunkResult.encryptedDataKeyEnvelopeBase64 ?? ''),
-          recipientSecretKeySeed: downloadRecipientKeyPair.recipientSecretKeySeed,
-        }).toString('utf8'),
+        Buffer.from(String(downloadChunkResult.contentBase64 ?? ''), 'base64').toString('utf8'),
       ).toBe('hey');
       await expect(downloadFinalize({ downloadId: downloadInitResult.downloadId })).resolves.toEqual({ success: true });
     } finally {
@@ -660,7 +635,7 @@ describe('attachments upload (chunked)', () => {
     }
   });
 
-  it('fails closed before decrypt when an encrypted upload chunk exceeds the configured chunk size', async () => {
+  it('fails closed when an upload chunk exceeds the configured chunk size', async () => {
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-attach-chunk-too-large-'));
     const readAllowedDirs: { current: string[] } = { current: [] };
     const writeAllowedDirs: { current: string[] } = { current: [] };
@@ -702,17 +677,16 @@ describe('attachments upload (chunked)', () => {
         vcsIgnoreStrategy: 'none',
         vcsIgnoreWritesEnabled: false,
       });
-      expect(initResult).toMatchObject({ success: true, recipientPublicKeyBase64: expect.any(String) });
+      expect(initResult).toMatchObject({ success: true, uploadId: expect.any(String) });
 
       const decodedBytesDefinitelyTooLarge = configuration.filesTransferChunkBytes + 1000;
       const encodedChars = Math.ceil(decodedBytesDefinitelyTooLarge / 3) * 4;
-      const oversizedPayloadBase64 = 'A'.repeat(encodedChars);
+      const oversizedContentBase64 = 'A'.repeat(encodedChars);
 
       await expect(chunk({
         uploadId: initResult.uploadId,
         index: 0,
-        payloadBase64: oversizedPayloadBase64,
-        encryptedDataKeyEnvelopeBase64: 'AAAA',
+        contentBase64: oversizedContentBase64,
       })).resolves.toEqual({ success: false, error: 'Chunk exceeds configured chunk size' });
     } finally {
       await rm(workingDirectory, { recursive: true, force: true }).catch(() => {});

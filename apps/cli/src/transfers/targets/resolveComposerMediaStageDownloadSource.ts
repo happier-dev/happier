@@ -16,7 +16,6 @@ export type ComposerMediaStageDownloadInitRequest = Readonly<{
   handle: unknown;
   offset: unknown;
   maxBytes: unknown;
-  recipientPublicKeyBase64: unknown;
 }>;
 
 type ParsedComposerMediaStageDownloadRequest = Readonly<{
@@ -48,7 +47,6 @@ function readRequest(value: ComposerMediaStageDownloadInitRequest): ParsedCompos
     'handle',
     'offset',
     'maxBytes',
-    'recipientPublicKeyBase64',
     ...(value.sessionId === undefined ? [] : ['sessionId']),
   ]) || value.t !== 'composer_media_stage_inspect_v1') {
     return null;
@@ -70,7 +68,7 @@ function readRequest(value: ComposerMediaStageDownloadInitRequest): ParsedCompos
 /**
  * Resolves one bounded opaque-content inspection to the incumbent download
  * lifecycle. The private stage path stays inside the transfer owner; the
- * caller receives only encrypted download chunks.
+ * caller receives only the requested byte range.
  */
 export async function resolveComposerMediaStageDownloadSource(input: Readonly<{
   request: ComposerMediaStageDownloadInitRequest;

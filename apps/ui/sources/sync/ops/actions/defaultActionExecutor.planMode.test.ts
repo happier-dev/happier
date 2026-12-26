@@ -755,14 +755,12 @@ describe('default Action executor mode and catalog contracts', () => {
     let draftFiles = (): readonly AttachmentDraft[] => [];
     const previousAnswer = daemonAnswer;
     if (hasFiles) {
-      const { createTransferRecipientKeyPair } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
-      const recipient = createTransferRecipientKeyPair();
       daemonAnswer = ({ method, params }) => {
         const call = method.startsWith(`${sessionId}:`) ? method.slice(sessionId.length + 1) : method;
         sessionCalls.push(call);
         switch (call) {
           case RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT: return { success: true, uploadId: 'upload', chunkSizeBytes: 64,
-            recipientPublicKeyBase64: recipient.recipientPublicKeyBase64, expiresAt: Date.now() + 60_000 };
+            expiresAt: Date.now() + 60_000 };
           case RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK: return { success: true };
           case RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE: return { success: true, path: '/repo/.happier/uploads/note.txt',
             sizeBytes: 2, sha256: 'a'.repeat(64), attachmentHandle: handle };
@@ -890,13 +888,11 @@ describe('default Action executor mode and catalog contracts', () => {
     // The Session itself still runs: it holds the uploaded file and says what the message shows of it.
     const handle = { v: 1 as const, sessionId, id: 'issued-note' };
     const previousAnswer = daemonAnswer;
-    const { createTransferRecipientKeyPair } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
-    const recipient = createTransferRecipientKeyPair();
     let uploads = 0;
     daemonAnswer = ({ method, params }) => {
       const call = method.startsWith(`${sessionId}:`) ? method.slice(sessionId.length + 1) : method;
       if (call === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) return { success: true, uploadId: 'upload', chunkSizeBytes: 64,
-        recipientPublicKeyBase64: recipient.recipientPublicKeyBase64, expiresAt: Date.now() + 60_000 };
+        expiresAt: Date.now() + 60_000 };
       if (call === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK) return { success: true };
       if (call === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) {
         uploads += 1;

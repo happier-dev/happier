@@ -16,7 +16,7 @@ import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 
 import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryptoWorker/types';
-import { createFiniteTransferRecipient, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope, openFiniteTransfer } from './transferChunkEncryption';
+import { createFiniteTransferRecipient, openFiniteTransfer } from './finiteTransferCrypto';
 import { cleanupBulkTransferDestination } from './cleanupBulkTransferDestination';
 import { resolveBulkTransferJsonMaxBytes } from './resolveBulkTransferJsonMaxBytes';
 import type { BulkTransferFileDestination } from './bulkTransferFileDestination';
@@ -171,28 +171,11 @@ function isDirectTransferOpenResponse(value: unknown): value is DirectTransferOp
 }
 
 async function createDirectExportChunkReader(transferId: string, envelope: TransferEnvelope, signal?: AbortSignal) {
-    if (envelope.format === 'chunk_envelope_v1') {
-        const recipient = createTransferRecipientKeyPair();
-        return {
-            recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
-            chunkRecipientHeaders: { 'x-happier-transfer-recipient-public-key': recipient.recipientPublicKeyBase64 },
-            async acceptManifest(manifest: DirectTransferOpenResponse) {
-                if (manifest.encryptedDataKeyEnvelopeBase64 !== undefined) throw new Error('Direct export manifest has an unexpected key');
-            },
-            async openChunk(sequence: number, payloadBase64: string, envelope: string) {
-                if (!envelope) throw new Error('Direct export chunk returned no key');
-                return await decryptEncryptedTransferChunkEnvelope({ transferId, sequence, payloadBase64,
-                    encryptedDataKeyEnvelopeBase64: envelope, recipientSecretKeySeed: recipient.recipientSecretKeySeed });
-            },
-        };
-    }
     const { admission } = envelope;
     const recipient = await createFiniteTransferRecipient();
     let active: Awaited<ReturnType<typeof openFiniteTransfer>> | undefined;
-    const chunkRecipientHeaders: Record<string, string> = {};
     return {
         recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
-        chunkRecipientHeaders,
         async acceptManifest({ sizeBytes, encryptedDataKeyEnvelopeBase64, ...manifest }: DirectTransferOpenResponse) {
             if (sizeBytes === undefined || !encryptedDataKeyEnvelopeBase64) throw new Error('Direct export manifest has no finite transfer key');
             const exactManifest = { ...manifest, sizeBytes, encryptedDataKeyEnvelopeBase64 };
@@ -757,7 +740,6 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
                         {
                             method: 'GET',
                             headers: {
-                                ...chunkReader.chunkRecipientHeaders,
                                 ...(authorizationHeader ? { authorization: authorizationHeader } : {}),
                             },
                             credentials: 'same-origin',
@@ -1061,7 +1043,6 @@ export async function downloadBulkJsonPayloadViaDirectExport<TPayload>(params: R
                         {
                             method: 'GET',
                             headers: {
-                                ...chunkReader.chunkRecipientHeaders,
                                 ...(authorizationHeader ? { authorization: authorizationHeader } : {}),
                             },
                             credentials: 'same-origin',

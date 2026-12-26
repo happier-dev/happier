@@ -4,7 +4,6 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { createEncryptedTransferChunkEnvelope, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 
 import type { RpcHandler } from '@/api/rpc/types';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -43,13 +42,11 @@ describe('retained native filesystem RPC transfer', () => {
       };
       try {
         const bytes = Buffer.from('PGDMPnative-custom-archive');
-        const initialized = z.object({ success: z.literal(true), uploadId: z.string(), recipientPublicKeyBase64: z.string() })
+        const initialized = z.object({ success: z.literal(true), uploadId: z.string() })
           .parse(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
             { t: 'deployment_restore_upload_v1', environmentId: 'environment', sizeBytes: bytes.length }));
-        const encrypted = createEncryptedTransferChunkEnvelope({ transferId: initialized.uploadId, sequence: 0,
-          payload: bytes, recipientPublicKeyBase64: initialized.recipientPublicKeyBase64 });
         expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, { uploadId: initialized.uploadId, index: 0,
-          payloadBase64: encrypted.payloadBase64, encryptedDataKeyEnvelopeBase64: encrypted.encryptedDataKeyEnvelopeBase64 }))
+          contentBase64: bytes.toString('base64') }))
           .toEqual({ success: true });
         const finalized = await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, { uploadId: initialized.uploadId });
         expect(finalized).toMatchObject({ success: true, transferId: initialized.uploadId });
@@ -189,15 +186,12 @@ describe('retained native filesystem RPC transfer', () => {
       };
       try {
         const bytes = Buffer.from([0, 255, 128, 1]);
-        const uploaded = z.object({ success: z.literal(true), uploadId: z.string(), recipientPublicKeyBase64: z.string() }).parse(
+        const uploaded = z.object({ success: z.literal(true), uploadId: z.string() }).parse(
           await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, { t: 'session_file_upload_v1', path: 'owned.dat', sizeBytes: bytes.length, overwrite: false }));
         expect(registration.transferSessionStore.countUploadSessions()).toBe(1);
         receiptController.abort();
         context = { ...context, signal: new AbortController().signal };
-        const encrypted = createEncryptedTransferChunkEnvelope({ transferId: uploaded.uploadId, sequence: 0,
-          payload: bytes, recipientPublicKeyBase64: uploaded.recipientPublicKeyBase64 });
-        const chunk = { uploadId: uploaded.uploadId, index: 0, payloadBase64: encrypted.payloadBase64,
-          encryptedDataKeyEnvelopeBase64: encrypted.encryptedDataKeyEnvelopeBase64 };
+        const chunk = { uploadId: uploaded.uploadId, index: 0, contentBase64: bytes.toString('base64') };
         await expect(invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, chunk, { ...context,
           machineAdmission: context.machineAdmission ? { ...context.machineAdmission, actorAccountId: 'other-requester' } : undefined }))
           .resolves.toMatchObject({ success: false, errorCode: 'FILESYSTEM_TRANSFER_SCOPE_MISMATCH' });
@@ -210,14 +204,11 @@ describe('retained native filesystem RPC transfer', () => {
 
         receiptController = new AbortController();
         context = { ...createFilesystemOwnerRpcContext(), signal: receiptController.signal };
-        const recipient = createTransferRecipientKeyPair();
         const download = z.object({ success: z.literal(true), downloadId: z.string() }).parse(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT,
-          { t: 'session_file_download_v1', path: 'owned.dat', recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 }));
-        const received = z.object({ success: z.literal(true), payloadBase64: z.string(), encryptedDataKeyEnvelopeBase64: z.string(), isLast: z.literal(true) })
+          { t: 'session_file_download_v1', path: 'owned.dat' }));
+        const received = z.object({ success: z.literal(true), contentBase64: z.string(), isLast: z.literal(true) })
           .parse(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, { downloadId: download.downloadId, index: 0 }));
-        expect(decryptEncryptedTransferChunkEnvelope({ transferId: download.downloadId, sequence: 0,
-          payloadBase64: received.payloadBase64, encryptedDataKeyEnvelopeBase64: received.encryptedDataKeyEnvelopeBase64,
-          recipientSecretKeySeed: recipient.recipientSecretKeySeed })).toEqual(bytes);
+        expect(Buffer.from(received.contentBase64, 'base64')).toEqual(bytes);
         expect(preparations).toBe(2);
         refuseClose = true;
         const finalized = await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, { downloadId: download.downloadId });

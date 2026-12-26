@@ -268,11 +268,10 @@ vi.mock('expo-file-system', () => ({ File: class {
 } }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
-    const { createPluginArtifactTransferBoundary } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
+    const { createPluginArtifactTransferBoundary, isPluginArtifactTransferRpc } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
     const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
     const { resolvePortableServerIdentityForRoutingId } = await import('@/sync/domains/server/resolvePortableServerIdentityForRoutingId');
     const readArtifact: Parameters<typeof createPluginArtifactTransferBoundary>[0] = input => packaged.machineRpc(input);
-    const { handles } = createPluginArtifactTransferBoundary(readArtifact);
     const boundaries = new Map<string, ReturnType<typeof createPluginArtifactTransferBoundary>>();
     // The daemon seals a finite transfer for the Home and Account whose credential asked for it.
     async function readFiniteArtifact(input: Parameters<ReturnType<typeof createPluginArtifactTransferBoundary>['request']>[0]
@@ -288,7 +287,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
         return artifacts.request(input);
     }
     return createServerScopedMachineRpcBoundaryMock(async input => {
-        if (handles(input.method)) return readFiniteArtifact(input);
+        if (isPluginArtifactTransferRpc(input.method)) return readFiniteArtifact(input);
         const result = packaged.machineRpc(input);
         if (result === undefined) throw new Error('No daemon is reachable');
         // This replaces the transport. Decode raw daemon replies with the caller's ingress parser.

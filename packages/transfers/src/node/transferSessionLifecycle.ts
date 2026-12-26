@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 
-import { createEncryptedTransferChunkEnvelope, decryptEncryptedTransferChunkEnvelope } from './transferChunkEncryption.js';
+import { createEncryptedTransferChunkEnvelope, decryptEncryptedTransferChunkEnvelope } from './voiceTransferChunkEncryption.js';
 import { writeFileHandleFully } from './writeFileHandleFully.js';
 
 import { decodeUploadChunkBase64 } from './decodeUploadChunkBase64.js';
@@ -34,49 +34,57 @@ function getMaxEncryptedDataKeyEnvelopeBytes(value?: number): number {
         : DEFAULT_MAX_ENCRYPTED_DATA_KEY_ENVELOPE_BYTES;
 }
 
-export type TransferSessionLifecycle = Readonly<{
-    openUploadTransferSession<TResult>(input: Readonly<{
-        target: UploadTransferTarget<TResult> & Readonly<{ destPath: string }>;
-        sha256Expected?: string;
-        recipientSecretKeySeed?: Uint8Array;
-        recipientPublicKeyBase64?: string;
-    }>): Promise<UploadSessionHandle>;
-    writeUploadTransferChunk(input: Readonly<{
-        uploadId: string;
-        index: number;
-        contentBytes?: Uint8Array;
-        contentBase64?: string;
-        payloadBase64?: string;
-        encryptedDataKeyEnvelopeBase64?: string;
-    }>): Promise<Readonly<{ success: true } | { success: false; error: string }>>;
-    finalizeUploadTransferSession<TResult>(input: Readonly<{
-        uploadId: string;
-    }>): Promise<Readonly<
-        | { success: true; finalized: Extract<UploadTransferFinalizeResult<unknown>, { success: true }>; sha256: string }
-        | Extract<UploadTransferFinalizeResult<unknown>, { success: false }>
-    >>;
-    abortUploadTransferSession(input: Readonly<{ uploadId: string }>): Promise<Readonly<{ aborted: boolean }>>;
-    openDownloadTransferSession(input: Readonly<{
-        source: DownloadTransferSource;
-        recipientPublicKeyBase64?: string;
-    }>): Promise<DownloadSessionHandle>;
-    readDownloadTransferChunk(input: Readonly<{
-        downloadId: string;
-        index: number;
-    }>): Promise<Readonly<
-        | { success: true; contentBase64: string; isLast: boolean }
-        | { success: true; payloadBase64: string; encryptedDataKeyEnvelopeBase64: string; isLast: boolean }
-        | { success: false; error: string }
-    >>;
-    finalizeDownloadTransferSession(input: Readonly<{ downloadId: string }>): Promise<void>;
-    abortDownloadTransferSession(input: Readonly<{ downloadId: string }>): Promise<void>;
-}>;
-
-export function createTransferSessionLifecycle(params: Readonly<{
+type TransferSessionLifecycleOptions = Readonly<{
     store: TransferSessionStore;
     chunkSizeBytes: number;
     maxEncryptedDataKeyEnvelopeBytes?: number;
-}>): TransferSessionLifecycle {
+}>;
+
+type ReadDownloadChunk = Readonly<{ downloadId: string; index: number }>;
+type TransferChunkFailure = Readonly<{ success: false; error: string }>;
+type DownloadChunkResult<TChunk> = Readonly<{ success: true; isLast: boolean }> & TChunk;
+
+type UploadChunk = Readonly<{
+    uploadId: string;
+    index: number;
+    contentBytes?: Uint8Array;
+    contentBase64?: string;
+}>;
+
+type UploadOpen<TResult> = Readonly<{
+    target: UploadTransferTarget<TResult> & Readonly<{ destPath: string }>;
+    sha256Expected?: string;
+}>;
+
+export type TransferSessionLifecycle = ReturnType<typeof createTransferSessionLifecycle>;
+
+export function createTransferSessionLifecycle(params: Omit<TransferSessionLifecycleOptions, 'maxEncryptedDataKeyEnvelopeBytes'>) {
+    const lifecycle = createSharedTransferSessionLifecycle(params,
+        (bytes) => ({ contentBase64: bytes.toString('base64') }));
+    return {
+        ...lifecycle,
+        openUploadTransferSession: <TResult>({ target, sha256Expected }: UploadOpen<TResult>) =>
+            lifecycle.openUploadTransferSession({ target, sha256Expected }),
+        writeUploadTransferChunk: ({ uploadId, index, contentBytes, contentBase64 }: UploadChunk) =>
+            lifecycle.writeUploadTransferChunk({ uploadId, index, contentBytes, contentBase64 }),
+        openDownloadTransferSession: ({ source }: Readonly<{ source: DownloadTransferSource }>) =>
+            lifecycle.openDownloadTransferSession({ source }),
+    };
+}
+
+export function createVoiceTransferSessionLifecycle(params: TransferSessionLifecycleOptions) {
+    return createSharedTransferSessionLifecycle(params, (bytes, session, { downloadId, index }) => createEncryptedTransferChunkEnvelope({
+        transferId: downloadId,
+        sequence: index,
+        payload: bytes,
+        recipientPublicKeyBase64: session.recipientPublicKeyBase64!,
+    }));
+}
+
+function createSharedTransferSessionLifecycle<TChunk extends object>(
+    params: TransferSessionLifecycleOptions,
+    encodeDownloadChunk: (bytes: Buffer, session: DownloadSessionHandle, input: ReadDownloadChunk) => TChunk,
+) {
     const chunkSizeBytes = Math.max(1, Math.floor(params.chunkSizeBytes));
     const maxEncryptedDataKeyEnvelopeBytes = getMaxEncryptedDataKeyEnvelopeBytes(params.maxEncryptedDataKeyEnvelopeBytes);
     const uploadOperationTails = new Map<string, Promise<void>>();
@@ -196,14 +204,14 @@ export function createTransferSessionLifecycle(params: Readonly<{
                         return { success: false, error: 'Chunk exceeds configured chunk size' };
                     }
 
-                    const decodedBuffer = decodeUploadChunkBase64(contentBase64, { maxDecodedBytes: session.chunkSizeBytes });
+                    const decodedBuffer = decodeUploadChunkBase64(contentBase64);
                     if (!decodedBuffer) {
                         return { success: false, error: 'Invalid base64 content' };
                     }
                     buffer = decodedBuffer;
                 }
 
-                if (buffer.length > session.chunkSizeBytes) {
+                if ((session.recipientSecretKeySeed || input.contentBytes) && buffer.length > session.chunkSizeBytes) {
                     return { success: false, error: 'Chunk exceeds configured chunk size' };
                 }
                 if (session.receivedBytes + buffer.length > session.expectedSizeBytes) {
@@ -322,14 +330,7 @@ export function createTransferSessionLifecycle(params: Readonly<{
         });
     }
 
-    async function readDownloadTransferChunk(input: Readonly<{
-        downloadId: string;
-        index: number;
-    }>): Promise<Readonly<
-        | { success: true; contentBase64: string; isLast: boolean }
-        | { success: true; payloadBase64: string; encryptedDataKeyEnvelopeBase64: string; isLast: boolean }
-        | { success: false; error: string }
-    >> {
+    async function readDownloadTransferChunk(input: ReadDownloadChunk): Promise<DownloadChunkResult<TChunk> | TransferChunkFailure> {
         return await runSessionOperation(downloadOperationTails, input.downloadId, async () => {
             params.store.cleanupExpiredBestEffort();
             if (!input.downloadId) return { success: false, error: 'Missing downloadId' };
@@ -344,21 +345,7 @@ export function createTransferSessionLifecycle(params: Readonly<{
                 const remaining = session.sizeBytes - session.offset;
                 const readSize = Math.max(0, Math.min(session.chunkSizeBytes, remaining));
                 if (readSize === 0) {
-                    if (!session.recipientPublicKeyBase64) {
-                        return { success: true, contentBase64: '', isLast: true };
-                    }
-                    const encryptedChunk = createEncryptedTransferChunkEnvelope({
-                        transferId: input.downloadId,
-                        sequence: input.index,
-                        payload: Buffer.alloc(0),
-                        recipientPublicKeyBase64: session.recipientPublicKeyBase64,
-                    });
-                    return {
-                        success: true,
-                        payloadBase64: encryptedChunk.payloadBase64,
-                        encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
-                        isLast: true,
-                    };
+                    return { success: true, isLast: true, ...encodeDownloadChunk(Buffer.alloc(0), session, input) };
                 }
 
                 const buffer = Buffer.alloc(readSize);
@@ -378,21 +365,10 @@ export function createTransferSessionLifecycle(params: Readonly<{
                 session.offset += bytesRead;
                 session.nextIndex += 1;
                 params.store.refreshDownloadExpiry(input.downloadId);
-                const isLast = session.offset >= session.sizeBytes;
-                if (!session.recipientPublicKeyBase64) {
-                    return { success: true, contentBase64: slice.toString('base64'), isLast };
-                }
-                const encryptedChunk = createEncryptedTransferChunkEnvelope({
-                    transferId: input.downloadId,
-                    sequence: input.index,
-                    payload: slice,
-                    recipientPublicKeyBase64: session.recipientPublicKeyBase64,
-                });
                 return {
                     success: true,
-                    payloadBase64: encryptedChunk.payloadBase64,
-                    encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
-                    isLast,
+                    isLast: session.offset >= session.sizeBytes,
+                    ...encodeDownloadChunk(slice, session, input),
                 };
             } finally {
                 activeOperation.release();
@@ -444,14 +420,10 @@ export async function openUploadTransferSession<TResult>(params: Readonly<{
     lifecycle: TransferSessionLifecycle;
     target: UploadTransferTarget<TResult> & Readonly<{ destPath: string }>;
     sha256Expected?: string;
-    recipientSecretKeySeed?: Uint8Array;
-    recipientPublicKeyBase64?: string;
 }>): Promise<UploadSessionHandle> {
     return await params.lifecycle.openUploadTransferSession({
         target: params.target,
         sha256Expected: params.sha256Expected,
-        recipientSecretKeySeed: params.recipientSecretKeySeed,
-        recipientPublicKeyBase64: params.recipientPublicKeyBase64,
     });
 }
 
@@ -460,15 +432,11 @@ export async function writeUploadTransferChunk(params: Readonly<{
     uploadId: string;
     index: number;
     contentBase64?: string;
-    payloadBase64?: string;
-    encryptedDataKeyEnvelopeBase64?: string;
 }>): Promise<Readonly<{ success: true } | { success: false; error: string }>> {
     return await params.lifecycle.writeUploadTransferChunk({
         uploadId: params.uploadId,
         index: params.index,
         contentBase64: params.contentBase64,
-        payloadBase64: params.payloadBase64,
-        encryptedDataKeyEnvelopeBase64: params.encryptedDataKeyEnvelopeBase64,
     });
 }
 
@@ -492,11 +460,9 @@ export async function abortUploadTransferSession(params: Readonly<{
 export async function openDownloadTransferSession(params: Readonly<{
     lifecycle: TransferSessionLifecycle;
     source: DownloadTransferSource;
-    recipientPublicKeyBase64?: string;
 }>): Promise<DownloadSessionHandle> {
     return await params.lifecycle.openDownloadTransferSession({
         source: params.source,
-        recipientPublicKeyBase64: params.recipientPublicKeyBase64,
     });
 }
 
@@ -506,7 +472,6 @@ export async function readDownloadTransferChunk(params: Readonly<{
     index: number;
 }>): Promise<Readonly<
     | { success: true; contentBase64: string; isLast: boolean }
-    | { success: true; payloadBase64: string; encryptedDataKeyEnvelopeBase64: string; isLast: boolean }
     | { success: false; error: string }
 >> {
     return await params.lifecycle.readDownloadTransferChunk({

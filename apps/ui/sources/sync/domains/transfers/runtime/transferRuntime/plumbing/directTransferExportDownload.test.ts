@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { resetRuntimeFetch, runtimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
-import { createFiniteTransferRecipient, openFiniteTransfer, startFiniteTransfer } from './transferChunkEncryption';
+import { createFiniteTransferRecipient, openFiniteTransfer, startFiniteTransfer } from './finiteTransferCrypto';
 import { createBufferedTransferDestination } from '../carriers/createBufferedTransferDestination';
 import { downloadBulkPayloadViaDirectExportToDestination as downloadAdmittedBytes, downloadBulkJsonPayloadViaDirectExport as downloadJsonBytes } from './directTransferExportDownload';
 import { copyPreparedFilesystemFile as copyAdmittedBytes } from './preparedFilesystemCopy';

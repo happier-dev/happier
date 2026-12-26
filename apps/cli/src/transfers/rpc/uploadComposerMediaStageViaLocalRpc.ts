@@ -4,7 +4,6 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 
 import type { RpcHandlerInvoker } from '@/api/rpc/types';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
 
 export type ComposerMediaStageUploadCarrierResult =
   | Readonly<{ success: true; handle: ComposerContentHandleV1 }>
@@ -16,7 +15,6 @@ export type ComposerMediaStageUploadCarrierResult =
 type ComposerMediaStageUploadInitSuccess = Readonly<{
   uploadId: string;
   chunkSizeBytes: number;
-  recipientPublicKeyBase64: string;
 }>;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -27,19 +25,15 @@ function readInitSuccess(value: unknown): ComposerMediaStageUploadInitSuccess | 
   if (!isRecord(value) || value.success !== true) return null;
   const uploadId = typeof value.uploadId === 'string' ? value.uploadId.trim() : '';
   const chunkSizeBytes = value.chunkSizeBytes;
-  const recipientPublicKeyBase64 = typeof value.recipientPublicKeyBase64 === 'string'
-    ? value.recipientPublicKeyBase64.trim()
-    : '';
   if (
     !uploadId
     || typeof chunkSizeBytes !== 'number'
     || !Number.isSafeInteger(chunkSizeBytes)
     || chunkSizeBytes <= 0
-    || !recipientPublicKeyBase64
   ) {
     return null;
   }
-  return { uploadId, chunkSizeBytes, recipientPublicKeyBase64 };
+  return { uploadId, chunkSizeBytes };
 }
 
 function isTransferSuccess(value: unknown): boolean {
@@ -161,20 +155,13 @@ export async function uploadBytesViaLocalRpc(input: Readonly<{
     for (let index = 0, offset = 0; offset < input.bytes.byteLength; index += 1) {
       if (input.signal?.aborted) return { success: false, code: 'aborted' };
       const chunkLength = Math.min(initialized.chunkSizeBytes, input.bytes.byteLength - offset);
-      const payload = Buffer.from(input.bytes.subarray(offset, offset + chunkLength));
-      const encrypted = createEncryptedTransferChunkEnvelope({
-        transferId: uploadId,
-        sequence: index,
-        payload,
-        recipientPublicKeyBase64: initialized.recipientPublicKeyBase64,
-      });
+      const contentBase64 = Buffer.from(input.bytes.subarray(offset, offset + chunkLength)).toString('base64');
       const wroteChunk = await input.rpc.invokeLocal(
         RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
         {
           uploadId,
           index,
-          payloadBase64: encrypted.payloadBase64,
-          encryptedDataKeyEnvelopeBase64: encrypted.encryptedDataKeyEnvelopeBase64,
+          contentBase64,
         },
         input.signal ? { signal: input.signal } : undefined,
       );
