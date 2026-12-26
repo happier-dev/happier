@@ -40,7 +40,21 @@ const cipher = encryption.getMachineEncryption('machine-1');
 if (!cipher) throw new Error('Expected initialized Machine encryption');
 const content = { mode: 'e2ee' as const, cipher };
 let home: Awaited<ReturnType<typeof boundary.addHome>>;
-const publishedMachine = { id: 'machine-1', managedMachineRef: null, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null } satisfies MachinePublishedRowV1;
+const publishedMachine = {
+    id: 'machine-1',
+    managedMachineRef: null,
+    metadata: null,
+    metadataVersion: 0,
+    daemonState: null,
+    daemonStateVersion: 0,
+    dataEncryptionKey: null,
+    access: {
+        custodian: { accountId: 'account-a', displayName: 'Test Account' },
+        role: 'manage',
+        resourceMode: 'e2ee',
+        accessState: 'ready',
+    },
+} satisfies MachinePublishedRowV1;
 
 async function decodeRequest(request: SessionOpsRpcRequest) {
     return await socketRpcCodec.decodeRequestParams(content, request.payload, `${request.targetId}:${request.method}`);
