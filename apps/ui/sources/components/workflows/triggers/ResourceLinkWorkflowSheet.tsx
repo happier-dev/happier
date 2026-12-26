@@ -3,6 +3,7 @@ import { View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 
+import { formatExactTurnAutomationError } from '@/components/automations/automationErrorFormatting';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import {
   ValueFieldSelect,
@@ -24,6 +25,7 @@ import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '@/comp
 import { t } from '@/text';
 
 import { isExactTurnWorkflowTrigger, type ExactTurnWorkflowTrigger } from './exactTurnWorkflowTrigger';
+import { readCurrentExactTurnWorkflowTrigger } from './readCurrentExactTurnWorkflowTrigger';
 import { formatTriggerSummary } from './formatTriggerSummary';
 import { TRIGGER_POPOVER_WIDTH } from './TriggerPopover';
 import { TriggerPluginEventRows } from './TriggerPluginEventRows';
@@ -99,7 +101,7 @@ export function ResourceLinkWorkflowSheet(
   const [workflow, setWorkflow] = React.useState<string | null>(null);
   const [whenId, setWhenId] = React.useState<string | null>(null);
   const [when, setWhen] = React.useState<ResourceWorkflowTriggerStartOption['when'] | null>(null);
-  const [failure, setFailure] = React.useState<string | null>(null);
+  const [failure, setFailure] = React.useState<{ message: string; recovery?: { trigger: ExactTurnWorkflowTrigger; label: string } } | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
   // Setting up an Event is the sheet's own next step (as in the trigger popover): one sheet, one footer at a time.
   const [eventEditing, setEventEditing] = React.useState(false);
@@ -248,24 +250,33 @@ export function ResourceLinkWorkflowSheet(
         props.onLinked();
         return;
       }
-      setFailure(
-        result.phase === 'declined'
-          ? null
-          : t(
-              result.phase === 'sharing'
-                ? 'workflows.triggers.link.shareFailed'
-                : 'workflows.triggers.link.linkFailed',
-              {
-                reason:
-                  'error' in result
-                    ? formatWorkflowProblemMessage(result.error)
-                    : '',
-              },
-            ),
-      );
+      if (result.phase === 'declined') return;
+      const exactTurnError = result.phase === 'link' && exactTurn ? formatExactTurnAutomationError(result.error) : undefined;
+      setFailure({
+        message: t(
+          result.phase === 'sharing'
+            ? 'workflows.triggers.link.shareFailed'
+            : 'workflows.triggers.link.linkFailed',
+          { reason: exactTurnError?.message ?? formatWorkflowProblemMessage(result.error) },
+        ),
+        ...(exactTurnError?.kind === 'stale' && exactTurn
+          ? { recovery: { trigger: exactTurn, label: exactTurnError.action } } : {}),
+      });
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const recovery = failure?.recovery;
+  const recover = () => {
+    if (!recovery || link.draft?.trigger !== recovery.trigger) return;
+    const trigger = readCurrentExactTurnWorkflowTrigger(recovery.trigger, props.accountLifetime);
+    if (!trigger) {
+      setFailure({ ...failure, message: t('automations.exactTurn.unavailable') });
+      return;
+    }
+    setDraft({ ...link.draft, trigger });
+    setFailure(null);
   };
 
   return (
@@ -362,6 +373,7 @@ export function ResourceLinkWorkflowSheet(
                   searchPlaceholder={t('workflows.triggers.link.findWorkflow')}
                   onSelect={(id) => {
                     setWorkflow(id);
+                    setFailure(null);
                     draftFor(id, when, choice?.relation === 'event' ? choice : undefined);
                   }}
                 />
@@ -472,13 +484,13 @@ export function ResourceLinkWorkflowSheet(
               </TrackRow>
             ) : null}
             {failure ? (
-              <Text
-                variant="meta"
-                testID="resource-link-failure"
-                style={styles.failure}
-              >
-                {failure}
+              <Text variant="meta" testID="resource-link-failure" style={styles.failure} accessibilityLiveRegion="polite">
+                {failure.message}
               </Text>
+            ) : null}
+            {recovery && link.draft?.trigger === recovery.trigger ? (
+              <RoundButton size="small" display="inverted" testID="resource-link-use-current-turn"
+                title={recovery.label} onPress={recover} />
             ) : null}
           </View>
           </ListPresentationProvider>

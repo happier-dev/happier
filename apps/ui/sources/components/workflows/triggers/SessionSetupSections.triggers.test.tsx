@@ -30,7 +30,7 @@ import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/pr
 
 import { createDeferred, createSessionFixture, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowAutomationTriggerDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -219,6 +219,10 @@ const automationHttp = vi.fn(async (url: URL, init?: RequestInit): Promise<Respo
   }
   if (url.pathname === '/v3/automations' && method === 'POST') {
     const input = AutomationDefinitionCreateRequestSchema.parse(JSON.parse(String(init?.body)));
+    const staleTurn = input.triggers.some(({ trigger }) => trigger.kind === 'sessionLifecycle'
+      && trigger.policy.kind === 'currentTurn'
+      && trigger.policy.sourceTurnId !== fixtureSession.latestTurnId);
+    if (staleTurn) return Response.json({ error: 'sourceTurnNotCurrent' }, { status: 400 });
     const row = AutomationDefinitionDetailSchema.parse({ id: input.automationId, name: input.name,
       description: input.description ?? null, enabled: input.enabled, workflowDefinitionId: input.workflowDefinitionId ?? null,
       scopeSessionId: input.scopeSessionId ?? null, targetType: null, existingSessionId: null,
@@ -1235,6 +1239,94 @@ describe('the Session Info page Automations section', () => {
         subject: { kind: 'session', serverId: home.serverId, sessionId: 'session-1' },
         policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' } }) })] } });
   });
+  it.each(['a new', 'an existing'] as const)('uses the exact Session shortcut and explicitly adopts a newer turn for %s Workflow', async destination => {
+    const { buildExactTurnAutomationRouteParams, readExactActiveParentTurn } =
+      await import('@/components/automations/sessionLifecycle/exactTurnAutomationPrefill');
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => fixtureAccountId, encryptionMode: 'plain' });
+    setRuntimeFetch(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v2/sessions/access-grants/list' && init?.method === 'POST') {
+        return Response.json({
+          visibility: 'complete',
+          owner: { kind: 'account', accountId: fixtureAccountId, firstName: null, lastName: null, username: null, avatarUrl: null },
+          primaryTeamId: null,
+          grants: [],
+          effectiveAccess: { v: 1, level: 'owner', sources: [], capabilities: createSessionAccessFixture().capabilities },
+        });
+      }
+      if ((url.pathname === '/v1/artifacts' && init?.method === 'POST')
+        || (url.pathname.startsWith('/v1/artifacts/') && artifacts.read(url.pathname.split('/')[3] ?? ''))) {
+        const response = await artifacts.handle(url.pathname + url.search, init);
+        if (response) return response;
+      }
+      return workflowHttp.request(input, init);
+    });
+    const saved = destination === 'an existing' ? await createWorkflowDefinition({
+      definitionId: '10000000-0000-4000-8000-000000000002', metadata: { title: 'Follow up on the turn' }, definition,
+    }) : null;
+    if (saved) {
+      workflowInventory = WorkflowDefinitionListResultV1Schema.parse({ definitions: [{
+        kind: 'workflow-definition.v1', definitionId: saved.definitionId, revision: saved.revision,
+        metadata: { title: 'Follow up on the turn' },
+        ownerAccountId: fixtureAccountId, access: 'owner', contentStatus: 'available',
+        stepCount: 1, triggers: [], nextRunAt: null,
+      }] });
+    }
+    const publishTurn = async (latestTurnId: string) => {
+      fixtureSession = { ...fixtureSession, latestTurnId, latestTurnStatus: 'in_progress' };
+      await act(async () => { getStorage().getState().applySessions([fixtureSession]); });
+    };
+    await publishTurn('turn-a');
+    const prefill = readExactActiveParentTurn(getStorage().getState().sessions['session-1']);
+    if (!prefill) throw new Error('Expected the Session header to have an exact turn');
+    routeParams.current = buildExactTurnAutomationRouteParams(prefill);
+    const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
+    await vi.waitFor(() => expect(screen.findByTestId('workflow-builder')).not.toBeNull());
+
+    let saveId = 'workflow-builder-save';
+    if (saved) {
+      await screen.pressByTestIdAsync('workflow-builder-link-existing');
+      const pick = `resource-link-pick:${saved.definitionId}`;
+      await vi.waitFor(() => expect(screen.findByTestId(pick)).not.toBeNull());
+      await screen.pressByTestIdAsync(pick);
+      saveId = 'resource-link-submit';
+    } else {
+      await screen.pressByTestIdAsync('workflow-builder-sentence-add-step');
+      const finish = () => screen.findAll(node => typeof node.props.testID === 'string'
+        && node.props.testID.endsWith(':option:workflow-builder-sentence-add-step-menu-finish')
+        && typeof node.props.onPress === 'function').at(-1);
+      await vi.waitFor(() => expect(finish()).toBeDefined());
+      await act(async () => finish()?.props.onPress());
+    }
+    await vi.waitFor(() => expect(screen.findByTestId(saveId)?.props.disabled).toBe(false));
+    await publishTurn('turn-b');
+
+    const attempts = () => automationHttp.mock.calls
+      .filter(([url, init]) => url.pathname === '/v3/automations' && init?.method === 'POST')
+      .map(([, init]) => AutomationDefinitionCreateRequestSchema.parse(JSON.parse(String(init?.body))));
+    await screen.pressByTestIdAsync(saveId);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('automations.exactTurn.staleBody'));
+    expect(attempts()).toHaveLength(1);
+    expect(attempts()[0]).toMatchObject({ workflowDefinitionId: expect.any(String), scopeSessionId: 'session-1', triggers: [{ trigger: {
+      kind: 'sessionLifecycle', events: ['parentTurnCompleted'], policy: { kind: 'currentTurn', sourceTurnId: 'turn-a' },
+    } }] });
+    expect(rows).toEqual([]);
+
+    const recoverId = saved ? 'resource-link-use-current-turn' : 'workflow-builder-use-current-turn';
+    await screen.pressByTestIdAsync(recoverId);
+    expect(attempts()).toHaveLength(1);
+    await screen.pressByTestIdAsync(saveId);
+    await vi.waitFor(() => expect(rows).toHaveLength(1));
+    expect(attempts()).toHaveLength(2);
+    expect(attempts()[1]?.workflowDefinitionId).toBe(attempts()[0]?.workflowDefinitionId);
+    if (saved) expect(attempts()[1]?.workflowDefinitionId).toBe(saved.definitionId);
+    expect(rows[0]?.triggers).toMatchObject([{ kind: 'sessionLifecycle', events: ['parentTurnCompleted'],
+      policy: { kind: 'currentTurn', sourceTurnId: 'turn-b' } }]);
+  });
+
   describe('when the session Machine is offline', () => {
     function failReads() {
       failAutomationReads = true;

@@ -137,7 +137,7 @@ import { WorkflowMissingDefinitionState } from './WorkflowMissingDefinitionState
 import { WorkflowEditorCurrentContext } from './WorkflowEditorCurrentContext';
 import { WorkflowExamplesSection } from '../library/WorkflowExamplesSection';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
-import { useWorkflowTriggerEditing } from '../triggers/useWorkflowTriggerEditing';
+import { useWorkflowTriggerEditing, type WorkflowTriggerSaveFailure } from '../triggers/useWorkflowTriggerEditing';
 import { useWorkflowApprovalStarts } from '../triggers/useWorkflowApprovalStarts';
 import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, isWorkflowTriggerDraftDirty, projectWorkflowTriggerEvents, projectWorkflowTriggerRows, readWorkflowTriggerDispatch, WorkflowTriggerSnapshotRestoreError, type WorkflowTriggerSetContextDraft } from '../triggers/workflowTriggerDraft';
 import { formatTriggerResultDecides } from '../triggers/formatTriggerSummary';
@@ -725,7 +725,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     /** When this editor last saved (for "Saved just now"); `null` after opening a revision. */
     const [savedAtMs, setSavedAtMs] = React.useState<number | null>(null);
     /** The last explicit Save's failure, stated in the save status until the next Save. */
-    const [saveFailure, setSaveFailure] = React.useState<string | null | undefined>(undefined);
+    const [saveFailure, setSaveFailure] = React.useState<string | WorkflowTriggerSaveFailure | null | undefined>(undefined);
     // Every host-carried intent goes through the page's own command gate, so
     // it can never bypass the reason the page shows beside the visible action.
     const editorCommandsRef = React.useRef<WorkflowEditorCommands | null>(null);
@@ -1778,7 +1778,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     return { status: 'refused', reason: 'draft_retired' };
                 }
                 if (typeof triggerOutcome === 'object') {
-                    setSaveFailure(triggerOutcome.message);
+                    setSaveFailure(triggerOutcome);
                     if (triggerOutcome.approval) return triggerOutcome.approval;
                 }
                 if (memoryResult.status === 'rejected') throw memoryResult.reason;
@@ -2407,11 +2407,32 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return workflowEditorSnapshotsEqual(value, cached.draft);
     }, [hasDescription, isSaved]);
     const draftIsEmpty = useWorkflowEditorSelector(draftStore, selectDraftIsEmpty);
+    const onChangeTriggerDraft = useEventCallback((next: React.ComponentProps<typeof WorkflowTriggerSection>['draft']) => {
+        return editMountedDraft({ expectedDraftRevision: history.getRevision(), settings: { triggers: triggers.captureSnapshot(next) } }, t('workflows.editor.history.triggers'));
+    });
     const readLatestChange = history.readLatestChange;
     const saveStatus = React.useMemo((): WorkflowSaveStatusState => {
         if (cancelAutomationCheck !== null) return { kind: 'checkingAutomations', onCancel: cancelAutomationCheck };
         if (savePending) return { kind: 'saving' };
-        if (saveFailure !== undefined && routeDraftDirty) return { kind: 'failed', reason: saveFailure };
+        if (saveFailure !== undefined && routeDraftDirty) {
+            if (saveFailure === null || typeof saveFailure === 'string') return { kind: 'failed', reason: saveFailure };
+            const recovery = saveFailure.recovery;
+            return { kind: 'failed', reason: saveFailure.message, ...(recovery === undefined ? {} : {
+                recovery: {
+                    label: recovery.label,
+                    onPress: () => {
+                        const next = recovery.readDraftWithCurrentTurn();
+                        if (!next) {
+                            setSaveFailure({ ...saveFailure, message: t('automations.exactTurn.unavailable') });
+                            return;
+                        }
+                        if (onChangeTriggerDraft(next).status === 'applied') {
+                            setSaveFailure(undefined);
+                        }
+                    },
+                },
+            }) };
+        }
         if (routeDraftDirty) return { kind: 'unsaved' };
         if (saved === null) return { kind: draftIsEmpty ? 'notSaved' : 'unsaved' };
         // Discard asks no confirmation; while its history entry is the one Undo would reverse, the
@@ -2429,7 +2450,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return { kind: 'saved', savedAtMs, ...(savedByAgent ? { byAgent: true } : {}), ...(discarded ? { discarded: true } : {}),
             ...(comparison === undefined ? {} : { agentComparison: comparison }) };
     }, [agentRevision, cancelAutomationCheck, discardUndoLabel, draftIsEmpty, readLatestChange, routeDraftDirty, saveFailure, savePending,
-        saved, savedAtMs, savedByAgent]);
+        saved, savedAtMs, savedByAgent, onChangeTriggerDraft]);
 
     /**
      * Re-run the edited draft from the debugged occurrence, reusing eligible results through Run admission.
@@ -2937,9 +2958,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (current) snapshotRef.current = { ...current, triggers: triggers.captureSnapshot(undefined, {
             triggerId: seed.triggerId, revision: seed.expectedTriggerRevision, trigger,
         }) };
-    });
-    const onChangeTriggerDraft = useEventCallback((next: React.ComponentProps<typeof WorkflowTriggerSection>['draft']) => {
-        editMountedDraft({ expectedDraftRevision: history.getRevision(), settings: { triggers: triggers.captureSnapshot(next) } }, t('workflows.editor.history.triggers'));
     });
     // More settings' Priority, Concurrency limit, and Q11 Post a summary are the trigger set's context: one trigger-draft edit, one Undo step.
     const onChangeTriggerDispatch = useEventCallback((patch: Pick<WorkflowTriggerSetContextDraft, 'priority' | 'maxActiveRuns'>) => {

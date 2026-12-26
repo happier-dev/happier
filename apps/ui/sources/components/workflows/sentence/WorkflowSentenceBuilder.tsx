@@ -295,6 +295,10 @@ function WorkflowSentenceBuilderBody(
                 {sentence.failed}
               </Text>
             )}
+            {sentence.recovery ? (
+              <RoundButton size="small" display="inverted" testID={`${TEST_ID}-use-current-turn`}
+                title={sentence.recovery.label} onPress={sentence.recovery.onPress} />
+            ) : null}
             {scheduleNotice ? <Text>{scheduleNotice}</Text> : null}
             <RoundButton
               size="small"

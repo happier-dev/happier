@@ -23,7 +23,7 @@ import { useWorkflowEditorAccountMemory } from '../screens/useWorkflowEditorAcco
 import { createWorkflowEditorReadable, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
 import { useWorkflowEditorHistory, workflowEditorSnapshotsEqual, type WorkflowEditorHistoryControls } from '../editor/useWorkflowEditorHistory';
 import { parseMountedWorkflowDraftMutation, saveMountedWorkflowDraft, saveWorkflowEditorDefinition, type PendingWorkflowDefinitionCreate, type WorkflowEditorSavedRevision } from '../editor/saveWorkflowEditorDefinition';
-import { useWorkflowTriggerEditing, type WorkflowTriggerEditing } from '../triggers/useWorkflowTriggerEditing';
+import { useWorkflowTriggerEditing, type WorkflowTriggerEditing, type WorkflowTriggerSaveFailure } from '../triggers/useWorkflowTriggerEditing';
 import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, projectWorkflowTriggerEvents, WorkflowTriggerSnapshotRestoreError, type WorkflowTriggerSnapshot } from '../triggers/workflowTriggerDraft';
 import { createWorkflowTriggerIncompleteSeed, EMPTY_WORKFLOW_TRIGGER_INCOMPLETE, projectWorkflowDraftIncompleteTriggers } from '../triggers/workflowTriggerStarts';
 import { enrollWorkflowNativeTriggers } from '../triggers/prepareWorkflowNativeTrigger';
@@ -96,7 +96,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
     const pendingCreate = React.useRef<PendingWorkflowDefinitionCreate | null>(null);
     const savingRef = React.useRef(false);
     const [saving, setSaving] = React.useState(false);
-    const [failed, setFailed] = React.useState<string | null>(null);
+    const [failed, setFailed] = React.useState<string | WorkflowTriggerSaveFailure | null>(null);
     const accountMemory = useWorkflowEditorAccountMemory(source.lifetime, { workspaceRefs: false });
     // Draft-local authorship belongs in Undo/Redo, never in the saved workflow's schema.
     const nameEdited = React.useRef(false);
@@ -223,7 +223,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
             }
             const outcome = await triggers.save(persisted.definitionId, isCurrent, caller, operation, preparedDraft);
             if (!isCurrent()) return { status: 'refused', reason: 'draft_retired' };
-            if (typeof outcome === 'object') { setFailed(outcome.message); return { status: 'refused', reason: outcome.code ?? 'trigger_save_failed' }; }
+            if (typeof outcome === 'object') { setFailed(outcome); return { status: 'refused', reason: outcome.code ?? 'trigger_save_failed' }; }
             return { status: 'applied' };
         } catch (error) {
             // An unmounted sentence has no surface for its Save failure.
@@ -347,6 +347,27 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
             return { status: history.getRevision() === revision ? 'unchanged' : 'applied', draftRevision: history.getRevision() };
         },
     };
+    const changeTriggerDraft = (next: WorkflowTriggerEditing['draft']) => {
+        const before = readSnapshot();
+        const snapshot = triggers.captureSnapshot(next);
+        const after = { ...before, triggers: snapshot, draft: before.nameEdited ? before.draft : nameForTriggers(before.draft, snapshot) };
+        if (history.record(before, after, t('workflows.editor.history.edited'))) {
+            triggers.setDraft(next);
+            source.store.set(after.draft);
+        }
+    };
+    const recovery = typeof failed === 'object' && failed !== null && failed.recovery ? {
+        label: failed.recovery.label,
+        onPress: () => {
+            const next = failed.recovery?.readDraftWithCurrentTurn();
+            if (!next) {
+                setFailed({ ...failed, message: t('automations.exactTurn.unavailable') });
+                return;
+            }
+            changeTriggerDraft(next);
+            setFailed(null);
+        },
+    } : undefined;
     return { startContext: source.intent.startContext, draftStore: source.store, onChange, get step() { return readStep(); }, get operands() { return readStep()?.input ?? {}; },
         changeStep, changeOperand, project, changeProject: next => {
             const before = readSnapshot();
@@ -355,15 +376,8 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
                 projectRef.current = next;
                 setProject(next);
             }
-        }, triggers: { ...triggers, setDraft: next => {
-            const before = readSnapshot();
-            const snapshot = triggers.captureSnapshot(next);
-            const after = { ...before, triggers: snapshot, draft: before.nameEdited ? before.draft : nameForTriggers(before.draft, snapshot) };
-            if (history.record(before, after, t('workflows.editor.history.edited'))) {
-                triggers.setDraft(next);
-                source.store.set(after.draft);
-            }
-        } }, history: history.controls, save, saveFromUi, discardFromUi, draftActions, saving, failed, saved,
+        }, triggers: { ...triggers, setDraft: changeTriggerDraft }, history: history.controls, save, saveFromUi, discardFromUi, draftActions,
+        saving, failed: typeof failed === 'string' ? failed : failed?.message ?? null, recovery, saved,
         openInEditor: () => {
             if (source.lifetime === null) return null;
             const { step: _step, definition: _definition, project: _project, trigger: _trigger, eventSeed: _eventSeed, nativeEvent: _nativeEvent, payloadSchema: _payloadSchema,

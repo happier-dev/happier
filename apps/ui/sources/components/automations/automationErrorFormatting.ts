@@ -8,16 +8,16 @@ export type AutomationErrorPresentation = Readonly<{
 }>;
 
 /** The same Session registration refusal may arrive directly or through a Workflow Action. */
-export function formatExactTurnAutomationError(error: unknown): AutomationErrorPresentation | undefined {
+export function formatExactTurnAutomationError(error: unknown): (AutomationErrorPresentation & { kind: 'stale' | 'unavailable' }) | undefined {
     const cause = error instanceof WorkflowActionError && error.failure?.errorCode === 'ineligible_state'
         ? error.failure.failureCause : undefined;
     const reason = error instanceof AutomationApiError ? error.code
         : cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined;
     if (reason === 'sourceTurnNotCurrent' || reason === 'sourceTurnNotInProgress') {
-        return { message: t('automations.exactTurn.staleBody'), action: t('automations.exactTurn.useCurrentTurn') };
+        return { kind: 'stale', message: t('automations.exactTurn.staleBody'), action: t('automations.exactTurn.useCurrentTurn') };
     }
     if (reason === 'sourceTurnUnavailable' || reason === 'sourceSessionUnavailable') {
-        return { message: t('automations.exactTurn.unavailable'), action: t('errors.tryAgain') };
+        return { kind: 'unavailable', message: t('automations.exactTurn.unavailable'), action: t('errors.tryAgain') };
     }
     return undefined;
 }

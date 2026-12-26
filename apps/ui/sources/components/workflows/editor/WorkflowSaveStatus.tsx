@@ -61,7 +61,7 @@ export type WorkflowSaveStatusState =
     /** `discarded`: the saved version is back because edits were just discarded, and Undo can restore them. */
     | Readonly<{ kind: 'saved'; savedAtMs: number | null; byAgent?: boolean; discarded?: boolean;
         agentComparison?: Omit<WorkflowSaveComparisonProps, 'testID' | 'nowMs' | 'basis'> }>
-    | Readonly<{ kind: 'failed'; reason: string | null }>
+    | Readonly<{ kind: 'failed'; reason: string | null; recovery?: Readonly<{ label: string; onPress: () => void }> }>
     | Readonly<{ kind: 'conflict'; conflict: WorkflowSaveConflict }>;
 
 const MINUTE_MS = 60_000;
@@ -627,6 +627,10 @@ export function WorkflowSaveStatus(props: Readonly<{
                         label={t('workflows.editor.undo')}
                         onPress={props.onUndo}
                     />
+                ) : null}
+                {state.kind === 'failed' && state.recovery ? (
+                    <StatusAction testID={`${testIDPrefix}-use-current-turn`} label={state.recovery.label}
+                        onPress={state.recovery.onPress} />
                 ) : null}
                 {state.kind === 'failed' && props.onSave !== undefined ? (
                     <StatusAction

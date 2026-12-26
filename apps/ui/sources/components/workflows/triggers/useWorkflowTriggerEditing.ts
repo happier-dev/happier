@@ -8,6 +8,7 @@ import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
+import { formatExactTurnAutomationError } from '@/components/automations/automationErrorFormatting';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { publishWorkflowPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -22,6 +23,8 @@ import {
     updateWorkflowTrigger,
 } from '@/sync/domains/workflows/workflowTriggerActions';
 
+import { isExactTurnWorkflowTrigger } from './exactTurnWorkflowTrigger';
+import { readCurrentExactTurnWorkflowTrigger } from './readCurrentExactTurnWorkflowTrigger';
 import { formatTriggerSetSentence, formatTriggerSummary } from './formatTriggerSummary';
 import { EMPTY_WORKFLOW_TRIGGER_INCOMPLETE, type WorkflowTriggerIncomplete } from './workflowTriggerStarts';
 import {
@@ -46,7 +49,13 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { accountWorkflowTriggerSets, matchesWorkflowTriggerQuery, workflowTriggerQueryKey } from '@/sync/domains/workflows/workflowTriggerQuery';
 
 /** A trigger Save that did not land: the words the save status shows, cause included. */
-export type WorkflowTriggerSaveFailure = Readonly<{ kind: 'failed'; message: string; code?: string; approval?: ActionApprovalRequestCreatedResult }>;
+export type WorkflowTriggerSaveFailure = Readonly<{
+    kind: 'failed';
+    message: string;
+    code?: string;
+    approval?: ActionApprovalRequestCreatedResult;
+    recovery?: Readonly<{ label: string; readDraftWithCurrentTurn: () => WorkflowTriggerDraft | null }>;
+}>;
 
 export type WorkflowTriggerScheduleModeChoices = Readonly<Record<string, true>>;
 export type WorkflowTriggerScheduleModes = Readonly<{
@@ -362,9 +371,26 @@ export function useWorkflowTriggerEditing(params: Readonly<{
             const failedId = remaining.removes[0] ?? Object.keys(remaining.updates)[0];
             const failedTrigger = failedId === undefined ? remaining.adds[0]?.trigger
                 : remaining.updates[failedId]?.trigger ?? captured.set?.triggers.find(row => row.id === failedId);
-            const cause = formatWorkflowProblemMessage(outcome.error);
+            const exactTurnError = formatExactTurnAutomationError(outcome.error);
+            const failedAdd = failedId === undefined ? remaining.adds[0] : undefined;
+            const recovery = exactTurnError?.kind === 'stale' && failedAdd && isExactTurnWorkflowTrigger(failedAdd.trigger)
+                && lifetime && 'scope' in lifetime
+                ? {
+                    label: exactTurnError.action,
+                    readDraftWithCurrentTurn: () => {
+                        if (!mounted.current || identityRef.current !== captured.identity) return null;
+                        const draft = stateRef.current.draft;
+                        const row = draft.adds.find(add => add.clientId === failedAdd.clientId);
+                        if (!row || !isExactTurnWorkflowTrigger(row.trigger)
+                            || !sameStrictJsonValue(row.trigger, failedAdd.trigger, { omitUndefinedObjectMembers: true })) return null;
+                        const trigger = readCurrentExactTurnWorkflowTrigger(row.trigger, lifetime);
+                        return trigger ? { ...draft, adds: draft.adds.map(add => add === row ? { ...row, trigger } : add) } : null;
+                    },
+                } : undefined;
+            const cause = exactTurnError?.message ?? formatWorkflowProblemMessage(outcome.error);
             const changedSet = outcome.set !== null && (captured.set === null || outcome.set.revision !== captured.set.revision);
             return { kind: 'failed',
+                ...(recovery === undefined ? {} : { recovery }),
                 ...(outcome.error instanceof WorkflowActionError && outcome.error.code !== null ? { code: outcome.error.code } : {}),
                 message: changedSet && failedTrigger !== undefined
                     ? t('workflows.triggers.editor.someTriggersSaved', { trigger: formatTriggerSummary(failedTrigger), cause })
