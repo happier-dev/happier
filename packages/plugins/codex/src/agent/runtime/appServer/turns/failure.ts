@@ -261,10 +261,11 @@ function projectCodexAppServerFailureCause(
   structuredTurnResponse = false,
 ): CodexFailureCause {
   const httpTurnResponse = cause.phase === 'turn' && cause.httpStatus !== undefined;
+  const typedTurnResponse = structuredTurnResponse || (cause.phase === 'turn' && cause.failureReason === 'usage_limit');
   const vendorPreview = vendorMessage
     ? projectPluginFailureText(new Error(vendorMessage)).slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
     : undefined;
-  if (!isCodexAppServerStartupPhase(cause.phase) && !applicationRejection && !startupDetails && !httpTurnResponse && !structuredTurnResponse) {
+  if (!isCodexAppServerStartupPhase(cause.phase) && !applicationRejection && !startupDetails && !httpTurnResponse && !typedTurnResponse) {
     return vendorPreview ? { ...cause, providerErrorMessage: vendorPreview } : cause;
   }
   // Keep the admitted thread/start message separate from structured response data and raw diagnostics.
@@ -288,7 +289,7 @@ function projectCodexAppServerFailureCause(
       : undefined;
   return {
     ...facts,
-    ...(structuredTurnResponse && !httpTurnResponse && !applicationRejection && !startupDetails && requestId
+    ...(typedTurnResponse && !httpTurnResponse && !applicationRejection && !startupDetails && requestId
       ? { requestId } : {}),
     ...(safeCode === undefined ? {} : { providerErrorCode: safeCode }),
     ...(preview ? { providerErrorMessage: preview } : {}),
