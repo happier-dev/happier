@@ -17063,6 +17063,7 @@ settingsSession: {
         errors: {
             missingMachineTarget: 'Aquesta sessió no té un objectiu de màquina.',
             sessionNotRunning: "Aquesta sessió no s’està executant. Reprèn-la i torna a obrir el terminal.",
+            sharedSessionFolder: "Només el propietari de la sessió pot obrir un terminal en aquesta carpeta. En un ordinador compartit amb tu, obre’n un al teu propi projecte.",
             rpcTargetUnavailable: 'El RPC de la màquina no està disponible per a aquesta màquina.',
             machineUnreachable: 'No es pot arribar a la màquina.',
             disabled: 'El suport de terminal està desactivat per la configuració del dimoni. Activa’l i reinicia el dimoni.',

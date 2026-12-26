@@ -16,6 +16,7 @@ const COPY_BY_ERROR_CODE: Record<string, TerminalErrorCopy> = {
     outcome_unknown: { bodyKey: 'machines.terminals.openUnknown' },
     session_not_running: { bodyKey: 'terminalEmbedded.errors.sessionNotRunning' },
     terminal_missing_machine_target: { bodyKey: 'terminalEmbedded.errors.missingMachineTarget' },
+    terminal_shared_session_folder: { bodyKey: 'terminalEmbedded.errors.sharedSessionFolder' },
     terminal_rpc_target_unavailable: { bodyKey: 'terminalEmbedded.errors.rpcTargetUnavailable' },
     terminal_machine_unreachable: { bodyKey: 'terminalEmbedded.errors.machineUnreachable' },
     terminal_disabled: { bodyKey: 'terminalEmbedded.errors.disabled' },

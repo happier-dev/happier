@@ -17848,6 +17848,7 @@ settingsSession: {
     errors: {
       missingMachineTarget: "Cette session n’a pas de machine cible.",
       sessionNotRunning: "Cette session n’est pas en cours d’exécution. Reprends-la, puis rouvre le terminal.",
+      sharedSessionFolder: "Seul le propriétaire de la session peut ouvrir un terminal dans ce dossier. Sur un ordinateur partagé avec toi, ouvres-en un dans ton propre projet.",
       rpcTargetUnavailable: "Le RPC machine est indisponible pour cette machine.",
       machineUnreachable: "Machine injoignable.",
       disabled: "Le support du terminal est désactivé par la configuration du daemon. Active-le et redémarre le daemon.",

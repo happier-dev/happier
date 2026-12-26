@@ -18196,6 +18196,7 @@ settingsSession: {
     errors: {
       missingMachineTarget: "Questa sessione non ha una macchina di destinazione.",
       sessionNotRunning: "Questa sessione non è in esecuzione. Riprendila, poi apri di nuovo il terminale.",
+      sharedSessionFolder: "Solo il proprietario della sessione può aprire un terminale in questa cartella. Su un computer condiviso con te, aprine uno nel tuo progetto.",
       rpcTargetUnavailable: "RPC della macchina non disponibile per questa macchina.",
       machineUnreachable: "La macchina non è raggiungibile.",
       disabled: "Il supporto terminale è disabilitato nella configurazione del daemon. Abilitalo e riavvia il daemon.",

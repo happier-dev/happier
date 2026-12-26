@@ -6,6 +6,8 @@ import { useSessionMachineReachability } from '@/components/sessions/model/useSe
 import { useSessionMachineDisplayTarget, useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
 import { useMachineTerminalSession } from '@/hooks/machine/useMachineTerminalSession';
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { useSessionSelector } from '@/sync/store/hooks';
 import type { SessionTerminalMode } from './sessionTerminalMode';
 import { isTerminalTargetReadOnly } from './terminalAttachment';
 
@@ -61,5 +63,9 @@ export function useSessionEmbeddedTerminalPty(params: Readonly<{
         memberId: params.memberId,
         terminalRef: params.terminalRef,
     });
-    return { ...controller, machineId };
+    // A guest is never told the owner's folder, so this is a refusal to explain, not a broken Session.
+    const guest = useSessionSelector(sessionTargetSessionId, params.serverId, session => session !== null
+        && isSessionAccessRecipient(session.access, session.accessLevel));
+    const error = guest && controller.error === 'terminal_missing_machine_target' ? 'terminal_shared_session_folder' : controller.error;
+    return { ...controller, error, machineId };
 }

@@ -18071,6 +18071,7 @@ settingsSession: {
             projectSetupEffectChanged: "Die Einrichtung dieses Projekts hat sich geändert. Prüfe sie erneut, bevor du ein Terminal startest.",
             missingMachineTarget: 'Dieser Session fehlt ein Zielrechner.',
             sessionNotRunning: "Diese Session läuft nicht. Setze sie fort und öffne das Terminal dann erneut.",
+            sharedSessionFolder: "Nur der Besitzer der Session kann in diesem Ordner ein Terminal öffnen. Auf einem mit dir geteilten Computer öffnest du eines in deinem eigenen Projekt.",
             rpcTargetUnavailable: 'Rechner-RPC ist für diesen Rechner nicht verfügbar.',
             machineUnreachable: 'Der Rechner ist nicht erreichbar.',
             disabled: 'Die Terminal-Unterstützung ist in der Daemon-Konfiguration deaktiviert. Aktiviere sie und starte den Daemon neu.',

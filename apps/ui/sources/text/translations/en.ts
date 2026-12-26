@@ -20201,6 +20201,7 @@ const enTerminalEmbedded = {
   errors: {
     missingMachineTarget: 'This session is missing a machine target.',
     sessionNotRunning: "This Session isn’t running. Resume it, then open the terminal again.",
+    sharedSessionFolder: "Only the Session’s owner can open a terminal in this folder. On a computer shared with you, open one in your own Project.",
     rpcTargetUnavailable: 'Machine RPC is unavailable for this machine.',
     machineUnreachable: 'Machine is unreachable.',
     disabled:

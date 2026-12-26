@@ -17799,6 +17799,7 @@ settingsSession: {
     errors: {
       missingMachineTarget: "Ta sesja nie ma ustawionego celu maszyny.",
       sessionNotRunning: "Ta sesja nie jest uruchomiona. Wznów ją, a potem ponownie otwórz terminal.",
+      sharedSessionFolder: "Tylko właściciel sesji może otworzyć terminal w tym folderze. Na udostępnionym Ci komputerze otwórz go we własnym projekcie.",
       rpcTargetUnavailable: "RPC maszyny jest niedostępne dla tej maszyny.",
       machineUnreachable: "Nie można połączyć się z maszyną.",
       disabled: "Obsługa terminala jest wyłączona w konfiguracji demona. Włącz ją i uruchom ponownie demona.",
