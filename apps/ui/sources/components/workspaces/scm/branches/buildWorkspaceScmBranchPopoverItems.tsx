@@ -65,7 +65,7 @@ export function buildWorkspaceScmBranchPopoverItems(input: Readonly<{
     const worktreeItems: SelectableMenuItem[] = [];
     const glyph = (name: React.ComponentProps<typeof Icon>['name']) => <Icon name={name} size={15} color={input.checkIconColor} />;
     const startCategory = t('sessionGitBranches.category.start');
-    const waitsForMachine = input.hasMachineTarget ? null : t('surfaceState.unreachable.title');
+    const waitsForMachine = input.hasMachineTarget ? null : t('pluginSurfaces.state.unreachable.title');
 
     if (input.canCreateWorktrees) {
         worktreeItems.push({

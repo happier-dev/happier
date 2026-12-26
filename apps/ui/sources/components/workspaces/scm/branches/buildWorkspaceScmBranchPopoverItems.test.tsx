@@ -74,7 +74,7 @@ describe('buildWorkspaceScmBranchPopoverItems (Git lab BR)', () => {
             hasMachineTarget, worktreeRows: [{ path: '/repo/.dev/worktree/dev', branch: 'dev' }] });
         expect(worktreeItems.find(({ id }) => id === 'worktree:remove:/repo/.dev/worktree/dev')?.disabled).toBe(!hasMachineTarget);
         // Each row that waits for the computer says so.
-        const waiting = worktreeItems.filter(({ subtitle }) => subtitle === 'surfaceState.unreachable.title').map(({ id }) => id);
+        const waiting = worktreeItems.filter(({ subtitle }) => subtitle === 'pluginSurfaces.state.unreachable.title').map(({ id }) => id);
         expect(waiting).toEqual(hasMachineTarget ? []
             : ['worktree:create-current-branch', 'worktree:prune', 'worktree:remove:/repo/.dev/worktree/dev']);
     });
