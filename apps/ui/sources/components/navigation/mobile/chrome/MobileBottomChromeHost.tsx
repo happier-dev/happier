@@ -37,10 +37,10 @@ import {
 } from '@/components/workspaceCockpit/session/sessionCockpitState';
 import { parseSessionPaneUrlState, serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 
-import { PhoneMainAppTabBar, usePhoneLauncherDestinationPinned } from '@/components/appShell/destinations/PhoneDestinationsMenu';
+import { PhoneMainAppTabBar } from '@/components/appShell/destinations/PhoneDestinationsMenu';
 import { useCockpitTabBarHeight } from './bars/CockpitTabBar';
 import { keepsPhoneMainTabBar, resolveCurrentAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
-import { useCompactAppDestinations } from '@/components/appShell/destinations/useCompactAppDestinations';
+import { useCompactAppDestinations, usePhoneLauncherDestinationPinned } from '@/components/appShell/destinations/useCompactAppDestinations';
 import { PHONE_HOME_ROUTE } from '@/components/navigation/shell/PhoneHomeLogoButton';
 import { useMainAppTabState } from './MainAppTabStateProvider';
 import { isWorkflowsTabRoutePathname, resolveMainTabPressRoute, resolveMobileBottomChromeModel } from './resolveMobileBottomChromeModel';
@@ -163,8 +163,7 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
     const sectionPage = anchorPathname === PHONE_HOME_ROUTE
         || (routeDestination !== null && typeof anchorPathname === 'string'
             && keepsPhoneMainTabBar(routeDestination, anchorPathname, destinationPinned));
-    // The root route is shared by the tabs, so the remembered tab answers there; any other page is its own destination,
-    // and on one that isn't on the bar (More's Home included) no tab claims to be here.
+    // The root route is shared by the tabs, so the remembered tab answers there; every other page selects its own destination.
     const selectedDestinationId = anchorPathname === '/' ? null : routeDestination?.id ?? (sectionPage ? PHONE_HOME_ROUTE : null);
     const model = resolveMobileBottomChromeModel({
         isAuthenticated: auth.isAuthenticated,

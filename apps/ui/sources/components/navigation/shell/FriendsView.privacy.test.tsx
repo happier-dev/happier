@@ -21,11 +21,10 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const previous = storage.getState();
 beforeEach(async () => { await homes.reset(); });
 
-// People is a main screen (owner 11-10): the tab bar is its way around, so its title row draws no Back on a phone.
-it('draws no Back on the People main screen on a phone', async () => {
+it('draws Back while People is a temporary phone destination', async () => {
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}><FriendsView /></InjectedAuthProvider>);
     expect(screen.findByTestId('people-page')).not.toBeNull();
-    expect(screen.findHostByTestId('people:back')).toBeNull();
+    expect(screen.findHostByTestId('people:back')).not.toBeNull();
 });
 
 it('leaves the pending account recovery reminder on Home when visiting People', async () => {

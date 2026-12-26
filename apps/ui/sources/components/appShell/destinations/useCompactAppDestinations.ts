@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { useLocalSetting } from '@/sync/domains/state/storage';
+import { readNavigationPlacementPreferences, resolveNavigationPlacements, type NavigationPlacement, type NavigationSurfacePlacementsV1 } from '@/sync/domains/settings/navigationPlacement';
 import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
@@ -86,6 +88,18 @@ export function useOpenUnscopedExternalSessionsBrowse(): (() => void) | undefine
     const browse = destinations.find(destination => destination.id === BROWSE_EXISTING_SESSIONS_DESTINATION_ID
         && destination.availability === 'available');
     return React.useMemo(() => browse ? () => { activate(browse); } : undefined, [activate, browse]);
+}
+
+export function phoneLauncherDefaultPlacement(destination: CompactAppDestination): NavigationPlacement {
+    // Contextual pages wait in Customize. Settings is a main screen like the others (owner 11-10): in More until pinned.
+    return destination.contextual ? 'hidden' : 'overflow';
+}
+
+/** The chrome consumes the same placement decision as its launcher, without subscribing to other choices. */
+export function usePhoneLauncherDestinationPinned(destination: CompactAppDestination | null): boolean {
+    return useLocalSetting('navigationSurfacePlacementsV1', React.useCallback((stored: NavigationSurfacePlacementsV1) => destination !== null
+        && resolveNavigationPlacements([{ id: destination.id, defaultPlacement: phoneLauncherDefaultPlacement(destination) }],
+            readNavigationPlacementPreferences(stored, 'phoneLauncher')).effectivePlacements[destination.id] === 'pinned', [destination]));
 }
 
 /** Whether the page at `pathname` is a main screen ({@link isAppDestinationRootPath}); the one answer every page head reads. */

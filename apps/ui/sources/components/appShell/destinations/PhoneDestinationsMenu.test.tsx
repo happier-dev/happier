@@ -439,7 +439,9 @@ describe('PhoneDestinationsMenu', () => {
         expect(routeState.push.mock.calls.map(([href]) => href)).toEqual(['/home']);
 
         routeState.pathname = '/home';
-        const onHome = await renderMenu();
+        const { PhoneMainAppTabBar } = await import('./PhoneDestinationsMenu');
+        const onHome = await render(<PhoneMainAppTabBar activeTab="sessions" selectedDestinationId="/home" onTabPress={mainTabPress} />);
+        expect(onHome.findHostByTestId('tabbar-tab-/home')?.props.accessibilityState?.selected).toBe(true);
         expect(itemFor(onHome, 'phone-launcher-home')?.checked).toBe(true);
     });
 

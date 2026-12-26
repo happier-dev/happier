@@ -20,8 +20,8 @@ import { resolveMainAppTabFacts, useMainAppTabKeys } from '@/components/navigati
 import type { TabType } from '@/components/ui/navigation/tabTypes';
 import { StyleSheet } from 'react-native-unistyles';
 import { sfSymbolForCockpitTabIcon } from '@/components/navigation/mobile/chrome/bars/cockpitTabSymbols';
-import { useLocalSetting, useSetting } from '@/sync/domains/state/storage';
-import { isPhoneBotPlacementId, phoneBotPlacementId, readNavigationPlacementPreferences, resolveNavigationPlacements, resolveNavigationVisitor, type NavigationPlacement, type NavigationSurfacePlacementsV1 } from '@/sync/domains/settings/navigationPlacement';
+import { useSetting } from '@/sync/domains/state/storage';
+import { isPhoneBotPlacementId, phoneBotPlacementId, resolveNavigationPlacements, resolveNavigationVisitor, type NavigationPlacement } from '@/sync/domains/settings/navigationPlacement';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { Modal } from '@/modal';
@@ -32,7 +32,7 @@ import { CompactAppDestinationBadge } from '@/components/appShell/destinations/C
 import { MORE_LEADING_DESTINATION_IDS, SEARCH_DESTINATION_ID, SESSIONS_LIBRARY_DESTINATION_ID, type CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { usePluginAppPagesMenu } from '@/components/appShell/destinations/PluginAppPagesMenu';
 import { PHONE_HOME_ROUTE, useOpenPhoneHome } from '@/components/navigation/shell/PhoneHomeLogoButton';
-import { useDestinationPathname } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { phoneLauncherDefaultPlacement } from './useCompactAppDestinations';
 
 const CUSTOMIZE_ITEM_ID = 'phone-launcher:customize';
 /** A main tab's row in More; the tab itself stays the navigation authority. */
@@ -46,7 +46,7 @@ const MAIN_TAB_PLACEMENTS: readonly NavigationPlacement[] = ['pinned', 'overflow
 export type PhoneMainTabs = Readonly<{ activeId: string | null; onTabPress: (tab: TabType) => void }>;
 const NATIVE_ANCHOR_STYLE = { width: 0, height: 0 } as const;
 /** Home leads the shortcuts (owner 2026-11-04): the page the desktop opens on, one tap away on a phone. */
-const HOME_ITEM_ID = 'phone-launcher:home';
+const HOME_ICON = 'house';
 /*
  * A Bot is a bar destination like any other (owner 11-06, lab mnBots A): Bar, More or none, through the same
  * placements (`phoneBotPlacementId`). It starts nowhere, since More's Bots entry already lists every Bot.
@@ -57,18 +57,6 @@ type LauncherEntry = Readonly<{ id: string; defaultPlacement: NavigationPlacemen
     | Readonly<{ kind: 'destination'; destination: CompactAppDestination }>
     | Readonly<{ kind: 'bot'; bot: OrderedBot; name: string }>
 );
-
-function phoneLauncherDefaultPlacement(destination: CompactAppDestination): NavigationPlacement {
-    // Contextual pages wait in Customize. Settings is a main screen like the others (owner 11-10): in More until pinned.
-    return destination.contextual ? 'hidden' : 'overflow';
-}
-
-/** The chrome consumes the same placement decision as its launcher, without subscribing to other choices. */
-export function usePhoneLauncherDestinationPinned(destination: CompactAppDestination | null): boolean {
-    return useLocalSetting('navigationSurfacePlacementsV1', React.useCallback((stored: NavigationSurfacePlacementsV1) => destination !== null
-        && resolveNavigationPlacements([{ id: destination.id, defaultPlacement: phoneLauncherDefaultPlacement(destination) }],
-            readNavigationPlacementPreferences(stored, 'phoneLauncher')).effectivePlacements[destination.id] === 'pinned', [destination]));
-}
 
 /**
  * More's default order: Search first, in the role decision 15 keeps for it (it finds anything, and on a phone More is
@@ -127,7 +115,7 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
     const pluginPages = usePluginAppPagesMenu();
     const placement = useNavigationSurfacePlacement('phoneLauncher');
     const openHome = useOpenPhoneHome();
-    const onHome = useDestinationPathname() === PHONE_HOME_ROUTE;
+    const onHome = input.main?.activeId === PHONE_HOME_ROUTE;
     const [open, setOpen] = React.useState(false);
     // A held tab's menu: a kept destination moves or hides; a main tab moves between the bar and More.
     const [tabMenu, setTabMenu] = React.useState<Readonly<{ id: string; label: string; open: boolean }> | null>(null);
@@ -162,23 +150,29 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
     // The open item that waits in More, a main tab or a destination, rides the bar last, just before More:
     // the one visitor rule every phone bar uses (resolveNavigationVisitor).
     const visitorEntry = React.useMemo(() => {
-        type Entry = Readonly<{ kind: 'main'; key: TabType } | { kind: 'destination'; entry: LauncherEntry }>;
+        type Entry = Readonly<{ kind: 'home' } | { kind: 'main'; key: TabType } | { kind: 'destination'; entry: LauncherEntry }>;
         const main = (key: TabType): Entry => ({ kind: 'main', key });
         const destination = (entry: LauncherEntry): Entry => ({ kind: 'destination', entry });
         // The open item is the launcher destination on screen when there is one, otherwise the open main tab
         // (the catalog also names main tabs' pages, which are not launcher destinations).
         const onDestination = placed.ordered.some(entry => entry.kind === 'destination' && entry.destination.id === currentId);
-        const isOpen = (item: Entry) => onDestination
+        const isOpen = (item: Entry) => onHome ? item.kind === 'home' : onDestination
             ? item.kind === 'destination' && item.entry.kind === 'destination' && item.entry.destination.id === currentId
             : item.kind === 'main' && item.key === mainActiveId;
         return resolveNavigationVisitor([...mainTabKeys.map(main), ...placed.pinned.map(destination)],
-            [...mainPlaced.ordered.map(entry => main(entry.key)), ...placed.ordered.map(destination)], isOpen);
-    }, [currentId, mainActiveId, mainPlaced, mainTabKeys, placed]);
+            [...mainPlaced.ordered.map(entry => main(entry.key)), ...placed.ordered.map(destination), { kind: 'home' }], isOpen);
+    }, [currentId, mainActiveId, mainPlaced, mainTabKeys, onHome, placed]);
     const mainVisitorKey = visitorEntry?.kind === 'main' ? visitorEntry.key : null;
     const visitor = visitorEntry?.kind === 'destination' ? visitorEntry.entry : null;
     const onBar = React.useMemo(() => visitor ? [...placed.pinned, visitor] : placed.pinned, [placed, visitor]);
     const { needsYou } = useBotsSummary(onBar.some(entry => entry.kind === 'destination' && entry.destination.activation === 'botsRoster'));
-    const barTabs = React.useMemo(() => onBar.map((entry) => phoneBarTab(entry, needsYou)), [onBar, needsYou]);
+    const barTabs = React.useMemo(() => {
+        const tabs = onBar.map((entry) => phoneBarTab(entry, needsYou));
+        if (visitorEntry?.kind === 'home') tabs.push({
+            id: PHONE_HOME_ROUTE, label: t('common.home'), icon: HOME_ICON, sfSymbol: sfSymbolForCockpitTabIcon(HOME_ICON),
+        });
+        return tabs;
+    }, [onBar, needsYou, visitorEntry]);
     const pinnedTitle = t('phoneNav.bar.pinnedSection');
     const categoryTitles = React.useMemo(() => ({ onBar: pinnedTitle }), [pinnedTitle]);
 
@@ -229,8 +223,8 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
             };
         };
         return [
-            { id: HOME_ITEM_ID, testID: 'phone-launcher-home', title: t('common.home'), category: 'home',
-                icon: <Icon name="house" />, checked: onHome },
+            { id: PHONE_HOME_ROUTE, testID: 'phone-launcher-home', title: t('common.home'), category: 'home',
+                icon: <Icon name={HOME_ICON} />, checked: onHome },
             ...mainPlaced.overflow.map((entry) => mainItem(entry.key, false)),
             ...placed.overflow.map((entry) => entryItem(entry, false)),
             ...mainPlaced.pinned.map((entry) => mainItem(entry.key, true)),
@@ -244,8 +238,8 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
     const select = React.useCallback((id: string) => {
         setOpen(false);
         if (pluginPages.select(id)) return;
-        if (id === HOME_ITEM_ID) {
-            openHome();
+        if (id === PHONE_HOME_ROUTE) {
+            if (!onHome) openHome();
             return;
         }
         if (id.startsWith(MAIN_TAB_ITEM_PREFIX)) {
@@ -279,12 +273,13 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
         activate(destination, { searchScope: scope ? {
             accountId: scope.accountId, serverId: scope.serverId, sessionId: null, machineId: null, rootPath: null,
         } : undefined });
-    }, [activate, destinations, entries, input.main, mainKeys, navigateToSession, openHome, pluginPages.select]);
+    }, [activate, destinations, entries, input.main, mainKeys, navigateToSession, onHome, openHome, pluginPages.select]);
 
     const openMenu = React.useCallback(() => setOpen(true), []);
     const available = destinations.length > 0;
     const tabAnchor = React.useRef<unknown>(null);
     const holdTab = React.useCallback((id: string, anchor: unknown, label: string) => {
+        if (id === PHONE_HOME_ROUTE) return;
         tabAnchor.current = anchor;
         setTabMenu({ id, label, open: true });
     }, []);

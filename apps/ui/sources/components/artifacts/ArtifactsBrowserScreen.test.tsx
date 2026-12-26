@@ -1187,13 +1187,11 @@ describe('Artifacts browser recovery', () => {
 });
 
 describe('Artifacts browser phone Back', () => {
-    // Artifacts is a main screen: the tab bar is its way around, so its own route draws no Back (owner 11-10).
-    // A route it is not the root of keeps one, and a retained destination not in front never draws (or publishes) it.
     it.each([
-        { pathname: '/artifacts', focused: true, drawn: 0 },
+        { pathname: '/artifacts', focused: true, drawn: 1 },
         { pathname: '/artifacts/new', focused: true, drawn: 1 },
         { pathname: '/artifacts/new', focused: false, drawn: 0 },
-    ])('draws the phone Back only off a main screen while in front ($pathname, focused: $focused)', async ({ pathname, focused, drawn }) => {
+    ])('draws the phone Back for the temporary destination and its pages only while in front ($pathname, focused: $focused)', async ({ pathname, focused, drawn }) => {
         vi.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
         const screen = await renderScreen(
             <DestinationInstanceContext.Provider value={{ tabId: 'artifacts', ref: { kind: 'home', params: {} }, pathname, visible: true, focused, isFocused: () => focused,

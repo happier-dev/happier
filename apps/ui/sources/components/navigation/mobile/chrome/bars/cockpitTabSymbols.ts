@@ -3,6 +3,7 @@ import type { IconName } from '@/components/ui/icons/Icon';
 const COCKPIT_TAB_SYMBOLS: Readonly<Partial<Record<IconName, string>>> = {
     'chats-circle': 'bubble.left',
     folder: 'folder',
+    house: 'house',
     'git-branch': 'arrow.triangle.branch',
     list: 'list.bullet',
     'list-bullets': 'list.bullet',

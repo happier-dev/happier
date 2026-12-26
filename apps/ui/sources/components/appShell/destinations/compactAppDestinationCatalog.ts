@@ -978,11 +978,15 @@ function isCompactAppDestinationRoot(destination: CompactAppDestination, pathnam
 
 /**
  * A main screen (owner 11-10): the page is a rail destination's own route (Boards, not a board; the Store, not a
- * listing). The tab bar is its way around, so it draws no Back. Pushed pages keep theirs.
+ * listing). Return the destination so the page head can read its placement.
  */
-export function isAppDestinationRootPath(catalog: readonly CompactAppDestination[], pathname: string): boolean {
+export function resolveAppDestinationRoot(catalog: readonly CompactAppDestination[], pathname: string): CompactAppDestination | null {
     const current = resolveCurrentAppDestination(catalog, pathname);
-    return current !== null && isCompactAppDestinationRoot(current, pathname);
+    return current && isCompactAppDestinationRoot(current, pathname) ? current : null;
+}
+
+export function isAppDestinationRootPath(catalog: readonly CompactAppDestination[], pathname: string): boolean {
+    return resolveAppDestinationRoot(catalog, pathname) !== null;
 }
 
 /** More's destinations keep the bar, including pushed collections. Inner Settings pages keep their own bottom

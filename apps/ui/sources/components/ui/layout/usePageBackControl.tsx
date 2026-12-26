@@ -8,7 +8,8 @@ import { useDestinationFocus } from '@/components/appShell/workspace/destination
 import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { BACK_GLYPH_INK_INSET_PX, DefaultBackButton } from '@/components/navigation/Header';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useIsAppDestinationRootPath } from '@/components/appShell/destinations/useCompactAppDestinations';
+import { resolveAppDestinationRoot } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { useCompactAppDestinations, usePhoneLauncherDestinationPinned } from '@/components/appShell/destinations/useCompactAppDestinations';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useDeviceType } from '@/utils/platform/responsive';
 import type { NavigationBackControl } from './NavigationBackChrome';
@@ -41,22 +42,25 @@ export function usePageBackControl(testID: string, onBack: () => void): Navigati
 
 /**
  * The Back of a phone page that hides the native header: its page head is the way out, and a direct load with
- * no history goes to `fallbackHref` (Home unless the page names the thing it belongs to). A main screen (a rail
- * destination's own route: Boards, Discussions, People) uses the tab bar unless it was pushed over a
+ * no history goes to `fallbackHref` (Home unless the page names the thing it belongs to). Only a pinned
+ * destination relies on the bar alone, unless it was pushed over a
  * retained destination, such as Settings over the Session Wizard.
  * Null on wider hosts, which keep whatever Back they inherit.
  */
 export function usePhoneDestinationBack(testID: string, fallbackHref: Href = '/'): NavigationBackControl | null {
     const router = useRouter();
     const phone = useDeviceType() === 'phone';
-    const mainScreen = useIsAppDestinationRootPath(usePathname());
+    const pathname = usePathname();
+    const catalog = useCompactAppDestinations();
+    const mainScreen = phone && pathname ? resolveAppDestinationRoot(catalog, pathname) : null;
+    const pinned = usePhoneLauncherDestinationPinned(mainScreen);
     const canReturnToRetained = useOptionalWorkspaceNavigation(workspace =>
-        Boolean(workspace && phone && mainScreen && router.canReturnToRetained?.()));
+        Boolean(workspace && mainScreen && router.canReturnToRetained?.()));
     const control = usePageBackControl(testID, () => {
-        if (mainScreen) router.returnToRetained?.();
+        if (canReturnToRetained) router.returnToRetained?.();
         else safeRouterBack({ router, fallbackHref });
     });
-    return phone && (!mainScreen || canReturnToRetained) ? control : null;
+    return phone && (!pinned || canReturnToRetained) ? control : null;
 }
 
 const backLineStyles = StyleSheet.create(() => ({
@@ -78,7 +82,7 @@ export function PhoneDestinationBackLine(props: Readonly<{ control: NavigationBa
 /**
  * The head line of a whole phone page with no native bar above it (Discussions, Boards): it stands under the
  * status bar, in every state the page shows (its list, or a whole-page state in the list's place). A page it pushes
- * carries its Back there. A main screen has no Back, so it keeps no empty line (owner 11-11: the title sits right
+ * carries its Back there. A pinned main screen has no Back, so it keeps no empty line (owner 11-11: the title sits right
  * under the status bar); only the safe area stays. `page` false (a column beside a page) draws nothing.
  */
 export function PhonePageBackLine(props: Readonly<{ control: NavigationBackControl | null; page?: boolean }>) {

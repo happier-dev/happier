@@ -317,6 +317,13 @@ describe('BoardsColumn collection search', () => {
         // The magnifier and "+" are the main-screen head's, on the title row.
         expect(page.findHostByTestId('boards-column:search:toggle')).not.toBeNull();
         expect(page.findHostByTestId('boards-column:new:header')).not.toBeNull();
+        expect(page.findHostByTestId('boards-column:back')).not.toBeNull();
+        act(() => {
+            getStorage().setState({ localSettings: {
+                ...getStorage().getState().localSettings,
+                navigationSurfacePlacementsV1: { phoneLauncher: { orderedIds: [], placements: { boards: 'pinned' } } },
+            } });
+        });
         expect(page.findHostByTestId('boards-column:back')).toBeNull();
     });
 

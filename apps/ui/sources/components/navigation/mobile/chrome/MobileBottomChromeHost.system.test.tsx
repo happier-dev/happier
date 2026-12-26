@@ -228,8 +228,7 @@ describe('system bottom chrome through the real host', () => {
         expect(native).toEqual({ mounts: 1, unmounts: 0 });
     });
 
-    it.each([['/artifacts', 'artifacts'], ['/home', 'more']] as const)('hosts an unpinned page on direct entry: %s selects %s', async (pathname, selectedId) => {
-        // An unpinned destination rides the bar as the visitor; Home is More's own page.
+    it.each([['/artifacts', 'artifacts'], ['/home', '/home']] as const)('hosts an unpinned page on direct entry: %s selects %s', async (pathname, selectedId) => {
         route.pathname = pathname;
         const h = await createHarness();
         await h.setEdge('trailing');

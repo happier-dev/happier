@@ -3365,7 +3365,7 @@ describe('consumed workspace navigation owner', () => {
                 await act(async () => { screen.root.findByType('SettingsCommand').props.open(); });
                 expect(location.pathname).toBe('/settings');
                 expect(screen.findByTestId('settings-page-header')).toBeTruthy();
-                expect(screen.findHostByTestId('settings:back')).toBeNull();
+                expect(screen.findHostByTestId('settings:back')).toBeTruthy();
             }
         } finally { await screen.unmount(); }
     });
