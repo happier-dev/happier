@@ -907,6 +907,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     emptyTerminalAssistantMessageCount: number;
     currentTurnAssistantWithPartsCount: number;
     terminalAssistantMessageCount: number;
+    v1CompletedToolBeforeStop: boolean;
     publishedAssistantMessageCount: number;
     providerSessionError: unknown | null;
     providerSessionErrorProviderId: string | null;
@@ -917,6 +918,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     emptyTerminalAssistantMessageCount: 0,
     currentTurnAssistantWithPartsCount: 0,
     terminalAssistantMessageCount: 0,
+    v1CompletedToolBeforeStop: false,
     publishedAssistantMessageCount: 0,
     providerSessionError: null,
     providerSessionErrorProviderId: null,
@@ -939,6 +941,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     let emptyTerminalAssistantMessageCount = 0;
     let currentTurnAssistantWithPartsCount = 0;
     let terminalAssistantMessageCount = 0;
+    let completedTool = false;
     let publishedAssistantMessageCount = 0;
     for (let index = 0; index < messages.length; index += 1) {
       if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
@@ -969,6 +972,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
         const toolPart = readOpenCodeToolPart(rawPart);
         if (!toolPart) continue;
+        if (toolPart.state.status === 'completed') completedTool = true;
         foregroundToolTracker.observeToolPart({ part: toolPart });
         observeCurrentTurnToolPart(toolPart);
         await publishOpenCodeToolPartRuntimeEvents({
@@ -1023,6 +1027,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       emptyTerminalAssistantMessageCount,
       currentTurnAssistantWithPartsCount,
       terminalAssistantMessageCount,
+      v1CompletedToolBeforeStop: dialect === 'v1' && source === 'anchored-inventory'
+        && completedTool && terminalAssistant?.finish === 'stop' && terminalAssistant.providerError === null,
       publishedAssistantMessageCount,
       providerSessionError: terminalAssistant?.providerError ?? null,
       providerSessionErrorProviderId: terminalAssistant?.providerError != null ? terminalAssistant.providerId : null,
@@ -1366,7 +1372,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (readStatusType(status) === 'busy'
       || providerStatus?.type === 'busy') return;
     const hasTerminalAssistantHistory = historyProjection.terminalAssistantMessageCount > 0
-      || state.currentTurnTerminalAssistantMessageIds.size > 0;
+      || state.currentTurnTerminalAssistantMessageIds.size > 0
+      || (historyProjection.v1CompletedToolBeforeStop && providerStatus?.type === 'idle'
+        && !currentTurnSessionError && !currentTurnPermissionRejected && pendingCancellation?.turnId !== state.activeTurnId);
     if (!hasTerminalAssistantHistory) {
       const statusType = readStatusType(status);
       const providerIsIdle = statusType !== 'busy';
