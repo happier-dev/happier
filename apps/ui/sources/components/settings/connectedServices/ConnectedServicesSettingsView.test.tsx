@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { AccountProfileSchema, type AccountProfile } from '@happier-dev/protocol/account/profile';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
@@ -154,12 +155,14 @@ const { resolvePluginMachineExecutionOrigin } = await vi.importActual<{
         sourceCustody: PluginSourceCustodyV1;
     }>): PluginMachineExecutionOriginV1 | null;
 }>(originProducerPath);
+const githubService = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.github.service;
 const homeIdentity = ServerIdentityCapabilitiesSchema.parse({ serverIdentityId: 'srv_connected_services_fixture' }).serverIdentityId;
 if (!homeIdentity) throw new Error('Expected the Home issuer fixture to advertise a portable identity');
 let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>>;
 let prepared = false;
 let daemonReadFails = false;
 let daemonReadUnsupported = false;
+let githubPluginDisabled = false;
 let accountRegistryReadFailure: 'materializations' | 'intents' | null = null;
 let preparedScope = '';
 let purposeBoundary: ReturnType<typeof createConnectedPurposeCatalogHttpBoundary> | undefined;
@@ -191,10 +194,12 @@ function createDaemonProjectionResponse() {
             diagnostics: entry.diagnostics ?? [],
         });
     });
-    const pluginIds = [...new Set(descriptors.map(descriptor => descriptor.pluginId!))];
+    const pluginIds = new Set(descriptors.map(descriptor => descriptor.pluginId!));
+    // Disabled packages remain in the daemon's installed inventory and contribute no descriptor.
+    if (githubPluginDisabled) pluginIds.add(githubService.pluginId);
     return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection: {
         v: 2, generation: 1,
-        installedPackagesById: Object.fromEntries(pluginIds.map(pluginId => {
+        installedPackagesById: Object.fromEntries(Array.from(pluginIds, pluginId => {
             // The daemon's installed-package/filesystem leaf owns these source facts.
             const sourceCustody = PluginSourceCustodyV1Schema.parse({ kind: 'development', registeredRootId: `fixture:${pluginId}` });
             const profile = profiles.getServerProfileById(profiles.resolveServerProfileScopeIdForIdentifier(account.serverId));
@@ -203,7 +208,8 @@ function createDaemonProjectionResponse() {
             const executionOrigin = resolvePluginMachineExecutionOrigin({ pluginId, sourceCustody,
                 context: { serverIdentityId: profile.serverIdentityId, machineId: machine.id } });
             if (!executionOrigin) throw new Error('Expected the daemon producer to admit its exact Home/Machine source');
-            return [pluginId, { id: pluginId, displayName: pluginId, version: '1.0.0', enabled: true,
+            return [pluginId, { id: pluginId, displayName: pluginId === githubService.pluginId ? 'GitHub SCM hosting provider' : pluginId,
+                version: '1.0.0', enabled: !(githubPluginDisabled && pluginId === githubService.pluginId),
                 occurrenceId: `occurrence:${pluginId}`, sourceCustody, executionOrigin,
                 source: { kind: 'development', locator: `/plugins/${pluginId}` } }];
         })),
@@ -319,6 +325,7 @@ function shownAccountIds(screen: Readonly<{ root: import('react-test-renderer').
 describe('ConnectedServicesSettingsView', () => {
     beforeEach(async () => {
         daemonReadUnsupported = false;
+        githubPluginDisabled = false;
         accountRegistryReadFailure = null;
         browser = await installBrowserRuntimeForTests({ url: 'https://connected-services.test/' });
         await account.reset();
@@ -915,21 +922,76 @@ describe('ConnectedServicesSettingsView', () => {
         expect(agentIds).not.toContain('happier.agent.codex/codex');
     });
 
-    it('does not route a default-auth connect action without an executable projected service owner', async () => {
+    it.each(['disabled', 'missing', 'offline'] as const)('explains why Copilot GitHub sign-in is unavailable when %s', async reason => {
         connectedServiceRegistryState.entries = [];
         profileState.connectedServicesV2 = [];
-        const { ConnectedServicesAgentSignInView } = await import('./collection/ConnectedServicesAgentSignInView');
-        const tree = (await renderScreen(<ConnectedServicesAgentSignInView />)).tree;
+        serverFeaturesState.qualifiedAccounts = { protocolVersion: 4 };
+        githubPluginDisabled = reason === 'disabled';
+        if (reason === 'offline') {
+            machineState.machines = [{ id: 'machine-a', active: false }];
+            const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+            await prepareAccountFixture();
+            await account.selectMachine(account.serverId, 'machine-a', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts);
+        }
 
-        await tree
-            .findAllByType(ConnectedServicesDefaultAuthRow)[0]
-            .props.onOpenConnectedServicesSettings('not-a-released-service');
+        const screen = await renderScreen(<ConnectedServicesAgentSignInView />);
+        const serviceKey = buildQualifiedPluginContributionKey(githubService);
+        const row = () => screen.tree.findAllByType(ConnectedServicesDefaultAuthRow)
+            .find(candidate => candidate.props.connectedAccountServiceKeys?.includes(serviceKey));
+        await waitForHomeGovernance(() => expect(row()?.props.purposeBindingsWritable).toBe(true));
+        const githubEntry = getConnectedServiceRegistrySnapshot().entries.find(entry => entry.legacyServiceId === 'github');
+        // The Account declaration survives without any Machine supplier.
+        expect(githubEntry).toMatchObject({ executable: false, availability: { reason: 'account_direct_declaration' } });
 
+        const trigger = screen.tree.root.findAll(candidate =>
+            candidate.props.testID === `settings-connected-services-default-auth-${row()!.props.agentId}`
+            && typeof candidate.props.onPress === 'function')[0];
+        if (!trigger) throw new Error(`Expected the sign-in trigger for ${row()!.props.agentId}`);
+        await pressTestInstanceAsync(trigger);
+        const config = modalShowSpy.mock.lastCall?.[0];
+        if (!config) throw new Error('Expected the Agent sign-in picker to open');
+        const Picker = config.component;
+        const picker = await renderUiScreen(<Picker {...config.props} onClose={() => {}} />, { wrapper: ConnectedServicesTestProviders });
+        const { SelectionList } = await import('@/components/ui/selectionList');
+        const { createConnectServiceOptionId } = await import('@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel');
+        const optionId = createConnectServiceOptionId(serviceKey);
+        const rootStep: React.ComponentProps<typeof SelectionList>['rootStep'] = picker.tree.root.findByType(SelectionList).props.rootStep;
+        const option = rootStep.sections.flatMap(section => 'options' in section ? section.options : [])
+            .find(choice => choice.id === optionId);
+        const select = option?.onSelect;
+        if (!select) throw new Error('Expected the GitHub account Connect option');
+        modalShowSpy.mockClear();
+        await act(async () => select());
+
+        expect(modalShowSpy).not.toHaveBeenCalled();
+        const connect = 'connectedServicesSettings.connect';
+        const connectButton = expect.objectContaining({ text: connect });
+        if (reason === 'offline') {
+            expect(modalAlertSpy).toHaveBeenCalledWith('errors.daemonUnavailableTitle', 'errors.daemonUnavailableBody',
+                expect.arrayContaining([connectButton]));
+            await act(async () => modalAlertSpy.mock.lastCall?.[2]?.find(button => button.text === connect)?.onPress?.());
+            expect(modalShowSpy).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+                request: expect.objectContaining({ service: githubService }),
+            }) }));
+            await act(async () => modalShowSpy.mock.lastCall?.[0].onRequestClose?.());
+            return;
+        }
+
+        const body = reason === 'disabled' ? 'settingsPlugins.rowStatus.disabled' : 'settingsPlugins.detailMissingTitle';
+        const recovery = reason === 'disabled' ? 'settingsPlugins.managePlugin' : 'projects.deployments.settingsSections.setupOpenStore';
+        expect(modalAlertSpy).toHaveBeenCalledWith(reason === 'disabled' ? 'GitHub SCM hosting provider' : 'GitHub account',
+            body, expect.arrayContaining([connectButton, expect.objectContaining({ text: recovery })]));
         expect(connectedServicesModuleState.routerPushSpy).not.toHaveBeenCalled();
-        expect(modalAlertSpy).toHaveBeenCalledWith(
-            'errors.daemonUnavailableTitle',
-            'errors.daemonUnavailableBody',
-        );
+        await act(async () => modalAlertSpy.mock.lastCall?.[2]?.find(button => button.text === recovery)?.onPress?.());
+        const machine = { serverId: homeIdentity, machineId: 'machine-a' };
+        if (reason === 'disabled') {
+            const { buildPluginDetailRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+            expect(connectedServicesModuleState.routerPushSpy).toHaveBeenCalledWith(buildPluginDetailRoute('settings', githubService.pluginId,
+                null, undefined, machine));
+        } else {
+            const { buildPluginsHomeRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+            expect(connectedServicesModuleState.routerPushSpy).toHaveBeenCalledWith(buildPluginsHomeRoute('app', { machine }));
+        }
     });
 
     it('opens default-auth Connect through its exact projected qualified owner', async () => {
@@ -949,7 +1011,9 @@ describe('ConnectedServicesSettingsView', () => {
         const tree = (await renderScreen(<ConnectedServicesAgentSignInView />)).tree;
 
         const opening = tree.findAllByType(ConnectedServicesDefaultAuthRow)[0]
-            .props.onOpenConnectedServicesSettings('openai-codex');
+            .props.onOpenConnectedServicesSettings(buildQualifiedPluginContributionKey({
+                pluginId: 'happier.agent.codex', localId: 'openai-codex',
+            }));
         expect(modalAlertSpy).not.toHaveBeenCalled();
         expect(modalShowSpy).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
             request: expect.objectContaining({ service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }),

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServicesProviderStateSharingSettingsV1Schema } from '@happier-dev/protocol/account/settings/connected-services';
 
 import { Item } from '@/components/ui/lists/Item';
@@ -8,15 +8,16 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingSection } from '@/components/settings/shell/SettingRow';
+import { buildPluginDetailRoute, buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
-import { Modal } from '@/modal';
+import { Modal, type AlertButton } from '@/modal';
 import { presentConnectSheet } from '../setup/ConnectedServiceSetupModal';
 import { ConnectedAccountSettled } from '../setup/ConnectedAccountSettled';
 import type { ConnectedAccountSetupCompletion } from '../account/useConnectedAccountSetupCompletion';
-import { canExecuteConnectedServiceAction, getLegacyConnectedServiceRegistryEntry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { canExecuteConnectedServiceAction, resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { useActiveServerAccountScope, useSetting } from '@/sync/store/hooks';
 import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults';
@@ -33,6 +34,14 @@ import {
 } from '../ConnectedServicesDefaultAuthRow';
 import { ConnectedServicesProviderStateSharingDisclosure } from '../ConnectedServicesProviderStateSharingSettings';
 import { CONNECTED_SERVICES_SETTINGS } from '../connectedServicesSettings';
+import {
+    presentConnectedServiceIndexDiagnostics,
+    presentConnectedServiceRegistryReadFailure,
+} from '../model/presentConnectedServiceIndexDiagnostics';
+import {
+    resolveConnectedServiceRegistryEntryDisplayName,
+    resolveQualifiedConnectedServiceRegistryEntry,
+} from '../model/resolveConnectedServiceDisplayName';
 import { useConnectedServicesIndex } from '../model/useConnectedServicesIndex';
 
 /**
@@ -91,16 +100,67 @@ export const ConnectedServicesAgentSignInView = React.memo(function ConnectedSer
         enabled: teamCredentialResourcesEnabled,
     });
 
-    /** Released V2/V3 default-auth ingress uses the same action admission as the index. */
-    const openLegacyConnectedServiceSettings = React.useCallback(async (serviceId: string) => {
-        const entry = getLegacyConnectedServiceRegistryEntry(serviceId);
-        if (!entry.service || !canExecuteConnectedServiceAction(entry, index.transport)) {
-            await Modal.alert(t('errors.daemonUnavailableTitle'), t('errors.daemonUnavailableBody'));
+    const { registrySnapshot, transport, localizePluginText, targetSelection, agentProjection } = index;
+    const { selectedTargetServerMatchesActiveAccount, state: machineState } = targetSelection;
+    const installedPackages = agentProjection.phase === 'ready'
+        ? agentProjection.inputs?.pluginUiProjection?.installedPackagesById
+        : undefined;
+    const openConnectedServiceSettings = React.useCallback(async (serviceId: string) => {
+        const service = parseQualifiedPluginContributionKey(resolveQualifiedConnectedAccountServiceKey(serviceId));
+        const entry = service && resolveQualifiedConnectedServiceRegistryEntry(registrySnapshot, service);
+        if (!entry || !service) {
+            await Modal.alert(t('connectedServicesSettings.connect'), presentConnectedServiceRegistryReadFailure(registrySnapshot.errorReason));
             return;
         }
-        const result = await presentConnectSheet({ scope: activeAccountScope, service: entry.service, intent: 'link' });
-        if (result.kind !== 'dismissed') setSettled(result);
-    }, [activeAccountScope, index.transport]);
+        const title = resolveConnectedServiceRegistryEntryDisplayName(entry, t, localizePluginText);
+        if (!canExecuteConnectedServiceAction(entry, transport)) {
+            const reason = presentConnectedServiceIndexDiagnostics({ entry }).primary;
+            await Modal.alert(title, reason ?? presentConnectedServiceRegistryReadFailure(registrySnapshot.errorReason));
+            return;
+        }
+
+        const connect = async () => {
+            const result = await presentConnectSheet({ scope: activeAccountScope, service, intent: 'link' });
+            if (result.kind !== 'dismissed') setSettled(result);
+        };
+        // Account authoring is still available when a native sign-in supplier is absent.
+        if (!entry.executable && entry.projectedDescriptor?.authentication.native && selectedTargetServerMatchesActiveAccount) {
+            const buttons: AlertButton[] = [
+                { text: t('common.cancel'), style: 'cancel' },
+                { text: t('connectedServicesSettings.connect'), onPress: () => {
+                    fireAndForget(connect(), { tag: 'ConnectedServicesAgentSignInView.connect' });
+                } },
+            ];
+            if (machineState.kind === 'offline') {
+                await Modal.alert(t('errors.daemonUnavailableTitle'), t('errors.daemonUnavailableBody'), buttons);
+                return;
+            }
+            if (machineState.kind === 'online' && installedPackages) {
+                const { serverIdentityId: serverId, machineId } = machineState.target;
+                const machine = { serverId, machineId };
+                const installed = installedPackages[service.pluginId];
+                if (!installed) {
+                    await Modal.alert(title, t('settingsPlugins.detailMissingTitle'), [
+                        ...buttons,
+                        { text: t('projects.deployments.settingsSections.setupOpenStore'),
+                            onPress: () => router.push(buildPluginsHomeRoute('app', { machine })) },
+                    ]);
+                    return;
+                }
+                if (!installed.enabled) {
+                    await Modal.alert(installed.displayName, t('settingsPlugins.rowStatus.disabled'), [
+                        ...buttons,
+                        { text: t('settingsPlugins.managePlugin'), onPress: () => router.push(buildPluginDetailRoute(
+                            'settings', service.pluginId, null, undefined, machine,
+                        )) },
+                    ]);
+                    return;
+                }
+            }
+        }
+        await connect();
+    }, [activeAccountScope, installedPackages, localizePluginText, machineState, registrySnapshot, router,
+        selectedTargetServerMatchesActiveAccount, transport]);
 
     return (
         <ItemList>
@@ -150,7 +210,7 @@ export const ConnectedServicesAgentSignInView = React.memo(function ConnectedSer
                                 connectedServicesDefaultProfileByServiceId: settings.connectedServicesDefaultProfileByServiceId,
                             }}
                             setDefaultAuthSettings={mutateDefaults}
-                            onOpenConnectedServicesSettings={openLegacyConnectedServiceSettings}
+                            onOpenConnectedServicesSettings={openConnectedServiceSettings}
                             dismissedPoolAdoptionSuggestionKeys={poolAdoptionDismissedByKey}
                             onDismissPoolAdoptionSuggestion={dismissPoolAdoptionSuggestion}
                         />
