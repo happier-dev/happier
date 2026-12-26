@@ -106,6 +106,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   goalThreadsVisibleOnlyWhenLoaded?: boolean;
   onTurnStart?: (input: Readonly<{ socket: WebSocket; params: Record<string, unknown>; turnId: string }>) => void | Promise<void>;
   onTurnInterrupt?: () => boolean;
+  turnCompletedBeforeInterrupt?: () => boolean;
   beforeTurnStartResponse?: () => Promise<void>;
   turnStartFailure?: Readonly<{ code: number; message: string; data?: unknown }>;
   /** Codex rust-v0.163.0 counts Unicode scalars in UserInput::Text, not skill/image items. */
@@ -293,6 +294,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         else {
           materialized ||= named && params.includeTurns === true;
           result = { thread: { id: params.threadId, turns,
+            status: { type: turns.some(turn => turn.status === 'inProgress') ? 'active' : 'idle' },
             path: materialized ? join(configuredLaunchEnvironment.values.CODEX_HOME, 'sessions', 'fresh.jsonl') : null } };
         }
       } else if (message.method === 'thread/unarchive') {
@@ -309,7 +311,10 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       } else if (message.method === 'turn/interrupt') {
         const turn = turns.find((entry) => entry.id === params.turnId);
         if (!turn) throw new Error('Cannot interrupt an unknown fixture turn');
-        turn.status = 'interrupted';
+        if (options.turnCompletedBeforeInterrupt?.()) {
+          turn.status = 'completed';
+          error = { code: -32600, message: 'no active turn to interrupt' };
+        } else turn.status = 'interrupted';
       } else if (message.method === 'thread/revert') {
         if (revertFailure === 'methodNotFound') error = { code: -32601, message: 'Method not found' };
         else if (revertFailure) error = { code: -32000, message: 'Rollback reply lost' };
@@ -351,7 +356,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         socket.send(JSON.stringify({ id: message.id, ...(error ? { error } : { result }) }));
       }
       if (message.method === 'turn/start' && !error) await options.onTurnStart?.({ socket, params, turnId });
-      if (message.method === 'turn/interrupt' && !options.onTurnInterrupt?.()) {
+      if (message.method === 'turn/interrupt' && !error && !options.onTurnInterrupt?.()) {
         emitNotification('turn/completed', { threadId: params.threadId, turn: { id: params.turnId, status: 'interrupted' } });
       }
       if (message.method === 'thread/realtime/start') {

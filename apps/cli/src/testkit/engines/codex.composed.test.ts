@@ -20,6 +20,49 @@ vi.mock('node:os', async importOriginal => {
 
 describeEngine('Codex', withCodexEngine, recording);
 
+it('keeps a native command open after the answer', async () => withCodexEngine(async engine => {
+  const conversation = await openSession(engine, 'Start the development server');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    // Codex 0.177.3 emitted this item and ended the turn while the process served HTTP.
+    await engine.vendor.replay!([{
+      method: 'item/started',
+      params: {
+        threadId: '$conversation', turnId: '$turn',
+        item: {
+          type: 'commandExecution', id: 'dev-server', processId: 'native-process',
+          command: "/bin/bash -lc 'python3 -u -m http.server 0 --bind 127.0.0.1'",
+          source: 'unifiedExecStartup', status: 'inProgress', exitCode: null,
+        },
+      },
+    }]);
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+    await vi.waitFor(() => expect(conversation.shown()).toContain('dev-server'));
+    const displayed = (JSON.parse(conversation.shown()) as unknown[]).filter(Array.isArray);
+    expect(displayed).not.toContainEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'tool-result', callId: 'dev-server' }),
+    ]));
+  } finally { await conversation.dispose(); }
+}));
+
+it.each([['Session', openSession], ['background Run', startRun]] as const)(
+  'settles Stop for a %s when Codex has already finished without a terminal receipt', async (_surface, start) => {
+    await withCodexEngine(async engine => {
+      const conversation = await start(engine, 'First message');
+      try {
+        await vi.waitFor(() => expect(conversation.working).toBe(true));
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+        // Codex 0.177.3 returns -32600 for an idle thread.
+        engine.vendor.finishWithoutTerminal();
+        await conversation.stop();
+        expect((await conversation.outcome()).status).toBe('completed');
+        expect(engine.vendor.stops).toBe(1);
+      } finally { await conversation.dispose(); }
+    });
+  },
+);
+
 describe('Codex provider failure previews', () => {
   const threadId = '$conversation';
   const turnId = '$turn';

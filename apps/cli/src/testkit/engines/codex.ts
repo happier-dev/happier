@@ -17,6 +17,7 @@ const readText = (input: unknown) => (Array.isArray(input) ? input : [])
 type CodexEngine = SimulatedEngine & {
   vendor: {
     requestCommandApproval(params: Record<string, unknown>): Promise<unknown>;
+    finishWithoutTerminal(): void;
   };
 };
 
@@ -30,6 +31,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   let recordedApproval: { reply?: unknown } | undefined;
   const unreadEvents = createUnreadEventReport('Codex');
   let recordedStop: (() => void) | undefined;
+  let completedBeforeInterrupt = false;
   const recordedThreads = new Set<string>();
   await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
     const runtime = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
@@ -82,6 +84,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         },
         get steers() { return sent('turn/steer').map(params => readText(params.input)); },
         get stops() { return sent('turn/interrupt').length; }, get running() { return running; },
+        finishWithoutTerminal() { completedBeforeInterrupt = true; },
         async say(text, use) {
           const { threadId, turnId } = readNative();
           const item = { id: `message-${++calls}`, type: 'agentMessage', text };
@@ -183,6 +186,11 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       threadId: params.threadId, turnId: params.expectedTurnId, item: { id: `steer-${++calls}`, type: 'userMessage',
         clientId: params.clientUserMessageId, content: params.input } } })); },
     onTurnStart: ({ socket, params, turnId }) => { native = { socket, threadId: String(params.threadId), turnId }; },
+    turnCompletedBeforeInterrupt: () => {
+      const completed = completedBeforeInterrupt;
+      completedBeforeInterrupt = false;
+      return completed;
+    },
     onTurnInterrupt: () => {
       const replay = recordedStop;
       recordedStop = undefined;

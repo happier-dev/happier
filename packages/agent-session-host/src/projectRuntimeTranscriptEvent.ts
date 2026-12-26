@@ -21,7 +21,7 @@ import type { SessionTranscriptObservationProvenanceV1, ToolNormalizationSourceV
 
 import { createAcpToolIdentity, createReplayedAcpToolIdentity } from './acpToolIdentity.js';
 import { ACP_USAGE_UPDATE_SOURCE, isNativeContextOnlyUsageObservation } from './runtimeUsageObservation.js';
-import { getAgentRuntimeInputCapability, type AgentId } from '@happier-dev/agents';
+import { getAgentRuntimeInputCapability, resolveBundledAgentIdFromContributionIdentity, type AgentId } from '@happier-dev/agents';
 import { emitCanonicalTurnDiffTool } from './diff/emitCanonicalTurnDiffTool.js';
 import type { NormalizedToolTurnChangeTracker } from './diff/normalizedToolTurnChangeTracker.js';
 import type { NormalizedToolChangeResult } from './diff/normalizedToolChangeTypes.js';
@@ -291,6 +291,7 @@ export function createRuntimeTranscriptProjector(): (
     turnId?: string;
     toolCallId: string;
     createdAtMs: number;
+    awaitsProcessExit: boolean;
     /** Set while the result row holds only a placeholder: a missing result or a background launch. */
     provisionalResultCreatedAtMs?: number;
   }>();
@@ -312,6 +313,7 @@ export function createRuntimeTranscriptProjector(): (
       if (event.kind === 'turn-cancelled' || event.kind === 'turn-failed' || event.kind === 'turn-complete') {
         for (const call of pendingCalls.values()) {
           if (call.sessionId !== event.sessionId || call.turnId !== event.turnId || call.provisionalResultCreatedAtMs !== undefined) continue;
+          if (event.kind === 'turn-complete' && call.awaitsProcessExit) continue;
           // A terminal turn settles the transcript wait, not the external effect.
           // Later native results keep the same projection identity; the existing
           // transcript transport owns revision arbitration.
@@ -341,6 +343,11 @@ export function createRuntimeTranscriptProjector(): (
       if (result.projected && event.kind === 'tool-call' && !pendingCall) {
         pendingCalls.set(buildRuntimeToolLocalId(event, 'tool-call'), {
           sessionId: event.sessionId, toolCallId: event.toolCallId, createdAtMs: event.emittedAtMs,
+          // A native Codex shell with a process ID can keep running after the answer.
+          awaitsProcessExit: event.toolName === 'Bash' && isRecord(event.input)
+            && typeof event.input.processId === 'string' && event.input.processId.length > 0
+            && params.toolNormalizationSource?.protocol === 'native'
+            && resolveBundledAgentIdFromContributionIdentity(params.toolNormalizationSource.agent) === 'codex',
           ...(isForegroundTurnRuntimeTranscriptEvent(event) ? { turnId: event.turnId } : {}),
         });
       } else if (result.projected && event.kind === 'tool-result') {

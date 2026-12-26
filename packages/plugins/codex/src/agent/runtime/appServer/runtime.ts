@@ -96,7 +96,6 @@ import {
 import {
   readCodexAppServerRealtimeStartTimeoutMs,
   readCodexAppServerResumeRecoveryTimeoutMs,
-  readCodexAppServerRpcTimeoutMs,
 } from './client/timeout.js';
 import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexPromptProfileConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
 import { mustProveCodexToolRestriction } from './client/toolRestriction.js';
@@ -458,32 +457,12 @@ async function delay(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitForPromiseSettlementWithin(
-  promise: Promise<unknown>,
-  timeoutMs: number,
-): Promise<boolean> {
-  return await new Promise<boolean>((resolve) => {
-    let settled = false;
-    const finish = (value: boolean): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(value);
-    };
-    const timer = setTimeout(() => finish(false), timeoutMs);
-    void promise.then(
-      () => finish(true),
-      () => finish(true),
-    );
-  });
-}
-
 async function requestCodexTurnInterrupt(params: Readonly<{
   client: DisposableCodexAppServerClient;
   logger: CodexAppServerRuntimeHost['logger'];
   threadId: string;
   turnId: string;
-  waitForProviderTerminal?: () => Promise<boolean>;
+  reconcileRefusal?: (error: unknown) => Promise<boolean>;
   signal?: AbortSignal;
 }>): Promise<'requested' | 'providerTerminal'> {
   const requestOptions = params.signal ? { signal: params.signal } : undefined;
@@ -494,9 +473,7 @@ async function requestCodexTurnInterrupt(params: Readonly<{
       turnId: params.turnId,
     }, requestOptions);
   } catch (error) {
-    // Native start acknowledges an installed task. A refused interrupt may
-    // race its terminal receipt, but does not authorize replaying the request.
-    if (!(await params.waitForProviderTerminal?.())) throw error;
+    if (!(await params.reconcileRefusal?.(error))) throw error;
     outcome = 'providerTerminal';
   }
   try {
@@ -3697,11 +3674,29 @@ export function createCodexAppServerRuntime(
       logger: params.host.logger,
       threadId: activeTurn.threadId,
       turnId: agentTurnId,
-      waitForProviderTerminal: async () => {
-        return await waitForPromiseSettlementWithin(
-          activeTurn.promise,
-          readCodexAppServerRpcTimeoutMs(readRuntimeProcessEnv()),
-        );
+      reconcileRefusal: async error => {
+        if (pendingTurn !== activeTurn || activeTurn.failureSettling) return true;
+        const refusal = readJsonRpcApplicationRejection(error);
+        if (refusal?.method !== 'turn/interrupt' || refusal.providerErrorCode !== -32600) return false;
+        // Codex uses the same code for an idle thread and an ID mismatch.
+        // Ask the thread owner once and preserve any recorded terminal outcome.
+        const result = await appServerClient.request('thread/read', {
+          threadId: activeTurn.threadId,
+          includeTurns: true,
+        }).catch(() => undefined);
+        if (pendingTurn !== activeTurn || activeTurn.failureSettling) return true;
+        const thread = readRecord(readRecord(result)?.thread);
+        if (thread?.id !== activeTurn.threadId) return false;
+        const turn = Array.isArray(thread.turns)
+          ? thread.turns.map(readRecord).find(candidate => candidate?.id === agentTurnId)
+          : undefined;
+        if (turn?.status === 'completed' || turn?.status === 'interrupted' || turn?.status === 'failed') {
+          handleTurnCompletedNotification({ threadId: activeTurn.threadId, turn });
+          return true;
+        }
+        if (readRecord(thread.status)?.type !== 'idle') return false;
+        completePendingTurn('interrupted', { threadId: activeTurn.threadId, turnId: agentTurnId });
+        return true;
       },
     });
     params.host.logger.debug('Codex app-server turn interrupt request settled', {

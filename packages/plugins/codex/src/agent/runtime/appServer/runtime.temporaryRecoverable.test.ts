@@ -152,10 +152,9 @@ const clientState = vi.hoisted(() => {
       failNextSteer = true;
     },
     rejectNextInterruptAsAlreadyCompleted() {
-      rejectNextInterrupt = Object.assign(
-        new Error('no active turn to interrupt'),
-        { code: -32600, method: 'turn/interrupt' },
-      );
+      rejectNextInterrupt = createCodexAppServerRpcError({
+        code: -32600, method: 'turn/interrupt', message: 'no active turn to interrupt',
+      });
     },
     rejectNextInterruptWith(error: Error) {
       rejectNextInterrupt = error;
@@ -5982,7 +5981,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     expect(events.filter((event) => event.kind === 'turn-cancelled')).toHaveLength(0);
   });
 
-  it('waits for a provider completion delivered after the provider reports no active turn to interrupt', async () => {
+  it('uses the recorded completion when the provider reports no active turn to interrupt', async () => {
     const runtime = createRuntime();
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe((event) => events.push(event));
@@ -5990,37 +5989,36 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     await runtime.send({ v: 1, text: 'provider completes before its terminal notification' });
     clientState.rejectNextInterruptAsAlreadyCompleted();
 
-    const cancel = runtime.cancel();
-    setTimeout(() => {
-      emitNotification('turn/completed', completedTurn('turn-1'));
-    }, 0);
+    clientState.setThreadReadResult({ thread: {
+      id: 'thread-1', status: { type: 'idle' }, turns: [{ id: 'turn-1', status: 'completed', items: [] }],
+    } });
 
-    await expect(cancel).resolves.toEqual({ status: 'cancelled' });
+    await expect(runtime.cancel()).resolves.toEqual({ status: 'cancelled' });
     await waitForCodexAppServerRuntimeTurnCompletion(runtime);
 
     expect(events.filter((event) => event.kind === 'turn-complete')).toHaveLength(1);
     expect(events.filter((event) => event.kind === 'turn-cancelled')).toHaveLength(0);
   });
 
-  it('accepts exact provider terminal proof when the interrupt response is lost', async () => {
+  it('retains the running turn when the same interrupt error code identifies a different active turn', async () => {
     const runtime = createRuntime();
-
-    await runtime.send({ v: 1, text: 'interrupt acknowledgement is lost' });
-    clientState.rejectNextInterruptWith(new Error('turn/interrupt response timed out'));
-
-    const cancel = runtime.cancel();
-    setTimeout(() => {
-      emitNotification('turn/interrupted', {
-        threadId: 'thread-1',
-        turn: { id: 'turn-1', status: 'interrupted' },
+    try {
+      await runtime.send({ v: 1, text: 'interrupt request is refused' });
+      const refusal = createCodexAppServerRpcError({
+        code: -32600, method: 'turn/interrupt', message: 'expected active turn id turn-1 but found another-turn',
       });
-    }, 100);
-
-    await expect(cancel).resolves.toEqual({ status: 'cancelled' });
-    expect(runtime.isTurnInFlight()).toBe(false);
+      clientState.rejectNextInterruptWith(refusal);
+      clientState.setThreadReadResult({ thread: {
+        id: 'thread-1', status: { type: 'active' }, turns: [{ id: 'another-turn', status: 'inProgress', items: [] }],
+      } });
+      await expect(runtime.cancel()).rejects.toBe(refusal);
+      expect(runtime.isTurnInFlight()).toBe(true);
+    } finally {
+      await runtime.dispose();
+    }
   });
 
-  it('retains cancellation custody without polling while native terminal delivery is pending', async () => {
+  it('settles an idle thread without replaying Stop when no terminal receipt is readable', async () => {
     const runtime = createRuntime();
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe((event) => events.push(event));
@@ -6028,38 +6026,25 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     await runtime.send({ v: 1, text: 'provider start registration races interruption' });
     clientState.rejectNextInterruptAsAlreadyCompleted();
 
-    vi.useFakeTimers();
+    clientState.setThreadReadResult({ thread: { id: 'thread-1', status: { type: 'idle' }, turns: [] } });
     try {
-      let settled = false;
-      const cancel = runtime.cancel().finally(() => { settled = true; });
-      await vi.advanceTimersByTimeAsync(1_001);
+      await expect(runtime.cancel()).resolves.toEqual({ status: 'cancelled' });
       expect(clientState.requests.filter((request) => request.method === 'turn/interrupt')).toHaveLength(1);
-      expect(settled).toBe(false);
-      emitNotification('turn/interrupted', {
-        threadId: 'thread-1',
-        turn: { id: 'turn-1', status: 'interrupted' },
-      });
-
-      await expect(cancel).resolves.toEqual({ status: 'cancelled' });
       expect(events.filter((event) => event.kind === 'turn-cancelled')).toHaveLength(1);
     } finally {
       await runtime.dispose();
-      vi.useRealTimers();
     }
   });
 
   it('keeps native custody unknown when the interrupt and terminal receipt remain unobserved', async () => {
-    const runtime = createRuntime({ processEnv: { HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '2000' } });
+    const runtime = createRuntime();
     const events: CodexAppServerEvent[] = [];
     runtime.events.subscribe(event => events.push(event));
     await runtime.send({ text: 'interrupt delivery is unknown' });
     const failure = new Error('turn/interrupt response was lost');
     clientState.rejectNextInterruptWith(failure);
-    vi.useFakeTimers();
     try {
-      const rejection = expect(runtime.cancel()).rejects.toBe(failure);
-      await vi.advanceTimersByTimeAsync(2_000);
-      await rejection;
+      await expect(runtime.cancel()).rejects.toBe(failure);
       expect(clientState.requests.filter(request => request.method === 'turn/interrupt')).toHaveLength(1);
       expect(runtime.isTurnInFlight()).toBe(true);
       expect(events.filter(event => event.kind === 'turn-cancelled' || event.kind === 'turn-complete')).toEqual([]);
@@ -6068,7 +6053,6 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       expect(runtime.isTurnInFlight()).toBe(false);
     } finally {
       await runtime.dispose();
-      vi.useRealTimers();
     }
   });
 
