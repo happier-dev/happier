@@ -103,6 +103,7 @@ import {
     type ComposerSessionMachine,
 } from "./alertComposerFailure";
 import { readRpcErrorCode, RPC_ERROR_CODES } from "@happier-dev/protocol/rpcErrors";
+import { isAbortError } from "@/sync/http/abortError";
 import { deriveSessionIntentionalRestartSignals, resolveSessionIntentionalRestartRecoveryEvidenceAtMs, type SessionIntentionalRestartSignal } from "@/components/sessions/agentInput/hooks/sessionIntentionalRestartSignal";
 import { useSessionIntentionalRestartSourceEvents } from "@/components/sessions/transcript/source/appSessionTranscriptSource";
 import { SESSION_COMPOSER_SUGGESTION_KINDS, type ComposerReferenceSearchHost } from "@/components/autocomplete/composerSuggestionKinds";
@@ -5035,7 +5036,10 @@ export function useSessionComposerController({
         }
 
         // The Session says "Resuming…" from the press on: the request may first have to load code and read the Session.
-        const endResuming = () => storage.getState().clearSessionResuming(sessionId);
+        const canPresentResumeResult = () => composerPresentationMountedRef.current && sessionAccountLifetime?.isCurrent();
+        const endResuming = () => {
+            if (acceptedSessionAccountLifetime?.isCurrent()) storage.getState().clearSessionResuming(sessionId);
+        };
         let opened = false;
         try {
             if (!sessionAccountLifetime?.isCurrent() || !sessionRouteServerId) return false;
@@ -5051,13 +5055,15 @@ export function useSessionComposerController({
             };
             // A held Pending original's resume is that input's own request: its id is the resume's request id,
             // which the resume owner carries as the user-request execution authorization.
-            const result = await (opts?.invocation ? opts.invocation.execute(resumeActions, 'session.open', input)
+            const result = await (opts?.invocation ? opts.invocation.execute(resumeActions, 'session.open', input, { retainEffectResult: true })
                 : resumeActions.execute('session.open', input, {
+                    retainEffectResult: true,
                     ...(opts?.heldOriginalLocalId ? { actionRequestId: opts.heldOriginalLocalId } : {}),
                     onApprovalPending: endResuming,
                 }));
 
             if (!result.ok) {
+                if (result.errorCode === 'cancelled' || !canPresentResumeResult()) return false;
                 if (isEmbedWindowContext() && result.errorCode === 'held_by_person') {
                     if (!silent) Modal.alert(t('session.embedded.stoppedByPerson'));
                     return false;
@@ -5097,18 +5103,18 @@ export function useSessionComposerController({
             }
             if (typeof result.result !== 'object' || result.result === null
                 || !('status' in result.result) || result.result.status !== 'opened') return false;
-            setDirectoryRecovery((current) => current?.scopeKey === sessionAccountScopeKey ? null : current);
+            if (canPresentResumeResult()) setDirectoryRecovery((current) => current?.scopeKey === sessionAccountScopeKey ? null : current);
             // On success, the session will become active and UI will update automatically
             opened = true;
-            storage.getState().armSessionResumingFallback(sessionId);
+            if (acceptedSessionAccountLifetime?.isCurrent()) storage.getState().armSessionResumingFallback(sessionId);
             return true;
         } catch (error) {
-            maybeAlert(t('session.resumeFailed'), readRpcErrorCode(error));
+            if (!isAbortError(error) && canPresentResumeResult()) maybeAlert(t('session.resumeFailed'), readRpcErrorCode(error));
             return false;
         } finally {
             if (!opened) endResuming();
         }
-    }, [resumeActions.execute, resumeActions.executeForCaller, resumeActions.binding, agentId, continueFromTranscript, handlePendingActivationRequest, pendingActivationPresentation, presentResumeFailureRecovery, sessionAccountLifetime, sessionAccountScopeKey, sessionRouteServerId, executionRunsEnabled, isMachineReachable, machineReachability, isResumable, resumeEligibility, reachableMachineTarget, router, session, sessionActionDefaultBackend, sessionId, sessionMachineAccessRemoved, sessionStartApprovalId, openSessionStartApproval, showCloudConsent]);
+    }, [resumeActions.execute, resumeActions.executeForCaller, resumeActions.binding, acceptedSessionAccountLifetime, agentId, continueFromTranscript, handlePendingActivationRequest, pendingActivationPresentation, presentResumeFailureRecovery, sessionAccountLifetime, sessionAccountScopeKey, sessionRouteServerId, executionRunsEnabled, isMachineReachable, machineReachability, isResumable, resumeEligibility, reachableMachineTarget, router, session, sessionActionDefaultBackend, sessionId, sessionMachineAccessRemoved, sessionStartApprovalId, openSessionStartApproval, showCloudConsent]);
     handleUsageLimitRecoveryResumeNowRef.current = handleResumeSession;
 
     const withdrawManagedWakeInput = React.useCallback(async (row: PendingMessage) => {

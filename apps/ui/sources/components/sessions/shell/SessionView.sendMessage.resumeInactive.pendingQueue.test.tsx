@@ -1566,8 +1566,8 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         updateSession({ metadataLayoutVersion: 1, ownerMetadataView, active: false, presence: 0 });
     }
 
-    it.each(['admission', 'issued'] as const)(
-        'keeps a guest Resume in flight when its mounted Session becomes active (%s)', async stage => {
+    it.each(['active during admission', 'active after dispatch', 'left during admission'] as const)(
+        'keeps a guest Resume in flight when the Session is %s', async transition => {
         await stoppedSession();
         await sodium.ready;
         const { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema }
@@ -1586,7 +1586,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 const path = new URL(String(input)).pathname;
                 if (path === '/v1/actions/session.open/execution-authorization') {
                     const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
-                    if (stage === 'admission') {
+                    if (transition !== 'active after dispatch') {
                         requestSignal = init?.signal;
                         reached.resolve();
                         await response.promise;
@@ -1604,7 +1604,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 expect(request.envelope).toMatchObject({ input: { sessionId: 's1', intent: 'resume' } });
                 expect(request.executionAuthorization?.requesterAccountContext).toBeDefined();
                 issued += 1;
-                if (stage === 'issued') {
+                if (transition === 'active after dispatch') {
                     requestSignal = init?.signal;
                     reached.resolve();
                     await response.promise;
@@ -1622,15 +1622,20 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await reached.promise;
             expect(requestSignal).toBeDefined();
             expect(requestSignal?.aborted).toBe(false);
-            await act(async () => { updateSession({ active: true, activeAt: Date.now(), presence: 'online' }); });
-            await flushHookEffects();
-            expect(currentSession().active).toBe(true);
-            expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(1);
-            expect(findAgentInput(screen)).toBe(initiatingComposer);
-            expect(requestSignal?.aborted).toBe(false);
+            if (transition === 'left during admission') {
+                expect(issued).toBe(0);
+                await screen.update(<></>);
+            } else {
+                await act(async () => { updateSession({ active: true, activeAt: Date.now(), presence: 'online' }); });
+                await flushHookEffects();
+                expect(currentSession().active).toBe(true);
+                expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(1);
+                expect(findAgentInput(screen)).toBe(initiatingComposer);
+                expect(requestSignal?.aborted).toBe(false);
+            }
             await act(async () => { response.resolve(); await press; });
             await flushHookEffects();
-            await vi.waitFor(() => expect(issued).toBe(1));
+            expect(issued).toBe(1);
             expect(resumeCalls()).toHaveLength(0);
             expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
         } finally {
