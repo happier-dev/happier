@@ -34,6 +34,14 @@ describe('protocol ESM import safety', () => {
     await importInFreshProcess('deployments/deploymentFailureRecoveryV1.ts', '', true);
   }, MODULE_IMPORT_TIMEOUT_MS + 5_000);
 
+  it.each([
+    'connect/multiProviderPoolV1.ts',
+    'sessions/creation/sessionPlacementSelectionV1.ts',
+    'scm/repositoryClone.ts',
+  ])('loads Session start dependencies with %s first under the native source runtime', async (entryPath) => {
+    await importInFreshProcess(entryPath, '', true);
+  }, MODULE_IMPORT_TIMEOUT_MS + 5_000);
+
   it.each(['reviews/comments/actions.ts', 'reviews/comments/mutation.ts'])(
     'reads stored work boards with %s first under the native source runtime',
     async (entryPath) => {

@@ -208,7 +208,7 @@ export const DaemonProviderModelLoadRequestV1Schema = lazyZodSchema(() => z.disc
 ]));
 export type DaemonProviderModelLoadRequestV1 = z.infer<typeof DaemonProviderModelLoadRequestV1Schema>;
 
-export const DaemonProviderRpcErrorV1Schema = ProviderErrorV1Schema;
+export { ProviderErrorV1Schema as DaemonProviderRpcErrorV1Schema };
 
 export const DaemonProviderModelRowV1Schema = lazyZodSchema(() => z.strictObject({
   id: ProviderModelIdSchema,

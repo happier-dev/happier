@@ -227,7 +227,7 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
     defaultEditabilityByContext: { newSession: 'editable' },
   },
   sessionPlacement: {
-    schema: z.optional(SessionPlacementSelectionV1Schema),
+    schema: lazyZodSchema(() => z.optional(SessionPlacementSelectionV1Schema)),
     description: 'Explicit Session placement with Project files intent; absent follows the selected Machine policy or preset default.',
     storageClass: 'template',
     draftStorage: 'sync',
@@ -579,7 +579,7 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
     default: null,
   },
   multiProviderPoolId: {
-    schema: z.optional(z.nullable(MultiProviderPoolIdV1Schema)),
+    schema: lazyZodSchema(() => z.optional(z.nullable(MultiProviderPoolIdV1Schema))),
     description: 'Saved pool for this Session. Omission follows admission defaults; null opts out.',
     storageClass: 'template',
     draftStorage: 'sync',

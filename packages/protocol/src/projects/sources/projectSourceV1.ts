@@ -3,7 +3,10 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ProjectSessionDefaultsPatchV1Schema, ProjectSessionDefaultsLeafV1Schema } from '../projectSessionDefaultsStorageV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { ScmCredentialFreeRepositorySelectorV1Schema, ScmRepositoryContainedSubdirV1Schema } from '../../scm/repositoryClone.js';
+import {
+  ScmCredentialFreeRepositorySelectorV1Schema as ProjectSourceRepositorySelectorV1Schema,
+  ScmRepositoryContainedSubdirV1Schema,
+} from '../../scm/repositoryClone.js';
 import { PrincipalRefV1Schema, TeamPrincipalRefV1Schema } from '../../teams/principal.js';
 import { ResourceTeamShareScopeV1Schema } from '../../teams/resourceGrantAccessV1.js';
 import { ProjectSourceIdentityV1Schema, ProjectSourceOwnerV1Schema, ProjectSourceAudienceTeamV1Schema, projectSourceCreateFieldsV1 } from './projectSourceIdentityV1.js';
@@ -34,7 +37,7 @@ export function isProjectSourceRowOnlyWakeV1(entityIds: readonly string[] | unde
     && entityIds.every(isProjectSourceAccountChangeEntityIdV1);
 }
 
-export const ProjectSourceRepositorySelectorV1Schema: typeof ScmCredentialFreeRepositorySelectorV1Schema = ScmCredentialFreeRepositorySelectorV1Schema;
+export { ProjectSourceRepositorySelectorV1Schema };
 export type ProjectSourceRepositorySelectorV1 = z.infer<typeof ProjectSourceRepositorySelectorV1Schema>;
 
 /** Project hosted discovery into the credential-free saved selector's owned fields. */
