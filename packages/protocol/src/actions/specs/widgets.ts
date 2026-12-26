@@ -161,7 +161,9 @@ function describeWidgetActionApprovalSummary(actionId: WidgetInstanceActionIdV1,
     : WidgetDefinitionRefV1Schema.safeParse(instance.definition).data?.kind === 'artifact'
       ? phrase(context, 'a saved widget') : phrase(context, 'the widget');
   const groupName = sentenceCaseIdentifier(value.title ?? group.title, '') || phrase(context, 'group');
-  const size = typeof value.size === 'string' ? value.size : null;
+  const size = typeof value.size === 'string'
+    ? context?.formatFieldChoice?.(sizeField.path, value.size)?.label ?? value.size
+    : null;
   const width = typeof value.width === 'string' ? value.width : null;
 
   switch (actionId) {

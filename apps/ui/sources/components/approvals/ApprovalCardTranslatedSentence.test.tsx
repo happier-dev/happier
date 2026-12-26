@@ -20,6 +20,21 @@ it('translates a branch merge and preserves braces in the branch name', async ()
     expect(readApprovalPreviewSummary(preview, { ...request, actionArgs: { cwd: '.' } })).toBe(preview.summary);
 });
 
+it('uses the localized widget size in the retained approval sentence', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const actionId = 'widgets.item.add';
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({
+        surface: { serverId: 'home', accountId: 'account', owner: { kind: 'sessionBoard', sessionId: 'session' } },
+        instance: { v: 1, id: 'travel-widget', definition: { kind: 'artifact', artifactId: 'travel-widget' },
+            bindings: {}, displayName: 'Reiseplan' },
+        size: 'small',
+    });
+    const preview = { summary: 'Add “Reiseplan” (small) to Session board.' };
+    expect(readApprovalPreviewSummary(preview, { actionId, actionArgs, status: 'open' }))
+        .toBe(`„Reiseplan“ (${t('widgetAdd.sizes.small')}) auf Session-Board hinzufügen.`);
+});
+
 it('explains document creation in German on an approval card', async () => {
     await preloadTranslations('de');
     setPreferredLanguageFromSettings('de');
