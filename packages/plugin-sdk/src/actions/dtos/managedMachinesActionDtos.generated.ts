@@ -205,7 +205,12 @@ export type ManagedMachinesActionInputById = {
         env?: Record<string, string> | undefined;
     };
     readonly "machines.managed.bootstrap.retry": ActionDtoShape_dc692fafe02b1efe;
-    readonly "machines.managed.cancel": ActionDtoShape_709443139054bb6d;
+    readonly "machines.managed.cancel": {
+        expectedIntentRevision: number;
+        homeId: string;
+        managedId: string;
+        runId?: string | undefined;
+    };
     readonly "machines.managed.credentials.install": ActionDtoShape_5a17193b1cee6349;
     readonly "machines.managed.setup.skip": ActionDtoShape_709443139054bb6d;
     readonly "machines.setup.plan": ActionDtoShape_635a366362671569 | {
