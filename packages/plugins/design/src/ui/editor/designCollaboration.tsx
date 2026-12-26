@@ -98,7 +98,10 @@ export type DesignCommentExpression = NonNullable<ReturnType<typeof readDiscussi
 type MutateDiscussionReaction = NonNullable<PluginUiHostApi['mutateDiscussionReaction']>;
 export type DesignReactionChange = Parameters<MutateDiscussionReaction>[0]['change'];
 export type DesignCommentPart = Readonly<{ text: string; expression?: DesignCommentExpression }>;
-export type DesignCommentDraft = Readonly<{ text: string; expressions?: readonly DesignCommentExpression[] }>;
+type DesignDraftExpression = DesignCommentExpression & Readonly<{
+    expressionItemType?: Parameters<typeof buildComposerExpressionAttachmentV1>[3];
+}>;
+export type DesignCommentDraft = Readonly<{ text: string; expressions?: readonly DesignDraftExpression[] }>;
 export type DesignCommentInput = string | DesignCommentDraft;
 
 type DesignCommentExpressionPick = Awaited<ReturnType<NonNullable<PluginUiHostApi['openExpressionPicker']>>>;
@@ -130,11 +133,11 @@ export function buildDesignCommentParts(draft: DesignCommentInput): readonly Dis
     const trimmed = draft.text.trim();
     // Readers join the parts as they are; without this space a sticker's name runs into the last word.
     if (trimmed) parts.push({ t: 'text', text: draft.expressions?.length ? `${trimmed} ` : trimmed });
-    for (const [index, expression] of (draft.expressions ?? []).entries()) {
+    for (const [index, { expressionItemType, ...expression }] of (draft.expressions ?? []).entries()) {
         const typeLabel = expression.kind === 'linked_gif' ? 'GIF' : say('plugins.design.ui.expression', 'Expression');
         parts.push({
             t: 'expression',
-            attachment: buildComposerExpressionAttachmentV1(expression, `expr-${index}-${globalThis.crypto.randomUUID()}`, typeLabel),
+            attachment: buildComposerExpressionAttachmentV1(expression, `expr-${index}-${globalThis.crypto.randomUUID()}`, typeLabel, expressionItemType),
         });
     }
     return parts;
@@ -421,7 +424,7 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
                                 close();
                                 void run(async () => {
                                     const picked = await pickReaction();
-                                    if (picked && picked.kind !== 'linked_gif') await toggle(picked);
+                                    if (picked?.kind === 'unicode' || picked?.kind === 'pack_asset') await toggle(picked);
                                 });
                             }}><DesignIcon name="plus" size={14} /></button> : null}
                         </div>
@@ -527,7 +530,9 @@ export function DesignCommentPopover(props: {
             const storedExpressions = CanvasCommentReplyInputV1Schema.shape.content.safeParse({ v: 1, parts: expressions });
             const restored = { text, expressions: storedExpressions.success ? storedExpressions.data.parts.flatMap(part => {
                 const expression = readDiscussionMessageExpressionV1(part);
-                return expression ? [expression] : [];
+                if (!expression) return [];
+                const expressionItemType = part.t === 'expression' ? part.attachment.presentation.expressionItemType : undefined;
+                return [expressionItemType ? { ...expression, expressionItemType } : expression];
             }) : [] };
             latestDraft.current = restored;
             setValue(restored);
@@ -567,10 +572,20 @@ export function DesignCommentPopover(props: {
     const nextCaret = useRef<number | null>(null);
     const shortcodes = useDesignCommentShortcodes({
         readSuggestions: submitting ? undefined : suggestExpressions,
-        onChoose: (text, caret, choice) => {
+        onChoose: (text, caret, { choice, expressionItemType }) => {
             nextCaret.current = caret;
             const expressions = latestDraft.current.expressions ?? [];
-            updateDraft({ text, expressions: choice.kind === 'pack_asset' ? [...expressions, choice] : expressions });
+            if (choice.kind !== 'pack_asset') {
+                updateDraft({ text, expressions });
+                return;
+            }
+            const expression = { ...choice, expressionItemType };
+            if (expressionItemType === 'sticker') {
+                updateDraft({ text, expressions });
+                void send(expression);
+            } else {
+                updateDraft({ text, expressions: [...expressions, expression] });
+            }
         },
     });
     useLayoutEffect(() => {
@@ -584,15 +599,16 @@ export function DesignCommentPopover(props: {
     const hasContent = Boolean(draft.trim() || (!telling && pendingExpressions.length > 0));
     // An open thread can go to the agent as it is, without another word.
     const canSend = !submitting && (hasContent || (telling && Boolean(threadId)));
-    const send = async () => {
-        if (!canSend) return;
+    const send = async (standalone?: DesignDraftExpression) => {
+        if (standalone ? submitting : !canSend) return;
         setSubmitting(true);
         setStatus(telling ? { tone: 'busy', text: threadId ? say('plugins.design.ui.openingASideChat', 'Opening a Side Chat…') : inSession ? say('plugins.design.ui.sendingToThisSession', 'Sending to this session…') : say('plugins.design.ui.openingADraft', 'Opening a draft…') } : null);
         let result: DesignCommentSubmissionResult | undefined;
         try {
             result = await (telling ? props.onAskAgent(draft)
-                : props.onReply(pendingExpressions.length > 0 ? { text: draft, expressions: pendingExpressions } : draft));
-            if (!telling && (result?.accepted || result?.threadId)) updateDraft({ text: '', expressions: [] });
+                : props.onReply(standalone ? { text: '', expressions: [standalone] }
+                    : pendingExpressions.length > 0 ? { text: draft, expressions: pendingExpressions } : draft));
+            if (!telling && !standalone && (result?.accepted || result?.threadId)) updateDraft({ text: '', expressions: [] });
         } catch {
             // The host presents submission failures; a rejected callback also keeps the draft.
         } finally {
@@ -621,13 +637,21 @@ export function DesignCommentPopover(props: {
         const to = composer.current?.selectionEnd ?? from;
         const picked = await pickExpression();
         if (!picked) return;
-        if (picked.kind === 'unicode') {
+        const choice = picked.kind === 'compose' ? picked.choice : picked;
+        if (choice.kind === 'unicode') {
             const current = latestDraft.current;
-            updateDraft({ ...current, text: current.text.slice(0, from) + picked.emoji + current.text.slice(to) });
+            updateDraft({ ...current, text: current.text.slice(0, from) + choice.emoji + current.text.slice(to) });
             composer.current?.focus();
+            return;
+        }
+        const expression: DesignDraftExpression = picked.kind === 'compose' && choice.kind === 'pack_asset'
+            ? { ...choice, expressionItemType: picked.delivery === 'send' ? 'sticker' : 'emoji' }
+            : choice;
+        if (picked.kind === 'compose' && picked.delivery === 'send') {
+            void send(expression);
         } else {
             const current = latestDraft.current;
-            updateDraft({ ...current, expressions: [...(current.expressions ?? []), picked] });
+            updateDraft({ ...current, expressions: [...(current.expressions ?? []), expression] });
         }
     };
     const changeReaction = discussionDemand?.changeReaction;

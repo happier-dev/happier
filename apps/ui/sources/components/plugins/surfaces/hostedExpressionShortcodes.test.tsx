@@ -31,16 +31,16 @@ const { createPluginSurfaceHostApi } = await import('./createPluginSurfaceHostAp
 const { createHostedExpressionHandlers } = await import('./hostedExpressionHandlers');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 
-it('uses the cold installed inventory to post a Studio shortcode and reopens its exact Discussion reply', async () => {
+it.each(['emoji', 'sticker'] as const)('uses the cold inventory to post a Studio %s shortcode and reopens its exact reply', async (itemType) => {
     const fixture = await createArtifactInventoryDemandHarness();
-    const packId = '11111111-1111-4111-8111-000000030001';
+    const packId = itemType === 'emoji' ? '11111111-1111-4111-8111-000000030001' : '11111111-1111-4111-8111-000000030002';
     const label = 'docklaunch';
     const imageBytes = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGMQ2bKGJMQwqmFUw/DVAAAsZ3QQNLEpCgAAAABJRU5ErkJggg==';
     fixture.inventory.push(createPlainArtifactHttpFixture({
         id: packId, isDecrypted: true, title: 'Release pack',
         rawHeader: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Release pack' },
         headerVersion: 1, bodyVersion: 2, seq: 1, createdAt: 1, updatedAt: 2,
-        body: JSON.stringify({ kind: 'asset', version: '2', itemType: 'sticker', items: [
+        body: JSON.stringify({ kind: 'asset', version: '2', itemType, items: [
             { id: 'release-ship', label, mediaType: 'image/png', contentBase64: imageBytes },
         ] }),
     }, fixture.accountId));
@@ -135,22 +135,27 @@ it('uses the cold installed inventory to post a Studio shortcode and reopens its
         }, { timeout: 30_000 });
         await act(async () => option.click());
         expect(field.value).toBe('Ready to deploy ');
-        await act(async () => thread.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.click());
+        if (itemType === 'emoji') {
+            expect(executeAction.mock.calls.map(([id]) => id)).not.toContain('discussion.reply');
+            await act(async () => thread.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.click());
+        }
         await vi.waitFor(() => {
             expect(executeAction.mock.calls.map(([id]) => id)).toContain('discussion.reply');
         });
+        expect(field.value).toBe(itemType === 'emoji' ? '' : 'Ready to deploy ');
         const input = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.find(([id]) => id === 'discussion.reply')?.[1]);
         expect(input.discussionId).toBe(discussionId);
         expect(input.content).toMatchObject({ kind: 'canvas_node_comment',
-            content: { parts: [{ t: 'text', text: 'Ready to deploy ' }, { t: 'expression', attachment: {
+            content: { parts: [...(itemType === 'emoji' ? [{ t: 'text', text: 'Ready to deploy ' }] : []), { t: 'expression', attachment: {
                 value: { kind: 'pack_asset', packId, assetId: 'release-ship', version: '2', label },
+                presentation: { expressionItemType: itemType },
             } }] } });
         expect(reply?.id).toBe('reply');
         await act(async () => lifetime.abort());
         lifetime = new AbortController();
         const reopened = await open();
         await vi.waitFor(() => {
-            expect(reopened.querySelector('.msg:last-child')?.textContent).toContain('Ready to deploy');
+            expect(reopened.querySelector('.msg:last-child')?.textContent?.includes('Ready to deploy')).toBe(itemType === 'emoji');
             expect(reopened.querySelector<HTMLImageElement>('.msg:last-child img')?.src).toBe(`data:image/png;base64,${imageBytes}`);
         }, { timeout: 30_000 });
     } finally {

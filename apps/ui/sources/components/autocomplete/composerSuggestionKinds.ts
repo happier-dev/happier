@@ -58,7 +58,7 @@ import { buildSkillComposerGroups, pickSkillComposerRow, type SkillComposerSourc
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
-import { buildExpressionAttachment } from '@/components/expressions/expressionChoice';
+import { buildExpressionAttachment, resolveExpressionAttachmentDelivery, type ExpressionAttachmentDelivery } from '@/components/expressions/expressionChoice';
 import { EXPRESSION_SHORTCODE_RESULT_LIMIT, readExpressionShortcodeSuggestions } from '@/components/expressions/readExpressionShortcodeSuggestions';
 import { buildComposerFileReferenceSelection, buildComposerSessionReferenceSelection, buildContributedComposerReferenceSelection,
     buildComposerSkillReferenceSelection, buildComposerVendorPluginReferenceSelection } from '@/sync/domains/input/composerReferenceSelection';
@@ -244,6 +244,7 @@ export type ComposerSuggestionApplySelectionArgs = Readonly<{
     ) => Promise<PluginContributedActionOpenOutcome> | PluginContributedActionOpenOutcome;
     /** Mounted host callback that attaches an immutable pack expression chosen from `:shortcode:`. */
     onExpressionAttachment?: ExpressionAttachmentHandler | null;
+    expressionMediaDelivery?: ExpressionAttachmentDelivery;
 }>;
 
 export type ComposerSuggestionKindDefinition = Readonly<{
@@ -1050,7 +1051,10 @@ const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
             const typeLabel = sticker
                 ? t('agentInput.expressions.typeSticker')
                 : t('agentInput.expressions.typeEmoji');
-            args.onExpressionAttachment(buildExpressionAttachment(ref, typeLabel), sticker ? 'send' : 'draft');
+            args.onExpressionAttachment(
+                buildExpressionAttachment(ref, typeLabel, args.suggestion.expressionItemType),
+                resolveExpressionAttachmentDelivery(sticker ? 'send' : 'draft', args.expressionMediaDelivery),
+            );
             const start = args.activeWord?.offset ?? args.selection.start;
             const end = args.activeWord?.endOffset ?? args.selection.end;
             return {

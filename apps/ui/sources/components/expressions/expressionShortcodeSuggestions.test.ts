@@ -157,6 +157,27 @@ describe(':shortcode: suggestions', () => {
       attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
       value: { kind: 'pack_asset', packId: 'crew-emoji', assetId: 'shipit', version: '3', label: 'ship' },
     });
+    for (const expressionMediaDelivery of ['send', 'draft'] as const) {
+      attached.length = 0;
+      const selection = {
+        suggestion: customSticker!,
+        inputText: ':ship',
+        selection: { start: 5, end: 5 },
+        activeWord: { offset: 0, endOffset: 5 },
+        expressionMediaDelivery,
+        onExpressionAttachment: (attachment: unknown, delivery: string) => {
+          attached.push({ attachment, delivery });
+        },
+      };
+      expect(await expressionKind.applySelection!(selection)).toEqual({ handled: true, text: '', cursorPosition: 0 });
+      expect(attached).toEqual([{
+        delivery: expressionMediaDelivery,
+        attachment: expect.objectContaining({
+          attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
+          value: { kind: 'pack_asset', packId: 'other-stickers', assetId: 'ship-sticker', version: '2', label: 'ship' },
+        }),
+      }]);
+    }
   });
 });
 

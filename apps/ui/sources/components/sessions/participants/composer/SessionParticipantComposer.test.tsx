@@ -1142,6 +1142,31 @@ describe('SessionParticipantComposer', () => {
         expect(resolveComposerEntityDrop(item, context).status).toBe('refused');
     });
 
+    it.each([
+        { sessionId: 's1', delivery: 'send', offersExpressions: true },
+        { sessionId: 's2', delivery: 'draft', offersExpressions: true },
+        { sessionId: 's2', delivery: 'unavailable', offersExpressions: false },
+    ] as const)('offers shortcodes in $delivery participant composers', async ({ sessionId, delivery, offersExpressions }) => {
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        const { findActiveWord } = await import('@/components/autocomplete/findActiveWord');
+        await renderScreen(<SessionParticipantComposer
+            sessionId={sessionId}
+            canSendMessages
+            recipient={null}
+            expressionAttachmentDelivery={delivery}
+        />);
+        const input = agentInputSpy.mock.lastCall?.[0] as React.ComponentProps<typeof import('@/components/sessions/agentInput').AgentInput>;
+        const text = ':wave';
+        const word = findActiveWord(text, { start: text.length, end: text.length }, input.autocompleteKinds ?? []);
+        if (!offersExpressions) {
+            expect(word).toBeUndefined();
+            return;
+        }
+        expect(word?.activeWord).toBe(text);
+        const suggestions = await input.autocompleteSuggestions?.(text, new AbortController().signal);
+        expect(suggestions).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'expression', text: '👋' })]));
+    });
+
     it('shows provider rows only through the current focused participant scope', async () => {
         const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
         const screen = await renderScreen(<SessionParticipantComposer
@@ -1161,6 +1186,7 @@ describe('SessionParticipantComposer', () => {
             'vendorPlugin',
             'composerReference',
             'slashCommand',
+            'expression',
         ]);
         machineRpcWithServerScopeSpy
             .mockResolvedValueOnce({

@@ -92,10 +92,11 @@ export function projectDiscussionMessageReferences(
       if (part.t === 'text') return part.text;
       if (part.t === 'reference' || part.t === 'expression') {
         const expression = readDiscussionMessageExpressionV1(part);
+        const standalone = part.t === 'expression' && part.attachment.presentation.expressionItemType !== 'emoji';
         // One preview line cannot show the picture, so it names what was posted rather than its typed `:label:`.
-        if (mode === 'preview' && part.t === 'expression' && expression?.kind === 'pack_asset')
+        if (mode === 'preview' && standalone && expression?.kind === 'pack_asset')
           return `${t('agentInput.expressions.typeSticker')} · ${expression.label}`;
-        if (part.t === 'expression' && expression && postedExpressions === 'below') {
+        if (standalone && expression && postedExpressions === 'below') {
           expressions.push(expression);
           return '';
         }

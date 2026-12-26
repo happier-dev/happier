@@ -1,3 +1,5 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DiscussionDetailsResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { buildDiscussionMessageReactionsPathV1, MessageReactionMutationV1Schema, type MessageReactionChangeV1, type ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
@@ -9,6 +11,9 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { Modal } from '@/modal';
+import type { ModalShowConfig } from '@/modal/types';
+import { renderScreen } from '@/dev/testkit';
+import { ExpressionPicker } from '@/components/expressions/ExpressionPicker';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
@@ -101,11 +106,11 @@ it('adds an authenticated Studio reaction and opens the expression picker only f
             wireVersion: 1, identity, kind: 'request', requestId, method: 'mutateDiscussionReaction',
             payload: { discussionId, messageId, change },
         });
-        const pick = (requestId: string) => send('hostApi', {
+        const pick = (requestId: string, payload: import('@happier-dev/protocol/plugins/ui/client').PluginUiJsonValueV1 = null) => send('hostApi', {
             wireVersion: 1, identity, kind: 'request', requestId, method: 'openExpressionPicker',
-            payload: null,
+            payload,
         });
-        const showModal = vi.fn(() => 'studio-picker');
+        const showModal = vi.fn((_config: ModalShowConfig) => 'studio-picker');
         cleanups.push(Modal.registerProvider({ isRoot: true, showModal, hideModal: () => {}, hideAllModals: () => {} }));
         await send('ready', { ready: true });
         await expect(send('hostApi', { wireVersion: 1, identity, kind: 'negotiate', apiRange: PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1 }))
@@ -135,6 +140,24 @@ it('adds an authenticated Studio reaction and opens the expression picker only f
         ));
         hosted.dispose();
         await expect(picker).resolves.toMatchObject({ payload: { kind: 'result', result: null } });
+
+        const sameRef = { kind: 'pack_asset', packId: 'release-pack', assetId: 'ship', version: '2', label: 'ready' } as const;
+        for (const delivery of ['draft', 'send'] as const) {
+            showModal.mockClear();
+            const request = pick(`compose-${delivery}`, { mode: 'compose' });
+            await vi.waitFor(() => expect(showModal).toHaveBeenCalled());
+            const config = showModal.mock.lastCall?.[0];
+            if (config?.type !== 'custom') throw new Error('Expected the hosted picker modal');
+            const screen = await renderScreen(React.createElement(config.component, {
+                ...config.props, onClose: () => undefined,
+            }));
+            await act(async () => screen.root.findByType(ExpressionPicker).props.onPick(sameRef, delivery));
+            await expect(request).resolves.toMatchObject({
+                payload: { kind: 'result', result: { kind: 'compose', choice: sameRef, delivery } },
+            });
+            await act(async () => screen.unmount());
+        }
+
     } finally { retireActiveServerAccountScopeLifetime(); await home.dispose(); }
 });
 

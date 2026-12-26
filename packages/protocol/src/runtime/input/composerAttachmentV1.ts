@@ -5,6 +5,7 @@ import { defineProtocolString } from '../../plugins/actions/protocolComposableSc
 
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { ExpressionRefV1Schema, type ExpressionRefV1 } from '../../expressions/expressionRefV1.js';
+import { RegistryExpressionItemTypeV1Schema, type RegistryExpressionItemTypeV1 } from '../../registries/assetItemTypesV1.js';
 import {
   buildQualifiedPluginContributionKey,
   PluginContributionIdentityV1Schema,
@@ -132,6 +133,7 @@ export const ComposerAttachmentPresentationV1Schema = lazyZodSchema(() => (<T ex
     MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1,
     `Composer attachment type labels must be at most ${MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1} code points.`,
   ),
+  expressionItemType: z.optional(RegistryExpressionItemTypeV1Schema),
 // Persisted fallback display fields are forward-compatible presentation only:
 // retain the known immutable fallback while dropping an unknown future display
 // field. Identity, routing, values, content, and every enclosing record remain
@@ -218,6 +220,7 @@ export function buildComposerExpressionAttachmentV1(
   expression: ExpressionRefV1,
   instanceId: ComposerAttachmentInstanceIdV1,
   typeLabel: string,
+  expressionItemType?: RegistryExpressionItemTypeV1,
 ): PortableComposerAttachmentV1 {
   const codePoints = Array.from(expression.label);
   const label = codePoints.length <= MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1
@@ -228,7 +231,9 @@ export function buildComposerExpressionAttachmentV1(
     : `gif:${JSON.stringify([expression.providerId, expression.vendorId])}`;
   return PortableComposerAttachmentV1Schema.parse({
     v: 1, instanceId, attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
-    key, value: expression, presentation: { label, typeLabel },
+    key, value: expression, presentation: {
+      label, typeLabel, ...(expression.kind === 'pack_asset' && expressionItemType ? { expressionItemType } : {}),
+    },
   });
 }
 

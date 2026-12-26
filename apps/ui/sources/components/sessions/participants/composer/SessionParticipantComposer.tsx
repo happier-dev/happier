@@ -145,6 +145,10 @@ const PARTICIPANT_COMPOSER_SUGGESTION_KINDS: readonly ComposerSuggestionKindId[]
     'composerReference',
     'slashCommand',
 ];
+const PARTICIPANT_EXPRESSION_SUGGESTION_KINDS: readonly ComposerSuggestionKindId[] = [
+    ...PARTICIPANT_COMPOSER_SUGGESTION_KINDS,
+    'expression',
+];
 
 /**
  * The composer's engine chip for a start (lab `convo-S2/S3`): the one engine popover, listing who can
@@ -257,6 +261,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         [participantAccountBindings],
     );
     const composerAccountLifetime = participantAccountBinding;
+    const autocompleteKinds = props.expressionAttachmentDelivery === 'unavailable'
+        ? PARTICIPANT_COMPOSER_SUGGESTION_KINDS
+        : PARTICIPANT_EXPRESSION_SUGGESTION_KINDS;
     const participantAccountId = participantAccountBinding?.accountId.trim() || null;
     const participantDaemonProjection = useDaemonMergedProjectionInputs({
         sections: PARTICIPANT_COMPOSER_PROJECTION_SECTIONS,
@@ -1121,9 +1128,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 onSend={handleParticipantSend}
                 submitAccessibilityLabel={props.submitAccessibilityLabel}
                 submitLabel={props.submitLabel}
-                autocompleteKinds={props.sessionId === null ? [] : PARTICIPANT_COMPOSER_SUGGESTION_KINDS}
+                autocompleteKinds={props.sessionId === null ? [] : autocompleteKinds}
                 autocompleteSuggestions={(query, signal) => props.sessionId === null ? Promise.resolve([]) : resolveSessionComposerSuggestions(props.sessionId, query, {
-                    kinds: PARTICIPANT_COMPOSER_SUGGESTION_KINDS,
+                    kinds: autocompleteKinds,
                     accountLifetime: composerAccountLifetime,
                     signal,
                     composerReferenceHost: participantComposerReferenceHost,

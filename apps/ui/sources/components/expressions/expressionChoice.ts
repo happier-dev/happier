@@ -21,6 +21,13 @@ export type ComposeExpressionChoice =
 /** Custom emoji join the draft. Stickers and GIFs are standalone messages. */
 export type ExpressionAttachmentDelivery = 'draft' | 'send';
 
+export function resolveExpressionAttachmentDelivery(
+  defaultDelivery: ExpressionAttachmentDelivery,
+  mediaDelivery: ExpressionAttachmentDelivery = 'send',
+): ExpressionAttachmentDelivery {
+  return defaultDelivery === 'send' ? mediaDelivery : defaultDelivery;
+}
+
 /**
  * The portable expression attachment (`COMPOSER_EXPRESSION_ATTACHMENT_V1`) for a pack asset or a linked GIF.
  * It carries the exact reference only: no bytes, no URLs.
@@ -28,6 +35,7 @@ export type ExpressionAttachmentDelivery = 'draft' | 'send';
 export function buildExpressionAttachment(
   expression: PackAssetExpressionRefV1 | LinkedGifExpressionRefV1,
   typeLabel: string,
+  expressionItemType?: Parameters<typeof buildComposerExpressionAttachmentV1>[3],
 ): PortableComposerAttachmentV1 {
-  return buildComposerExpressionAttachmentV1(expression, randomUUID(), typeLabel);
+  return buildComposerExpressionAttachmentV1(expression, randomUUID(), typeLabel, expressionItemType);
 }

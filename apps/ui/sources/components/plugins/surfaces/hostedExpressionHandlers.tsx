@@ -11,6 +11,7 @@ import { EXPRESSION_SHORTCODE_RESULT_LIMIT, readExpressionShortcodeSuggestions }
 
 import { readDiscussionAssetMembers } from '@/components/discussions/readDiscussionAssetMember';
 import { ExpressionPicker } from '@/components/expressions/ExpressionPicker';
+import type { ComposeExpressionChoice, ExpressionAttachmentDelivery } from '@/components/expressions/expressionChoice';
 import { browseMediaSources } from '@/components/plugins/mediaSources/browseMediaSources';
 import { resolveLinkedGif, type PluginMediaSourceHostContext } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import { encodeBase64 } from '@/encryption/base64';
@@ -23,13 +24,13 @@ import { createPluginSurfaceHostApiError, type PluginSurfaceHostApiHandlers } fr
 import { resolvePluginDiscussionRepository } from './pluginDiscussionHostRead';
 
 function HostedExpressionPicker(props: CustomModalInjectedProps & Readonly<{
-    mode: 'compose' | 'react';
+    mode: 'compose' | 'react' | undefined;
     onPick(choice: PluginUiExpressionPickV1): void;
     accountLifetime: ServerAccountScopeLifetime;
 }>) {
     const onClose = () => { props.onPick(null); props.onClose(); };
-    const onPick = (choice: Exclude<PluginUiExpressionPickV1, null>) => {
-        props.onPick(choice);
+    const onPick = (choice: ComposeExpressionChoice, delivery: ExpressionAttachmentDelivery = 'draft') => {
+        props.onPick(props.mode === 'compose' ? { kind: 'compose', choice, delivery } : choice);
         props.onClose();
     };
     const pickerProps = { accountLifetime: props.accountLifetime, onClose, onPick };
@@ -64,7 +65,7 @@ export function createHostedExpressionHandlers(input: Readonly<{
             closePicker = close;
             options?.signal?.addEventListener('abort', close, { once: true });
             id = Modal.show({
-                component: HostedExpressionPicker, props: { mode: parsed.data?.mode ?? 'compose', onPick: finish, accountLifetime },
+                component: HostedExpressionPicker, props: { mode: parsed.data?.mode, onPick: finish, accountLifetime },
                 chrome: { kind: 'card', title: t('agentInput.expressions.open'), testID: 'hosted-expression-picker' },
                 onRequestClose: () => finish(null), onHostUnmount: () => finish(null),
             });
@@ -84,7 +85,7 @@ export function createHostedExpressionHandlers(input: Readonly<{
             return createPluginSurfaceHostApiError('invalid_payload');
         }
         if (!canRespond() || !options?.activeHostedWebUi || options.signal?.aborted) return createPluginSurfaceHostApiError('inactive_surface');
-        const { text, selection } = parsed.data;
+        const { text, selection, includeItemType } = parsed.data;
         const word = findActiveWord(text, selection, ['expression']);
         if (!word) return { rows: [] };
         const query = parseComposerSuggestionQuery(word.activeWord);
@@ -97,6 +98,7 @@ export function createHostedExpressionHandlers(input: Readonly<{
             key: row.key,
             label: row.label ?? row.text,
             choice: row.expressionRef ?? { kind: 'unicode', emoji: row.text },
+            ...(includeItemType && row.expressionItemType ? { expressionItemType: row.expressionItemType } : {}),
             replacement: { start: word.offset, end: word.endOffset, text: row.expressionRef ? '' : row.text },
         })) };
     };

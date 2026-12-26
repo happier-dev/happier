@@ -2784,6 +2784,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 activeWord: activeWordForSelection ?? null,
                 onContributedActionSuggestionSelect: props.onContributedActionSuggestionSelect,
                 onExpressionAttachment: props.onExpressionAttachment,
+                expressionMediaDelivery: props.expressionMediaDelivery,
             }).then((result) => {
                 if (!inputRef.current || !isSelectionCurrent()) return;
                 if (result.handled) {
@@ -2812,6 +2813,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         composerDropScope,
         props.composerFileScope,
         props.onContributedActionSuggestionSelect,
+        props.onExpressionAttachment,
+        props.expressionMediaDelivery,
         suggestions,
         insertReferenceInInput,
         updateStructuredInputMentions,

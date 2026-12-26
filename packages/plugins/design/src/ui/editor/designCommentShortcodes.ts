@@ -17,7 +17,7 @@ function isSameInput(left: ShortcodeRequest, right: ShortcodeRequest) {
 
 export function useDesignCommentShortcodes(input: Readonly<{
     readSuggestions?: ReadDesignCommentShortcodes;
-    onChoose: (text: string, caret: number, choice: ShortcodeRow['choice']) => void;
+    onChoose: (text: string, caret: number, row: ShortcodeRow) => void;
 }>) {
     const { readSuggestions, onChoose } = input;
     const listId = useId();
@@ -67,7 +67,7 @@ export function useDesignCommentShortcodes(input: Readonly<{
         const { start, end, text } = row.replacement;
         const draft = current.request.text;
         dismiss();
-        onChoose(draft.slice(0, start) + text + draft.slice(end), start + text.length, row.choice);
+        onChoose(draft.slice(0, start) + text + draft.slice(end), start + text.length, row);
     };
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
         if (rows.length === 0 || event.nativeEvent.isComposing || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;

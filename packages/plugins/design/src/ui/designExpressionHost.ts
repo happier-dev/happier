@@ -14,10 +14,10 @@ export function createDesignExpressionHost(
 
     return {
         postedGifAvailability,
-        ...(suggest ? { suggestExpressions: (request, requestSignal) => suggest(request, {
+        ...(suggest ? { suggestExpressions: (request, requestSignal) => suggest({ ...request, includeItemType: true }, {
             signal: AbortSignal.any([signal, requestSignal]),
         }) } : {}),
-        ...(pick ? { openExpressionPicker: (request, mode) => pick({ mode, signal: AbortSignal.any([signal, request]) }) } : {}),
+        ...(pick ? { openExpressionPicker: (request, mode) => pick({ mode: mode ?? 'compose', signal: AbortSignal.any([signal, request]) }) } : {}),
         ...(mutate ? { mutateDiscussionReaction: (request, options) => mutate(request, {
             signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
         }) } : {}),

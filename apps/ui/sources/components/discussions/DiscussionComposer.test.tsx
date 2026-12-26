@@ -166,6 +166,33 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         participantRoster = defaultRoster();
     });
 
+    it('reopens a custom emoji inline and sends a sticker separately while retaining the draft', async () => {
+        const { buildExpressionAttachment } = await import('@/components/expressions/expressionChoice');
+        const { projectDiscussionMessageReferences } = await import('./discussionTimelineProjection');
+        const { DiscussionMessageContentV1Schema } = await import('@happier-dev/protocol/discussions/content');
+        const onSend = vi.fn();
+        const screen = await renderScreen(<Harness initial={{ text: 'Ready to deploy', mentions: [] }} onSend={onSend} />);
+        const input = () => screen.root.findByType(AgentInput).props as React.ComponentProps<typeof AgentInput>;
+        const emoji = { kind: 'pack_asset', packId: 'emoji-pack', assetId: 'ship', version: '2', label: 'ready' } as const;
+        const sticker = { ...emoji, packId: 'sticker-pack', version: '3' };
+        const reopen = (index: number) => projectDiscussionMessageReferences(
+            DiscussionMessageContentV1Schema.parse(JSON.parse(JSON.stringify(onSend.mock.calls[index]?.[0]))),
+            {}, undefined, 'omit', 'below',
+        );
+
+        await act(async () => input().onExpressionAttachment?.(buildExpressionAttachment(emoji, 'Emoji', 'emoji'), 'draft'));
+        expect(onSend).not.toHaveBeenCalled();
+        await act(async () => input().onExpressionAttachment?.(buildExpressionAttachment(sticker, 'Sticker', 'sticker'), 'send'));
+        expect(input().value).toContain('Ready to deploy');
+        expect(reopen(0).expressions).toEqual([sticker]);
+
+        await act(async () => input().onSend?.());
+        const posted = reopen(1);
+        expect(posted.expressions).toEqual([]);
+        expect([...posted.inline.values()]).toEqual([expect.objectContaining({ packAsset: emoji })]);
+        expect(posted.readableText).toContain('Ready to deploy');
+    });
+
     it('adds a Triage selection to the draft and posts only its live entry identity from the retained draft', async () => {
         const entry = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1', accountLifetime.scope.accountId) };
         const identity = TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1;

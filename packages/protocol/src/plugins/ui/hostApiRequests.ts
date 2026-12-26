@@ -1,5 +1,6 @@
 import { ExpressionRefV1Schema, LinkedGifExpressionRefV1Schema } from '../../expressions/expressionRefV1.js';
 import { MessageReactionV1Schema } from '../../expressions/reactionsV1.js';
+import { RegistryExpressionItemTypeV1Schema } from '../../registries/assetItemTypesV1.js';
 import { RegistryAssetMediaTypeV1Schema } from '../../registries/registryAssetPackV1.js';
 import {
   PluginUiJsonObjectV1Schema,
@@ -1026,20 +1027,24 @@ export type PluginUiPageBackRequestV1 = z.infer<typeof PluginUiPageBackRequestV1
 
 /** The original null request opens the composer picker. */
 export const PluginUiOpenExpressionPickerRequestV1Schema = lazyZodSchema(() => z.nullable(z.strictObject({
-    mode: z.literal('react'),
+    mode: z.enum(['compose', 'react']),
 })));
 export type PluginUiOpenExpressionPickerRequestV1 = NonNullable<z.infer<typeof PluginUiOpenExpressionPickerRequestV1Schema>>;
 
 /** A pick carries the existing portable reference, or Unicode for insertion into text. */
-export const PluginUiExpressionPickV1Schema = lazyZodSchema(() => z.nullable(z.union([
-    MessageReactionV1Schema,
-    LinkedGifExpressionRefV1Schema,
-])));
+export const PluginUiExpressionPickV1Schema = lazyZodSchema(() => {
+    const choice = z.union([MessageReactionV1Schema, LinkedGifExpressionRefV1Schema]);
+    return z.nullable(z.union([
+        choice,
+        z.strictObject({ kind: z.literal('compose'), choice, delivery: z.enum(['draft', 'send']) }),
+    ]));
+});
 export type PluginUiExpressionPickV1 = z.infer<typeof PluginUiExpressionPickV1Schema>;
 
 export const PluginUiSuggestExpressionsRequestV1Schema = lazyZodSchema(() => z.strictObject({
     text: z.string(),
     selection: z.strictObject({ start: z.int().check(z.nonnegative()), end: z.int().check(z.nonnegative()) }),
+    includeItemType: z.optional(z.boolean()),
 }));
 export type PluginUiSuggestExpressionsRequestV1 = z.infer<typeof PluginUiSuggestExpressionsRequestV1Schema>;
 
@@ -1048,6 +1053,7 @@ export const PluginUiSuggestExpressionsResultV1Schema = lazyZodSchema(() => z.st
         key: z.string(),
         label: z.string(),
         choice: MessageReactionV1Schema,
+        expressionItemType: z.optional(RegistryExpressionItemTypeV1Schema),
         replacement: z.strictObject({
             start: z.int().check(z.nonnegative()),
             end: z.int().check(z.nonnegative()),

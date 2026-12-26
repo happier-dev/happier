@@ -605,7 +605,8 @@ export type PluginUiTestkitHostHandlers = Readonly<{
         signal: AbortSignal;
     }>) => void | Promise<void>;
     pageBack?: (input: Readonly<{ signal: AbortSignal }>) => void | Promise<void>;
-    openExpressionPicker?: (input: Readonly<{ signal: AbortSignal; mode?: 'react' }>) =>
+    openExpressionPicker?: (input: Readonly<{ signal: AbortSignal }>
+        & Partial<import('@happier-dev/protocol/plugins/ui/client').PluginUiOpenExpressionPickerRequestV1>) =>
         ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['openExpressionPicker']>>;
     mutateDiscussionReaction?: (input: Readonly<{ request: DiscussionReactionMutationInputV1; signal: AbortSignal }>) =>
         ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['mutateDiscussionReaction']>>;

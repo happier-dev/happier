@@ -10,6 +10,7 @@ import { t } from '@/text';
 
 import {
   buildExpressionAttachment,
+  resolveExpressionAttachmentDelivery,
   type ComposeExpressionChoice,
   type ExpressionAttachmentDelivery,
 } from './expressionChoice';
@@ -60,8 +61,8 @@ export function ExpressionComposerControl(
             ? t('agentInput.expressions.typeSticker')
             : t('agentInput.expressions.typeEmoji');
       onExpressionAttachment(
-        buildExpressionAttachment(choice, typeLabel),
-        delivery === 'send' ? mediaDelivery : delivery,
+        buildExpressionAttachment(choice, typeLabel, choice.kind === 'pack_asset' ? (delivery === 'send' ? 'sticker' : 'emoji') : undefined),
+        resolveExpressionAttachmentDelivery(delivery, mediaDelivery),
       );
     },
     [mediaDelivery, onExpressionAttachment, onInsertText],
