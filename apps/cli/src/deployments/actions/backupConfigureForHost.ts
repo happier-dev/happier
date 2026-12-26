@@ -20,10 +20,9 @@ import { createPrepareDeploymentBackupConfigurationDestinationForHost } from '..
 import { executeDeploymentBackupConfigurationNativeForHost } from '../targets/ownServer/backupConfigurationNative';
 import { createDeploymentBackupConfigureActionForHost, type DeploymentBackupConfigureHost } from './backupConfigure';
 import { projectDeploymentFailure, readHomeStorageWriteRefusal } from '../deploymentFailure';
-import { ApiClient } from '@/api/api';
+import { readDeploymentMachineForHost } from '../readDeploymentMachineForHost';
 import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { prepareBackupAnotherMachineForHost } from '../backups/anotherMachineForHost';
 import { selectDeploymentRuntimeTargetLinkV1, selectDeploymentSingleDataMachineV1 } from '@happier-dev/deployments';
 
@@ -69,12 +68,11 @@ export function createDeploymentBackupConfigureForHost(host: Host) {
                     expectedScopeKey: resolveAccountSettingsScopeKey(credentials), operationContext: operation,
                     signal: currentContext.signal ?? new AbortController().signal, readCredentials: async () => credentials,
                     async readMachinePrivateNetworks(machineId, context) {
-                        const machine = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => context.externalActionExecutionAuthorization
-                            ? ApiClient.getRequesterMachine(machineId, { authorization: context.externalActionExecutionAuthorization,
-                                signal: context.signal, effectActionId: DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 })
-                            : host.readMachine && credentials.token === host.credentials.token
-                                ? host.readMachine(machineId, { signal: context.signal })
-                                : ApiClient.create(credentials).then(api => api.getMachine(machineId, { signal: context.signal })));
+                        const machine = await readDeploymentMachineForHost(
+                            machineId === host.machineId || credentials.token === host.credentials.token
+                                ? host : { ...host, credentials, readMachine: undefined },
+                            machineId, { authorization: context.externalActionExecutionAuthorization,
+                                signal: context.signal, effectActionId: DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 });
                         return machine?.installationId ? { installationId: machine.installationId,
                             networks: machine.daemonState?.reachability?.privateNetworks ?? [] } : null;
                     },

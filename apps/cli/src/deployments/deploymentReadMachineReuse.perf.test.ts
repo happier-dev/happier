@@ -83,11 +83,11 @@ describe('deployments Pattern-2 readMachine reuse (PERF-DEPLOY-APICLIENT-1206)',
         expect(readMachine).toHaveBeenCalledWith('m-1', { signal });
         expect(createSpy, 'host.readMachine eliminates ApiClient.create in privateServicePublicationHost').toHaveBeenCalledTimes(0);
 
-        // 2. Requester-authorized call: uses ApiClient.getRequesterMachine, never host.readMachine or ApiClient.create
+        // 2. Requester-authorized call: this computer still reads itself, so the requester needs no key for it
         await expect(withReader({ actionId: 'deployments.deploy', context: { externalActionExecutionAuthorization: fakeAuthorization } } as never, baseInput))
             .rejects.toMatchObject({ code: 'private_scope_unenforceable' });
-        expect(getRequesterSpy).toHaveBeenCalledTimes(1);
-        expect(readMachine).toHaveBeenCalledTimes(1);
+        expect(getRequesterSpy).not.toHaveBeenCalled();
+        expect(readMachine).toHaveBeenCalledTimes(2);
         expect(createSpy).toHaveBeenCalledTimes(0);
 
         // 3. Direct caller without host.readMachine: falls back to ApiClient.create (1 call)
@@ -172,10 +172,10 @@ describe('deployments Pattern-2 readMachine reuse (PERF-DEPLOY-APICLIENT-1206)',
         expect(readMachine).toHaveBeenCalledWith('m-1', { signal: expect.any(AbortSignal) });
         expect(createSpy, 'host.readMachine eliminates ApiClient.create in ownServerDomainNative').toHaveBeenCalledTimes(0);
 
-        // 2. Requester-authorized call: uses ApiClient.getRequesterMachine, never host.readMachine or ApiClient.create
+        // 2. Requester-authorized call: this computer still reads itself, so the requester needs no key for it
         await nativeWithReader(job, { externalActionExecutionAuthorization: fakeAuthorization });
-        expect(getRequesterSpy).toHaveBeenCalledTimes(1);
-        expect(readMachine).toHaveBeenCalledTimes(1);
+        expect(getRequesterSpy).not.toHaveBeenCalled();
+        expect(readMachine).toHaveBeenCalledTimes(2);
         expect(createSpy).toHaveBeenCalledTimes(0);
 
         // 3. Direct caller without host.readMachine: falls back to ApiClient.create (1 call)
@@ -234,7 +234,7 @@ describe('deployments Pattern-2 readMachine reuse (PERF-DEPLOY-APICLIENT-1206)',
         expect(readMachine).toHaveBeenCalledWith('m-1', { signal });
         expect(createSpy, 'host.readMachine eliminates ApiClient.create in privateServiceReference').toHaveBeenCalledTimes(0);
 
-        // 2. Requester-authorized call: uses ApiClient.getRequesterMachine, never host.readMachine or ApiClient.create
+        // 2. Requester-authorized call: this computer still reads itself, so the requester needs no key for it
         await expect(resolvePrivateServiceExportAdmissionForHost({
             ...baseInput,
             context: { externalActionExecutionAuthorization: fakeAuthorization },
@@ -246,8 +246,8 @@ describe('deployments Pattern-2 readMachine reuse (PERF-DEPLOY-APICLIENT-1206)',
                 readMachine,
             } as never,
         })).rejects.toMatchObject({ code: 'reference_unavailable' });
-        expect(getRequesterSpy).toHaveBeenCalledTimes(1);
-        expect(readMachine).toHaveBeenCalledTimes(1);
+        expect(getRequesterSpy).not.toHaveBeenCalled();
+        expect(readMachine).toHaveBeenCalledTimes(2);
         expect(createSpy).toHaveBeenCalledTimes(0);
 
         // 3. Direct caller without host.readMachine: falls back to ApiClient.create (1 call)

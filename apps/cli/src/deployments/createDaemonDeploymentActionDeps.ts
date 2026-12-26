@@ -4,6 +4,7 @@ import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployme
 import { createEnvironmentTelemetrySetForHost } from './telemetry/setForHost';
 import { executeOwnServerDatabaseOperationForHost } from './targets/ownServer/databaseConnection';
 import { ApiClient } from '@/api/api';
+import { readDeploymentMachineForHost } from './readDeploymentMachineForHost';
 import { isManagedDeploymentDataRoleBindingPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -787,14 +788,18 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if (!installed.ok) return refuse(machineUnavailable(installed.details));
         return installed.machine.installationId;
     };
-    let ownApiClient: Promise<ApiClient> | undefined;
-    const readOwnMachine = (machineId: string, signal?: AbortSignal) => host.readMachine
-        ? host.readMachine(machineId, { signal })
-        : (ownApiClient ??= ApiClient.create(host.credentials)).then(client => client.getMachine(machineId, { signal }));
-    const readTelemetryMachine = (machineId: string, context: ActionExecutorContext) =>
-        runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => context.externalActionExecutionAuthorization
-            ? ApiClient.getRequesterMachine(machineId, { authorization: context.externalActionExecutionAuthorization, signal: context.signal })
-            : readOwnMachine(machineId, context.signal));
+    const machineClients = new Map<StoredCredentials, Promise<ApiClient>>();
+    const readOwnMachine = (machineId: string, signal?: AbortSignal) => {
+        if (host.readMachine) return host.readMachine(machineId, { signal });
+        // Bound to a requester, this computer still reads its own record with its own sign-in.
+        const credentials = machineId === host.machineId ? host.installedCredentials ?? host.credentials : host.credentials;
+        const client = machineClients.get(credentials) ?? ApiClient.create(credentials);
+        machineClients.set(credentials, client);
+        return client.then(api => api.getMachine(machineId, { signal }));
+    };
+    const readTelemetryMachine = (machineId: string, context: ActionExecutorContext, effectActionId?: string) =>
+        readDeploymentMachineForHost({ ...host, readMachine: (id, options) => readOwnMachine(id, options?.signal) },
+            machineId, { authorization: context.externalActionExecutionAuthorization, signal: context.signal, effectActionId });
     const readTelemetryCollectorPlacement: NonNullable<OwnServerDeploymentTargetHostInput['readTelemetryCollectorPlacement']> = async (machineId, context) => {
         const machine = await readTelemetryMachine(machineId, context);
         return machine ? readTelemetryCollectorPlacementForHost(machine) : { kind: 'unavailable', reason: 'collector_unavailable' };
@@ -2234,10 +2239,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const telemetryMachineId = defaults?.projectDefaults?.deploymentDefaults.telemetryMachineId;
             return { name: source.source.name, ...(telemetryMachineId ? { telemetryMachineId } : {}) };
         },
-        readMachine: (machineId, context) => atHome(() => context.externalActionExecutionAuthorization
-            ? ApiClient.getRequesterMachine(machineId, { authorization: context.externalActionExecutionAuthorization, signal: context.signal,
-                effectActionId: DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 })
-            : readOwnMachine(machineId, context.signal)),
+        readMachine: (machineId, context) => readTelemetryMachine(machineId, context, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1),
     });
     // Provider teardown and Domain removal are one reviewed effect set.
     async function planTeardownChildren(request: Parameters<typeof prepareOwnServerTeardownDomainReviewedChildren>[0],

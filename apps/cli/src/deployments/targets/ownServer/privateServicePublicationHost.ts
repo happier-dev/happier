@@ -2,8 +2,7 @@ import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@h
 import type { DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { logger } from '@/ui/logger';
-import { ApiClient } from '@/api/api';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readDeploymentMachineForHost } from '../../readDeploymentMachineForHost';
 import { resolveMachineEffectCli } from '@/machines/adminAccess/machineEffectCli';
 import type { DomainNativeSetupForHost } from './ownServerDomainNative';
 import type { OwnServerDeploymentTargetHostInput } from './ownServerDeploymentTarget';
@@ -50,12 +49,7 @@ export function createPrivateServicePublicationSettlementForHost(host: Pick<OwnS
     }>): NonNullable<OwnServerDeploymentTargetHostInput['settlePrivateWorkloadFirewall']> {
     return async (request, input) => {
         const exported = requireOpenedDeploymentEnvironmentForHost(input.environment).content.ownServer?.serviceExports ?? [];
-        const machine = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => request.context.externalActionExecutionAuthorization
-            ? ApiClient.getRequesterMachine(host.machineId, { authorization: request.context.externalActionExecutionAuthorization,
-                signal: input.signal, effectActionId: request.actionId })
-            : host.readMachine
-                ? host.readMachine(host.machineId, { signal: input.signal })
-                : ApiClient.create(host.credentials).then(api => api.getMachine(host.machineId, { signal: input.signal })));
+        const machine = await readDeploymentMachineForHost(host, host.machineId, { signal: input.signal });
         const privateNetworks = machine?.daemonState?.reachability?.privateNetworks ?? [];
         const privateWorkloadBindings = privateServicePublicationBindings({ environmentId: input.environment.environment.id,
             exports: exported, services: input.render.review.services, privateNetworks });

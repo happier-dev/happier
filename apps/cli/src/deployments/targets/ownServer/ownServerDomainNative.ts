@@ -23,7 +23,7 @@ import { readDeploymentTargetLinkForHost } from '../../readTargetLinkForHost';
 import { environmentSecretBindingIdentityV1, type DeploymentEnvironmentDetailV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentDomainArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { readDeploymentEnvironmentContentForHost } from '../../readEnvironmentForHost';
-import { ApiClient } from '@/api/api';
+import { readDeploymentMachineForHost } from '../../readDeploymentMachineForHost';
 import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -41,7 +41,6 @@ import { readNativeComposeLogsForHost } from '@/daemon/local/services/launch/nat
 import { MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES } from '@/plugins/runtime/invocation/services/managedServiceNativeLogBudget';
 import { createNativeCaddyRoutes } from '@/machines/reachability/nativeCaddyRoutes';
 import type { StoredCredentials } from '@/persistence';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readDomainCaddyStartFirstLegs, selectDomainPublicCaddyServer, resolveDomainIngress, readDomainIngressMembersForHost, selectEdgeCaddyDomainRoute, selectPrivateCaddyOriginNetwork } from './domainRouteSelection';
 import type { CaddyDomainRouteInput } from './caddyRouteMaterialization';
 import { createNativeCaddyStartFirstRoutes } from '@/machines/reachability/nativeCaddyStartFirst';
@@ -340,12 +339,7 @@ export function createOwnServerDomainNative(host: Readonly<{
                     && item.installationId === identity.installationId && item.dockerEngineId === docker.engineId)?.privateNetworks
                 : undefined;
             const machine = admittedPrivateNetworks !== undefined || (withoutWorkload && !needsPrivateNetwork) ? null
-                : await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => context.externalActionExecutionAuthorization
-                    ? ApiClient.getRequesterMachine(host.machineId, { authorization: context.externalActionExecutionAuthorization, signal,
-                        effectActionId: job.actionId })
-                    : host.readMachine
-                        ? host.readMachine(host.machineId, { signal })
-                        : (await ApiClient.create(host.credentials)).getMachine(host.machineId, { signal }));
+                : await readDeploymentMachineForHost(host, host.machineId, { signal });
             const privateNetworks = admittedPrivateNetworks ?? machine?.daemonState?.reachability?.privateNetworks ?? [];
             const observed = service?.readNativeContainers?.()
                 ?? (job.kind !== 'domainDns' && !withoutWorkload && nativeService

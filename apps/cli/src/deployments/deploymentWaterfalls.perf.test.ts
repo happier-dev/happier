@@ -839,6 +839,21 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         await depsWithoutReadMachine.prepareHostReviewedChildren({ actionId: 'deployments.domains.add', input: domainInput, context: {} });
         await depsWithoutReadMachine.prepareHostReviewedChildren({ actionId: 'deployments.domains.add', input: domainInput, context: {} });
         expect(createSpy, 'repeated own-Account telemetry reads reuse one ApiClient instance').toHaveBeenCalledTimes(1);
+
+        // Case C: bound to a requester, this computer reads its own record with its own sign-in, not the requester's
+        createSpy.mockClear();
+        detail.environment.telemetryMachineId = detail.environment.controllerMachineId;
+        const installedCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'installed' })).toString('base64url')}.signature`, encryption: null };
+        const depsForRequester = createDaemonDeploymentActionDeps({
+            credentials, installedCredentials,
+            serverId: detail.environment.serverId,
+            serverHttpBaseUrl: 'https://home.test',
+            machineId: detail.environment.controllerMachineId,
+            resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
+            runtime: { async acquire() { throw new Error('unused'); } },
+        });
+        await depsForRequester.prepareHostReviewedChildren({ actionId: 'deployments.domains.add', input: domainInput, context: {} });
+        expect(createSpy.mock.calls).toEqual([[installedCredentials]]);
         expect(getRequesterSpy).toHaveBeenCalledTimes(0);
     });
 

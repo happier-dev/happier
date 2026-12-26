@@ -12,6 +12,7 @@ import type { DeploymentReferenceAddressV1 } from '@happier-dev/protocol/deploym
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { ApiClient } from '@/api/api';
+import { readDeploymentMachineForHost } from '../../readDeploymentMachineForHost';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -163,11 +164,9 @@ async function readPrivateServiceExportAdmissionForHost(input: PrivateServiceRef
         const key = `${principalScope}\0${input.actionId}\0${machineId}`;
         const cached = machineMemo?.get(key);
         if (cached) return cached;
-        const pending = runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => authorization
-            ? ApiClient.getRequesterMachine(machineId, { authorization, signal, effectActionId: input.actionId })
-            : host.readMachine
-                ? host.readMachine(machineId, { signal })
-                : (await getApi()).getMachine(machineId, { signal }));
+        const pending = readDeploymentMachineForHost({ ...host, readMachine: host.readMachine
+            ?? (async (id, options) => (await getApi()).getMachine(id, options)) },
+        machineId, { authorization, signal, effectActionId: input.actionId });
         machineMemo?.set(key, pending);
         return pending;
     };
