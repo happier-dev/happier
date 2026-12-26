@@ -1985,6 +1985,12 @@ jobs:
       - name: Prepare Chromium for real UI geometry unit tests
         uses: ./.github/actions/install-ci-chromium
 
+      - name: Run UI Node script tests
+        id: ui-script-tests
+        if: matrix.part == 1
+        continue-on-error: true
+        run: node apps/ui/scripts/runNodeScriptTests.mjs
+
       - name: Run unit tests
         id: unit-tests
         continue-on-error: true
@@ -1995,10 +2001,11 @@ jobs:
         env:
           UI_UNIT_PART: ${{ matrix.part }}
           PROTOCOL_TESTS_OUTCOME: ${{ steps.protocol-tests.outcome }}
+          UI_SCRIPT_TESTS_OUTCOME: ${{ steps.ui-script-tests.outcome }}
           UNIT_TESTS_OUTCOME: ${{ steps.unit-tests.outcome }}
         run: |
-          if { [ "$UI_UNIT_PART" = "1" ] && [ "$PROTOCOL_TESTS_OUTCOME" != "success" ]; } || [ "$UNIT_TESTS_OUTCOME" != "success" ]; then
-            echo "One or more UI unit test lanes failed: protocol=$PROTOCOL_TESTS_OUTCOME unit=$UNIT_TESTS_OUTCOME" >&2
+          if { [ "$UI_UNIT_PART" = "1" ] && { [ "$PROTOCOL_TESTS_OUTCOME" != "success" ] || [ "$UI_SCRIPT_TESTS_OUTCOME" != "success" ]; }; } || [ "$UNIT_TESTS_OUTCOME" != "success" ]; then
+            echo "One or more UI unit test lanes failed: protocol=$PROTOCOL_TESTS_OUTCOME scripts=$UI_SCRIPT_TESTS_OUTCOME unit=$UNIT_TESTS_OUTCOME" >&2
             exit 1
           fi
 
@@ -2154,7 +2161,8 @@ jobs:
   shared-packages-unit:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_shared_packages) }}
     name: Shared Package Unit Tests
-    runs-on: ubuntu-22.04
+    # The database suites launch their own PostgreSQL 16 from the runner image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -2210,6 +2218,9 @@ jobs:
 
       - name: Build, govern, typecheck, and test public SDK packages
         run: pnpm run check:public-sdk:finite
+
+      - name: Install Chromium for plugin UI browser tests
+        uses: ./.github/actions/install-ci-chromium
 
       - name: Run shared package unit tests
         if: ${{ !cancelled() }}
@@ -2307,6 +2318,10 @@ jobs:
       - name: Run unit tests
         # One process for all unit files lost its hosted machine after an hour.
         run: ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.config.ts --shard=${{ matrix.part }}/4 $(printf -- '--exclude %s ' $BUILT_SERVER_TESTS)
+
+      - name: Prepare Chromium for public viewer unit checks
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        uses: ./.github/actions/install-ci-chromium
 
       - name: Run unit checks
         if: ${{ !cancelled() && matrix.part == 1 }}

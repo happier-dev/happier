@@ -69,7 +69,7 @@ test('local selection omits only commands whose prerequisites are provisioned by
     SHARED_PACKAGE_TEST_COMMANDS
       .map(({ id }) => id)
       .filter((id) => !localExecuted.includes(id)),
-    ['privacy-kit:bun', 'website'],
+    ['privacy-kit:bun', 'databases', 'website', 'plugin-ui:browser'],
   );
 });
 

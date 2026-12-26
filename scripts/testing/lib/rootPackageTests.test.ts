@@ -104,11 +104,13 @@ for (const [lane, expectedCommands] of Object.entries({
     const scriptBody = rootPackage.scripts[`test:${lane}:local`] + (lane === 'shared-packages' ? ' --mode ci' : '');
     assert.deepEqual(
       resolveRootScriptWorkspaceTargets({ ...rootPackage.scripts, [`test:${lane}:local`]: scriptBody }, `test:${lane}`),
-      expectedCommands.map(([selector, workspace, , , scriptName]) => ({
-        packageName: selector === '--filter' ? workspace : null,
-        workspaceDirectory: selector === '--dir' ? workspace : null,
-        scriptName,
-      })),
+      expectedCommands
+        .filter(([selector]) => selector === '--filter' || selector === '--dir')
+        .map(([selector, workspace, , , scriptName]) => ({
+          packageName: selector === '--filter' ? workspace : null,
+          workspaceDirectory: selector === '--dir' ? workspace : null,
+          scriptName,
+        })),
       'inventory and workflow parity must see every actually executed workspace',
     );
     const fixture = mkdtempSync(join(tmpdir(), 'happier-root-tests-'));

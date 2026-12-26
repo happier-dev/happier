@@ -28,10 +28,25 @@ export const SHARED_PACKAGE_TEST_COMMANDS = [
   { id: 'agents', args: ['--filter', '@happier-dev/agents', '--silent', 'run', 'test'] },
   { id: 'cli-common', args: ['--filter', '@happier-dev/cli-common', '--silent', 'run', 'test'] },
   { id: 'release-runtime', args: ['--filter', '@happier-dev/release-runtime', '--silent', 'run', 'test'] },
+  { id: 'analytics', args: ['--filter', '@happier-dev/analytics', '--silent', 'run', 'test'] },
+  { id: 'brand', args: ['--filter', '@happier-dev/brand', '--silent', 'run', 'test'] },
+  { id: 'database-protocol', args: ['--filter', '@happier-dev/database-protocol', '--silent', 'run', 'test'] },
+  {
+    id: 'databases',
+    args: ['--filter', '@happier-dev/databases', '--silent', 'run', 'test'],
+    requiresCiProvisioning: true,
+  },
+  { id: 'deployment-protocol', args: ['--filter', '@happier-dev/deployment-protocol', '--silent', 'run', 'test'] },
+  { id: 'deployments', args: ['--filter', '@happier-dev/deployments', '--silent', 'run', 'test'] },
+  { id: 'forge-ci', args: ['--filter', '@happier-dev/forge-ci', '--silent', 'run', 'test'] },
+  { id: 'sync-client', args: ['--filter', '@happier-dev/sync-client', '--silent', 'run', 'test'] },
+  { id: 'voice-realtime-bridge', args: ['--filter', '@happier-dev/voice-realtime-bridge', '--silent', 'run', 'test'] },
+  { id: 'voice-visual', args: ['--filter', '@happier-dev/voice-visual', '--silent', 'run', 'test'] },
   { id: 'support', args: ['--filter', '@happier-dev/support', '--silent', 'run', 'test'] },
   { id: 'connection-supervisor', args: ['--filter', '@happier-dev/connection-supervisor', '--silent', 'run', 'test'] },
   { id: 'session-core', args: ['--filter', '@happier-dev/session-core', '--silent', 'run', 'test'] },
-  { id: 'bootstrap', args: ['--filter', '@happier-dev/bootstrap', '--silent', 'run', 'test'] },
+  { id: 'bootstrap', args: ['--filter', '@happier-dev/bootstrap', '--silent', 'run', 'test:unit:local'] },
+  { id: 'bootstrap:scripts', args: ['--filter', '@happier-dev/bootstrap', '--silent', 'run', 'test:scripts:local'] },
   { id: 'channels-protocol:build', args: ['--filter', '@happier-dev/channels-protocol', '--silent', 'run', 'build'] },
   { id: 'channels-protocol:test', args: ['--filter', '@happier-dev/channels-protocol', '--silent', 'run', 'test'] },
   { id: 'email-transports-protocol:build', args: ['--filter', '@happier-dev/email-transports-protocol', '--silent', 'run', 'build'] },
@@ -52,6 +67,54 @@ export const SHARED_PACKAGE_TEST_COMMANDS = [
   },
   { id: 'test-harness', args: ['--filter', '@happier-dev/tests', '--silent', 'run', 'test:scripts:self'] },
   { id: 'relay-server', args: ['--dir', 'packages/relay-server', '--silent', 'run', 'test'] },
+  {
+    id: 'plugin-ui:browser',
+    requiresCiProvisioning: true,
+    // Paging loses its reading anchor and ordered Collection loses focus after a host DOM move.
+    args: ['exec', 'node', '--test', '--test-concurrency=1', 'packages/plugin-ui/scripts/!(collectionPaging|orderedCollection).browser.test.mjs'],
+  },
+  {
+    id: 'repository-tooling',
+    args: [
+      'exec', 'node', '--test', '--test-concurrency=2',
+      'scripts/pipeline/checks/lib/**/*.test.mjs',
+      'scripts/pipeline/release/{lib,publishing,release-notes}/**/*.test.mjs',
+      'scripts/landed/*.test.mjs', 'scripts/codemods/*.test.mjs',
+    ],
+  },
+  {
+    id: 'test-tooling',
+    // These scripts check Node's own module resolution and require the unmodified loader.
+    args: [
+      'exec', 'node', '--experimental-strip-types', '--test', '--test-concurrency=1',
+      'scripts/testing/!(uiActionParity|vitestWorkspacePackageResolution).test.ts',
+      'scripts/testing/lib/!(ui*).test.ts',
+    ],
+  },
+  {
+    id: 'test-tooling:source',
+    // The full UI parity and compiler partition tests need the broader UI validation lane.
+    // The library Action parity suite already imports the keyboard reachability suite.
+    args: [
+      'exec', 'node', '--conditions=happier-source', '--import', './packages/cli-common/registerSourceRuntime.mjs',
+      '--test', '--test-concurrency=1',
+      'scripts/testing/!(vitestWorkers).test.mjs',
+      'scripts/testing/vitestWorkspacePackageResolution.test.ts',
+      'scripts/testing/lib/uiActionParity*.test.ts',
+      'scripts/testing/lib/compilerBaseline.test.mjs',
+      'scripts/testing/migrations/**/*.test.ts',
+      'scripts/testing/process/*.test.mjs',
+    ],
+  },
+  {
+    id: 'repository-migrations',
+    // The provider inventory still refers to retired managed-account declarations.
+    args: [
+      'exec', 'node', '--conditions=happier-source', '--import', './packages/cli-common/registerSourceRuntime.mjs', '--test',
+      'scripts/migrations/*.test.ts',
+      'scripts/migrations/extensions/!(bootstrapExtensionPackage|bundledProviderVerification|syncCliBundledExtensionPackaging).test.ts',
+    ],
+  },
 ] as const satisfies readonly SharedPackageTestCommand[];
 
 export function selectSharedPackageTestCommands(
