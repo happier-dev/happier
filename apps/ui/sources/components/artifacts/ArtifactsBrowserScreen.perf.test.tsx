@@ -21,15 +21,15 @@ vi.mock('@happier-dev/protocol/artifacts/artifactOrganizationV1', async (importO
 });
 
 vi.mock('expo-router', async () => {
-  const { createExpoRouterMock } = await import('@/dev/testkit');
+  const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
   return createExpoRouterMock().module;
 });
 vi.mock('@/modal', async () => {
-  const { createModalModuleMock } = await import('@/dev/testkit');
+  const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   return createModalModuleMock().module;
 });
 vi.mock('@/text', async () => {
-  const { createTextModuleMock } = await import('@/dev/testkit');
+  const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
   return createTextModuleMock();
 });
 

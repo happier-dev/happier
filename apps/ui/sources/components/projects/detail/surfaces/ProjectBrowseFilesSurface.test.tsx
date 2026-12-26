@@ -7,8 +7,8 @@ import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import { nativeDocumentPickerBoundary } from '@/components/workspaces/files/repositoryTree/repositoryUploadBrowserTestFixture';
 
 installSessionFilesViewBoundaries({ confirmResult: true });
-vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit')).createExpoVectorIconsMock());
-vi.mock('@/text', async () => (await import('@/dev/testkit')).createTextModuleMock({ translate: key => key }));
+vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
 const { ProjectBrowseFilesSurface } = await import('./ProjectBrowseFilesSurface');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
 beforeAll(prepareSessionFilesViewTestkit);

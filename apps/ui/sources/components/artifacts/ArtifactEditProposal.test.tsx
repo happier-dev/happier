@@ -47,16 +47,16 @@ vi.mock('@/components/approvals/useActionApprovalContinuation', async (importOri
 });
 
 vi.mock('@/text', async () => {
-  const { createTextModuleMock } = await import('@/dev/testkit');
+  const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
   return createTextModuleMock();
 });
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock('expo-router', async () => {
-  const { createExpoRouterMock } = await import('@/dev/testkit');
+  const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
   return createExpoRouterMock({ router: { push: navigation.push } }).module;
 });
 vi.mock('@/modal', async () => {
-  const { createModalModuleMock } = await import('@/dev/testkit');
+  const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   return createModalModuleMock().module;
 });
 

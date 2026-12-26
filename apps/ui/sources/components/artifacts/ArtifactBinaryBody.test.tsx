@@ -56,11 +56,11 @@ vi.mock('react-native-webview', async () => {
 });
 
 vi.mock('@/modal', async () => {
-    const { createModalModuleMock } = await import('@/dev/testkit');
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({ renderCustomModals: true }).module;
 });
 vi.mock('@/text', async () => {
-    const { createTextModuleMock } = await import('@/dev/testkit');
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock();
 });
 
