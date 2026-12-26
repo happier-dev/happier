@@ -17,6 +17,8 @@ import { isEmbedVisitorStartRefusedInTx, mayGuestMessageAskForStartInTx, publish
 import { projectManagedMachine } from '@/app/machines/managed/managedRows';
 import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { type InputStartSender, isCurrentSessionInputMachineTargetInTx, areCurrentSessionInputMachineTargetsInTx, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { readPlacementWaitingForRequesterSignInInTx } from '@/app/session/secretGrants/requesterSignInGrant';
 import { readPendingSessionInputAdmission } from './pendingInputAdmission';
 export { readPendingOwnerInputAdmission } from './pendingInputAdmission';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
@@ -163,7 +165,8 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
     const holds = new Map<string, PendingActivationHoldReasonV1>();
     if (input.rows.length === 0) return holds;
     const session = await tx.session.findUnique({ where: { id: input.sessionId },
-        select: withSessionContentSelect({ ...AUTHORIZATION_SELECT, id: true, runtimeMachineTarget: true }),
+        select: withSessionContentSelect({ ...AUTHORIZATION_SELECT, id: true, runtimeMachineTarget: true,
+            encryptionMode: true, archivedAt: true, createdAt: true }),
     }).then(decodeSessionStoredContent);
     if (!session || session.accountId !== input.actorAccountId) return holds;
     const activation = mapPendingActivationAuthorization(session);
@@ -205,11 +208,14 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
     const currentFlags = await areCurrentSessionInputMachineTargetsInTx(tx, groups.map(group => group.target), {
         loadedSessions: new Map([[session.id, session]]),
     });
+    const waitingForSignIn = !input.forEmbedVisitor && !session.active && activation?.status === 'waiting' && currentFlags.some(Boolean)
+        ? await readPlacementWaitingForRequesterSignInInTx(tx, session) : null;
     for (let index = 0; index < groups.length; index += 1) {
         if (!currentFlags[index]) continue;
         const group = groups[index]!;
         // After a start that failed, or without one on its way, only a person goes on: a chat its owner stopped, for one.
-        const reason = input.forEmbedVisitor && (group.failed || !activation) && !session.active ? 'waits_for_person' as const
+        const reason = waitingForSignIn && isDeepStrictEqual(waitingForSignIn, group.target) ? SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1
+            : input.forEmbedVisitor && (group.failed || !activation) && !session.active ? 'waits_for_person' as const
             : await readManagedPendingActivationHoldReasonInTx(tx, { actorAccountId: session.accountId,
                 machineId: group.target.machineId, homeId: group.target.homeId, resumeRequested: group.resumeRequested,
                 startRefused: session.pendingActivationFailureCode !== null,

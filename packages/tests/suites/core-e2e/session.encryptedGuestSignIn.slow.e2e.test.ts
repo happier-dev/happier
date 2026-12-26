@@ -3,9 +3,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { expect, it, onTestFailed, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFailed, onTestFinished } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import { ActionOperationListV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -27,6 +28,7 @@ import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/c
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { CLAUDE_ACCOUNT_SERVICE as SERVICE, connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
+import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -107,15 +109,30 @@ async function readRunner(homeDir: string, sessionId: string): Promise<{ pid: nu
 }
 
 /** An encrypted guest with their own AI account, and somebody else's computer they may use fully. */
-async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspaceDir?: string) {
+async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspaceDir?: string,
+  guestJourney?: Readonly<{ mode: 'plain' | 'e2ee' }>) {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   onTestFinished(installBundledPluginUiDeclarationsForTests([await readClaudeSignInDeclaration()]));
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`encrypted-guest-${randomUUID()}`);
-  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction' });
+  const plainGuest = guestJourney?.mode === 'plain';
+  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
+    ...(guestJourney ? {
+      advertiseRequestObservationEndpoint: true,
+      requestObservation: {
+        captureRequestBody: ({ method, path }) => method === 'POST' && /^\/v1\/sessions\/[^/]+\/machine-secret-grants$/u.test(path),
+        captureResponseBody: ({ path }) => /^\/v1\/sessions\/[^/]+\/machine-secret-grants(?:\/lent)?$/u.test(path),
+      },
+    } : { personActionSurface: 'coreAction' }),
+    serverEnv: {
+      ...(guestJourney ? { HAPPIER_SERVER_LOG_FORMAT: 'json' } : {}),
+      ...(plainGuest ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
+    } });
   onTestFinished(() => fixture.stop());
-  const owner = await fixture.createAccount('owner');
-  const guest = await fixture.createAccount('guest');
+  const accountMode = plainGuest ? { encryptionMode: 'plain' as const } : {};
+  const owner = await fixture.createAccount('owner', accountMode);
+  const guest = await fixture.createAccount('guest', accountMode);
   await fixture.claimHomeOwner(owner);
   const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
@@ -126,8 +143,10 @@ async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspa
   await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
     principal: { kind: 'account', accountId: accountIdOf(guest) } });
   await accept(owner, 'machines.access.prepareKeys', machine.target);
-  const connectedServices = await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest);
-  return { fixture, owner, guest, agent, machine, connectedServices };
+  const connectedServices: Awaited<ReturnType<typeof connectEncryptedClaudeAccount>> = plainGuest
+    ? { v: 2, bindingsByServiceId: {} }
+    : await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest);
+  return { fixture, owner, guest, agent, machine, connectedServices, testDir };
 }
 
 function guestCalls(execute: Execute, { machine, connectedServices }: Awaited<ReturnType<typeof shareComputer>>) {
@@ -413,7 +432,9 @@ it("lets an encrypted guest go on with a background Agent in a Session from befo
   const isActive = async (sessionId: string) => (await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, sessionId)).active;
 
   const [running, stopped, untouched] = await asGuest(async ({ start, say, agentDelegates }) => {
-    const sessions = [await start(), await start(), await start()] as const;
+    // An Agent in a Read only Session may not start others.
+    const working = { permissionMode: 'yolo' };
+    const sessions = [await start(working), await start(working), await start(working)] as const;
     for (const sessionId of sessions) await say(sessionId);
     const delegated = await agentDelegates(sessions[0], `guest-task-${randomUUID()}`);
     expect(delegated, JSON.stringify(delegated)).toMatchObject({ ok: true });
@@ -452,7 +473,7 @@ it("lets an encrypted guest go on with a background Agent in a Session from befo
   });
 }, 900_000);
 
-it("returns a sealed answer to an encrypted guest's Agent on somebody else's computer", async () => {
+async function exerciseGuestSecretQuestion(mode: 'plain' | 'e2ee', restoresAccess: boolean, afterFull: 'idle' | 'resume' | 'message' | 'cold' = 'idle') {
   const { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
   const { ApprovalRequestGetResultV1Schema } = await import('@happier-dev/protocol/approvals/approvalRequestPublicRead');
   const { SessionMessageSendResultV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
@@ -461,11 +482,134 @@ it("returns a sealed answer to an encrypted guest's Agent on somebody else's com
   const { continueConfidentialActionInputs } = await import('../../../../apps/ui/sources/sync/ops/actions/confidentialSecretContinuation');
   const { getActiveServerAccountScope } = await import('../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope');
   const { readDaemonDiagnostics } = await import('../../src/testkit/daemon/daemon');
-  const shared = await shareComputer('echo-user-text');
-  const { guest, agent, machine } = shared;
+  const shared = await shareComputer('echo-user-text', undefined, restoresAccess ? { mode } : undefined);
+  const { fixture, owner, guest, agent, machine, testDir } = shared;
+  const { baseUrl } = fixture.server;
+  let observedSessionId: string | undefined;
+  const grantKinds = (grants: unknown) => Array.isArray(grants)
+    ? grants.flatMap(grant => {
+      const kind: unknown = grant?.subject?.credential?.kind ?? grant?.credential?.kind;
+      return typeof kind === 'string' && ['requesterSignIn', 'connectedService', 'savedSecret', 'startProject'].includes(kind) ? [kind] : [];
+    }) : [];
+  const readJson = (body: { text: string } | null): Record<string, unknown> => {
+    try { return JSON.parse(body?.text ?? '{}') ?? {}; } catch { return {}; }
+  };
+  const observedGrants = (sessionId: string) => {
+    const path = `/v1/sessions/${sessionId}/machine-secret-grants`;
+    return (fixture.requestProxy?.entries() ?? []).filter(entry => entry.path === path || entry.path === `${path}/lent`)
+      .map(entry => {
+        const request = readJson(entry.body);
+        const response = readJson(entry.responseBody);
+        const lent = response.lent as { subjects?: unknown } | undefined;
+        return { method: entry.method, operation: request.operation === 'set' || request.operation === 'read' ? request.operation : undefined,
+          status: entry.statusCode, startedAtMs: entry.startedAtMs, endedAtMs: entry.endedAtMs,
+          sent: grantKinds(request.grants), returned: grantKinds(response.grants ?? lent?.subjects),
+          phase: typeof response.authorizationRefusal === 'string' && /^[a-z_]+$/u.test(response.authorizationRefusal)
+            ? response.authorizationRefusal : undefined };
+      });
+  };
+  const observations: unknown[] = [];
+  const observePending = async (stage: string) => {
+    if (!observedSessionId) return;
+    const detail = await fetchSessionV2(baseUrl, guest.auth.token, observedSessionId).catch(() => null);
+    const pending = await listPendingQueueV2({ baseUrl, token: guest.auth.token, sessionId: observedSessionId }).catch(() => null);
+    observations.push({ stage, at: Date.now(), active: detail?.active, runtimeActivityState: detail?.runtimeActivityState,
+      activation: detail?.pendingActivationAuthorization, failure: detail?.pendingActivationFailureDetails,
+      pending: pending?.data.pending?.map(row => ({ localId: row.localId, status: row.status,
+        requestedAction: 'requestedAction' in row ? row.requestedAction : undefined,
+        deliveryState: 'deliveryState' in row ? row.deliveryState : undefined,
+        deliveryBlockedReason: 'deliveryBlockedReason' in row ? row.deliveryBlockedReason : undefined })) });
+  };
+  const setAccess = async (accessClass: 'full' | 'restricted') => {
+    // The guest keeps their App connected. The owner changes the grant from their own sign-in.
+    const grant = bindMachineAccessActionHttpRequestV1('machines.access.grant.set', {
+      ...machine.target, level: 'view', accessClass, principal: { kind: 'account', accountId: accountIdOf(guest) },
+    });
+    expect(await fetchJson(new URL(grant.path, baseUrl).href, { method: grant.method,
+      headers: { Authorization: `Bearer ${owner.auth.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(grant.body) })).toMatchObject({ status: 200 });
+  };
+  let completeWaiting: ((execute: Execute) => Promise<void>) | undefined;
   await guest.withPersonActionClient(async (execute, _compose, openSession) => {
     const { start, act } = guestCalls(execute, shared);
-    const sessionId = await start({ permissionMode: 'yolo' });
+    const sessionId = await start({ permissionMode: restoresAccess ? 'default' : 'yolo' });
+    observedSessionId = sessionId;
+    if (restoresAccess) {
+      const send = async (message: string) => SessionMessageSendResultV1Schema.parse(await act('session.message.send', { sessionId, message, reply: 'none' }));
+      const answerTo = async (message: string, guestAct = act) => {
+        const received = await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(message), { timeoutMs: 65_000 });
+        const reply = fakeClaudeEchoResponseText(received);
+        await waitFor(async () => JSON.stringify(await guestAct('session.transcript.get', { sessionId })).includes(reply),
+          { timeoutMs: 65_000, context: 'the guest sees the answer' });
+      };
+      const first = `guest-first-${randomUUID()}`;
+      await send(first);
+      await answerTo(first);
+      const {
+        ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema, OTHER_COMPUTER_SIGN_IN_METHOD_V1,
+      } = await import('@happier-dev/protocol/auth/accountSignIns');
+      const hasHomeSignIn = async () => {
+        const response = await fetchJson(new URL(ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, baseUrl).href, {
+          method: 'POST', headers: { Authorization: `Bearer ${guest.auth.token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        expect(response.status).toBe(200);
+        return AccountSignInsListOutputSchema.parse(response.data).signIns.some(signIn =>
+          signIn.method === OTHER_COMPUTER_SIGN_IN_METHOD_V1 && signIn.machineId === machine.target.machineId);
+      };
+      const hasLocalSignIn = async () => (await readdir(join(machine.homeDir, 'requester-session-credentials'), { recursive: true }).catch(() => []))
+        .some(name => name.endsWith(`session-${encodeURIComponent(sessionId)}.json`));
+      if (mode === 'e2ee') {
+        expect(await hasLocalSignIn()).toBe(true);
+        expect(await hasHomeSignIn()).toBe(true);
+      }
+      await setAccess('restricted');
+      await waitFor(async () => !(await fetchSessionV2(baseUrl, guest.auth.token, sessionId)).active,
+        { timeoutMs: 65_000, context: 'the original runner ends after its last answer' });
+      if (mode === 'e2ee') {
+        await waitFor(async () => !(await hasLocalSignIn()) && !(await hasHomeSignIn()),
+          { timeoutMs: 90_000, context: 'the original guest sign-in is gone from the computer and Home' });
+      }
+
+      const waiting = [`guest-next-${randomUUID()}`, `guest-last-${randomUUID()}`];
+      const receipts = [await send(waiting[0]!), await send(waiting[1]!)];
+      expect(receipts.map(receipt => receipt.status)).toEqual(['accepted', 'accepted']);
+      const pending = await listPendingQueueV2({ baseUrl, token: guest.auth.token, sessionId });
+      expect(pending.data.pending?.map(row => row.localId)).toEqual(receipts.map(receipt => receipt.localId));
+      const received = async () => (await readFakeClaudeLogEvents(agent.logPath))
+        .filter(event => event.type === 'sdk_stdin')
+        .flatMap(event => waiting.filter(text => String(event.userText).includes(text)));
+      expect(await received()).toEqual([]);
+      const renewals = () => observedGrants(sessionId).filter(({ operation, status, sent }) =>
+        operation === 'set' && status === 200 && sent.includes('requesterSignIn')).length;
+      const renewalsBefore = mode === 'e2ee' ? renewals() : 0;
+      if (mode === 'e2ee') await observePending('restricted');
+      completeWaiting = async activeExecute => {
+        const { act: guestAct } = guestCalls(activeExecute, shared);
+        if (mode === 'e2ee') {
+          await observePending('restored');
+          if (afterFull === 'resume') {
+            await guestAct('session.open', { sessionId, intent: 'resume' });
+          }
+          if (afterFull === 'message') {
+            const next = `guest-after-full-${randomUUID()}`;
+            waiting.push(next);
+            expect(await send(next)).toMatchObject({ status: 'accepted' });
+          }
+          await waitFor(() => renewals() > renewalsBefore, {
+            timeoutMs: 65_000, context: `the guest App renews this Session’s sign-in after Full returns (${afterFull})`,
+          });
+          await observePending('renewed');
+        }
+        for (const text of waiting) await answerTo(text, guestAct);
+        expect(await received()).toEqual(waiting);
+      };
+      if (afterFull === 'cold') return;
+      await setAccess('full');
+      await completeWaiting(execute);
+      if (afterFull !== 'idle') return;
+    }
+
     const request = { purpose: 'Read an authorized test value', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } };
     const requestId = randomUUID();
     const sent = SessionMessageSendResultV1Schema.parse(await act('session.message.send', {
@@ -501,7 +645,7 @@ it("returns a sealed answer to an encrypted guest's Agent on somebody else's com
       expectedServerIdentityId: machine.target.serverId, continuation: { v: 1, kind: 'action_inputs',
         actionId: SECRET_REQUEST_ACTION_ID_V1, artifactId, requestId: origin.requestId,
         request: SecretRequestPublicInputV1Schema.parse(approval.actionArgs),
-        serverId: origin.serverId, machineId: machine.target.machineId, accountEncryptionMode: 'e2ee',
+        serverId: origin.serverId, machineId: machine.target.machineId, accountEncryptionMode: mode,
         choices: [{ path: 'value', choice: { kind: 'once', value: canary } }],
       },
     });
@@ -522,8 +666,50 @@ it("returns a sealed answer to an encrypted guest's Agent on somebody else's com
     } finally { page.close(); }
     expect(JSON.stringify([approval, settled, answer, await readDaemonDiagnostics(machine.daemon)]).includes(canary)).toBe(false);
     expect((await readFile(agent.logPath, 'utf8')).includes(canary)).toBe(false);
+  }).then(async () => {
+    if (afterFull === 'cold' && completeWaiting) {
+      await setAccess('full');
+      await guest.withPersonActionClient(completeWaiting);
+    }
+  }).catch(async cause => {
+    if (!restoresAccess) throw cause;
+    await observePending('failure');
+    const readLog = (path: string) => readFile(path, 'utf8').catch(() => '');
+    const logs = await Promise.all(['stdout', 'stderr'].map(stream => readLog(join(testDir, 'server', `server.${stream}.log`))));
+    const homeEvents = logs.flatMap(log => log.split('\n').flatMap((line, index) => {
+      const event = line.match(/external-action-authorization-refusal|Requester Session access-loss cleanup (?:settled|incomplete)/)?.[0];
+      if (!event) return [];
+      const fields = Object.fromEntries([...line.matchAll(/"(phase|route|method|reason|rootActionId|effectActionId)"\s*:\s*"([a-z0-9._:/-]+)"/gi)]
+        .map(match => [match[1], match[2]]));
+      return [{ line: index + 1, event, ...fields }];
+    }));
+    const logDir = join(machine.homeDir, 'logs');
+    const daemonLogs = await Promise.all([
+      machine.daemon.proc.stdoutPath, machine.daemon.proc.stderrPath,
+      ...(await readdir(logDir).catch(() => [])).filter(name => name.endsWith('-daemon.log')).map(name => join(logDir, name)),
+    ].map(readLog));
+    const daemonEvents = daemonLogs.flatMap(log => log.split('\n').flatMap((line, index) => {
+      const event = line.match(/Access-loss Session end [a-z ]+|Scoped Session could not be reopened|A Session.s sign-in could not be renewed|Another person.s Session runs without their sign-in|Resume target is already running|Resumed an existing Session|A waiting message started nothing|Exact inactive Pending activation was rejected|home_signed_authorization_rejected:[a-z_]+/i)?.[0];
+      if (!event) return [];
+      const reason = line.match(/["']?reason["']?\s*:\s*["']([a-z0-9_-]+)["']/i)?.[1];
+      return [{ line: index + 1, event, ...(reason ? { reason } : {}) }];
+    }));
+    const grants = observedSessionId ? observedGrants(observedSessionId) : [];
+    console.info('Guest restoration diagnostics', JSON.stringify({ mode, afterFull, homeEvents, daemonEvents, grants, observations }, null, 2));
+    throw cause;
   });
-}, 900_000);
+}
+
+describe('Guest sign-in and secret restoration', () => {
+  it("returns a sealed answer to an encrypted guest's Agent on somebody else's computer",
+    () => exerciseGuestSecretQuestion('e2ee', false), 900_000);
+  it.each(['plain', 'e2ee'] as const)("delivers a %s guest's waiting messages and secret question when Full returns",
+    mode => exerciseGuestSecretQuestion(mode, true), 900_000);
+  it('restores encrypted waiting input when the guest App opens after Full returns',
+    () => exerciseGuestSecretQuestion('e2ee', true, 'cold'), 900_000);
+  it.each(['resume', 'message'] as const)('restores encrypted waiting input after the guest uses %s',
+    afterFull => exerciseGuestSecretQuestion('e2ee', true, afterFull), 900_000);
+});
 
 it("copies an encrypted guest's Session on somebody else's computer, and the new Agent knows what was said", async () => {
   const shared = await shareComputer('echo-user-text');

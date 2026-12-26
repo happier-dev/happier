@@ -21,12 +21,12 @@ import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/s
 import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachineAdmissionInTx } from '@/app/api/socket/sessionScopedBinding';
 import { machineSecretGrantStorageKey } from '@/app/deployments/environmentSecretGrantRepository';
-import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
+import { resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
 import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readMachineInstallationRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { acquireAccountAndSessionFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { hasOtherComputerSignIn } from '@/app/auth/accountSignIns';
+import { findOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
 import { auth } from '@/app/auth/auth';
 import { verifyCurrentExternalActionPrincipalInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { eventRouter } from '@/app/events/eventRouter';
@@ -34,11 +34,24 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { readStoredSessionMachineBinding, writeSessionRuntimeMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { moveWaitingInputsToMachineInTx } from '@/app/session/pending/retainedPendingContext';
+import { wakePendingActivationAfterSignInRenewal } from '@/app/session/pending/publishPendingMutation';
 import { validateSessionDirectTeamCredentialGrantInTx, writeSessionTeamCredentialBindingsInTx } from '@/app/teams/credentials/sessionBinding';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
+import { log } from '@/utils/logging/log';
+import { readWaitingRequesterSignInRenewalsInTx } from './requesterSignInRenewal';
+import { hasFullGuestSignInAccessInTx, readPlacementWaitingForRequesterSignInInTx, readSessionRequesterSignInGrantIdInTx } from './requesterSignInGrant';
+
+export async function listWaitingRequesterSignInRenewalsInTx(tx: Tx, accountId: string, machineIds?: readonly string[]) {
+    const candidates = await readWaitingRequesterSignInRenewalsInTx(tx, accountId, machineIds);
+    const sessions = [];
+    for (const renewal of candidates) {
+        if (await readSessionWithoutItsSignInInTx(tx, { accountId, sessionId: renewal.sessionId })) sessions.push(renewal);
+    }
+    return sessions;
+}
 
 type GrantRow = NonNullable<Awaited<ReturnType<Tx['machineSecretGrant']['findUnique']>>>;
 
@@ -47,13 +60,6 @@ const isRenewed = ({ credential }: Pick<MachineSessionSecretGrantV1, 'credential
     credential.kind === 'connectedService' || credential.kind === 'startProject';
 const isSignIn = ({ credential }: Pick<MachineSessionSecretGrantV1, 'credential'>) => credential.kind === 'requesterSignIn';
 
-/** Whether this person may have their sign-in on another person's Machine now: with Full access, as at a start there. */
-async function hasFullAccessInTx(tx: Tx, input: Readonly<{ machineId: string; accountId: string }>): Promise<boolean> {
-    const machine = await tx.machine.findUnique({ where: { id: input.machineId }, select: { accountId: true, accessClass: true } });
-    return machine !== null && machine.accountId !== input.accountId && !readRestrictedTargetForAccountCustody(
-        await resolveEffectiveMachineAccessClassInTx(tx, { machineId: input.machineId, actorAccountId: input.accountId }), machine.accessClass);
-}
-
 /**
  * Where an encrypted Session waits for its person's sign-in again. The one it began with ended there, for a while of
  * Restricted access or because the person signed that computer out, so their own next start of the Session may bring one.
@@ -61,9 +67,7 @@ async function hasFullAccessInTx(tx: Tx, input: Readonly<{ machineId: string; ac
 async function readSessionWithoutItsSignInInTx(tx: Tx, input: Readonly<{ accountId: string; sessionId: string }>) {
     const session = await tx.session.findUnique({ where: { id: input.sessionId },
         select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true, encryptionMode: true, createdAt: true } });
-    const place = session?.accountId === input.accountId && session.encryptionMode === 'e2ee' ? readStoredSessionMachineBinding(session) : undefined;
-    return place && await hasFullAccessInTx(tx, { machineId: place.machineId, accountId: input.accountId })
-        && !await hasOtherComputerSignIn(tx, input.accountId, place.machineId, session!.createdAt) ? place : null;
+    return session?.accountId === input.accountId ? readPlacementWaitingForRequesterSignInInTx(tx, session) : null;
 }
 
 /** A Saved Secret this Session was started with, changed since: its old content is gone. */
@@ -105,6 +109,7 @@ function readStoredSessionSubject(row: GrantRow, startKind: 'startEnvironment' |
 export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     accountId: string; presentUserIssuer: boolean; installedReaderAccountId?: string;
     restrictedSpawnPublicationProof?: string;
+    requesterSignInIssuerEpoch?: number;
     /**
      * A person at their Machine's own CLI Account sign-in, or the sign-in the Home made for their work on the target
      * Machine: it publishes only what its own signed start proves.
@@ -199,9 +204,15 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         const changedSecrets = new Set(rows.filter(isChangedSecret).map(row => row.resourceId));
         // The person's own device renews what this Session already has, or began with: nothing else is added.
         const mayRenew = !signedPublication && actor.presentUserIssuer && issued.length > 0;
-        const waitsHere = mayRenew && issued.some(isSignIn) ? await readSessionWithoutItsSignInInTx(tx, { accountId: actorAccountId, sessionId: session.id }) : null;
-        const takesSignIn = waitsHere?.machineId === target.machineId && waitsHere.installationId === target.installationId;
-        if (issued.some(isSignIn) && !takesSignIn) return failure('grant_invalid');
+        const requesterSignInId = request.operation === 'set' ? request.requesterSignInId : undefined;
+        const bringsSignIn = issued.some(isSignIn);
+        if (bringsSignIn !== (requesterSignInId !== undefined)) return failure('grant_invalid');
+        const waitsHere = mayRenew && bringsSignIn
+            ? await readSessionWithoutItsSignInInTx(tx, { accountId: actorAccountId, sessionId: session.id }) : null;
+        if (requesterSignInId && (waitsHere?.machineId !== target.machineId || waitsHere.installationId !== target.installationId
+            || await findOtherComputerSignInInTx(tx, actorAccountId, target.machineId) !== requesterSignInId
+            || !await auth.isSignedCredentialCurrent(tx, { accountId: actorAccountId, tokenEpoch: actor.requesterSignInIssuerEpoch,
+                expectedAccountMode: 'e2ee', signInId: requesterSignInId }))) return failure('grant_invalid');
         const renews = mayRenew && issued.every(grant => isSignIn(grant) || (grant.credential.kind === 'savedSecret' ? changedSecrets.has(grant.credential.resourceId)
             : isRenewed(grant) && stored.has(machineSecretGrantStorageKey(grant))));
         // On a Full Machine only the signed Session birth may receive new grants, and a CLI sign-in never publishes without it.
@@ -282,7 +293,11 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             }> = [];
             const toUpdate: Array<Readonly<{ subjectKey: string; contentEnvelope: string }>> = [];
             for (const [subjectKey, grant] of latestBySubjectKey) {
-                if (stored.has(subjectKey)) {
+                if (grant.credential.kind === 'requesterSignIn') {
+                    const content = { name: requesterSignInId, contentEnvelope: grant.sealedContent };
+                    await tx.machineSecretGrant.upsert({ where: { subjectKey }, create: { subjectKey, kind: 'session', ...target, ...content },
+                        update: content, select: { subjectKey: true } });
+                } else if (stored.has(subjectKey)) {
                     toUpdate.push({ subjectKey, contentEnvelope: grant.sealedContent });
                 } else {
                     const { credential } = grant;
@@ -336,6 +351,11 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         if (signedPublication) {
             afterTx(tx, () => eventRouter.emitRestrictedSessionBirthPublished({ ...target, custodianAccountId: admission.custodianAccountId }));
         }
+        if (waitsHere) afterTx(tx, () => {
+            void wakePendingActivationAfterSignInRenewal(waitsHere).catch(error =>
+                log({ module: 'session-pending-publication', level: 'warn', sessionId: target.sessionId },
+                    'Failed to wake waiting input after Session sign-in renewal', error));
+        });
         return { ok: true, grants: issued };
     }
     // Home attributes the birth to the requester and authenticates the installed reader as its separate custodian.
@@ -357,8 +377,11 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     const rows = await tx.machineSecretGrant.findMany({ where: { kind: 'session', ...target }, orderBy: { subjectKey: 'asc' } });
     const grants: MachineSessionSecretGrantV1[] = [];
     const withheld: SessionSecretGrantWithheldV1[] = [];
-    for (const grant of rows.flatMap(row => storedSessionGrant(row) ?? [])) {
-        if (isSignIn(grant) && !await hasFullAccessInTx(tx, { machineId: target.machineId, accountId: actorAccountId })) continue;
+    for (const row of rows) {
+        const grant = storedSessionGrant(row);
+        if (!grant) continue;
+        if (isSignIn(grant) && (!row.name || !await hasFullGuestSignInAccessInTx(tx, { machineId: target.machineId, accountId: actorAccountId })
+            || await findOtherComputerSignInInTx(tx, actorAccountId, target.machineId) !== row.name)) continue;
         if (grant.credential.kind === 'teamCredential') {
             // The Session owner's retained check, never the Machine reader's.
             const { teamId, resourceId, resourceRevision } = grant.credential;

@@ -29,6 +29,7 @@ import { workflowRunStoreKey } from './store/domains/workflowRuns';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SESSION_MESSAGES_PAGE_SIZE, type SessionMessageV1, type SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { REQUESTER_SIGN_IN_RENEWAL_CHANGE_PREFIX_V1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, isMachineProjectionChangeKindV1, readAccountSettingsVersionChangeV1, readTeamChangeTargetsV1, readDeploymentSavedCheckChangeTargetsV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, type PushedAccountChangesPageV1 } from '@happier-dev/protocol/changes';
 import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { readTaskResourceChangeEntityIdV1 } from '@happier-dev/protocol/todos/taskResourceV1';
@@ -9820,6 +9821,18 @@ class Sync {
           throwIfAborted(signal);
       };
 
+      private requesterSignInRenewalsAttempted = new WeakMap<AuthCredentials, Map<string, number>>();
+
+      private reconcileWaitingRequesterSignIns(
+          credentials: AuthCredentials, scope: ServerAccountScope, isCurrent: () => boolean, machineId?: string,
+      ): void {
+          const attempted = this.requesterSignInRenewalsAttempted.get(credentials) ?? new Map<string, number>();
+          this.requesterSignInRenewalsAttempted.set(credentials, attempted);
+          fireAndForget(import('@/sync/ops/connectedAccounts/renewLentConnectedAccounts')
+              .then(owner => owner.reconcileWaitingRequesterSignIns({ scope, machineId, attempted, isCurrent })),
+          { tag: 'Sync.reconcileWaitingRequesterSignIns' });
+      }
+
       private bootstrapSync = async (): Promise<void> => {
           const embedScope = this.embedSessionScope;
           const generation = this.serverScopeGeneration;
@@ -9905,6 +9918,10 @@ class Sync {
               if (!isCurrent()) return;
               return this.profileSync.invalidateAndAwait({ settleOnFirstAttempt: true });
           });
+          void settingsReady.then(() => {
+              const scope = getActiveServerAccountScope();
+              if (scope && isCurrent()) this.reconcileWaitingRequesterSignIns(credentials, scope, isCurrent);
+          }, () => undefined);
           const repairProfile: NonNullable<Sync['bootstrapEnvelopeRepairProfile']> = {
               isCurrent, acceptsProfile: true, ready: profileReady.catch(() => undefined), changes: {},
           };
@@ -15673,6 +15690,12 @@ class Sync {
                                         isCurrent: () => this.serverScopeGeneration === scopeGeneration && isAppliedTransportCurrent(),
                                     });
                                 }
+                            }
+                            if (sessionRecordChangeScope) for (const change of changes) {
+                                if (change.kind !== 'account' || !change.entityId.startsWith(REQUESTER_SIGN_IN_RENEWAL_CHANGE_PREFIX_V1)) continue;
+                                this.reconcileWaitingRequesterSignIns(credentials, sessionRecordChangeScope,
+                                    () => this.serverScopeGeneration === scopeGeneration && isAppliedTransportCurrent(),
+                                    change.entityId.slice(REQUESTER_SIGN_IN_RENEWAL_CHANGE_PREFIX_V1.length));
                             }
                             const repairProfile = this.bootstrapEnvelopeRepairProfile;
                             if (changes.some(change => change.kind === 'account'

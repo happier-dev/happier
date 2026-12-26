@@ -162,6 +162,12 @@ export async function openMachineSessionSecretGrantV1(input: Readonly<{
 }
 
 const sessionTarget = { sessionId: id, machineId: id, installationId: id };
+
+export const REQUESTER_SIGN_IN_RENEWAL_CHANGE_PREFIX_V1 = 'requester-sign-in-renewal:';
+export const REQUESTER_SIGN_IN_RENEWALS_PATH_V1 = '/v1/sessions/machine-secret-grants/requester-sign-in-renewals';
+export const RequesterSignInRenewalsResponseV1Schema = lazyZodSchema(() => z.strictObject({
+    sessions: z.array(z.strictObject({ sessionId: id, restoredAt: z.number().check(z.int(), z.nonnegative()) })),
+}));
 /** Body digested into the installation proof for the Machine's read. */
 export const SessionSecretGrantMachineBodyV1Schema = z.strictObject({ operation: z.literal('read'), ...sessionTarget });
 export type SessionSecretGrantMachineBodyV1 = z.infer<typeof SessionSecretGrantMachineBodyV1Schema>;
@@ -173,7 +179,7 @@ export type SessionSecretGrantMachineBodyV1 = z.infer<typeof SessionSecretGrantM
  * installation proof.
  */
 export const SessionSecretGrantRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
-    z.strictObject({ operation: z.literal('set'), ...sessionTarget, grants: z.array(MachineSessionSecretGrantV1Schema) }),
+    z.strictObject({ operation: z.literal('set'), ...sessionTarget, grants: z.array(MachineSessionSecretGrantV1Schema), requesterSignInId: z.optional(id) }),
     /** The member's direct Team picks for a start on another person's Machine, which creates the Session without them.
      *  Sent before `set`, because the member's device can open Team material for a Session only after its pick exists. */
     z.strictObject({ operation: z.literal('pick'), ...sessionTarget,

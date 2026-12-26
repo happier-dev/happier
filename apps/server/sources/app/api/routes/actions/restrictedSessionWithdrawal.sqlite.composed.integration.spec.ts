@@ -8,8 +8,8 @@ import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION
 import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import {
-    ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
-    AccountSignInsListOutputSchema, OTHER_COMPUTER_SIGN_IN_METHOD_V1,
+    ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1,
+    ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, AccountSignInForOtherComputerOutputSchema, AccountSignInsListOutputSchema, OTHER_COMPUTER_SIGN_IN_METHOD_V1,
 } from '@happier-dev/protocol/auth/accountSignIns';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
@@ -22,6 +22,7 @@ import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import { registerSessionCreateOrLoadRoute } from '../session/registerSessionCreateOrLoadRoute';
 import { registerSessionListingRoutes } from '../session/registerSessionListingRoutes';
+import { sessionPendingRoutes } from '../session/pendingRoutes';
 import { registerAccountSignInRoutes } from '../auth/registerAccountSignInRoutes';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 
@@ -46,7 +47,8 @@ it.each(['leave', 'revoke', 'archive', 'signOutEverywhere', 'endOtherComputerSig
             homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         operationProtocolCapabilitiesRevision: 1,
-        operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } } } });
+        operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] },
+            sessionInputAdmission: { protocolVersions: [1, 2] } } } });
     expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId,
         principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
     const bearer = await auth.createToken(owner.id, { restrictedMachine: { v: 1, homeId, machineId, installationId } },
@@ -59,6 +61,7 @@ it.each(['leave', 'revoke', 'archive', 'signOutEverywhere', 'endOtherComputerSig
     registerSessionCreateOrLoadRoute(app);
     registerSessionListingRoutes(app);
     registerAccountSignInRoutes(app);
+    if (loss === 'endOtherComputerSignIn') sessionPendingRoutes(app);
     try {
         const actionId = 'session.spawn_new';
         const envelope = { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId }, input: {
@@ -158,6 +161,38 @@ it.each(['leave', 'revoke', 'archive', 'signOutEverywhere', 'endOtherComputerSig
                 headers, payload: { signInId: workSignIns[0]!.id } });
             expect(end.statusCode, end.body).toBe(200);
             expect(end.json()).toMatchObject({ status: 'signed_out' });
+
+            const pendingPath = `/v2/sessions/${sessionId}/pending`;
+            const pendingHeaders = { ...currentAccountStoredContentCompatibilityHeaders, ...headers };
+            const localIds = ['first-after-sign-out', 'second-after-sign-out'];
+            for (const localId of localIds) {
+                const queued = await app.inject({ method: 'POST', url: pendingPath, headers: pendingHeaders, payload: {
+                    localId, targetMachineId: machineId, resumeWhenAvailable: true,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } },
+                    requestedAction: { v: 1, kind: 'send_now' },
+                } });
+                expect(queued.statusCode, queued.body).toBe(200);
+            }
+            const refused = await installed('POST', '/v1/sessions', birth);
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', authorizationRefusal: 'principal' });
+            const waiting = await app.inject({ method: 'GET', url: pendingPath, headers: pendingHeaders });
+            expect(waiting.statusCode, waiting.body).toBe(200);
+            expect(waiting.json()).toMatchObject({ pending: localIds.map(localId => ({ localId, status: 'queued' })) });
+            const stopped = await app.inject({ method: 'GET', url: path, headers: pendingHeaders });
+            expect(stopped.statusCode, stopped.body).toBe(200);
+            expect(stopped.json()).toMatchObject({ session: { active: false, pendingActivationAuthorization: { status: 'waiting' } } });
+
+            // A new sign-in on the same computer leaves the retired start proof withdrawn.
+            const next = await app.inject({ method: 'POST', url: ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1,
+                headers, payload: { machineId } });
+            expect(next.statusCode, next.body).toBe(200);
+            const { token } = AccountSignInForOtherComputerOutputSchema.parse(next.json());
+            const nextSignIn = await auth.verifyToken(token);
+            expect(nextSignIn).toMatchObject({
+                userId: requester.id, otherComputer: { machineId }, signIn: { id: expect.any(String) },
+            });
+            expect(nextSignIn).not.toMatchObject({ signIn: { id: workSignIns[0]!.id } });
         } else {
             expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: loss === 'leave' ? requester.id : owner.id,
                 machineId, principal: { kind: 'account', accountId: requester.id }, ...(loss === 'leave' ? { leave: true } : {}) })))

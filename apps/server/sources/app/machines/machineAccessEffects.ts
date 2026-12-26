@@ -18,6 +18,9 @@ import {
     resolveEffectiveMachineAccessForMachinesInTx,
 } from "./machineAccess";
 
+import { clearRequesterSignInRenewalInTx, publishRequesterSignInRenewalInTx } from '@/app/session/secretGrants/requesterSignInRenewal';
+import { deleteSessionRequesterSignInGrantsInTx } from '@/app/session/secretGrants/requesterSignInGrant';
+
 const captured = Symbol("Machine access impact");
 
 /** Account erasure follows retained grants, including grants authored on foreign Machines. */
@@ -227,6 +230,8 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
     const revokedAccountIds = new Set<string>();
     const publications: Array<{ machineId: string; recipients: string[]; revoked: Set<string>; narrowed: Set<string> }> = [];
     const residencyChanges: string[] = [];
+    const fullEnded = new Map<string, string[]>();
+    const fullRestored = new Map<string, string[]>();
     for (const [machineId, before] of beforeByMachine) {
         const changed = new Set<string>();
         const revoked = new Set<string>();
@@ -238,6 +243,11 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
             const afterRole = afterAccess.role;
             if (isDeepStrictEqual(beforeAccess, afterAccess)) continue;
             residencyChanged = true;
+            if (beforeAccess.effectiveAccessClass === 'full' && afterAccess.effectiveAccessClass !== 'full') {
+                fullEnded.set(accountId, [...fullEnded.get(accountId) ?? [], machineId]);
+            } else if (beforeAccess.effectiveAccessClass === 'restricted' && afterAccess.effectiveAccessClass === 'full') {
+                fullRestored.set(machineId, [...fullRestored.get(machineId) ?? [], accountId]);
+            }
             changed.add(accountId);
             changedAccountIds.add(accountId);
             if (beforeRole !== null && afterRole === null) {
@@ -265,6 +275,14 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
     ]);
     await markAccountProjectionChanges(tx, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1,
         new Map(publications.map(({ machineId, recipients }) => [machineId, recipients])));
+    if (fullEnded.size > 0) {
+        await deleteSessionRequesterSignInGrantsInTx(tx, fullEnded);
+        await clearRequesterSignInRenewalInTx(tx, fullEnded);
+    }
+    for (const [machineId, accountIds] of fullRestored) {
+        const installationId = graph.get(machineId)?.installationId;
+        if (installationId) await publishRequesterSignInRenewalInTx(tx, { machineId, accountIds, installationId });
+    }
     await publishAutomationAssignmentResidencyChangesInTx(tx, residencyChanges);
     for (const { machineId, revoked, narrowed } of publications) {
         const machine = graph.get(machineId);

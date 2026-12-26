@@ -105,7 +105,7 @@ export async function endSignInWithoutFullMachineAccess(input: Readonly<{ machin
             if (signInId !== null && accessClass === 'restricted') await noteRestrictedSchedulesInTx(tx,
                 { accountId: input.subjectAccountId, machineId: input.machineId, signInId });
             return signInId;
-        });
+        }, { accessWithdrawal: true });
         return true;
     } catch {
         log({ module: 'machine-access', level: 'warn', machineId: input.machineId, subjectAccountId: input.subjectAccountId },

@@ -1,19 +1,22 @@
 import { maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import { SessionLentAccountsResponseV1Schema, type MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { REQUESTER_SIGN_IN_RENEWALS_PATH_V1, RequesterSignInRenewalsResponseV1Schema, SessionLentAccountsResponseV1Schema, type MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readRestrictedSpawnConnectedServiceSelectionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
+import { readOwnSignInId } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createSavedSecretComputerInContext, readSelectedSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readStartProjectOnDevice } from '@/sync/api/projects/projectRequestDevice';
+import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { SessionOwnerMetadataProjection } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
-import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { prepareRequesterAccountCredentials } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 import { resolveScopedSessionCryptoContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 import { lendConnectedAccountsInContext } from './lendConnectedAccounts';
@@ -110,12 +113,17 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
     }
     for (const { value, ...secret } of secrets) grants.push(await seal({ kind: 'savedSecret', ...secret }, { kind: 'savedSecret', value }));
     if (project) grants.push(await seal({ kind: 'startProject' }, { kind: 'startProject', project }));
-    if (bringsSignIn && encrypted) grants.push(await seal({ kind: 'requesterSignIn' }, { kind: 'requesterSignIn',
-        credentials: await prepareRequesterAccountCredentials(account, { machineId, ownMachine: false }, signal) }));
+    let requesterSignInId: string | null = null;
+    if (bringsSignIn && encrypted) {
+        const credentials = await prepareRequesterAccountCredentials(account, { machineId, ownMachine: false }, signal);
+        requesterSignInId = readOwnSignInId(credentials.token);
+        if (requesterSignInId) grants.push(await seal({ kind: 'requesterSignIn' }, { kind: 'requesterSignIn', credentials }));
+    }
     if (grants.length === 0) return;
     account.assertCurrent();
     await account.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
-        body: JSON.stringify({ operation: 'set', sessionId, machineId, installationId, grants }) });
+        body: JSON.stringify({ operation: 'set', sessionId, machineId, installationId, grants,
+            ...(requesterSignInId ? { requesterSignInId } : {}) }) });
 }
 
 /**
@@ -131,5 +139,42 @@ export async function renewLentConnectedAccountsInContext(account: LazyActionAcc
     } catch {
         throwIfAborted(signal);
         account.assertCurrent();
+    }
+}
+
+/** Reconcile regained access when the Home pushes it, or when this Account opens the App. */
+export async function reconcileWaitingRequesterSignIns(input: Readonly<{
+    scope: ServerAccountScope; machineId?: string; attempted: Map<string, number>; isCurrent: () => boolean;
+}>): Promise<void> {
+    if (!input.isCurrent()) return;
+    const account = await captureLazyActionAccountContext(input.scope.serverId, undefined, undefined, input.scope);
+    try {
+        if (account.credentialAuthorityKind !== 'account' || (await account.resolveAccountEncryption()).accountMode !== 'e2ee') return;
+        await withActionAccountRequestSignal(account, undefined, async signal => {
+            if (!input.isCurrent()) return;
+            const path = REQUESTER_SIGN_IN_RENEWALS_PATH_V1 + (input.machineId ? '?machineId=' + encodeURIComponent(input.machineId) : '');
+            const response = await account.request(path, { method: 'GET', signal });
+            if (!response.ok) return;
+            const { sessions } = RequesterSignInRenewalsResponseV1Schema.parse(await response.json());
+            const [{ runWithServerRequestAuthorityForServerAccountScope }, { readSessionSnapshotForAuthority }] = await Promise.all([
+                import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope'),
+                import('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority'),
+            ]);
+            for (const { sessionId, restoredAt } of sessions) {
+                if (!input.isCurrent()) return;
+                if ((input.attempted.get(sessionId) ?? -1) >= restoredAt) continue;
+                input.attempted.set(sessionId, restoredAt);
+                const opened = await runWithServerRequestAuthorityForServerAccountScope({
+                    scope: input.scope, activeRequest: account.request,
+                }, authority => readSessionSnapshotForAuthority({
+                    authority, sessionId, signal, isCurrent: input.isCurrent, includeTurns: false,
+                })).catch(() => null);
+                if (!opened || opened.session.active || !input.isCurrent()) continue;
+                await renewLentConnectedAccountsInContext(account, { sessionId, encryptionMode: opened.session.encryptionMode,
+                    start: opened.session[SESSION_OWNER_METADATA_PROJECTION] }, signal);
+            }
+        });
+    } finally {
+        account.dispose();
     }
 }

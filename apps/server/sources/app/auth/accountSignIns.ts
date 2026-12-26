@@ -72,6 +72,13 @@ export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
     return id;
 }
 
+/** The other computer named by a sign-in when a person ends it. */
+export async function readSignedInOtherComputerIdInTx(tx: Tx, accountId: string, signInId: string): Promise<string | null> {
+    const signIn = await tx.accountSignIn.findFirst({ where: { id: signInId, accountId, kind: 'terminal' }, select: { method: true } });
+    const listed = signIn && readListedSignInMethod({ method: signIn.method, machineId: null });
+    return listed?.method === OTHER_COMPUTER_SIGN_IN_METHOD_V1 ? listed.machineId : null;
+}
+
 const OTHER_COMPUTER_METHOD_PREFIX = `${OTHER_COMPUTER_SIGN_IN_METHOD_V1}:`;
 
 /**

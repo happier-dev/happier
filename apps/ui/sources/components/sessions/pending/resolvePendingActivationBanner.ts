@@ -1,3 +1,4 @@
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { SessionAutoResumeAdmissionV1, SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
@@ -16,7 +17,7 @@ export type PendingActivationBannerPresentation = Readonly<{
     holdReason?: PendingMessage['pendingActivationHoldReason'];
     /** Whose Stop holds a `held` Session. */
     holdCause?: SessionInputHeldCauseV1;
-    titleKey?: 'managedWake.refused' | 'managedWake.presetAccessEnded';
+    titleKey?: 'managedWake.refused' | 'managedWake.presetAccessEnded' | 'errors.stoppedSessionOnOthersMachine';
     detailKey?: 'managedWake.refusedDetail' | 'managedWake.presetAccessEndedDetail';
 }>;
 
@@ -71,6 +72,11 @@ export function resolvePendingActivationBanner(input: Readonly<{
         return { kind: input.machineReachable === false ? 'held_offline' : 'held', row: rows[0], primaryAction: input.machineReachable === true ? 'resume' : null,
             secondaryAction: null, settingsAction: 'settings', ...(input.holdCause ? { holdCause: input.holdCause } : {}) };
     }
+    const waitsForSignIn = !input.active && input.resumingAt == null
+        ? rows.find(row => row.pendingActivationHoldReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) : undefined;
+    if (waitsForSignIn) return { kind: 'queued', row: waitsForSignIn, holdReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1,
+        titleKey: 'errors.stoppedSessionOnOthersMachine', primaryAction: canStart && input.machineReachable ? 'resume' : null,
+        secondaryAction: null, settingsAction: 'settings' };
     // Current refusal can outlive a retained target after a grant downgrade.
     // Actual native progress/loss still wins over an older queue diagnostic.
     const held = !input.machineReachable && input.resumingAt == null

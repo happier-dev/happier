@@ -1,6 +1,8 @@
 import { z } from "zod/mini";
 import {
     RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER,
+    REQUESTER_SIGN_IN_RENEWALS_PATH_V1,
+    RequesterSignInRenewalsResponseV1Schema,
     SessionLentAccountsResponseV1Schema,
     SessionSecretGrantRequestV1Schema,
     SessionSecretGrantResultV1Schema,
@@ -12,6 +14,7 @@ import { publishApiTokenStartSecretsInTx } from "@/app/session/secretGrants/apiT
 import {
     accessSessionSecretGrantsInTx,
     readSessionLentAccountsInTx,
+    listWaitingRequesterSignInRenewalsInTx,
 } from "@/app/session/secretGrants/sessionSecretGrants";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
@@ -33,7 +36,9 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
         }
         const restricted = request.restrictedMachineSessionAdmission;
         const proof = request.headers[RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER];
-        const actor = { accountId: request.userId, presentUserIssuer: isNonMachinePresentUserSignIn(request),
+        const presentUserIssuer = isNonMachinePresentUserSignIn(request);
+        const actor = { accountId: request.userId, presentUserIssuer,
+            ...(presentUserIssuer && request.authSignInId ? { requesterSignInIssuerEpoch: request.authTokenEpoch } : {}),
             ...(request.authSignInId && (request.authMachineId && isVerifiedPresentPersonRequest(request)
                 || request.authOtherComputer?.machineId === request.body.machineId)
                 ? { machineSignInId: request.authSignInId } : {}),
@@ -51,6 +56,15 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
         const value = request.body.operation === "read" ? await inReadSnapshot(access) : await inTx(access);
         return reply.code(value.ok ? 200 : value.error === "grant_invalid" ? 400
             : value.error === "machine_unavailable" ? 403 : 404).send(value);
+    });
+    app.get(REQUESTER_SIGN_IN_RENEWALS_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: { querystring: z.strictObject({ machineId: z.optional(z.string().check(z.minLength(1))) }),
+            response: { 200: RequesterSignInRenewalsResponseV1Schema, 403: z.union([result, AccountRouteAuthenticationForbiddenResponseSchema]) } },
+    }, async (request, reply) => {
+        if (!isNonMachinePresentUserSignIn(request)) return reply.code(403).send({ ok: false, error: "machine_unavailable" });
+        const { machineId } = request.query;
+        return { sessions: await inReadSnapshot(tx => listWaitingRequesterSignInRenewalsInTx(tx, request.userId, machineId ? [machineId] : undefined)) };
     });
     app.get("/v1/sessions/:sessionId/machine-secret-grants/lent", {
         preHandler: app.authenticate,

@@ -280,7 +280,8 @@ import { readDiscussionSecondOpinionModelChildV1 } from '@happier-dev/protocol/d
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
+import { readCurrentCommittedSessionInputMachineTargetForSessionInTx, readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
+import { hasFullGuestSignInAccessInTx, readSessionRequesterSignInGrantIdInTx } from '@/app/session/secretGrants/requesterSignInGrant';
 import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { isSessionInputSourceCurrentInTx, readSessionMessageReplyInTx } from '@/app/session/messages/sessionMessageReply';
 
@@ -1535,6 +1536,24 @@ type SignedExecutionCurrentness = Readonly<{
     requesterSignInId?: string;
 }>;
 
+async function readRenewedSpawnSignInInTx(reader: Tx, binding: ExternalActionExecutionAuthorizationBindingV1): Promise<string | null> {
+    if (!('authentication' in binding) || binding.authentication.kind !== 'account' || binding.actionId !== 'session.spawn_new'
+        || binding.accountEncryptionMode !== 'e2ee' || binding.accountId === binding.custodianAccountId
+        || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
+        || binding.sessionActionOrigin || binding.sessionActionSource || binding.workflowActionOrigin || binding.enrolledWorkflowRunStep
+        || binding.managedContinuation || binding.managedAdmission || binding.handoffContinuation
+        || binding.nativeCredentialSpawnChild || binding.movesSession || !binding.restrictedSessionSpawnCodec) return null;
+    const session = await reader.session.findUnique({
+        where: { accountId_tag: { accountId: binding.accountId, tag: deriveRestrictedSpawnSessionCreationTagV1(binding) } },
+        select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true, encryptionMode: true },
+    });
+    if (session?.encryptionMode !== binding.accountEncryptionMode) return null;
+    const place = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(reader, session);
+    if (!place || place.homeId !== binding.serverIdentityId || place.machineId !== binding.machineId
+        || place.installationId !== binding.installationId || !await hasFullGuestSignInAccessInTx(reader, place)) return null;
+    return readSessionRequesterSignInGrantIdInTx(reader, place);
+}
+
 async function readCurrentExternalActionPrincipal(
     binding: ExternalActionExecutionAuthorizationBindingV1,
     reader: Tx,
@@ -1594,13 +1613,16 @@ async function readCurrentExternalActionPrincipal(
             && !(binding.actionId === 'session.spawn_new' && binding.handoffContinuation)
             && !(binding.handoffContinuation && isOriginalAccountHandoffAction(binding.actionId))) return null;
         if (!await hasCurrentOriginalSessionActionTargetInTx(reader, binding)) return null;
-        const current = await auth.isSignedCredentialCurrent(reader, {
+        const credential = {
             accountId: binding.accountId,
             tokenEpoch: binding.authentication.tokenEpoch,
             expectedAccountMode: binding.accountEncryptionMode,
             signInId: currentness?.requesterSignInId,
-        });
-        if (!current) return null;
+        };
+        if (!await auth.isSignedCredentialCurrent(reader, credential)) {
+            const renewedSignInId = credential.signInId && await readRenewedSpawnSignInInTx(reader, binding);
+            if (!renewedSignInId || !await auth.isSignedCredentialCurrent(reader, { ...credential, signInId: renewedSignInId })) return null;
+        }
         const authority = readExternalActionBindingAuthority(binding);
         const base = { accountId: binding.accountId, authentication: binding.authentication,
             ...(binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {}) };

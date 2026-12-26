@@ -5,6 +5,7 @@ import { deriveManagedWakeProjection } from '@/sync/domains/pending/managedWakeP
 import { PendingActivationAuthorizationV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { getPendingMessageVisualState, resolveSessionDeliveryFailure } from './pendingMessageVisualState';
 import { t } from '@/text';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 const waiting = { requestId: 'p2', requestedAt: 200, status: 'waiting' as const };
 const failed = { requestId: 'p2', requestedAt: 200, status: 'failed' as const, failureCode: 'runtime_start_failed' as const };
@@ -42,6 +43,14 @@ describe('resolvePendingActivationBanner', () => {
         expect(resolvePendingActivationBanner(input)).toMatchObject({ kind: 'failed', row: null, primaryAction: null });
         expect(resolvePendingActivationBanner(input)).not.toHaveProperty('titleKey');
         expect(resolvePendingActivationBanner({ ...input, activeAt: 200 })).toBeNull();
+    });
+    it('explains why a guest’s queued message waits after the computer sign-in ends', () => {
+        const input = { authorization: waiting, activeAt: 100, active: false, machineReachable: true, canWrite: true,
+            pendingMessages: [{ ...rows[1], pendingActivationHoldReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 }] };
+        expect(resolvePendingActivationBanner(input)).toMatchObject({
+            titleKey: 'errors.stoppedSessionOnOthersMachine', row: { localId: 'p2' }, primaryAction: 'resume',
+        });
+        expect(resolvePendingActivationBanner({ ...input, active: true })).toBeNull();
     });
     it('keeps a person-held queue behind explicit Resume, including stale waiting activation', () => {
         const input = { activeAt: 100, active: false, machineReachable: true, canWrite: true,

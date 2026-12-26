@@ -15,7 +15,7 @@ import { getDbProviderFromEnv } from '@/config/databaseProvider';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { readPendingManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
-import { PendingActivationRequestedEphemeralV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 export function buildPendingActivationRequestHint(
     activationTarget: PendingActivationTarget | undefined,
@@ -31,6 +31,7 @@ export async function loadPendingActivationPublication(sessionId: string) {
 type PendingActivationPublicationState = Readonly<{
     publication: PendingActivationPublication | null;
     target: PendingActivationTarget | undefined;
+    pendingVersion: number;
 }>;
 
 function readSnapshotIsolationLevel(): 'RepeatableRead' | 'Serializable' {
@@ -40,8 +41,8 @@ function readSnapshotIsolationLevel(): 'RepeatableRead' | 'Serializable' {
 async function loadPendingActivationPublicationState(sessionId: string): Promise<PendingActivationPublicationState> {
     return inTx(async tx => {
         const reader = tx.session ? tx : db;
-        const { publications, targets } = await readPendingActivationPublicationsInTx(reader, [sessionId]);
-        return { publication: publications.get(sessionId) ?? null, target: targets.get(sessionId) };
+        return (await readPendingActivationPublicationStatesInTx(reader, [sessionId])).get(sessionId)
+            ?? { publication: null, target: undefined, pendingVersion: 0 };
     }, { readOnly: true, isolationLevel: readSnapshotIsolationLevel() });
 }
 
@@ -53,12 +54,12 @@ type PendingActivationPublication = NonNullable<ReturnType<typeof mapPendingActi
     & { admittedTarget?: NonNullable<PendingActivationTarget['machinePublication']>['target'] };
 
 export async function loadPendingActivationPublicationsInTx(tx: Tx, sessionIds: readonly string[]) {
-    return (await readPendingActivationPublicationsInTx(tx, sessionIds)).publications;
+    const states = await readPendingActivationPublicationStatesInTx(tx, sessionIds);
+    return new Map([...states].flatMap(([id, state]) => state.publication ? [[id, state.publication] as const] : []));
 }
 
-async function readPendingActivationPublicationsInTx(tx: Tx, sessionIds: readonly string[]) {
-    const result = new Map<string, PendingActivationPublication>();
-    const currentTargets = new Map<string, PendingActivationTarget>();
+async function readPendingActivationPublicationStatesInTx(tx: Tx, sessionIds: readonly string[]) {
+    const result = new Map<string, PendingActivationPublicationState>();
     const ids = [...new Set(sessionIds)];
     for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
         const rows = await tx.session.findMany({
@@ -71,19 +72,20 @@ async function readPendingActivationPublicationsInTx(tx: Tx, sessionIds: readonl
                 pendingActivationStatus: true,
                 pendingActivationFailureCode: true,
                 pendingActivationManagedTarget: true,
+                pendingVersion: true,
             },
         });
         const targets = await readPendingActivationTargetsInTx(tx, rows.filter(row => mapPendingActivationAuthorization(row)?.status === 'waiting').map(row => row.id));
-        for (const [id, target] of targets) currentTargets.set(id, target);
         for (const row of rows) {
             const authorization = mapPendingActivationAuthorization(row);
             if (!authorization) continue;
             const target = targets.get(row.id);
-            result.set(row.id, { ...authorization, ...(authorization.status === 'waiting' && target?.machinePublication
-                ? { admittedTarget: target.machinePublication.target } : {}) });
+            result.set(row.id, { target, pendingVersion: row.pendingVersion,
+                publication: { ...authorization, ...(authorization.status === 'waiting' && target?.machinePublication
+                    ? { admittedTarget: target.machinePublication.target } : {}) } });
         }
     }
-    return { publications: result, targets: currentTargets };
+    return result;
 }
 
 const committedPendingListeners = new Set<(sessionId: string) => void>();
@@ -144,7 +146,7 @@ export async function emitPendingChanged(params: {
     const mappedActivation = mapPendingActivationAuthorization(session);
     const activationState: PendingActivationPublicationState = mappedActivation?.status === 'waiting'
         ? await loadPendingActivationPublicationState(params.sessionId)
-        : { publication: mappedActivation ?? null, target: undefined };
+        : { publication: mappedActivation ?? null, target: undefined, pendingVersion: params.pendingVersion };
     const pendingActivationAuthorization = activationState.publication;
     const pendingActivationFailureDetails = mapPendingActivationFailureDetails(session) ?? null;
     const seenRunIds = new Set<string>();
@@ -229,6 +231,30 @@ export async function emitPendingActivationHint(params: {
     await publishPendingActivationHint(params, await loadPendingActivationPublicationState(params.sessionId));
 }
 
+/** An App renewed this stopped Session's sign-in. Wake only the installation its waiting input already selected. */
+export async function wakePendingActivationAfterSignInRenewal(target: SessionInputMachineTargetV1): Promise<void> {
+    const { publication, target: current, pendingVersion } = await loadPendingActivationPublicationState(target.sessionId);
+    const machine = current?.machinePublication;
+    if (publication?.status !== 'waiting' || !machine || current.requestId !== publication.requestId
+        || machine.requestedAt !== publication.requestedAt || machine.target.machineId !== target.machineId
+        || machine.target.installationId !== target.installationId || machine.target.accountId !== target.accountId
+        || machine.target.homeId !== target.homeId) return;
+    await emitMachinePendingActivationHint(machine, publication.requestId, pendingVersion);
+}
+
+async function emitMachinePendingActivationHint(
+    publication: NonNullable<PendingActivationTarget['machinePublication']>,
+    requestId: string,
+    pendingVersion: number,
+): Promise<void> {
+    await eventRouter.emitEphemeral({
+        userId: publication.custodianAccountId,
+        payload: PendingActivationRequestedEphemeralV1Schema.parse({ type: 'pending-activation-requested',
+            target: publication.target, requestId, requestedAt: publication.requestedAt, pendingVersion }),
+        recipientFilter: { type: 'machine-only', machineId: publication.target.machineId },
+    });
+}
+
 async function publishPendingActivationHint(
     params: Parameters<typeof emitPendingActivationHint>[0],
     state: PendingActivationPublicationState,
@@ -243,12 +269,7 @@ async function publishPendingActivationHint(
         const publication = current?.machinePublication;
         if (publication && current.requestId === params.activationTarget.requestId
             && publication.requestedAt === authorization.requestedAt) {
-            await eventRouter.emitEphemeral({
-                userId: publication.custodianAccountId,
-                payload: PendingActivationRequestedEphemeralV1Schema.parse({ type: 'pending-activation-requested', target: publication.target,
-                    requestId: current.requestId, requestedAt: publication.requestedAt, pendingVersion: params.pendingVersion }),
-                recipientFilter: { type: 'machine-only', machineId: publication.target.machineId },
-            });
+            await emitMachinePendingActivationHint(publication, current.requestId, params.pendingVersion);
         }
     } else {
         // The predecessor owner-only request has no retained selected installation.

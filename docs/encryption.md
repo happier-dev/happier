@@ -519,6 +519,20 @@ signs the Machine's id into it (`otherComputer`). Every renewal keeps that claim
 refuses, nothing starts and its reason is shown. The sender never sends its own
 sign-in instead.
 
+In 0.3 development, when Full access returns after Restricted, the person's App learns it
+through the Account change feed or when the signed-in App next opens. It renews a stopped
+encrypted Session's work sign-in if messages were already waiting there. Resume
+and sending another message use the same renewal. The App seals the scoped work
+credential to the Session and installation and names its sign-in ID on the grant.
+
+The Home checks that the ID is the Account's current sign-in for that Machine
+before storing it with the grant. For the saved signed `session.spawn_new`
+on that exact Session and installation, the Home can use the current grant's
+sign-in when the original has ended. The signed request still supplies its
+Account, epoch and access context. The accepted grant wakes the same waiting
+input the Home already admitted. Withdrawing access removes the grant. Ending
+the sign-in retires it and ends automatic renewal for that restoration.
+
 On that Machine, and on no other, the Home takes this sign-in for the person's own
 when it starts a Session or a Review: a step of the person's encrypted Workflow gets
 its Session this way, and the accounts the person lent the Workflow go to that
