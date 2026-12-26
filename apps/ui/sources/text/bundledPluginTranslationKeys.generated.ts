@@ -2367,9 +2367,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.checkoutUnavailable'
     | 'plugins.database.connect.chooseFile'
     | 'plugins.database.connect.connectionString'
+    | 'plugins.database.connect.copyStatement'
     | 'plugins.database.connect.defaultName'
     | 'plugins.database.connect.deleteSecret'
     | 'plugins.database.connect.description'
+    | 'plugins.database.connect.endLoginStatement'
     | 'plugins.database.connect.fileOutsideCheckout'
     | 'plugins.database.connect.filePath'
     | 'plugins.database.connect.filePathPlaceholder'
@@ -2389,6 +2391,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.pending'
     | 'plugins.database.connect.remove'
     | 'plugins.database.connect.removeDetail'
+    | 'plugins.database.connect.removedLoginWorks'
     | 'plugins.database.connect.retainSharedSecret'
     | 'plugins.database.connect.retireTeamLogin'
     | 'plugins.database.connect.section'
@@ -14070,9 +14073,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.checkoutUnavailable",
   "plugins.database.connect.chooseFile",
   "plugins.database.connect.connectionString",
+  "plugins.database.connect.copyStatement",
   "plugins.database.connect.defaultName",
   "plugins.database.connect.deleteSecret",
   "plugins.database.connect.description",
+  "plugins.database.connect.endLoginStatement",
   "plugins.database.connect.fileOutsideCheckout",
   "plugins.database.connect.filePath",
   "plugins.database.connect.filePathPlaceholder",
@@ -14092,6 +14097,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.pending",
   "plugins.database.connect.remove",
   "plugins.database.connect.removeDetail",
+  "plugins.database.connect.removedLoginWorks",
   "plugins.database.connect.retainSharedSecret",
   "plugins.database.connect.retireTeamLogin",
   "plugins.database.connect.section",
