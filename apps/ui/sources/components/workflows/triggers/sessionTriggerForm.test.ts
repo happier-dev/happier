@@ -613,6 +613,7 @@ describe('session trigger form', () => {
         const when = readTriggerWhen({ kind: 'sessionLifecycle', events: ['userActionRequired'], policy: { kind: 'everyMatch' },
             filter: { v: 1, all: [{ field: '/contextUsagePercent', op: 'gte', value: 80 }] } });
         expect(when).toMatchObject({ filter: { all: [{ field: '/contextUsagePercent' }] } });
+        if (!when) throw new Error('Expected a readable trigger');
         expect(buildTriggerDefinition({ when, enabled: true, sessionId: 'session' })).toBeNull();
     });
 

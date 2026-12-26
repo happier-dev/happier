@@ -32,6 +32,8 @@ vi.mock('@legendapp/list/react-native', async importOriginal =>
         original: await importOriginal<Record<string, unknown>>(), renderItems: true,
     }).module);
 import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { createMachineAdministrationTargetSelectionFixture } from '@/dev/testkit/fixtures/machineAdministrationTargetSelectionFixtures';
 import {
     createMachineAdministrationTargetSelectionMock,
@@ -597,8 +599,8 @@ describe('ActionSettingsDetailView', () => {
                 surface: 'agent', authority: 'account_automation', approvalProfileId: id,
                 approvalProfile: await readBoundApprovalProfile(context, id),
                 workflowAutomationCause: {
-                    kind: 'trigger', triggerId: 'attention-trigger', triggerRevision: 1, triggerKind: 'sessionLifecycle',
-                    occurrenceKey: 'A'.repeat(43), occurredAt: 1,
+                    kind: 'trigger', triggerId: AutomationTriggerIdSchema.parse('attention-trigger'), triggerRevision: 1, triggerKind: 'sessionLifecycle',
+                    occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('A'.repeat(43)), occurredAt: 1,
                     evidence: {
                         event: 'userActionRequired', sourceSessionId: input.sessionId, sourceTurnId: input.turnId,
                         requestId: input.requestId, requestKind: 'user_action', attentionKind: 'decision',

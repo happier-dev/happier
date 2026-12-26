@@ -474,6 +474,8 @@ vi.mock('@/sync/ops/sessionExecutionRuns', async importOriginal => ({
 vi.mock('@/sync/sync', () => ({
     sync: {
         submitMessage: (...args: Parameters<SubmitMessage>) => syncSubmitMessageSpy(...args),
+        // The Home holds nothing of a refused Send.
+        fetchPendingMessages: async () => {},
     },
 }));
 
@@ -1156,6 +1158,7 @@ describe('SessionParticipantComposer', () => {
             expressionAttachmentDelivery={delivery}
         />);
         const input = agentInputSpy.mock.lastCall?.[0] as React.ComponentProps<typeof import('@/components/sessions/agentInput').AgentInput>;
+        const { resolveActiveSuggestionsHandler } = await import('@/components/autocomplete/useActiveSuggestions');
         const text = ':wave';
         const word = findActiveWord(text, { start: text.length, end: text.length }, input.autocompleteKinds ?? []);
         if (!offersExpressions) {
@@ -1163,7 +1166,7 @@ describe('SessionParticipantComposer', () => {
             return;
         }
         expect(word?.activeWord).toBe(text);
-        const suggestions = await input.autocompleteSuggestions?.(text, new AbortController().signal);
+        const suggestions = await resolveActiveSuggestionsHandler(input.autocompleteSuggestions, text)(text, new AbortController().signal, () => {});
         expect(suggestions).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'expression', text: '👋' })]));
     });
 

@@ -1632,7 +1632,7 @@ describe('editor workflow composer', () => {
         });
         try {
             const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
-            await act(async () => { screen.root.findByType(WorkflowEditorBody).props.onChangeProjectTarget({ machineId: 'machine-1', directory: '/repo' }); });
+            await act(async () => { screen.root.findByType(WorkflowEditorBody).props.onChangeProjectTarget?.({ machineId: 'machine-1', directory: '/repo' }); });
             await screen.pressByTestIdAsync('workflow-editor-wait-review-summary-prompt');
             if (screen.findByTestId('workflow-editor-step-io') === null) await screen.pressByTestIdAsync('workflow-editor-wait-review-options');
             await screen.pressByTestIdAsync('workflow-editor-step-io-test-step');

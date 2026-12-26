@@ -111,7 +111,7 @@ it('adds an authenticated Studio reaction and opens the expression picker only f
             payload,
         });
         const showModal = vi.fn((_config: ModalShowConfig) => 'studio-picker');
-        cleanups.push(Modal.registerProvider({ isRoot: true, showModal, hideModal: () => {}, hideAllModals: () => {} }));
+        cleanups.push(Modal.registerProvider({ isRoot: true, showModal, updateCustomModalProps: () => {}, hideModal: () => {}, hideAllModals: () => {} }));
         await send('ready', { ready: true });
         await expect(send('hostApi', { wireVersion: 1, identity, kind: 'negotiate', apiRange: PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1 }))
             .resolves.toMatchObject({ payload: { kind: 'negotiated', methods: expect.arrayContaining([...methods]) } });

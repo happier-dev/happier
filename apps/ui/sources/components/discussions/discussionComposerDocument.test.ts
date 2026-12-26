@@ -30,6 +30,7 @@ describe('discussion composer document', () => {
         const attachment = buildExpressionAttachment(expression, 'Sticker');
         const parts = projectDiscussionEntryParts([attachment], 'person');
         const content = DiscussionMessageContentV1Schema.parse(buildDiscussionContent('', [], undefined, [], parts ?? []));
+        if (!('parts' in content)) throw new Error('Expected message parts');
         expect(content.parts.map(readDiscussionMessageExpressionV1)).toEqual([expression]);
         expect(attachment.presentation.label).toBe(size === 256 ? expression.label : `${'🌊'.repeat(255)}…`);
     });
