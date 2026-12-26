@@ -13,7 +13,7 @@ import { log, warn } from '@/utils/logging/log';
 import { storageSql } from '@/storage/storageSql';
 import { configuredHomeMonitorSqlPredicate } from '@/app/workers/homeMonitorStorage';
 
-import { isSandboxPlanSource, SANDBOX_PLAN_SOURCES, writeAccountPlanStatesInTx, type AccountPlanStateWriteEntry } from './accountPlanState';
+import { isSandboxPlanSource, markAccountsChangedForPlanInTx, SANDBOX_PLAN_SOURCES, writeAccountPlanStatesInTx, type AccountPlanStateWriteEntry } from './accountPlanState';
 
 import {
     resolveAccountAllowances,
@@ -1338,12 +1338,17 @@ export async function endTeamPlanForMembersInTx(tx: Tx, accountIds: readonly str
     const now = await readTransactionDatabaseTime(tx);
     const entitlements = await readAccountPlanEntitlementsInTx(tx, uniqueAccountIds, table, now);
     const writes: AccountPlanStateWriteEntry[] = [];
+    const personalPlanAccountIds: string[] = [];
     for (const accountId of uniqueAccountIds) {
         const entitlement = entitlements.get(accountId);
         if (!entitlement?.team || (teamId !== undefined && entitlement.team.id !== teamId) || !entitlement.resolved.plan) continue;
         const { account } = entitlement;
         const personal = resolveAccountPlan({ account, table, now });
-        if (account.planSource !== 'team' && personal.plan && personal.graceEndsAt === null) continue;
+        if (account.planSource !== 'team' && personal.plan && personal.graceEndsAt === null) {
+            // The effective plan changes even though the personal plan columns stay the same.
+            personalPlanAccountIds.push(accountId);
+            continue;
+        }
         const previousEnd = entitlement.team.planEndsAt;
         writes.push({
             accountId,
@@ -1357,6 +1362,7 @@ export async function endTeamPlanForMembersInTx(tx: Tx, accountIds: readonly str
         });
     }
     if (writes.length > 0) await writeAccountPlanStatesInTx(tx, writes);
+    await markAccountsChangedForPlanInTx(tx, personalPlanAccountIds);
 }
 
 /** Starts ordinary plan grace before a withdrawal removes the Account's paid Team entitlement. */

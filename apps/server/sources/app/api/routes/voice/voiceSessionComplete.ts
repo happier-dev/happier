@@ -1,3 +1,4 @@
+import { markAccountChangedForPlanInTx } from "@/app/plans/accountPlanState";
 import { log } from "@/utils/logging/log";
 import { db } from "@/storage/db";
 import { inHostedVoiceWrite } from "@/app/voice/inHostedVoiceWrite";
@@ -321,6 +322,7 @@ export async function completeVoiceSession(input: Readonly<{
                         grantPeriodKey: currentLease.periodKey,
                     },
                 });
+                await markAccountChangedForPlanInTx(tx, currentLease.accountId);
             }
             return {
                 kind: "completed" as const,

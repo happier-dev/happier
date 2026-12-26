@@ -75,7 +75,9 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
                 });
                 if (write === "conflict" || !write.changed) return write;
                 const clearRing = write.lostSupporterGrant && await shouldClearSupporterRingAfterGrantLossInTx(tx, request.userId);
-                const cleared = clearRing && (await writeAccountPlanStateInTx(tx, request.userId, { supporterRing: false })).changed;
+                const cleared = clearRing && (await writeAccountPlanStateInTx(
+                    tx, request.userId, { supporterRing: false }, { supporterRing: true },
+                )).changed;
                 if (!cleared) await markAccountChangedForPlanInTx(tx, request.userId, { supporterRing: true });
                 return write;
             }, { isolationLevel: "Serializable" });

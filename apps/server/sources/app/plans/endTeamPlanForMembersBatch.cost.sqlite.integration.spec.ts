@@ -1,3 +1,4 @@
+import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from "@happier-dev/protocol/plans/accountPlanV1";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
@@ -156,7 +157,7 @@ describe("endTeamPlanForMembersInTx batch SQL cost & 1,050-member bind ceiling (
             where: { id: personalMemberId },
             select: { plan: true, planSource: true, planEndsAt: true, seq: true },
         });
-        expect(personalRow).toEqual({ plan: "plus", planSource: "manual", planEndsAt: null, seq: 0 });
+        expect(personalRow).toEqual({ plan: "plus", planSource: "manual", planEndsAt: null, seq: 1 });
 
         const otherWinnerRow = await db.account.findUniqueOrThrow({
             where: { id: otherTeamWinnerId },
@@ -164,13 +165,13 @@ describe("endTeamPlanForMembersInTx batch SQL cost & 1,050-member bind ceiling (
         });
         expect(otherWinnerRow).toEqual({ plan: null, planSource: null, planEndsAt: null, seq: 0 });
 
-        // Verify AccountChange rows were published for all 40 transitioned members and none for skipped ones.
+        // Both grace and personal fallback change the effective plan. The other Team's member stays on their plan.
         const changes = await db.accountChange.findMany({
-            where: { accountId: { in: largeAllIds } },
-            select: { accountId: true, kind: true, entityId: true },
+            where: { accountId: { in: largeAllIds }, kind: "account", entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID },
+            select: { accountId: true },
         });
-        expect(changes).toHaveLength(40);
-        expect(new Set(changes.map((c) => c.accountId))).toEqual(new Set(large.accountIds));
+        expect(changes).toHaveLength(41);
+        expect(new Set(changes.map((c) => c.accountId))).toEqual(new Set([...large.accountIds, personalMemberId]));
 
         // Verify entitlement reads reflect grace after team archive/removal.
         const sampleEntitlement = await inTx((tx) => readAccountPlanEntitlementInTx(tx, large.accountIds[0]!, table, new Date()));
