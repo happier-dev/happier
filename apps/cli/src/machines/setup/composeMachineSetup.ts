@@ -61,12 +61,18 @@ export function readMachineSetupAcceptedRunId(context: ActionExecutorContext): s
   return origin && origin.requestId === context.actionRequestId ? origin.runId : undefined;
 }
 
+/** Native Setup accepts a single target addressed by the Apply itself. */
+export function readMachineSetupNativeTarget(input: MachineSetupApplyInputV1) {
+  const [target] = input.targets;
+  return input.targets.length === 1 && target && target.machineId === input.machineId && target.homeId === input.homeId
+    ? target : undefined;
+}
+
 /** Resolve native placement from the admitted exact leaf or the incumbent Run owner. */
 async function isNativeMachineSetupApply(input: MachineSetupApplyInputV1, context: ActionExecutorContext,
   readDeps: () => ActionExecutorDeps, admitted?: ActionApprovedOperationAdmissionV1): Promise<boolean> {
-  const target = input.targets[0];
-  if (input.targets.length !== 1 || !target || input.machineId !== target.machineId || input.homeId !== target.homeId)
-    return false;
+  const target = readMachineSetupNativeTarget(input);
+  if (!target) return false;
   const hasApps = machineSetupTargetHasApps(target);
   const binding = context.externalActionExecutionAuthorization?.binding;
   // This is the existing Home-issued fresh-creation tuple. The native owner
@@ -112,12 +118,11 @@ function isBackupReceiverSetupApplyRemoteForward(
   context: ActionExecutorContext,
   localMachineId?: string,
 ): boolean {
-  const target = input.targets[0];
+  const target = readMachineSetupNativeTarget(input);
   const binding = context.externalActionExecutionAuthorization?.binding;
   const child = readHostAdmittedReviewedChildV1(context);
   if (!binding || !child || readHostReviewedChildReceivingAdmissionV1(context) !== null) return false;
-  if (input.targets.length !== 1 || !target || input.machineId !== target.machineId || input.homeId !== target.homeId)
-    return false;
+  if (!target) return false;
   if (binding.machineId === target.machineId || localMachineId === target.machineId) return false;
   return child.actionId === BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply.action
     && child.role === BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply.role
@@ -183,7 +188,7 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
       target: { homeId: request.input.homeId, machineId: request.input.machineId },
     } };
   };
-  const prepare = (async ({ input, context }) => {
+  const prepareApply = (async ({ input, context }) => {
     if (input.targets.some(target => target.homeId !== input.homeId)) return failure('server_scope_mismatch');
     const nativeLeaf = await isNativeMachineSetupApply(input, context, host.readDeps);
     const appReviews: (AppReview & Readonly<{ targetIndex: number; homeId: string; machineId: string }>)[] = [];
@@ -269,6 +274,10 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
       scripts: projectNativeJsonValueForTransport(scripts),
       childCount: buildMachineSetupWorkflow(input).blocks.length } };
   }) satisfies Preparation;
+  const prepare: Preparation = async request => {
+    const result = await prepareApply(request);
+    return 'errorCode' in result ? { ...result, effectAttempted: false } : result;
+  };
   return {
     prepareMachineSetupApply: prepare,
     machineSetupPlan: async request => {

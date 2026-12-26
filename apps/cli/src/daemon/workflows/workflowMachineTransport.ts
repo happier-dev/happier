@@ -11,6 +11,9 @@ import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttri
 import type { prepareRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import { readRequesterHomeWithinActionLifetime } from '../sessionEncryption/requesterCurrentness';
 import { requiresWorkflowMachineActionAdmission } from '../../session/actions/cliActionDeps/machineTransport';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { readMachineSetupNativeTarget } from '../../machines/setup/composeMachineSetup';
 
 /** The person who started the Workflow reads this on the step that couldn't run. */
 export const WORKFLOW_REQUESTER_UNAVAILABLE_MESSAGE =
@@ -123,7 +126,11 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
     ...(input.runActionOperation ? { runActionOperation: async (request: Parameters<NonNullable<ActionExecutorDeps['runActionOperation']>>[0]) => {
       // The signed receiver owns this child's Operation. Opening it here makes
       // the receiver join the invocation that is waiting for its own response.
-      if (requiresWorkflowMachineActionAdmission(request.actionId, request.context)) return request.execute(request.context);
+      if (requiresWorkflowMachineActionAdmission(request.actionId, request.context)) {
+        const setup = request.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
+          ? MachineSetupApplyInputV1Schema.parse(request.input) : undefined;
+        if (!setup || readMachineSetupNativeTarget(setup)) return request.execute(request.context);
+      }
       const prepared = await prepare(request.context);
       if (!prepared) return { ok: false as const, errorCode: 'project_requester_credentials_unavailable' as const,
         error: WORKFLOW_REQUESTER_UNAVAILABLE_MESSAGE };

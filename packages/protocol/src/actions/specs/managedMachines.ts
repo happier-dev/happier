@@ -100,7 +100,7 @@ function machineSetupCompletion(actionId: typeof MACHINE_SETUP_APPLY_ACTION_ID_V
       const accepted = ActionOperationAcceptedResultSchema.safeParse(output);
       const receipt = accepted.success ? accepted.data : MachineSetupApplyResultV1Schema.parse(output);
       return { operations: [{ key: 'setup', serverId: context?.serverId ?? input.homeId,
-        machineId: input.machineId, operationId: receipt.operationId }] };
+        machineId: accepted.success ? accepted.data.machineId : input.machineId, operationId: receipt.operationId }] };
     },
     terminal: (_output, operations) => ({ operation: operations[0]!.operation }),
   };

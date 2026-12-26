@@ -8,6 +8,7 @@ import type { MachineSetupLocalPlanInputV1, MachineSetupLocalPlanResultV1 } from
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
   DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentTemplateInstantiationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentRuntimeContentCasV1Schema } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readMachineSetupAppIdentityV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { machineSetupSourceOriginKeyV1, type MachineSetupAcceptedAppRunV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -111,14 +112,16 @@ async function prepareApp(input: MachineSetupLocalPlanInputV1, plan: MachineSetu
   const loadedFailure = ActionExecuteFailureSchema.safeParse(loaded);
   if (loadedFailure.success) return loadedFailure.data;
   const parsed = DeploymentEnvironmentGetResultV1Schema.safeParse(loaded);
-  if (!parsed.success || !parsed.data.ok) return failure('deployment_content_unavailable');
+  if (!parsed.success) return failure('deployment_content_unavailable');
+  if (!parsed.data.ok) return projectDeploymentFailure(parsed.data.error, parsed.data);
   const { environment, targetLinks } = parsed.data;
   const runtime = targetLinks.find(link => link.id === selected.targetLinkId);
   if (environment.projectSourceId !== item.definition.project.projectSourceId
     || environment.revision !== selected.expectedRevision || environment.runtimeTargetLinkId !== selected.targetLinkId
     || environment.deletedAtMs !== undefined || !runtime || runtime.revision !== selected.expectedTargetLinkRevision
     || runtime.deletedAtMs !== undefined || runtime.detachedAtMs !== undefined
-    || !runtime.members.some(member => member.machineId === input.machineId)) return failure('machine_setup_app_plan_changed');
+    || !runtime.members.some(member => member.machineId === input.machineId && member.installationId === host.installationId))
+    return failure('machine_setup_app_plan_changed');
   const opened = readDeploymentEnvironmentArtifactV1(environment,
     await host.readArtifact({ ...environment, serverId: selected.serverId }, context));
   if (!opened.ok) return projectDeploymentFailure(opened.error, opened);
@@ -179,6 +182,16 @@ export async function prepareMachineSetupApps(input: MachineSetupLocalPlanInputV
   if (input.appChildren !== undefined) {
     const expectedByAddress = new Map(derived.map(child => [address(child), child]));
     for (const child of executable) {
+      if (child.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
+        // A stored-Compose child comes from deployment preparation. The
+        // receipt and Environment own correspondence, not the catalog deriver.
+        const item = plan.sources[child.sourceIndex]?.setup.items?.[child.itemIndex];
+        if (item?.kind !== 'app' || item.definition.project.kind !== 'existing' || item.definition.definition.from !== 'compose'
+          || child.input.serverId !== input.homeId || !host.installationId
+          || !DeploymentRuntimeContentCasV1Schema.safeParse(child.input).success)
+          return failure('machine_setup_app_plan_changed');
+        continue;
+      }
       const expected = expectedByAddress.get(address(child));
       if (!expected || !sameStrictJsonValue(child, expected)) return failure('machine_setup_app_plan_changed');
     }
