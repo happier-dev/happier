@@ -11,7 +11,7 @@ await vi.hoisted(async () => {
 import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainProjectAccountRowListFixture, createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createLayoutArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -321,6 +321,78 @@ describe('Projects › Sources', () => {
         expect(storage.getState().profileScope?.serverId).toBe('server-1');
       } finally { await screen.unmount(); }
     } finally { await homes.dispose(); }
+  });
+
+  it.each(['mounted tabs', 'direct routing'] as const)('opens the selected checkout on the addressed Home with %s', async mode => {
+    const sourceId = 'shared-source';
+    const targetServerId = 'srv_checkout_source_home';
+    const focusedHomeIdentity = 'srv_checkout_focused_home';
+    const checkout = { id: 'release-checkout', serverId: targetServerId, machineId: 'release-computer',
+      rootPath: '/release/repo', createdAtMs: 1, source: { sourceId, revision: 1 } };
+    const otherCheckout = { ...checkout, id: 'testing-checkout', machineId: 'testing-computer', rootPath: '/testing/repo' };
+    const homes = await serveAccountHomes({ homes: [
+      { key: 'source', serverUrl: 'https://checkout-source.test', accountId: 'source-account', serverIdentityId: targetServerId },
+      { key: 'focused', serverUrl: 'https://checkout-focused.test', accountId: 'focused-account', serverIdentityId: focusedHomeIdentity },
+    ], route: request => {
+      if (request.path !== `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` && request.path !== `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) return undefined;
+      const census = createPlainProjectAccountRowListFixture({ workspaceRefs: request.home === 'source'
+        ? [otherCheckout, checkout]
+        : [{ ...checkout, serverId: focusedHomeIdentity, machineId: 'focused-computer', rootPath: '/focused/repo' }] });
+      if (request.path.endsWith('/list')) return Response.json(census);
+      const { key } = ProjectAccountRowReadRequestV1Schema.parse(request.body);
+      const row = key.kind === 'workspace-ref' && census.rows.find(({ key: candidate }) =>
+        candidate.kind === key.kind && candidate.id === key.id && candidate.serverId === key.serverId);
+      return Response.json(row ? { status: 'present', row } : { status: 'absent' });
+    } });
+    const serverId = homes.homes.source!.id;
+    const focusedServerId = homes.homes.focused!.id;
+    shared.sources = [{ id: sourceId, revision: 1, name: 'Release source', owner: { kind: 'account', accountId: 'source-account' },
+      audience: [], createdByAccountId: 'source-account' }];
+    shared.routes.params = { source: sourceId, serverId };
+    storage.setState({ projectAccountRows: createProjectAccountRowsFixture({ serverId: focusedServerId, accountId: 'focused-account' }, {
+      workspaceRefs: [{ ...checkout, serverId: focusedServerId, machineId: 'focused-computer', rootPath: '/focused/repo' }],
+    }) });
+
+    const { registerMountedWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
+    const { createWorkspaceActionAdapter } = await import('@/components/appShell/workspace/workspaceActions');
+    const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
+    const { createWorkspaceState, reduceWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+    const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+    let workspace = createWorkspaceState({ id: 'current', target: { kind: 'project', params: {
+      workspaceRefId: checkout.id, serverId: focusedServerId,
+    } }, pinned: false, preview: false });
+    const tabHrefs: string[] = [];
+    let nextId = 0;
+    const createId = () => `checkout-tab-${++nextId}`;
+    const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+    const navigation = createWorkspaceNavigationAdapter({ getState: () => workspace, getCatalog: () => catalog,
+      dispatch: action => { workspace = reduceWorkspaceState(workspace, action); }, createId, onChange: () => {},
+      transport: { commit: href => { tabHrefs.push(href); } } });
+    navigation.initialize(`/projects/${checkout.id}?serverId=${focusedServerId}`);
+    const execute = createWorkspaceActionAdapter({ getState: () => workspace, navigation, readCanvas: () => null, createId });
+    const unregister = mode === 'mounted tabs' ? registerMountedWorkspaceAction(async request => execute(request.actionId, request.input)) : undefined;
+    try {
+      const screen = await renderScreen(<ProjectSourcesScreen />);
+      try {
+        const row = `projects.sources.checkout.${checkout.machineId}`;
+        await vi.waitFor(() => {
+          expect(screen.findByTestId(`projects.sources.checkout.${otherCheckout.machineId}`)).toBeTruthy();
+          expect(screen.findByTestId(row)).toBeTruthy();
+        });
+        await screen.pressByTestIdAsync(row);
+        const destinations = mode === 'mounted tabs' ? tabHrefs : shared.navigation;
+        await vi.waitFor(() => expect(destinations).toHaveLength(1));
+        const destination = new URL(String(destinations[0]), 'https://happier.test');
+        expect(destination.pathname).toMatch(/^\/projects\/release-checkout(?:\/|$)/u);
+        expect(destination.searchParams.get('serverId')).toBe(serverId);
+        if (mode === 'mounted tabs') {
+          expect(shared.navigation).toEqual([]);
+          const tab = workspace.tabs[workspace.groups[workspace.focusedGroupId]!.activeTabId!];
+          expect(tab?.target.params).toMatchObject({ workspaceRefId: checkout.id, serverId });
+        }
+        expect(storage.getState().profileScope?.serverId).toBe(focusedServerId);
+      } finally { await screen.unmount(); }
+    } finally { unregister?.(); await homes.dispose(); }
   });
 
   it('reads only the linked Home Source and retains its Open draft while another Home stays focused', async () => {

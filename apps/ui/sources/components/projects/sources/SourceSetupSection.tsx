@@ -5,7 +5,7 @@ import type {
   SourceAttachmentV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { WorkspaceAddressV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { openProjectSetupShare } from '@/components/projects/projectSetup/ProjectSetupShareSheet';
@@ -14,12 +14,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { useWorkspaceRefs } from '@/sync/domains/state/storage';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import {
-  resolveWorkspaceRefByAddress,
-  selectSourceCheckoutWorkspaceRefs,
-} from '@/sync/domains/workspaces/workspaceRefs';
 import { t } from '@/text';
 import { writeClipboardStringFromUi } from '@/utils/ui/clipboard';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -38,25 +33,6 @@ export function readSourceSetupAttachment(
   );
 }
 
-/** This person's checkouts opened from the Source that this device can still resolve, in census order. */
-export function useSourceCheckouts(
-  sourceId: string | null,
-  serverId: string,
-): readonly WorkspaceAddressV2[] {
-  const refs = useWorkspaceRefs();
-  return React.useMemo(() => {
-    const list = Array.isArray(refs) ? refs : [];
-    return sourceId
-      ? selectSourceCheckoutWorkspaceRefs(list, sourceId, serverId)
-          .map(workspaceAddressFromRefV2)
-          .filter(
-            (address) =>
-              resolveWorkspaceRefByAddress(list, address).kind === 'resolved',
-          )
-      : [];
-  }, [refs, serverId, sourceId]);
-}
-
 /**
  * "Project setup" on a Source (lab L6 share/import, plan A §7): what the Source shares for setup and the
  * ways to act on it. Using it goes through Open and the checkout's own review; sharing goes through the
@@ -66,6 +42,7 @@ export const SourceSetupSection = React.memo(function SourceSetupSection(
   props: Readonly<{
     source: ProjectSourceV1;
     serverId: string;
+    checkouts: readonly WorkspaceRefV1[];
     canEdit: boolean;
     /** The link the Home renders for this Source's setup; null when this Home cannot render one. */
     setupLink: string | null;
@@ -76,18 +53,13 @@ export const SourceSetupSection = React.memo(function SourceSetupSection(
 ) {
   const { theme } = useUnistyles();
   const setup = readSourceSetupAttachment(props.source);
-  const checkouts = useSourceCheckouts(props.source.id, props.serverId);
   const homes = React.useMemo(() => [props.serverId], [props.serverId]);
   const binding =
     useServerCredentialAccountScopeBindings(homes).get(props.serverId) ?? null;
   const { execute } = useMountedActionExecution(props.serverId);
-  const shareFrom =
-    checkouts.find(
-      (
-        address,
-      ): address is Extract<WorkspaceAddressV2, { machineId: string }> =>
-        !('kind' in address),
-    ) ?? null;
+  const shareFrom = React.useMemo(() => props.checkouts.map(workspaceAddressFromRefV2).find(
+    (address): address is Extract<WorkspaceAddressV2, { machineId: string }> => !('kind' in address),
+  ) ?? null, [props.checkouts]);
   const { source, audience, onOpenSourceSharing, setupLink } = props;
   const share = React.useCallback(() => {
     if (!binding || !shareFrom) return;

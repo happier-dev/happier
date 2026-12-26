@@ -31,7 +31,7 @@ import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { useOpenProject } from '../useOpenProject';
+import { useOpenProject, type OpenProjectOptions } from '../useOpenProject';
 import { ProjectSourceDetail } from './ProjectSourceDetail';
 import { ProjectSourcesBackHeader } from './ProjectSourcesBackHeader';
 import { ProjectSourcesRail, groupProjectSources } from './ProjectSourcesRail';
@@ -41,6 +41,7 @@ import { seedAndOpenProjectDraft } from '../activation/projectOpenDraftSeed';
 import { useNavigateToProjectOpen } from '../activation/projectOpenPresentation';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProjectAttachedDashboardSelection } from '../detail/projectRouteState';
 import { PROJECT_SOURCES_ROUTE, projectSourceRoute } from './projectSourceNavigation';
 import { useProjectSourceSetupTarget } from './useProjectSourceSetupTarget';
@@ -151,6 +152,15 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
   const { state, controller } = useProjectSources(props.scope, { lifetime: props.lifetime, catalog: props.selectedSourceId === undefined });
   const [query, setQuery] = React.useState('');
   const openProject = useOpenProject();
+  const { lifetime } = props;
+  const openCheckout = React.useCallback((workspaceAddress: WorkspaceAddressV2,
+    options?: Pick<OpenProjectOptions, 'attachedDashboard' | 'sharedSetupSourceId'>) => {
+    fireAndForget(openProject(workspaceAddress.workspaceId, {
+      workspaceAddress,
+      ...(lifetime ? { accepted: { lifetime, isCurrent: () => lifetime.isCurrent() } } : {}),
+      ...options,
+    }), { tag: 'ProjectSources.openCheckout' });
+  }, [openProject, lifetime]);
   const openSource = React.useCallback((source: ProjectSourceV1, attachedDashboard?: ProjectAttachedDashboardSelection,
     sharedSetup?: true) => {
     const lifetime = props.lifetime ?? captureActiveServerAccountScopeLifetime();
@@ -278,6 +288,7 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
     <ProjectSourceDetail
       state={state}
       controller={controller}
+      lifetime={lifetime}
       accountId={props.scope.accountId}
       homeName={homeName}
       teamName={teamName}
@@ -288,21 +299,17 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
         navigate(projectSourceRoute(state.rows[0]?.id ?? null), true)
       }
       onOpen={openSource}
-      onOpenCheckout={(workspaceRefId) => {
-        fireAndForget(openProject(workspaceRefId, { serverId: props.scope.serverId }), { tag: 'ProjectSources.openCheckout' });
-      }}
+      onOpenCheckout={openCheckout}
       onOpenDashboard={(source, reference, workspaceAddress) => {
         const attachedDashboard = { sourceId: source.id, artifactId: reference.artifactId,
           ...(reference.serverId === undefined ? {} : { serverId: reference.serverId }) };
         if (!workspaceAddress) { openSource(source, attachedDashboard); return; }
-        fireAndForget(openProject(workspaceAddress.workspaceId, { serverId: props.scope.serverId, workspaceAddress,
-          attachedDashboard }), { tag: 'ProjectSources.openDashboard' });
+        openCheckout(workspaceAddress, { attachedDashboard });
       }}
       onUseSetup={(source, workspaceAddress) => {
         // An existing checkout goes straight to its Scripts review; otherwise Open admits one first.
         if (!workspaceAddress) { openSource(source, undefined, true); return; }
-        fireAndForget(openProject(workspaceAddress.workspaceId, { serverId: props.scope.serverId, workspaceAddress,
-          sharedSetupSourceId: source.id }), { tag: 'ProjectSources.useSetup' });
+        openCheckout(workspaceAddress, { sharedSetupSourceId: source.id });
       }}
       onDeleted={() => navigate(projectSourceRoute(null), true)}
       onBack={() => safeRouterBack({ router, fallbackHref: PROJECT_SOURCES_ROUTE })}

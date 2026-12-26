@@ -7,7 +7,7 @@ import type {
   SourceAttachmentV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
-import { isManagedWorkspaceRefV2, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type WorkspaceAddressV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -41,7 +41,11 @@ import { Modal } from '@/modal';
 import {
   useWorkspaceRefs,
   useActiveMachineFacts,
+  useActiveServerAccountScope,
+  useMachineListForServer,
 } from '@/sync/domains/state/storage';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { EMPTY_WORKSPACE_REFS } from '@/sync/store/domains/projectAccountRows';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { t } from '@/text';
@@ -50,6 +54,7 @@ import { resolveWorkspaceRefByAddress, selectSourceCheckoutWorkspaceRefs } from 
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 
 import { ProjectRefSelect } from '../ProjectRefSelect';
+import { useAddressedProjectCheckoutCensus } from '../detail/useAddressedProjectCheckoutCensus';
 import { useProjectDashboardDocument } from '@/components/widgets/area/useProjectDashboardDocument';
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
 import { documentShareAccessLabel } from '@/components/sharing/documents/documentShareAdapter';
@@ -71,7 +76,7 @@ import {
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { SourceFinishSharingRow } from './SourceFinishSharingRow';
 import { SourceTeamSetupRow } from './SourceTeamSetupRow';
-import { SourceSetupSection, readSourceSetupAttachment, useSourceCheckouts } from './SourceSetupSection';
+import { SourceSetupSection, readSourceSetupAttachment } from './SourceSetupSection';
 
 function lastSegment(nameWithOwner: string): string {
   return nameWithOwner.split('/').filter(Boolean).pop() ?? nameWithOwner;
@@ -114,7 +119,7 @@ const DashboardAttachmentRow = React.memo(function DashboardAttachmentRow(
     reference: PromptArtifactRefV1;
     /** The Home this page reads; a reference qualified to another Home is never read from this one's cache. */
     serverId: string;
-    sourceId: string;
+    checkouts: readonly WorkspaceRefV1[];
     canChooseCheckout: boolean;
     canDetach: boolean;
     onDetach: (reference: PromptArtifactRefV1) => void;
@@ -122,11 +127,8 @@ const DashboardAttachmentRow = React.memo(function DashboardAttachmentRow(
   }>,
 ) {
   const { theme } = useUnistyles();
-  const refs = useWorkspaceRefs();
   const [open, setOpen] = React.useState(false);
-  const checkouts = React.useMemo(() => selectSourceCheckoutWorkspaceRefs(refs, props.sourceId, props.serverId)
-      .filter(ref => resolveWorkspaceRefByAddress(refs, workspaceAddressFromRefV2(ref)).kind === 'resolved'),
-    [props.serverId, props.sourceId, refs]);
+  const { checkouts } = props;
   const elsewhere =
     props.reference.serverId !== undefined &&
     !areServerProfileIdentifiersEquivalent(
@@ -213,28 +215,27 @@ const DashboardAttachmentRow = React.memo(function DashboardAttachmentRow(
 /** "Your checkouts": the exact Project checkouts this Source was opened into, per machine. */
 const SourceCheckouts = React.memo(function SourceCheckouts(
   props: Readonly<{
-    sourceId: string;
+    checkouts: readonly WorkspaceRefV1[];
     serverId: string;
-    onOpenCheckout: (workspaceRefId: string) => void;
+    onOpenCheckout: (address: WorkspaceAddressV2) => void;
   }>,
 ) {
   const { theme } = useUnistyles();
-  const refs = useWorkspaceRefs();
-  const machines = useActiveMachineFacts();
+  const machines = useMachineListForServer(props.serverId);
+  const { checkouts } = props;
   const rows = React.useMemo(() => {
-    const list = selectSourceCheckoutWorkspaceRefs(Array.isArray(refs) ? refs : [], props.sourceId, props.serverId);
     // The machine-name owner names each checkout's Machine, telling same-named ones apart and saying
     // when this Home no longer lists one; never its raw id.
     const names = resolveMachineDisplayNames([
-      ...machines,
-      ...[...new Set(list.map(resolveWorkspaceSyncExecutionMachineIdV1))]
-        .filter((id) => !machines.some((machine) => machine.id === id))
+      ...(machines ?? []),
+      ...[...new Set(checkouts.map(resolveWorkspaceSyncExecutionMachineIdV1))]
+        .filter((id) => !machines?.some((machine) => machine.id === id))
         .map((id) => ({ id, absence: 'unlisted' as const })),
     ]);
-    return list.map((primary) => {
+    return checkouts.map((primary) => {
       const machineId = resolveWorkspaceSyncExecutionMachineIdV1(primary);
       const machine =
-        machines.find((candidate) => candidate.id === machineId) ?? null;
+        machines?.find((candidate) => candidate.id === machineId) ?? null;
       return {
         machineId,
         name: names.get(machineId) ?? getMachineDisplayName({ id: machineId, absence: 'unlisted' }),
@@ -242,7 +243,7 @@ const SourceCheckouts = React.memo(function SourceCheckouts(
         primary,
       };
     });
-  }, [machines, props.sourceId, props.serverId, refs]);
+  }, [checkouts, machines]);
   if (rows.length === 0) return null;
   return (
     <ItemGroup title={t('projects.sources.checkoutsTitle')}>
@@ -259,11 +260,7 @@ const SourceCheckouts = React.memo(function SourceCheckouts(
           }
           title={row.name}
           subtitle={formatPathRelativeToHome(row.primary.rootPath, row.homeDir)}
-          onPress={() => {
-            const resolved = resolveWorkspaceRefByAddress(refs, workspaceAddressFromRefV2(row.primary));
-            if (resolved.kind === 'resolved')
-              props.onOpenCheckout(resolved.ref.id);
-          }}
+          onPress={() => props.onOpenCheckout(workspaceAddressFromRefV2(row.primary))}
         />
       ))}
     </ItemGroup>
@@ -273,6 +270,7 @@ const SourceCheckouts = React.memo(function SourceCheckouts(
 export type ProjectSourceDetailProps = Readonly<{
   state: ProjectSourcesState;
   controller: ProjectSourcesController;
+  lifetime?: ServerAccountScopeLifetime;
   accountId: string;
   homeName: string;
   teamName: (teamId: string) => string | null;
@@ -283,7 +281,7 @@ export type ProjectSourceDetailProps = Readonly<{
   onCreated: (sourceId: string) => void;
   onDiscardCreate: () => void;
   onOpen: (source: ProjectSourceV1) => void;
-  onOpenCheckout: (workspaceRefId: string) => void;
+  onOpenCheckout: (address: WorkspaceAddressV2) => void;
   onOpenDashboard?: (source: ProjectSourceV1, reference: PromptArtifactRefV1, workspace?: WorkspaceAddressV2) => void;
   /** "Use for this project": its one checkout's Scripts review, or Open to choose the checkout first. */
   onUseSetup?: (source: ProjectSourceV1, workspace?: WorkspaceAddressV2) => void;
@@ -447,13 +445,21 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
     void controller.updateSource({ attachment: { kind: 'detach', purpose: 'setup', ref: attachment.ref } }, current);
   }, [controller, current]);
   const setupAttachment = readSourceSetupAttachment(current);
-  const setupCheckouts = useSourceCheckouts(current?.id ?? null, props.controller.scope.serverId);
+  const sourceId = current?.id;
+  const { serverId } = controller.scope;
+  const usesActiveScope = areServerAccountScopesEqual(useActiveServerAccountScope(), controller.scope);
+  const activeRefs = useWorkspaceRefs(sourceId !== undefined && usesActiveScope);
+  const addressedCensus = useAddressedProjectCheckoutCensus(sourceId && !usesActiveScope ? props.lifetime ?? null : null);
+  const refs = usesActiveScope ? activeRefs : addressedCensus.result?.snapshot?.workspaceRefs ?? EMPTY_WORKSPACE_REFS;
+  const checkouts = React.useMemo(() => sourceId ? selectSourceCheckoutWorkspaceRefs(refs, sourceId, serverId)
+    .filter(ref => resolveWorkspaceRefByAddress(refs, workspaceAddressFromRefV2(ref)).kind === 'resolved')
+    : EMPTY_WORKSPACE_REFS, [refs, serverId, sourceId]);
   const onUseSetup = props.onUseSetup;
   const useSetup = React.useCallback(() => {
     if (!current || !onUseSetup) return;
     // Exactly one checkout of this Source goes straight to its review; several or none choose in Open.
-    onUseSetup(current, setupCheckouts.length === 1 ? setupCheckouts[0] : undefined);
-  }, [current, onUseSetup, setupCheckouts]);
+    onUseSetup(current, checkouts.length === 1 ? workspaceAddressFromRefV2(checkouts[0]!) : undefined);
+  }, [checkouts, current, onUseSetup]);
 
   if (!props.creating && !current) {
     const banner = presentProjectSourceIssue(state.issue, props.homeName);
@@ -867,6 +873,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
         <SourceSetupSection
           source={current}
           serverId={props.controller.scope.serverId}
+          checkouts={checkouts}
           canEdit={canEdit && !state.conflict}
           setupLink={state.setupLink}
           audience={presentShareAudience({ owner: current.owner, grants: view?.audience ?? [], teamName: props.teamName })}
@@ -895,7 +902,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
             <DashboardAttachmentRow
               key={`${attachment.ref.serverId ?? props.controller.scope.serverId}:${attachment.ref.artifactId}`}
               reference={attachment.ref}
-              sourceId={current.id}
+              checkouts={checkouts}
               canChooseCheckout={current.repository !== undefined}
               serverId={props.controller.scope.serverId}
               canDetach={canEdit}
@@ -905,9 +912,9 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
           ))}
         </ItemGroup>
       ) : null}
-      {current ? (
+      {checkouts.length > 0 ? (
         <SourceCheckouts
-          sourceId={current.id}
+          checkouts={checkouts}
           serverId={props.controller.scope.serverId}
           onOpenCheckout={props.onOpenCheckout}
         />
