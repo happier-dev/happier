@@ -1591,7 +1591,13 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
               v: 1, scope: 'primary_session', status: 'failed', code, source: 'unknown', occurredAt: Date.now(),
               failureCause: { phase: cause?.phase ?? 'client_start', failureReason: cause?.failureReason ?? 'unknown', code: reason },
             }) : undefined;
-            throw new WorkflowSessionCompositionError(resumed.code, resumed.messageFromLaunch ? resumed.code : resumed.message,
+            // Persist only the known removal token from the Machine refusal, never the raw RPC message.
+            const targetRefusal = resumed.code === 'machine_target_not_current'
+              && resumed.details && typeof resumed.details === 'object' && 'reason' in resumed.details
+              ? resumed.details.reason : undefined;
+            const message = targetRefusal === 'machine_revoked_or_replaced' ? targetRefusal
+              : resumed.messageFromLaunch ? resumed.code : resumed.message;
+            throw new WorkflowSessionCompositionError(resumed.code, message,
               undefined, undefined, runtimeIssue, resumed.failureCause);
           }
         }

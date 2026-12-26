@@ -20,7 +20,11 @@ import { type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 import { findWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { useSessionDisplayNameSource } from '@/sync/store/hooks';
-import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScopeLifetime, useServerScopedMachineRecordSelection } from '@/sync/domains/state/storage';
+import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { t } from '@/text';
 
@@ -66,8 +70,7 @@ function blockLabelOf(draft: WorkflowEditorDraft | null | undefined, blockId: st
 }
 
 /**
- * A continued Session's name through the Session label owner (`getSessionName` over the one
- * display-name selection), or `null` while this device cannot read that Session.
+ * A continued Session's name and any known removal of its Machine, using only cached records.
  */
 export function useWorkflowContinuedSessionLabel(conversation: WorkflowConversationSelection | undefined): string | null {
     const focusedLifetime = useActiveServerAccountScopeLifetime();
@@ -75,10 +78,20 @@ export function useWorkflowContinuedSessionLabel(conversation: WorkflowConversat
     const lifetime = addressedLifetime === undefined ? focusedLifetime : addressedLifetime;
     const current = lifetime?.isCurrent() === true;
     const sessionId = current && conversation?.kind === 'existing_session' ? conversation.sessionId : '';
-    const source = useSessionDisplayNameSource(sessionId, lifetime?.scope.serverId ?? null);
+    const serverId = lifetime?.scope.serverId;
+    const source = useSessionDisplayNameSource(sessionId, serverId ?? null);
     const isSessionVisible = useSessionRecordingVisibility();
-    if (sessionId && !isSessionVisible({ sessionId, serverId: lifetime?.scope.serverId })) return t('workflows.conversation.savedSession');
-    return !current || sessionId.length === 0 || source === null ? null : getSessionName(source);
+    const hidden = sessionId.length > 0 && !isSessionVisible({ sessionId, serverId });
+    const machineId = !hidden && source && conversation?.kind === 'existing_session'
+        ? conversation.machineId ?? resolveSessionMachineId(readSessionOwnerMetadataView(source))
+        : null;
+    const machineTargets = React.useMemo(() => serverId && machineId ? [{ serverId, machineId }] : [], [serverId, machineId]);
+    const machineRemoved = useServerScopedMachineRecordSelection(machineTargets, state =>
+        serverId && machineId ? isMachineRevoked(resolveServerScopedMachine(state, serverId, machineId)) : false);
+    if (hidden) return t('workflows.conversation.savedSession');
+    if (!sessionId || !source) return null;
+    const name = getSessionName(source);
+    return machineRemoved ? `${name} · ${t('session.collaboration.readiness.cause.machineRemoved')}` : name;
 }
 
 /** One conversation choice in words: the same label in the field, its summary and the settings group line. */

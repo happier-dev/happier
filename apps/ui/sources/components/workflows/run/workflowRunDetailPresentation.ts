@@ -368,7 +368,8 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             ?? startupRecovery?.cause
             ?? issue.summary
             ?? presentSessionStartupFailureCause(params.progress.reason.failureCause?.errorCode)
-            ?? presentSessionStartupFailureCause(params.progress.reason.code)
+            ?? presentSessionStartupFailureCause(params.progress.reason.code, undefined, undefined,
+                params.progress.reason.code === 'machine_target_not_current' ? params.progress.reason.message : undefined)
             ?? (params.progress.blockKind === 'root' ? describeRunPublicationFailure(params.progress.reason.code) : null)
             ?? describeDeploymentMoveStorageFailure(params.progress.reason.code, params.progress.result)
             ?? describeMachineRestartBlockedFailure(params.progress.reason.code, params.progress.result)

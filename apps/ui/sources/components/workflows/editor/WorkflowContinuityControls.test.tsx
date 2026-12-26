@@ -1,5 +1,5 @@
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
-import { createSessionFixture, renderHook } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, renderHook } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import * as React from 'react';
@@ -400,4 +400,32 @@ it('replaces a configured continuation identity during privacy without changing 
     await act(async () => setScreenSharingPrivacyActive(false));
     expect(hook.getCurrent()).toBe('Secret launch');
   } finally { await hook.unmount(); setScreenSharingPrivacyActive(false); storage.setState(previous); }
+});
+
+it('adds the cached removal fact to the continued Session label for its own Home', async () => {
+  const previous = storage.getState();
+  const serverId = 'continuity-home';
+  const machineId = 'session-machine';
+  const session = createSessionFixture({ id: 'continued-session', serverId, metadata: { name: 'Saved work', path: '/repo', host: 'test.local' } });
+  const lifetime = { scope: { serverId, accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
+  const removed = createMachineFixture({ id: machineId, revokedAt: 1 });
+  const conversation = { kind: 'existing_session' as const, sessionId: session.id, machineId };
+  storage.setState({ sessions: { [session.id]: session },
+    machineListByServerId: { [serverId]: [], 'other-home': [removed] },
+    machineListStatusByServerId: { [serverId]: 'idle', 'other-home': 'idle' },
+  });
+  const hook = await renderHook(() => formatWorkflowConversationLabel({ draft: null, conversation,
+    sessionLabel: useWorkflowContinuedSessionLabel(conversation) }), {
+    wrapper: ({ children }) => <WorkflowAccountLifetimeProvider value={lifetime}>{children}</WorkflowAccountLifetimeProvider>,
+  });
+  try {
+    expect(hook.getCurrent()).toContain('Saved work');
+    expect(hook.getCurrent()).not.toContain('session.collaboration.readiness.cause.machineRemoved');
+    await act(async () => storage.setState({
+      machineListByServerId: { [serverId]: [removed], 'other-home': [removed] },
+      machineRecordsByServerId: { [serverId]: { [machineId]: removed }, 'other-home': { [machineId]: removed } },
+    }));
+    expect(hook.getCurrent()).toContain('Saved work');
+    expect(hook.getCurrent()).toContain('session.collaboration.readiness.cause.machineRemoved');
+  } finally { await hook.unmount(); storage.setState(previous); }
 });

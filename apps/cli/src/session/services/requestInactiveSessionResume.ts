@@ -19,7 +19,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createStableSpawnNonce } from '@/session/shared/spawnNonce';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
-import { callMachineRpc, executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
+import { callMachineRpc, executionRunAuthorityCeiling, MachineRpcTargetNotCurrentError } from '@/session/transport/rpc/machineRpc';
 import { readRpcRequestDisposition, type RpcRequestDisposition } from '@happier-dev/sync-client';
 import { awaitSpawnedSessionId } from './awaitSpawnedSessionId';
 import type { ActionExecutorContext, SessionInitialGoalRequestV1 } from '@happier-dev/protocol';
@@ -476,6 +476,11 @@ export async function requestInactiveSessionResume(params: Readonly<{
   } catch (error) {
     if (error instanceof PersistedProviderResumeBindingError) {
       return refuseSpawn(buildProviderSpawnErrorResult(error.providerError), error.providerError.code);
+    }
+    if (error instanceof MachineRpcTargetNotCurrentError) {
+      return refuse({
+        ok: false, code: error.code, message: error.message, messageFromLaunch: true, details: { reason: error.reason },
+      }, error.code, error);
     }
     const actionFailure = projectResumeActionFailure(error);
     if (actionFailure) return refuse(actionFailure, undefined);

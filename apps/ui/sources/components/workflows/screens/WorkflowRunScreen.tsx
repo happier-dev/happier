@@ -89,6 +89,7 @@ import {
     type WorkflowRunDetailView,
     type WorkflowRunOperationKind,
 } from '../run/WorkflowRunContent';
+import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useWorkflowRunResultReview } from '../run/WorkflowRunReview';
 import { resolveWorkflowRunReport } from '../run/workflowRunReport';
 import { workflowHasCollectOutcomesPolicy, workflowRunMayProduceReview } from '../run/workflowRunReviewResult';
@@ -2659,7 +2660,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             testID="workflow-run-screen"
             style={props.embedded ? styles.embeddedRoot : styles.root}
         >
-            <WorkflowRunContent
+            <WorkflowAccountLifetimeProvider value={accountLifetime}><WorkflowRunContent
                 originConversationTrigger={props.originConversationTrigger}
                 occurrenceDetails={props.occurrenceDetails?.(summary) ?? (summary.origin.kind === 'automation'
                     ? <WorkflowOccurrenceRunDetails target={{ kind: 'occurrence', automationId: summary.origin.automationId, runId: summary.id }}
@@ -2898,7 +2899,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 selectedContentUnavailable={selectedContentUnavailable}
                 selectedReadState={selectedReadState}
                 contentContainerStyle={contentStyle}
-            />
+            /></WorkflowAccountLifetimeProvider>
             {runAgainComposer}
         </View>
     );

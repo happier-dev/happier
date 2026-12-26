@@ -21,7 +21,7 @@ vi.mock('expo-updates', async () => {
   return createExpoUpdatesMock();
 });
 // Load the real UI graph during collection, after its native boundaries are installed.
-const { formatWorkflowRunOutcomeSentence } = await import('../../../../ui/sources/components/workflows/run/workflowRunDetailPresentation');
+const { formatWorkflowRunOutcomeSentence, projectWorkflowInvocationRecovery } = await import('../../../../ui/sources/components/workflows/run/workflowRunDetailPresentation');
 const { describeWorkflowRunProgress } = await import('../../../../ui/sources/components/workflows/presentation/workflowRunProgress');
 const { t } = await import('../../../../ui/sources/text');
 
@@ -2944,6 +2944,85 @@ describe('production workflow coordinator', () => {
     await coordinate({ runId, attempt: 0, expectedRevision: boundary.run().revision,
       accountCurrentness: claimed.accountCurrentness, acceptedEnvelope: boundary.acceptedEnvelope()! });
     expect(deliveries).toHaveLength(1);
+  });
+
+  it.each(['removed', 'hidden'] as const)('presents the persisted refusal for a %s continuation Machine', async visibility => {
+    const continuationMachineId = 'continuation-machine';
+    const sessionId = 'continued-session';
+    const definition: WorkflowDefinitionV1 = {
+      version: 1,
+      inputs: [],
+      defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+      blocks: [{ ...onlyStep, inputMode: 'none', document: { text: '', references: [], attachments: [] },
+        execution: { conversation: { kind: 'existing_session', sessionId, machineId: continuationMachineId } } }],
+    };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+      context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+    }));
+    const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const read = vi.mocked(axios.get).getMockImplementation()!;
+    const readContinuationMachine = vi.fn(async () => {
+      if (visibility === 'hidden') throw new axios.AxiosError('Machine not found', undefined, undefined, undefined, {
+        status: 404, statusText: 'Not Found', data: { error: 'Machine not found' },
+        headers: {}, config: { headers: new axios.AxiosHeaders() },
+      });
+      return { status: 200, data: { machine: {
+        ...createAvailableSessionSpawnMachineSnapshot(continuationMachineId), storageMode: 'plain', revokedAt: 1,
+      } } };
+    });
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (url.endsWith(`/v1/machines/${continuationMachineId}`)) return readContinuationMachine();
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, active: false, encryptionMode: 'plain', machineId: continuationMachineId,
+        metadata: JSON.stringify({ machineId: continuationMachineId, path: '/repo',
+          claudeSessionId: 'native-session', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }),
+      }) } };
+      return read(url);
+    });
+    readinessMachineRpc.callMachineRpc.mockClear();
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage: boundary,
+      execution: { ...productionExecution(), resolveExistingSessionConversation: async () => ({
+        sessionId, machineId: continuationMachineId, directory: '/repo',
+      }) },
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+    });
+    await coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
+      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
+
+    expect(boundary.run().state).toBe('interrupted');
+    expect(readContinuationMachine).toHaveBeenCalled();
+    expect(readinessMachineRpc.callMachineRpc).not.toHaveBeenCalledWith(expect.objectContaining({
+      method: RPC_METHODS.SPAWN_HAPPY_SESSION, request: expect.objectContaining({ sessionId }),
+    }));
+    const row = boundary.rows().find(row => row.index.parentRecordId !== null)!;
+    const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: row.index.id,
+        sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
+        memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt } });
+    if (opened.kind !== 'available') throw new Error('Continuation step progress is unavailable');
+    const recovery = projectWorkflowInvocationRecovery({ run: boundary.run(), invocation: row.index,
+      progress: opened.content, machineHomeDirectory: null });
+    const removed = t('session.startFailure.cause.machine_revoked_or_replaced');
+    if (visibility === 'removed') {
+      expect(opened.content.reason).toMatchObject({
+        code: 'machine_target_not_current', message: 'machine_revoked_or_replaced',
+      });
+      expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', headline: removed });
+    } else {
+      expect(opened.content.reason).toEqual({ code: 'resume_failed' });
+      expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code: 'resume_failed' });
+      expect(recovery.failureCause).not.toMatchObject({ headline: removed });
+    }
   });
 
   it('publishes distinct accepted destination writers during parallel nested execution', async () => {
