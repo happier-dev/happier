@@ -1,4 +1,6 @@
-import { readFile, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 import { ClaudeProviderEventSchema } from '../../providerEvents.js';
@@ -8,6 +10,10 @@ import {
 } from '@happier-dev/protocol';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from '../../../../../../../agent-session-host/src/projectRuntimeTranscriptEvent.js';
+import { normalizeRawMessage, type NormalizedMessage } from '../../../../../../../session-core/src/raw/normalize.js';
+import { createReducer, reducer } from '../../../../../../../session-core/src/reducer/reducer.js';
+import { getClaudeProjectPath } from '../../../surfaces/sessions/handoff/path.js';
 import { projectSessionProviderInputRuntimeIssue } from '../../../../../../../agent-session-host/src/providerInputOutcome.js';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -2724,6 +2730,119 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
 
     await operations.disposeProviderSession();
   });
+
+  it.each(['foreground', 'background', 'journal-only'] as const)(
+    'projects and reopens the exact model used by a %s native child', async mode => {
+      const exec = createSdkExecFixture();
+      const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+        exec: exec.service, sessionHooks: createSessionHooksFixture().service,
+      });
+      const configDir = await mkdtemp(join(tmpdir(), 'claude-native-child-model-'));
+      const cwd = '/tmp/claude-project';
+      const launchEnv = { CLAUDE_CONFIG_DIR: configDir };
+      const sessionId = 'native-child-model';
+      const nativeSessionId = 'native-session';
+      const childToolId = 'toolu_child_probe';
+      const nativeChildId = 'a80c425719111141d';
+      const model = 'claude-haiku-4-5-20251001';
+      const operations = createClaudeAgentSdkProviderOperations({
+        ctx, directory: cwd, launchEnv, permissionMode: 'default',
+        happierSessionId: sessionId, publishTranscriptMessages: true,
+      });
+      const context = { session: { services: {
+        activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+      } } } as unknown as AgentSessionRuntimeContext;
+      const runtime = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId, cwd }, context);
+      const rows: NormalizedMessage[] = [];
+      const stored = new Map<string, NormalizedMessage>();
+      const storage: RuntimeTranscriptProjectionSession = {
+        sessionId,
+        async enqueueAgentMessageCommitted(agentId, data, opts) {
+          const previous = stored.get(opts.localId);
+          const seq = previous?.seq ?? stored.size + 1;
+          const row = normalizeRawMessage(opts.localId, opts.localId, previous?.createdAt ?? opts.createdAt ?? seq,
+            { role: 'agent', content: { type: 'acp', agentId, data }, meta: opts.meta }, { seq });
+          if (row) {
+            if (previous && data.type === 'tool-result') {
+              row.isAuthoritativeUpdate = true;
+              row.rowUpdatedAt = opts.updatedAt ?? seq;
+            }
+            stored.set(row.id, row);
+            rows.push(row);
+          }
+          return { persisted: true, delivered: false };
+        },
+      };
+      let projected = Promise.resolve();
+      const subscription = runtime.watch(event => {
+        if (event.kind === 'tool-call' || event.kind === 'tool-result' || event.kind === 'transcript-message-committed') {
+          projected = projected.then(async () => { await projectRuntimeTranscriptEvent({ session: storage, event, provider: 'claude' }); });
+        }
+      });
+      const state = createReducer();
+      let consumed = 0;
+      const published = new Map<string, ReturnType<typeof reducer>['messages'][number]>();
+      async function readChild() {
+        await projected;
+        for (const message of reducer(state, rows.slice(consumed)).messages) {
+          published.set(message.id, message);
+        }
+        consumed = rows.length;
+        return deriveSubAgentSidechainSubagents({ messages: [...published.values()] })[0];
+      }
+      try {
+        operations.beginProviderTurn('child-model-turn');
+        await operations.sendProviderTurnPrompt('Run a native child');
+        await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
+        await exec.emit({ type: 'system', subtype: 'init', session_id: nativeSessionId });
+        await exec.emit({ type: 'assistant', uuid: 'lead-tool-row', session_id: nativeSessionId,
+          message: { id: 'lead-turn', role: 'assistant', model: 'claude-sonnet-4-6', content: [{
+            type: 'tool_use', id: childToolId, name: 'Agent',
+            input: { subagent_type: 'general-purpose', model: 'haiku', run_in_background: mode === 'background' },
+          }] } });
+        await exec.emit({ type: 'system', subtype: 'task_started', task_id: nativeChildId,
+          tool_use_id: childToolId, task_type: 'local_agent', session_id: nativeSessionId });
+        if (mode === 'background') {
+          const acknowledgement = claudeAsyncAgentLaunchAck({ taskId: nativeChildId, toolUseId: childToolId, uuid: 'ack' });
+          const { toolUseResult, ...ack } = acknowledgement;
+          await exec.emit({ ...ack, session_id: nativeSessionId, parent_tool_use_id: null, tool_use_result: {
+            ...toolUseResult, isAsync: true, resolvedModel: 'claude-haiku-5-5',
+          } });
+        }
+        const launched = await readChild();
+        expect(launched?.status).toBe('running');
+        expect(launched?.display.subtitle).toBeUndefined();
+
+        // Claude Code 2.1.358 emitted a tool-only assistant before the foreground child finished.
+        // The short foreground run exposed the assistant record only in the native child journal.
+        if (mode === 'journal-only') {
+          const childDir = join(getClaudeProjectPath(cwd, undefined, launchEnv), nativeSessionId, 'subagents');
+          await mkdir(childDir, { recursive: true });
+          await writeFile(join(childDir, `agent-${nativeChildId}.jsonl`), JSON.stringify({
+            type: 'assistant', isSidechain: true, agentId: nativeChildId,
+            message: { role: 'assistant', model, content: [{ type: 'text', text: 'Child result.' }] },
+          }) + '\n');
+        } else {
+          await exec.emit({
+            type: 'assistant', uuid: 'child-tool-row', session_id: nativeSessionId,
+            parent_tool_use_id: childToolId,
+            message: { id: 'child-turn', role: 'assistant', model,
+              content: [{ type: 'tool_use', id: 'toolu_child_read', name: 'Read', input: { file_path: 'probe.txt' } }] },
+          });
+          expect(await readChild()).toMatchObject({ status: 'running', display: { subtitle: model } });
+        }
+        await exec.emit({ type: 'system', subtype: 'task_notification', status: 'completed', task_id: nativeChildId,
+          tool_use_id: childToolId, summary: 'Child result.', uuid: 'child-complete', session_id: nativeSessionId });
+        await vi.waitFor(async () => expect(await readChild()).toMatchObject({ status: 'succeeded', display: { subtitle: model } }));
+        expect(deriveSubAgentSidechainSubagents({ messages: reducer(createReducer(), [...stored.values()]).messages })[0])
+          .toMatchObject({ status: 'succeeded', display: { subtitle: model } });
+      } finally {
+        subscription.dispose();
+        await runtime.dispose();
+        await rm(configDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.each(['claude-sonnet-4-6', 'claude-opus-4-8'])('attributes sidechain paid usage while preserving observed main model %s over pending settings', async (mainModel) => {
     const exec = createSdkExecFixture();

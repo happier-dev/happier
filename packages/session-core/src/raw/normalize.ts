@@ -1,3 +1,4 @@
+import { readClaudeAssistantModelId } from '@happier-dev/protocol/agents/claude';
 import { readReleasedOutputNonTranscriptRecordTypes } from '@happier-dev/agents/definitions/released-output-transcript-record-reader';
 import { createEmptyCanonicalTurnDiffSuppressionState, rememberSuppressedEmptyCanonicalTurnDiffCallId, shouldSuppressEmptyCanonicalTurnDiffToolResult } from '@happier-dev/protocol/sessions/messages/emptyCanonicalTurnDiffSuppression';
 import { resolveTranscriptBodySessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
@@ -721,6 +722,7 @@ function normalizeRawMessageFromRaw(
 	                }
                     const sidechainId = metaSidechainId ?? getOutputSidechainId(raw.content.data) ?? claudeParentToolUseId;
                     const legacyIsSidechain = getOutputIsSidechain(raw.content.data);
+                    const childModelId = sidechainId ? readClaudeAssistantModelId(raw.content.data) : null;
 	                  return filterNormalizedEventRoleOutput({
 	                        id,
 	                        ...(seq !== undefined ? { seq } : {}),
@@ -730,7 +732,7 @@ function normalizeRawMessageFromRaw(
 	                      sidechainId,
 	                      isSidechain: Boolean(sidechainId) || legacyIsSidechain || metaIsSidechain,
 	                      content,
-	                      meta: raw.meta,
+	                      meta: childModelId ? { ...raw.meta, sidechainAssistantModelId: childModelId } : raw.meta,
 	                      usage: raw.content.data.message.usage
 	                  }, opts?.messageRole);
 	            } else if (isOutputUserData(raw.content.data)) {

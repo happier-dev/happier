@@ -95,6 +95,7 @@ function areSourceMessagesEqual(left: SourceMessageSnapshot, right: SourceMessag
     if (toolA.id !== toolB.id || toolA.name !== toolB.name || toolA.state !== toolB.state
         || toolA.createdAt !== toolB.createdAt || toolA.startedAt !== toolB.startedAt
         || toolA.completedAt !== toolB.completedAt || toolA.description !== toolB.description
+        || toolA.subagentModelId !== toolB.subagentModelId
         || left.permissionStatus !== right.permissionStatus) return false;
     if (left.runningFields && right.runningFields) {
         const { backendTarget: targetA, launchOrigin: originA, ...fieldsA } = left.runningFields;

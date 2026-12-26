@@ -441,7 +441,10 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
       return message
         ? { kind: 'transcript-message-committed', messageId: event.localId,
           ...(event.turnId ? { turnId: event.turnId } : {}),
-          ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}), ...message }
+          ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
+          ...(typeof event.meta?.sidechainAssistantModelId === 'string'
+            ? { sidechainAssistantModelId: event.meta.sidechainAssistantModelId } : {}),
+          ...message }
         : null;
     }
     case 'backend-error':

@@ -332,6 +332,8 @@ const OutputSchemas = [
     text: z.string(),
     turnId: z.optional(HostIdSchema),
     sidechainId: z.optional(HostIdSchema),
+    /** Model observed in a native child assistant record. */
+    sidechainAssistantModelId: z.optional(ProviderIdSchema),
     /** Opaque native user content retained for round trips; never host authority or rendered markup. */
     nativeContent: z.optional(z.array(AgentRuntimeJsonValueV1Schema)),
     /** Assistant-channel text delivered by another agent (teammate or subagent hand-back), not the Agent's reply. */
@@ -339,7 +341,10 @@ const OutputSchemas = [
   }).check(z.refine((value) => value.peer === undefined || (value.role === 'assistant' && value.turnId === undefined),
     'Peer-delivered text is Session-scoped assistant-channel text'),
     z.refine((value) => value.nativeContent === undefined || value.role === 'user',
-      'Opaque native content belongs to committed user messages')))),
+      'Opaque native content belongs to committed user messages'),
+    z.refine((value) => value.sidechainAssistantModelId === undefined
+      || (value.role === 'assistant' && !!value.sidechainId && !value.turnId && value.text === '' && !value.peer),
+    'Child model evidence is a sidechain assistant record')))),
   lazyZodSchema(() => z.strictObject({
     ...TurnEventBaseShape,
     turnId: z.optional(HostIdSchema),

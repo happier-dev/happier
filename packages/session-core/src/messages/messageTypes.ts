@@ -18,6 +18,8 @@ export type McpAppToolResultReference = Readonly<{
 }>;
 
 export type ToolCall = {
+    /** Exact model observed on the child sidechain. */
+    subagentModelId?: string;
     // Provider-side identifier for this tool call (e.g. ACP callId, Claude tool_use id).
     // Optional for backward compatibility with older sessions and unit tests.
     id?: string;

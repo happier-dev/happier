@@ -1,3 +1,4 @@
+import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { readBackendTargetRefV2, type BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ToolCall } from '../messages/index.js';
 import type { Metadata } from '../state/index.js';
@@ -136,7 +137,9 @@ export function createSubagentToolPresenter(context: SubagentTitleContext) {
             : readFirstString(input, ['model', 'modelId', 'model_id']);
         // A card that names its own child thread speaks for that child alone: unreported stays unknown.
         const namesOwnChild = readNonBlankString(input.threadId) !== null;
-        const modelId = explicitModelId ?? (isManagedRun || namesOwnChild ? null : resolveNativeSessionModelId(agentId, params.metadata));
+        const isClaudeChild = !isManagedRun && agentId !== null && areSameAgentRoutingIdentityV1(agentId, 'claude');
+        const modelId = params.tool.subagentModelId ?? (isClaudeChild ? null
+            : explicitModelId ?? (isManagedRun || namesOwnChild ? null : resolveNativeSessionModelId(agentId, params.metadata)));
         const modelLabel = resolveModelLabel({ modelId, agentId, metadata: params.metadata });
 
         const identity = modelLabel ?? managedTarget?.label ?? (agentId ? resolveAgentTitle(agentId) : null);

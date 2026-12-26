@@ -7,10 +7,11 @@ import { normalizeThinkingChunk, unwrapThinkingText } from "../helpers/thinkingT
 import { readStreamSegmentMetaV1 } from "../helpers/streamSegmentMeta.js";
 import { upsertStreamSegmentSnapshotMessage } from "../helpers/upsertStreamSegmentSnapshotMessage.js";
 import { restoreSubagentToolFromSyntheticInterruption } from "../helpers/subagentInterruption.js";
-import { normalizeTranscriptSeq } from "../../messages/transcriptOrdering.js";
+import { isTranscriptRowStrictlyOlder, normalizeTranscriptSeq } from "../../messages/transcriptOrdering.js";
 import { drainAndApplyOrphanToolResultsToMessage } from "../helpers/drainAndApplyOrphanToolResultsToMessage.js";
 import { createEventRow, isUserStoppedAnswer } from "./modeSwitchEvents.js";
-import { toToolResultUpdate, resolveSidechainParentMessageId, resolveSidechainPermissionMirror, resolveSidechainToolMessage } from "./toolResults.js";
+import { toToolResultUpdate, markSidechainParentsChanged, resolveSidechainParentMessageId, resolveSidechainPermissionMirror, resolveSidechainToolMessage } from "./toolResults.js";
+import { readTranscriptIndex } from "../helpers/transcriptIndex.js";
 import { updatesAppliedToolCall } from "../helpers/runtimeToolSnapshot.js";
 import { canExtendSidechainMessage, findSidechainMergeTarget, insertSidechainMessageInChronology, moveSidechainMessageToItsPlace } from "../helpers/sidechainChronology.js";
 
@@ -46,6 +47,19 @@ export function runSidechainsPhase(params: Readonly<{
         // Mark as processed
         state.messageIds.set(msg.id, msg.id);
         stateChanged = true;
+
+        const modelId = msg.role === 'agent' ? msg.meta?.sidechainAssistantModelId : undefined;
+        if (modelId && msg.role === 'agent') {
+            const models = readTranscriptIndex(state).sidechainAssistantModels;
+            const previous = models.get(sidechainId);
+            if (!previous || !isTranscriptRowStrictlyOlder(msg, previous)) {
+                models.set(sidechainId, { modelId, seq: msg.seq, createdAt: msg.createdAt });
+                if (previous?.modelId !== modelId) markSidechainParentsChanged(state, sidechainId, changed);
+            }
+            // Native runtimes can record a model before there is transcript content to display.
+            if (msg.content.length === 0 || (msg.content.length === 1
+                && msg.content[0]?.type === 'text' && msg.content[0].text === '')) continue;
+        }
 
         // Get or create the sidechain array for this Task
         const existingSidechain = state.sidechains.get(sidechainId) || [];

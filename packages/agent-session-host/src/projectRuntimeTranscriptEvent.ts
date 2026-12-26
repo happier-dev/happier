@@ -1249,7 +1249,8 @@ async function projectRuntimeTranscriptEventContent(
       }
     }
     // Peer-delivered text is a whole message from another agent, never a stream segment of this Agent's reply.
-    if (!params.historicalSource && params.runtimeMessageDeltaBridge && !event.peer) {
+    if (!params.historicalSource && params.runtimeMessageDeltaBridge && !event.peer
+      && !event.sidechainAssistantModelId) {
       assertRequiredTranscriptAdmission(params.admission, event.kind);
       const summary = await params.runtimeMessageDeltaBridge.finalizeSegment({
         ...buildRuntimeMessageStreamArgs(event, event.role),
@@ -1280,6 +1281,7 @@ async function projectRuntimeTranscriptEventContent(
         source: 'runtime',
         runtimeEventKind: event.kind,
         ...(event.turnId ? { runtimeTurnId: event.turnId } : {}),
+        ...(event.sidechainAssistantModelId ? { sidechainAssistantModelId: event.sidechainAssistantModelId } : {}),
       },
       ...observation,
       eventKind: event.kind,

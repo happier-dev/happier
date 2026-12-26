@@ -72,6 +72,7 @@ import type {
     SDKUserMessage,
 } from '../../../sdk/types.js';
 import { createClaudeTaskNotificationToolResultProjector, readClaudeTaskLifecycleEnvelope } from '../../../transcripts/taskNotification.js';
+import { readClaudeNativeChildJournalModel } from '../../../transcripts/nativeChildModel.js';
 import { readClaudeNativePeerMessage } from '../../../transcripts/nativeSemanticProjection.js';
 import { readClaudeToolResultMediaRequests } from '../../../transcripts/toolResultMedia.js';
 import { buildClaudeJsonlPartLocalId, buildClaudeJsonlProviderFactLocalIdFromParts } from '../../../transcripts/providerFactIdentity.js';
@@ -711,6 +712,19 @@ function mapSdkRuntimeEvent(params: Readonly<{
     return readClaudeProviderEvent(params.message);
 }
 
+function nativeChildModelEvent(sessionId: string, sidechainId: string, modelId: string): ProviderEventMessage {
+    return ClaudeProviderEventSchema.parse({
+        sessionId,
+        emittedAtMs: Date.now(),
+        kind: 'transcript-agent-message-committed',
+        sidechainId,
+        agentId: 'claude',
+        localId: JSON.stringify(['claude-child-model', sidechainId, modelId]),
+        body: { type: 'message', message: '' },
+        meta: { sidechainAssistantModelId: modelId },
+    });
+}
+
 function mapSdkTranscriptEvent(params: Readonly<{
     message: unknown;
     sessionId: string;
@@ -836,19 +850,21 @@ function mapSdkResultUsageTranscriptEvent(params: Readonly<{
     });
 }
 
+type SdkToolCall = { name: string; observedModelId?: string };
+
 function mapSdkToolResultRuntimeEvents(params: Readonly<{
     message: unknown;
     resultMessage: unknown;
     sessionId: string;
     turnId: string | null;
-    toolNameByCallId?: ReadonlyMap<string, string>;
+    toolCallsById?: ReadonlyMap<string, SdkToolCall>;
     emittedAtMs?: number;
     canStopChild?: (toolUseId: string) => boolean;
 }>): ProviderEventMessage[] {
     const result = isRecord(params.resultMessage) ? params.resultMessage : null;
     const sidechainId = readSdkSidechainId(params.message) ?? readClaudeProviderIdentityValue(result?.sidechainId);
     return extractToolResultBlocksFromSdkMessage(params.resultMessage).map(block => {
-        const toolName = params.toolNameByCallId?.get(block.toolUseId);
+        const toolName = params.toolCallsById?.get(block.toolUseId)?.name;
         const output = isRecord(block.output) && isAsyncSubagentLaunchToolResult(block.output)
             && params.canStopChild?.(block.toolUseId)
             ? { ...block.output, nativeChildControl: { stop: true } }
@@ -871,7 +887,7 @@ function mapSdkToolRuntimeEvents(params: Readonly<{
     message: SDKMessage;
     sessionId: string;
     turnId: string | null;
-    toolNameByCallId: Map<string, string>;
+    toolCallsById: Map<string, SdkToolCall>;
     taskNotificationProjector: ReturnType<typeof createClaudeTaskNotificationToolResultProjector>;
     canStopChild: (toolUseId: string) => boolean;
 }>): Readonly<{
@@ -882,7 +898,7 @@ function mapSdkToolRuntimeEvents(params: Readonly<{
     const events: ProviderEventMessage[] = [];
     const sidechainId = readSdkSidechainId(params.message);
     for (const block of extractToolUseBlocksFromSdkMessage(params.message)) {
-        params.toolNameByCallId.set(block.id, block.name);
+        if (!params.toolCallsById.has(block.id)) params.toolCallsById.set(block.id, { name: block.name });
         events.push(ClaudeProviderEventSchema.parse({
             sessionId: params.sessionId,
             emittedAtMs: Date.now(),
@@ -903,7 +919,7 @@ function mapSdkToolRuntimeEvents(params: Readonly<{
         turnId: historicalProviderSessionId ? null : params.turnId,
         ...(historicalProviderSessionId && taskProjection?.message
             ? { emittedAtMs: readClaudeJsonlRowTimestampMs(taskProjection.message) ?? undefined } : {}),
-        toolNameByCallId: params.toolNameByCallId,
+        toolCallsById: params.toolCallsById,
         canStopChild: params.canStopChild,
     });
     if (historicalProviderSessionId && toolResults.length > 0) {
@@ -2299,7 +2315,7 @@ export function createClaudeAgentSdkTurnOperations(
         launchEffort?: string | null,
         mcpInventory?: ClaudeMcpNativeInventory,
         /** The same process went on to this turn: the row that opened it, and what its reader already knows. */
-        handover?: Readonly<{ message: SDKMessage; toolNameByCallId: Map<string, string>; causes: ClaudeBackgroundTaskCauses }>,
+        handover?: Readonly<{ message: SDKMessage; toolCallsById: Map<string, SdkToolCall>; causes: ClaudeBackgroundTaskCauses }>,
         /** The host knows no person for a turn that was running before this process read it. */
         turnHasPerson = true,
     ): Promise<void> {
@@ -2321,7 +2337,7 @@ export function createClaudeAgentSdkTurnOperations(
         let observedMainModelId: string | null = null;
         let completedMessageCandidate: Readonly<{ uuid: unknown; sessionId: unknown }> | null = null;
         let unpublishedLaunchEffort = launchEffort ?? null;
-        const toolNameByCallId = handover?.toolNameByCallId ?? new Map<string, string>();
+        const toolCallsById = handover?.toolCallsById ?? new Map<string, SdkToolCall>();
         const causes = handover?.causes ?? createClaudeBackgroundTaskCauses(event => publishRuntimeEvent(ClaudeProviderEventSchema.parse({
             ...event, sessionId: readRuntimeEventSessionId(), emittedAtMs: Date.now(),
         })));
@@ -2346,7 +2362,7 @@ export function createClaudeAgentSdkTurnOperations(
             publishSteerAvailability();
             providerActivityLedger.resumeQueryObservation(turnQuery);
             void consumeTurnMessages(turnQuery, next.completion, next.turnId, unpublishedLaunchEffort,
-                mcpUsage.readReusableInventory(), { message, toolNameByCallId, causes }, next.hasPerson);
+                mcpUsage.readReusableInventory(), { message, toolCallsById, causes }, next.hasPerson);
         };
         const publishSkillUsage = (usedTurnId: string | null): void => {
             const skills = skillUsage.finish();
@@ -2510,7 +2526,34 @@ export function createClaudeAgentSdkTurnOperations(
                     }));
                 }
                 messageSequence += 1;
-                const assistantModelId = readSdkAssistantModelId(message);
+                const assistantSidechainId = isSdkAssistantMessage(message) ? readSdkSidechainId(message) : undefined;
+                const childModelId = assistantSidechainId ? readClaudeAssistantModelId(message) : null;
+                const assistantModelId = assistantSidechainId ? null : readSdkAssistantModelId(message);
+                if (publishSdkToolEvents && assistantSidechainId && childModelId) {
+                    const child = toolCallsById.get(assistantSidechainId);
+                    if (child?.observedModelId !== childModelId) {
+                        if (child) child.observedModelId = childModelId;
+                        publishRuntimeEvent(nativeChildModelEvent(readRuntimeEventSessionId(), assistantSidechainId, childModelId));
+                    }
+                }
+                if (publishSdkToolEvents && providerSessionId && isSdkSystemMessage(message)
+                    && message.subtype === 'task_notification' && !isReplayClaudeAgentSdkMessage(message)) {
+                    const settled = readClaudeTaskLifecycleEnvelope(message);
+                    if (settled?.taskId && settled.toolUseId && settled.sourceSessionId === providerSessionId
+                        && (settled.status === 'complete' || settled.status === 'failed' || settled.status === 'cancelled')) {
+                        const child = toolCallsById.get(settled.toolUseId);
+                        if (child && !child.observedModelId && isGenericSubagentToolName(child.name)) {
+                            // Fast foreground calls can settle without an SDK child assistant row.
+                            const transcriptPath = promotedTranscriptPath
+                                ?? join(getClaudeProjectPath(params.directory, undefined, params.launchEnv), `${providerSessionId}.jsonl`);
+                            const modelId = await readClaudeNativeChildJournalModel(transcriptPath, providerSessionId, settled.taskId);
+                            if (modelId) {
+                                child.observedModelId = modelId;
+                                publishRuntimeEvent(nativeChildModelEvent(readRuntimeEventSessionId(), settled.toolUseId, modelId));
+                            }
+                        }
+                    }
+                }
                 if (assistantModelId) {
                     observedMainModelId = assistantModelId;
                     if (activeQuery === turnQuery) {
@@ -2586,7 +2629,7 @@ export function createClaudeAgentSdkTurnOperations(
                     && readForegroundTurnId() && isClaudePrimaryNativeActivity(message)) {
                     const launch = readClaudeTaskLifecycleEnvelope(message);
                     if (launch?.subtype === 'async-launch' && launch.taskId && launch.toolUseId) {
-                        const toolName = toolNameByCallId.get(launch.toolUseId);
+                        const toolName = toolCallsById.get(launch.toolUseId)?.name;
                         const sessionId = launch.sourceSessionId ?? providerSessionId;
                         if (toolName && isGenericSubagentToolName(toolName) && sessionId) {
                             foregroundAgents.set(launch.taskId, sessionId);
@@ -2622,7 +2665,7 @@ export function createClaudeAgentSdkTurnOperations(
                         message,
                         sessionId: readRuntimeEventSessionId(),
                         turnId: readForegroundTurnId(),
-                        toolNameByCallId,
+                        toolCallsById,
                         taskNotificationProjector,
                         canStopChild: toolUseId => !isReplayClaudeAgentSdkMessage(message)
                             && providerSessionId !== null
@@ -2663,7 +2706,7 @@ export function createClaudeAgentSdkTurnOperations(
                         nativeSessionId: readString(message.session_id),
                         turnId: !isReplayClaudeAgentSdkMessage(message) && !readString(message.parent_tool_use_id)
                             ? readForegroundTurnId() : null,
-                        modelId: readClaudeAssistantModelId(message),
+                        modelId: assistantSidechainId ? childModelId : readClaudeAssistantModelId(message),
                         ...(currentProviderModel ? { modelSource: 'provider' } : {}),
                         observedAtMs: Date.now(),
                         ...(!isReplayClaudeAgentSdkMessage(message) && isClaudePrimaryNativeActivity(message)

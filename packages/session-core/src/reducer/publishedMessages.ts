@@ -1,3 +1,4 @@
+import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import type { Message } from '../messages/messageTypes.js';
 import type { TranscriptObservationMetadata } from '../messages/transcriptObservationProvenance.js';
 import type { ReducerMessage, ReducerState } from './reducer.js';
@@ -189,11 +190,16 @@ function projectReducerMessage(
 
         // Convert children recursively
         let childMessages: Message[] = [];
+        const transcriptIndex = readTranscriptIndex(state);
         const toolId = typeof reducerMsg.tool.id === 'string' ? reducerMsg.tool.id.trim() : '';
-        const sidechainKey = readTranscriptIndex(state).rows.get(reducerMsg.id)?.declaredSidechainId
+        const sidechainKey = transcriptIndex.rows.get(reducerMsg.id)?.declaredSidechainId
             ?? (toolId.length > 0
                 ? (!state.sidechains.has(toolId) && reducerMsg.realID ? reducerMsg.realID : toolId)
                 : reducerMsg.realID);
+        const subagentModelId = isGenericSubAgentToolName(reducerMsg.tool.name)
+            ? (transcriptIndex.sidechainAssistantModels.get(toolId)
+                ?? (sidechainKey ? transcriptIndex.sidechainAssistantModels.get(sidechainKey) : undefined))?.modelId
+            : undefined;
         let children = sidechainKey ? state.sidechains.get(sidechainKey) : undefined;
         if (children && children.length > 0) {
             const published = publishedByState.get(state);
@@ -252,7 +258,11 @@ function projectReducerMessage(
             localId: reducerMsg.localId,
             createdAt: reducerMsg.createdAt,
             kind: 'tool-call',
-            tool: { ...reducerMsg.tool, ...(reducerMsg.tool.permission ? { permission: { ...reducerMsg.tool.permission } } : {}) },
+            tool: {
+                ...reducerMsg.tool,
+                ...(subagentModelId ? { subagentModelId } : {}),
+                ...(reducerMsg.tool.permission ? { permission: { ...reducerMsg.tool.permission } } : {}),
+            },
             children: childMessages,
             meta: reducerMsg.meta,
             ...(observationMetadata ?? {}),
