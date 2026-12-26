@@ -80,6 +80,36 @@ afterEach(async () => {
 });
 
 describe('DocumentSharedFolderSection', () => {
+  it('distinguishes an empty folder list from a Home that refused to list folders', async () => {
+    served = await serveActionHomes({
+      homes: [
+        { key: 'empty', serverUrl: 'https://empty-folders.test', accountId, currentAccount: true },
+        { key: 'refused', serverUrl: 'https://refused-folders.test', accountId: 'other-owner', currentAccount: true },
+      ],
+      route: request => {
+        if (request.method !== 'GET') return undefined;
+        if (request.path === '/v1/artifacts/art-1/folder') return Response.json({ folder: null });
+        if (request.path === '/v1/artifact-folders') {
+          return request.accountId === accountId ? Response.json({ folders: [] })
+            : Response.json({ error: 'artifact_folder_access_forbidden' }, { status: 403 });
+        }
+        return undefined;
+      },
+    });
+    const mount = (key: 'empty' | 'refused', owner: string) => <DocumentSharedFolderSection
+      key={key} scope={{ serverId: served!.homes[key]!.id, accountId: owner }} artifactId="art-1" editable />;
+    const screen = await renderScreen(mount('empty', accountId));
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.create')).not.toBeNull());
+      expect(screen.findByTestId('document-shared-folder.error')).toBeNull();
+
+      await screen.update(mount('refused', 'other-owner'));
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
+      expect(screen.getTextContent()).toContain(t('shareSheet.folders.errors.forbidden'));
+      expect(screen.findByTestId('document-shared-folder.create')).not.toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('honors the shared-folder Action setting before a mounted move writes to Home', async () => {
     let writes = 0;
     const folder = { id: 'destination', name: 'Designs', parentId: null, projectKey: null,

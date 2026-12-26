@@ -18,6 +18,7 @@ import {
   placeArtifactInSharedFolder,
   previewArtifactSharedFolderPlacement,
   readArtifactSharedFolderPlacement,
+  type ArtifactSharedFolderFailure,
 } from '@/sync/api/artifacts/apiArtifactSharedFolders';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -58,7 +59,10 @@ export function useDocumentSharedFolderSections(
   const [loaded, setLoaded] = React.useState(false);
   const [available, setAvailable] = React.useState(true);
   const [currentFolder, setCurrentFolder] = React.useState<ArtifactSharedFolderV1 | null>(null);
-  const [folders, setFolders] = React.useState<readonly ArtifactSharedFolderV1[] | null>(null);
+  const [folders, setFolders] = React.useState<Readonly<{
+    items: readonly ArtifactSharedFolderV1[];
+    failure?: ArtifactSharedFolderFailure;
+  }> | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const { notice: keyPreparationNotice, showKeyPreparation } = useSharedFolderKeyPreparationNotice();
@@ -103,7 +107,7 @@ export function useDocumentSharedFolderSections(
     const controller = new AbortController();
     void listArtifactSharedFolders(requestScope, undefined, controller.signal).then((listed) => {
       if (controller.signal.aborted) return;
-      setFolders(listed.ok ? listed.value : []);
+      setFolders(listed.ok ? { items: listed.value } : { items: [], failure: listed });
     });
     return () => controller.abort();
   }, [accountId, editable, serverId]);
@@ -195,7 +199,7 @@ export function useDocumentSharedFolderSections(
       setErrorMessage(presentSharedFolderFailure(created.code).message);
       return;
     }
-    setFolders((previous) => [...(previous ?? []), created.value]);
+    setFolders((previous) => ({ ...previous, items: [...(previous?.items ?? []), created.value] }));
     await moveTo(created.value.id);
   }, [busy, moveTo, projectKey, scope]);
 
@@ -224,7 +228,8 @@ export function useDocumentSharedFolderSections(
         label: t('shareSheet.folders.via', { name: currentFolder.name }), icon: folderMark, disabled: true }] }];
     }
     if (folders === null) return NO_SECTIONS;
-    const destinations = folders.filter((folder) => folder.id !== currentFolder?.id);
+    const destinations = folders.items.filter((folder) => folder.id !== currentFolder?.id);
+    const issue = errorMessage ?? (folders.failure ? presentSharedFolderFailure(folders.failure.code).message : null);
     const options: SelectionListOption[] = [
       ...(currentFolder ? [{ id: 'shared-folder-current', testID: 'document-shared-folder.current',
         label: t('shareSheet.folders.via', { name: currentFolder.name }), icon: folderMark, rightAccessoryOutsidePressable: true,
@@ -235,8 +240,8 @@ export function useDocumentSharedFolderSections(
         disabled: busy, onSelect: () => void moveTo(folder.id) })),
       ...(!currentFolder ? [{ id: 'shared-folder-create', testID: 'document-shared-folder.create', label: t('shareSheet.folders.newFolder'),
         icon: createFolderMark, disabled: busy, onSelect: () => void createFolder() }] : []),
-      ...(errorMessage ? [{ id: 'shared-folder-error', label: errorMessage, disabled: true,
-        content: <SurfaceStateCard kind="error" size="line" testID="document-shared-folder.error" title={errorMessage} /> }] : []),
+      ...(issue ? [{ id: 'shared-folder-error', label: issue, disabled: true,
+        content: <SurfaceStateCard kind="error" size="line" testID="document-shared-folder.error" title={issue} /> }] : []),
       ...(!busy && keyPreparationNotice ? [sharedFolderKeyPreparationOption(
         keyPreparationNotice, 'document-shared-folder.keys-pending',
       )] : []),

@@ -8,7 +8,9 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
+import { showSharedFolderShareSheet } from '@/components/sharing/folders/showSharedFolderShareSheet';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
@@ -36,10 +38,13 @@ export function ProjectSharedFoldersInfoList(props: Readonly<{
                 username: row.display.username, viewerAccountId: scope?.accountId,
             }).displayName)] : [];
         return <ItemGroup header="none" surface="none" virtualizedSegment={{ first: index === 0, last: index === folders.length - 1 }}>
-            <Item testID={`project-shared-folder.${item.id}`} title={item.name} mode="info" subtitleLines={0}
+            <Item testID={`project-shared-folder.${item.id}`} title={item.name} subtitleLines={0}
+                onPress={scope ? event => showSharedFolderShareSheet({
+                    scope, folder: item, anchor: resolvePressTriggerAnchor(event), onFolderChanged: reload,
+                }) : undefined}
                 {...(summary ? { subtitle: `${t('promptLibrary.folderUsageCount', { count: summary.itemCount })} · ${names.join(', ')}` } : {})} />
         </ItemGroup>;
-    }, [folders.length, groupNames, scope?.accountId]);
+    }, [folders.length, groupNames, reload, scope]);
     return <VirtualizedItemList testID="project-details-workspace-info" data={folders} keyExtractor={folderKey}
         renderItem={renderFolder} extraData={rowPresentation} contentContainerStyle={{ paddingTop: theme.space.s12 }}
         ListHeaderComponent={<>

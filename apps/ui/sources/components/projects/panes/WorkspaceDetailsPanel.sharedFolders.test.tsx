@@ -11,15 +11,27 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 // The third-party virtualized renderer is a platform boundary; Project rows and Actions stay real.
 vi.mock('@legendapp/list/react-native', async () =>
     (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+vi.mock('@/modal', async () =>
+    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
 
 const folderReads: URL[] = [];
+const grantReads: string[] = [];
+function projectFolder(projectKey: string | null) {
+    const otherProject = projectKey === 'other-project';
+    return { id: otherProject ? 'planning-notes' : 'release-notes', name: otherProject ? 'Planning notes' : 'Release notes',
+        parentId: null, projectKey, ownerAccountId: 'account-a', access: 'view' };
+}
 const runtime = installSessionPaneRuntimeTestHarness({ request: async (url) => {
     const address = new URL(String(url));
+    const grantFolder = [projectFolder('canonical-project'), projectFolder('other-project')]
+        .find(folder => address.pathname === `/v1/artifact-folders/${folder.id}/access/grants`);
+    if (grantFolder) {
+        grantReads.push(grantFolder.id);
+        return Response.json({ folder: grantFolder, grants: [] });
+    }
     if (address.pathname !== '/v1/artifact-folders') return null;
     folderReads.push(address);
-    const otherProject = address.searchParams.get('projectKey') === 'other-project';
-    return Response.json({ folders: [{ id: 'release-notes', name: otherProject ? 'Planning notes' : 'Release notes', parentId: null,
-        projectKey: address.searchParams.get('projectKey'), ownerAccountId: 'account-a', access: 'owner',
+    return Response.json({ folders: [{ ...projectFolder(address.searchParams.get('projectKey')),
         summary: { itemCount: 7, audience: [{ principal: { kind: 'account', accountId: 'bob' },
             display: { name: 'Bob Rivera' } }, { principal: { kind: 'team', teamId: 'design-team' },
             display: { name: 'Design team' } }] } }] });
@@ -27,6 +39,7 @@ const runtime = installSessionPaneRuntimeTestHarness({ request: async (url) => {
 const { WorkspaceDetailsPanel } = await import('./WorkspaceDetailsPanel');
 const { createProjectInfoDetailsTab } = await import('../detail/projectDetailsTabBuilders');
 const { t } = await import('@/text');
+const { Modal, ModalProvider } = await import('@/modal');
 const disposeActionLoader = await installRealActionExecutorModuleLoader();
 afterAll(disposeActionLoader);
 
@@ -76,5 +89,32 @@ describe('Project shared folder summary', () => {
         </runtime.Wrapper>);
         expect(screen.findByTestId('workspace-sync-none')).not.toBeNull();
         expect(screen.findByTestId('workspace-sync-add-machine')).toBeNull();
+    });
+
+    it('opens the pressed folder on Home from either Project', async () => {
+        grantReads.length = 0;
+        const destinationTab = { ...createProjectInfoDetailsTab(), isPinned: true, isPreview: false };
+        const mount = (projectKey: string) => <runtime.Wrapper>
+            <WorkspaceDetailsPanel workspaceRef={{ id: projectKey, serverId: runtime.serverId, machineId: 'm1',
+                rootPath: '/repo', projectKey, createdAtMs: 1 }} scopeId="session:s1" destinationTab={destinationTab} />
+            <ModalProvider />
+        </runtime.Wrapper>;
+        const screen = await renderScreen(mount('canonical-project'));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('project-shared-folder.release-notes')).not.toBeNull());
+            await screen.pressByTestIdAsync('project-shared-folder.release-notes');
+            await vi.waitFor(() => expect(grantReads).toEqual(['release-notes']));
+            expect(screen.findByTestId('shared-folder-share')).not.toBeNull();
+            Modal.hideAll();
+
+            await screen.update(mount('other-project'));
+            await vi.waitFor(() => expect(screen.findByTestId('project-shared-folder.planning-notes')).not.toBeNull());
+            await screen.pressByTestIdAsync('project-shared-folder.planning-notes');
+            await vi.waitFor(() => expect(grantReads).toEqual(['release-notes', 'planning-notes']));
+            expect(screen.findByTestId('shared-folder-share')).not.toBeNull();
+        } finally {
+            Modal.hideAll();
+            await screen.unmount();
+        }
     });
 });
