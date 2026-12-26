@@ -2195,6 +2195,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
       },
     });
     const reconnectReasons: string[] = [];
+    const firstReconnect = Promise.withResolvers<void>();
 
     const outbox = createRuntimeSessionClientDurableMutationOutbox({
       token: 'tok',
@@ -2202,6 +2203,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
       getSocket: () => sessionSocketStub,
       requestReconnect: (reason) => {
         reconnectReasons.push(reason);
+        firstReconnect.resolve();
       },
     });
 
@@ -2243,13 +2245,9 @@ describe('ApiSessionClient durable mutation outbox', () => {
 
     firstHttpAttempt.reject(new Error('server offline'));
 
-    await waitForAsyncCondition(async () => {
-      const [head] = await readPersistedOutboxMutations('s1');
-      const attempts = typeof head === 'object' && head !== null && 'attempts' in head
-        ? head.attempts
-        : undefined;
-      return httpActions.length > 1 || attempts === 1;
-    });
+    // The failed flush requests reconnect and arms its retry in the same turn,
+    // after publishing the journal update.
+    await firstReconnect.promise;
     expect(httpActions).toEqual(['begin']);
     await expect(readPersistedOutboxMutations('s1')).resolves.toEqual([
       expect.objectContaining({
@@ -2271,8 +2269,9 @@ describe('ApiSessionClient durable mutation outbox', () => {
       }),
     ]);
 
-    await vi.advanceTimersToNextTimerAsync();
-    expect(Date.now()).toBe(200);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(httpActions).toEqual(['begin']);
+    await vi.advanceTimersByTimeAsync(1);
     expect(reconnectReasons).not.toContain('timer');
     // The automatic timer delivery crosses real filesystem persistence. Wait
     // for that boundary without forcing a flush or advancing the fake clock.
