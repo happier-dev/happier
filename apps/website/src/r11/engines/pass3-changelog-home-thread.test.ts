@@ -516,6 +516,7 @@ describe('Pass 3 contracts for changelog.js, home-long.js, and thread.js', () =>
     });
 
     it('home-long.js skips guardPills rAF when no pill is shown and caches fixed pill rect while scrolling', async () => {
+        vi.useFakeTimers();
         const winEvents = createListenerRegistry();
         const docEvents = createListenerRegistry();
         const rafQueue = new Map<number, (ts: number) => void>();
