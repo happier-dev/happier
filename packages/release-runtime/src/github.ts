@@ -27,4 +27,8 @@ export function readGitHubReleaseAssets(release: unknown): GitHubReleaseAsset[] 
 }
 
 const client = createGitHubReleaseClient({ requestJson, requestText, delay: (ms, signal) => delay(ms, undefined, { signal }) });
-export const { fetchGitHubReleaseByTag, fetchGitHubLatestRelease, fetchGitHubReleases, fetchFirstGitHubReleaseByTags } = client;
+// One name per export: the CLI's declaration bundler can't read a destructured one.
+export const fetchGitHubReleaseByTag = client.fetchGitHubReleaseByTag;
+export const fetchGitHubLatestRelease = client.fetchGitHubLatestRelease;
+export const fetchGitHubReleases = client.fetchGitHubReleases;
+export const fetchFirstGitHubReleaseByTags = client.fetchFirstGitHubReleaseByTags;
