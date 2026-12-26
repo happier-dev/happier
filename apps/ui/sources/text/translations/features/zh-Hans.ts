@@ -24044,9 +24044,9 @@ const zhHans: WorkflowTriggersCopy = {
         noMoreOccurrences: "没有后续运行",
         runAgain: "选择新的时间以再次执行。",
         missed: "此计划运行已错过。请重新安排或选择立即运行。",
-        missedOffline: "由于计算机在计划时间离线，此次运行已错过。请重新安排或选择立即运行。",
+        missedOffline: "由于计算机在计划时间未连接，此次运行已错过。请重新安排或选择立即运行。",
         missedUnavailable: "由于无法确认计算机在计划时间是否可用，此次运行已错过。请重新安排或选择立即运行。",
-        missedCauseOffline: "计算机在计划时间离线。",
+        missedCauseOffline: "计算机在计划时间未连接。",
         missedCauseUnavailable: "无法确认计算机在计划时间是否可用。",
     },
     activity: {

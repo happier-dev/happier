@@ -24107,9 +24107,9 @@ const es: WorkflowTriggersCopy = {
         noMoreOccurrences: "No quedan más ejecuciones",
         runAgain: "Elige una hora nueva para volver a ejecutarla.",
         missed: "Se perdió esta ejecución programada. Reprográmala o elige Ejecutar ahora.",
-        missedOffline: "Se perdió esta ejecución porque su máquina estaba desconectada a la hora programada. Reprográmala o elige Ejecutar ahora.",
+        missedOffline: "Se perdió esta ejecución porque su computadora no estaba conectada a la hora programada. Reprográmala o elige Ejecutar ahora.",
         missedUnavailable: "Se perdió esta ejecución porque no se pudo confirmar la disponibilidad de la máquina a la hora programada. Reprográmala o elige Ejecutar ahora.",
-        missedCauseOffline: "Su máquina estaba desconectada a la hora programada.",
+        missedCauseOffline: "Su computadora no estaba conectada a la hora programada.",
         missedCauseUnavailable: "No se pudo confirmar la disponibilidad de la máquina a la hora programada.",
     },
     activity: {

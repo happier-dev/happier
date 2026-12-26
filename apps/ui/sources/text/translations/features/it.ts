@@ -24168,9 +24168,9 @@ const it: WorkflowTriggersCopy = {
         noMoreOccurrences: "Nessun’altra esecuzione prevista",
         runAgain: "Scegli un nuovo orario per eseguirlo di nuovo.",
         missed: "Questa esecuzione programmata è stata persa. Riprogrammala o scegli Esegui ora.",
-        missedOffline: "Questa esecuzione è stata persa perché la macchina era offline all’ora programmata. Riprogrammala o scegli Esegui ora.",
+        missedOffline: "Questa esecuzione è stata persa perché il computer non era connesso all’ora programmata. Riprogrammala o scegli Esegui ora.",
         missedUnavailable: "Questa esecuzione è stata persa perché non è stato possibile confermare la disponibilità della macchina all’ora programmata. Riprogrammala o scegli Esegui ora.",
-        missedCauseOffline: "La macchina era offline all’ora programmata.",
+        missedCauseOffline: "Il computer non era connesso all’ora programmata.",
         missedCauseUnavailable: "Non è stato possibile confermare la disponibilità della macchina all’ora programmata.",
     },
     activity: {

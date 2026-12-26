@@ -23683,9 +23683,9 @@ const de: WorkflowTriggersCopy = {
         noMoreOccurrences: "Keine weiteren Ausführungen",
         runAgain: "Wähle eine neue Zeit, um sie erneut auszuführen.",
         missed: "Dieser geplante Lauf wurde verpasst. Plane ihn neu oder wähle Jetzt ausführen.",
-        missedOffline: "Dieser Lauf wurde verpasst, weil sein Computer zur geplanten Zeit offline war. Plane ihn neu oder wähle Jetzt ausführen.",
+        missedOffline: "Dieser Lauf wurde verpasst, weil sein Computer zur geplanten Zeit nicht verbunden war. Plane ihn neu oder wähle Jetzt ausführen.",
         missedUnavailable: "Dieser Lauf wurde verpasst, weil die Verfügbarkeit des Computers zur geplanten Zeit nicht bestätigt werden konnte. Plane ihn neu oder wähle Jetzt ausführen.",
-        missedCauseOffline: "Sein Computer war zur geplanten Zeit offline.",
+        missedCauseOffline: "Sein Computer war zur geplanten Zeit nicht verbunden.",
         missedCauseUnavailable: "Die Verfügbarkeit des Computers zur geplanten Zeit konnte nicht bestätigt werden.",
     },
     activity: {

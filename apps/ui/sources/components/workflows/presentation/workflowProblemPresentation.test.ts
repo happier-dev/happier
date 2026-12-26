@@ -27,6 +27,7 @@ vi.mock('@/text', async () => {
 
 import {
     describeWorkflowReplyHandoffProblem,
+    formatWorkflowRunMissedCause,
     describeWorkflowTargetUnavailableProblem,
     nameMissingAgentProblem,
     resolveWorkflowProblemPresentation,
@@ -250,6 +251,16 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'missed', errorCode })).toMatchObject({
             code: null, message, repair: 'none', repairLabel: null,
         });
+    });
+    it('explains a missed run without claiming the computer itself was offline', async () => {
+        const { en } = await import('@/text/translations/workflowTriggersTranslations.shared');
+        const run = { state: 'missed', errorCode: 'machine_offline' } as const;
+        const full = resolveWorkflowRunProblemPresentation(run)?.message.split('.').at(-1);
+        const short = formatWorkflowRunMissedCause(run)?.split('.').at(-1);
+        expect(full).toBe('missedOffline');
+        expect(short).toBe('missedCauseOffline');
+        expect(en.once.missedOffline).toContain("because its computer wasn't connected at the scheduled time.");
+        expect(en.once.missedCauseOffline).toBe("Its computer wasn't connected at the scheduled time.");
     });
     it('guides a failed Workflow to the computer that can read its Account settings', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'requester_account_material_unavailable' }))

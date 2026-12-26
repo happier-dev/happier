@@ -24064,9 +24064,9 @@ const zhHant: WorkflowTriggersCopy = {
         noMoreOccurrences: "沒有後續執行",
         runAgain: "選擇新的時間以再次執行。",
         missed: "此排程執行已錯過。請重新排程或選擇立即執行。",
-        missedOffline: "由於電腦在排程時間離線，此次執行已錯過。請重新排程或選擇立即執行。",
+        missedOffline: "由於電腦在排程時間未連線，此次執行已錯過。請重新排程或選擇立即執行。",
         missedUnavailable: "由於無法確認電腦在排程時間是否可用，此次執行已錯過。請重新排程或選擇立即執行。",
-        missedCauseOffline: "電腦在排程時間離線。",
+        missedCauseOffline: "電腦在排程時間未連線。",
         missedCauseUnavailable: "無法確認電腦在排程時間是否可用。",
     },
     activity: {

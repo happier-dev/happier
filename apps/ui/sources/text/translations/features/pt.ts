@@ -24153,9 +24153,9 @@ const pt: WorkflowTriggersCopy = {
         noMoreOccurrences: "Não há mais execuções previstas",
         runAgain: "Escolha um novo horário para executar novamente.",
         missed: "Esta execução agendada foi perdida. Reagende-a ou escolha Executar agora.",
-        missedOffline: "Esta execução foi perdida porque a máquina estava offline no horário agendado. Reagende-a ou escolha Executar agora.",
+        missedOffline: "Esta execução foi perdida porque o computador não estava conectado no horário agendado. Reagende-a ou escolha Executar agora.",
         missedUnavailable: "Esta execução foi perdida porque não foi possível confirmar a disponibilidade da máquina no horário agendado. Reagende-a ou escolha Executar agora.",
-        missedCauseOffline: "A máquina estava offline no horário agendado.",
+        missedCauseOffline: "O computador não estava conectado no horário agendado.",
         missedCauseUnavailable: "Não foi possível confirmar a disponibilidade da máquina no horário agendado.",
     },
     activity: {
