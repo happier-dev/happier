@@ -300,6 +300,7 @@ export type PlansActionResultById = {
                 freeSeats: number;
                 seatPrices: ActionDtoShape_1c18d72cf6699a40[];
                 full?: boolean | undefined;
+                paidSeatLimits?: undefined | ActionDtoShape_b142f48e6d35b80f;
                 limitsFromPlanId?: string | undefined;
                 hostedAnalyticsEventsPerMonthPooled?: number | undefined;
             };
