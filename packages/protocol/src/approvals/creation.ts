@@ -6,7 +6,7 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { ManagedPowerInputV1Schema } from '../machines/managed/actionsV1.js';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1, type ApprovalArtifactHeaderV1 } from './approvalArtifactHeaderV1.js';
-import { ApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, type ApprovalRequest, type CurrentApprovalRequest, type ApprovalRequestV2 } from './approvalRequestV1.js';
+import { ApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, type ApprovalRequest, type CurrentApprovalRequest, type ApprovalRequestV2, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
 import { settleApprovalRequestReplayInputs } from './approvalRequestTransition.js';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
 import { targetActionApprovalSubjectsEqual, settleTargetActionApprovalReplayInputs } from './targetActionApprovalRequestTransition.js';
@@ -25,7 +25,7 @@ export async function readApprovalRequestContinuationV1(input: Readonly<{
   sourceId: string;
   actionId: string;
   read: (artifactId: string) => Promise<StoredArtifact | null>;
-}>) {
+}>): Promise<{ sourceId: string; artifactId: string; request: StoredApprovalRequestV2 | null }> {
   const artifactId = deriveAccountScopedArtifactIdV1(input.accountId, input.sourceId);
   const artifact = await readExisting(input.read, artifactId);
   if (!artifact) return { sourceId: input.sourceId, artifactId, request: null };
