@@ -6572,7 +6572,7 @@ localTailscale: {
       connectSetupTokenTitle: "setup-token で接続",
       connectSetupTokenSubtitle: "Claude の setup-token（claude setup-token）を貼り付け",
       connectAccessTokenTitle: "アクセストークンで接続",
-      connectAccessTokenSubtitle: "GitHub personal access token を貼り付け",
+      connectAccessTokenSubtitle: "GitHub の個人アクセストークンを貼り付け",
       openGithubTokenTemplateTitle: "GitHub トークンを作成",
       openGithubTokenTemplateSubtitle: "Happier に必要な権限を事前入力して GitHub を開く",
       disconnectConfirmBody: ({ service, profileId }: { service: string; profileId: string }) =>
@@ -6590,7 +6590,7 @@ localTailscale: {
         setupTokenBody: "Claude の setup-token（claude setup-token）を貼り付けてください。",
         setupTokenPlaceholder: "例: sk-ant-oat01-…",
         accessTokenTitle: "アクセストークン",
-        accessTokenBody: "GitHub personal access token を貼り付けてください。PR とリポジトリ公開フローを実行できるように、Contents、Pull requests、Administration を読み取り/書き込みにした fine-grained token を使用してください。",
+        accessTokenBody: "GitHub の個人アクセストークンを貼り付けてください。PR とリポジトリ公開フローを実行できるように、Contents、Pull requests、Administration を読み取り/書き込みにしたきめ細かいアクセス許可のトークンを使用してください。",
         accessTokenPlaceholder: "github_pat_…",
         profileLabelTitle: "プロファイルラベル",
         profileLabelBody: "任意。認証ピッカーに表示されます。",
@@ -7087,7 +7087,7 @@ localTailscale: {
     commitMessageGenerator: {
       title: "コミットメッセージ生成",
       footer:
-        "任意: 1 回限りの LLM タスクでコミットメッセージ候補を生成します。デーモンで execution runs のサポートが必要です。",
+        "任意: 1 回限りの LLM タスクでコミットメッセージ候補を生成します。デーモンで バックグラウンド実行のサポートが必要です。",
       backendItemTitle: ({ backendId }: { backendId: string }) =>
         `生成バックエンド: ${backendId}`,
       backendItemSubtitle:
@@ -10062,7 +10062,7 @@ localTailscale: {
       updateTitle: "GitHub CLI を更新しますか？",
       reinstallTitle: "GitHub CLI を再インストールしますか？",
       description:
-        "Happier が pull request ワークフローでローカルの GitHub 認証を使用できるように GitHub CLI をインストールします。",
+        "Happier がプルリクエストワークフローでローカルの GitHub 認証を使用できるように GitHub CLI をインストールします。",
     },
 
     ghCliBanner: {
@@ -13864,7 +13864,7 @@ localTailscale: {
       },},
 
     indexLockRecovery: {
-      title: "古い Git index lock を削除しますか？",
+      title: "古い Git のインデックスロックを削除しますか？",
       body: "Happier は、このリポジトリで Git が解決した index.lock ファイルを削除し、失敗したソース管理操作を 1 回だけ再試行できます。reset、clean、restore、または広範な修復は実行しません。",
       confirm: "lock を削除して再試行",
       failed: ({ error }: { error: string }) => `index lock の復旧に失敗しました: ${error}`,
@@ -15230,7 +15230,7 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
               allowModelOverride: { title: "モデル", subtitle: "親モデルを継承する代わりにモデルを選べるようにします。" },
               allowPermissionModeOverride: { title: "権限モード", subtitle: "同等または低い権限の上書きを許可します。昇格は引き続き拒否されます。" },
               allowAgentModeOverride: { title: "エージェントモード", subtitle: "エージェントまたはセッションモードを選べるようにします。" },
-              allowConfigOptionOverrides: { title: "設定オプション", subtitle: "思考 effort や workflow などのプロバイダー設定を許可します。" },
+              allowConfigOptionOverrides: { title: "設定オプション", subtitle: "推論の強度などの設定を指定します。" },
               allowProfileOverride: { title: "プリセット", subtitle: "秘密情報を公開せずにプリセット ID を選べるようにします。" },
               allowEnvironmentVariables: { title: "環境変数", subtitle: "新しいセッションで明示的な環境変数を許可します。" },
               allowConnectedServicesOverride: { title: "接続済みサービス", subtitle: "接続済みサービスのバインディングを参照で選べるようにします。" },
@@ -17840,7 +17840,7 @@ settingsSession: {
             },
             cockpit: {
                 wideTitle: "コーディングのコックピット。\nワンタップで。",
-                body: "セッションを離れずに、会話からファイル、diff、ブランチ、ライブシェルへ。どのツールにも専用の画面があり、手元のデバイスに合ったサイズで表示されます。",
+                body: "セッションを離れずに、会話からファイル、差分、ブランチ、ライブシェルへ。どのツールにも専用の画面があり、手元のデバイスに合ったサイズで表示されます。",
             },
             sessionTeam: {
                 wideTitle: "チームとして動く\nセッション。",
@@ -17855,7 +17855,7 @@ settingsSession: {
                 body: "承認待ちや質問は目立つ場所に上がり、作業中のセッションはまとめて表示されます。たくさんのエージェントを動かしても、状態を見るためにトランスクリプトを一つずつ開く必要はありません。",
             },
             review: {
-                wideTitle: "diff をレビュー。\n的確な指摘を送る。",
+                wideTitle: "差分をレビュー。\n的確な指摘を送る。",
                 body: "変更された行にフィードバックを付け、含めるコメントを選び、整理されたレビュー内容を今のエージェントに送り返せます。それをもとに、的を絞った次のセッションを始めることもできます。",
             },
             agentSwitching: {
@@ -17896,7 +17896,7 @@ settingsSession: {
             },
             automations: {
                 wideTitle: "エージェントを、\nスケジュールどおりに。",
-                body: "繰り返しのタスクを、スケジュールされたセッションに。プルリクエストの監視、Issue の確認、メンテナンス用プロンプトの実行などを任せられます。結果はほかの作業と並んで表示されます。",
+                body: "繰り返しのタスクを、スケジュールされたセッションに。プルリクエストの監視、イシューの確認、メンテナンス用プロンプトの実行などを任せられます。結果はほかの作業と並んで表示されます。",
             },
             prompts: {
                 wideTitle: "うまくいったプロンプトを\n手元に。",
@@ -17920,24 +17920,24 @@ settingsSession: {
                         "existingBody": "あなたのマシンで動いているClaude、Codex、OpenCodeのセッションを、Happierでライブに開けます。",
                         "voiceTitle": "一緒に考えられる音声アシスタント",
                         "voiceBody": "セッションについて聞き、音声でメッセージを送れます。音声エージェントにリクエストの承認を任せることも、Voice の設定で無効にすることもできます。",
-                        "reviewTitle": "diffをレビューしてコメント",
-                        "reviewBody": "ファイルやdiffの特定行をマークし、送るメモを選び、そのままエージェントに渡せます。",
-                        "subagentsTitle": "プロバイダー横断のsubagents",
-                        "subagentsBody": "ClaudeセッションからCodex subagentsを起動できます。作業をエージェント間で分担し、セッション間でメッセージをルーティングできます。",
+                        "reviewTitle": "差分をレビューしてコメント",
+                        "reviewBody": "ファイルや差分の特定行をマークし、送るメモを選び、そのままエージェントに渡せます。",
+                        "subagentsTitle": "プロバイダー横断のサブエージェント",
+                        "subagentsBody": "ClaudeセッションからCodex サブエージェントを起動できます。作業をエージェント間で分担し、セッション間でメッセージをルーティングできます。",
                         "tuisTitle": "お気に入りのTUIをそのまま使う",
                         "tuisBody": "Claude Code、Codex、OpenCodeをネイティブなターミナルUIで実行できます。Happierがそれをキャプチャし、すべてのデバイスへ同期します。",
-                        "inboxTitle": "1つのinbox。すべてのセッション。",
+                        "inboxTitle": "1つの受信トレイ。すべてのセッション。",
                         "inboxBody": "すべての保留中の承認、権限リクエスト、未読アクティビティを、すべてのセッションとマシンから1か所に集約します。",
                         "mcpTitle": "1つのMCP設定。すべてのプロバイダー。",
-                        "mcpBody": "MCPサーバーは一度定義するだけ。MCPをネイティブ対応していないプロバイダーを含め、すべてのbackendで動作します。",
-                        "controlTitle": "キュー、steer、fork、rollback",
-                        "controlBody": "エージェントが忙しい間にメッセージをキューへ。実行中のturnをsteer。任意のメッセージからfork。必要なら元に戻せます。",
+                        "mcpBody": "MCPサーバーは一度定義するだけ。MCPをネイティブ対応していないプロバイダーを含め、すべてのバックエンドで動作します。",
+                        "controlTitle": "キュー、指示の追加、分岐、変更の取り消し",
+                        "controlBody": "エージェントの実行中はメッセージをキューに入れられます。実行中のターンに指示を追加し、任意のメッセージからセッションを分岐できます。必要なら変更を取り消せます。",
                         "automationsTitle": "自動化",
-                        "automationsBody": "PRの監視、issueの確認、定期タスクの実行のために、エージェントセッションをスケジュールできます。",
+                        "automationsBody": "PRの監視、イシューの確認、定期タスクの実行のために、エージェントセッションをスケジュールできます。",
                         "accountsTitle": "複数アカウントとクォータ追跡",
                         "accountsBody": "個人、仕事、チーム用など複数のClaudeまたはOpenAIアカウントを連携。各アカウントの使用量をアプリ内で確認できます。",
-                        "promptsTitle": "Prompts、skills、profiles",
-                        "promptsBody": "再利用できるprompts、skill bundles、backend profilesを、すべてのセッションとデバイスで同期します。",
+                        "promptsTitle": "プロンプト、スキル、プロファイル",
+                        "promptsBody": "再利用できるプロンプト、スキルバンドル、バックエンドプロファイルを、すべてのセッションとデバイスで同期します。",
                         "privacyTitle": "オープンソース。エンドツーエンド暗号化。セルフホスト可能。",
                         "privacyBody": "あなたのセッションはプライベートに保たれます。ソースは公開されています。1コマンドでセルフホストできます。",
                         "petsTitle": "Petsに会う",
@@ -17964,7 +17964,7 @@ settingsSession: {
                     "cockpit": {
                         "title": "必要なものを、ワンタップで。",
                         "wideTitle": "必要なものを。\nワンタップで",
-                        "body": "チャット、ファイル、Git、エディタ、ターミナル。エージェントとやり取りし、ファイルを閲覧・編集し、diffをレビューし、Gitブランチを管理し、PRを開き、ライブターミナルを開けます。",
+                        "body": "チャット、ファイル、Git、エディタ、ターミナル。エージェントとやり取りし、ファイルを閲覧・編集し、差分をレビューし、Gitブランチを管理し、PRを開き、ライブターミナルを開けます。",
                         "alt": "モバイルcockpit用の抽象的なプレースホルダー画像。"
                     ,
                         row1Title: "Cockpit モード",
@@ -17986,39 +17986,39 @@ settingsSession: {
                     },
                     "reviewComments": {
                         "title": "コードをレビューしてコメントを残す",
-                        "body": "エージェントの変更とdiffを確認できます。対応したい正確な行をマークし、現在のセッションまたは新しいセッションのエージェントへ送信できます。",
+                        "body": "エージェントの変更と差分を確認できます。対応したい正確な行をマークし、現在のセッションまたは新しいセッションのエージェントへ送信できます。",
                         "alt": "レビューコメント用の抽象的なプレースホルダー画像。"
                     ,
                         row1Title: "正確な行にコメント",
-                        row1Body: "ファイルや diff の行へ直接フィードバックを残せます。",
+                        row1Body: "ファイルや差分の行へ直接フィードバックを残せます。",
                         row2Title: "送る内容を選択",
                         row2Body: "エージェントに頼む前に、コメントを確認、編集、除外、追加できます。",
                         row3Title: "文脈を添えて送信",
                         row3Body: "構造化されたレビュー文脈を現在のセッションまたは新しいセッションへ送れます。",},
                     "subagents": {
-                        "title": "1つのセッションで、マルチプロバイダーsubagents",
-                        "body": "任意のセッションでCodex、Claude、その他のsubagentsを開始できます。それぞれの強みを活かし、同じセッション内で一緒に作業させられます。",
-                        "alt": "プロバイダー横断subagents用の抽象的なプレースホルダー画像。"
+                        "title": "1つのセッションで、マルチプロバイダーサブエージェント",
+                        "body": "任意のセッションでCodex、Claude、その他のサブエージェントを開始できます。それぞれの強みを活かし、同じセッション内で一緒に作業させられます。",
+                        "alt": "プロバイダー横断サブエージェント用の抽象的なプレースホルダー画像。"
                     },
                     "inbox": {
                         "title": "もう流れを見失わない",
-                        "body": "10個のセッションを同時に動かして、何に注意すべきか見失っていませんか？Inboxが、すべてのセッションとマシンのアクティビティを表示します。",
-                        "alt": "グローバルinbox用の抽象的なプレースホルダー画像。"
+                        "body": "10個のセッションを同時に動かして、何に注意すべきか見失っていませんか？受信トレイが、すべてのセッションとマシンのアクティビティを表示します。",
+                        "alt": "グローバル受信トレイ用の抽象的なプレースホルダー画像。"
                     },
                     "mcp": {
                         "title": "1つの設定。すべてのプロバイダー。",
                         "wideTitle": "1つの設定。\nすべてのプロバイダー。",
-                        "body": "HappierでMCPを一度定義すれば、MCPをネイティブ対応していないものを含むすべてのbackendで動作します。Skills、promptsなどを管理できます！",
+                        "body": "HappierでMCPを一度定義すれば、MCPをネイティブ対応していないものを含むすべてのバックエンドで動作します。スキル、プロンプトなどを管理できます！",
                         "alt": "共有MCP設定用の抽象的なプレースホルダー画像。"
                     },
                     "queue": {
-                        "title": "キュー、steer、fork、rollback",
-                        "body": "エージェントが忙しい間にメッセージをキューに入れられます。実行中のセッションをsteerできます。任意のメッセージからforkできます。うまくいかなければrollbackできます。",
+                        "title": "キュー、指示の追加、分岐、変更の取り消し",
+                        "body": "エージェントの実行中はメッセージをキューに入れられます。実行中のセッションに指示を追加し、任意のメッセージから分岐できます。うまくいかなければ変更を取り消せます。",
                         "alt": "セッション制御ツール用の抽象的なプレースホルダー画像。"
                     },
                     "automations": {
                         "title": "エージェントをスケジュールで",
-                        "body": "Pull requestの監視、issueの確認、定期タスクの実行のために、繰り返しセッションをスケジュールできます。",
+                        "body": "プルリクエストの監視、イシューの確認、定期タスクの実行のために、繰り返しセッションをスケジュールできます。",
                         "alt": "スケジュールされたエージェント自動化用の抽象的なプレースホルダー画像。"
                     },
                     "accounts": {
@@ -18029,14 +18029,14 @@ settingsSession: {
                     "privacy": {
                         "title": "オープンソース。エンドツーエンド暗号化。",
                         "wideTitle": "オープンソース。\nエンドツーエンド暗号化。",
-                        "body": "コード、prompts、セッション内容は、サーバーに届く前にあなたのデバイス上で暗号化されます。Private by design. Open by default.",
+                        "body": "コード、プロンプト、セッション内容は、サーバーに届く前にあなたのデバイス上で暗号化されます。プライバシーを守る設計。ソースは最初から公開されています。",
                         "alt": "プライバシーとセルフホスト用の抽象的なプレースホルダー画像。"
                     },
                     "worktrees": {
-                        "title": "セッションごとに worktree。あるいは、なしで。",
-                        "wideTitle": "セッションごとに worktree。\nあるいは、なしで。",
-                        "body": "セッションを専用の Git worktree で開始すれば、複数のエージェントが同じリポジトリで衝突せずに作業できます。現在のフォルダーでそのまま開始することもできます。",
-                        "alt": "Git worktree 用の抽象的なプレースホルダー画像。"
+                        "title": "セッションごとにワークツリー。あるいは、なしで。",
+                        "wideTitle": "セッションごとにワークツリー。\nあるいは、なしで。",
+                        "body": "セッションを専用の Git ワークツリーで開始すれば、複数のエージェントが同じリポジトリで衝突せずに作業できます。現在のフォルダーでそのまま開始することもできます。",
+                        "alt": "Git ワークツリー用の抽象的なプレースホルダー画像。"
                     },
                     "handoff": {
                         "title": "セッションをマシン間で移動。",
@@ -18059,11 +18059,11 @@ settingsSession: {
                 ,
                     sourceControl: {
             title: "作って、そのまま出荷",
-            body: "Happier を離れずに、ブランチの作成と公開、リモート管理、変更ファイルの確認、pull request 作成ができます。",
+            body: "Happier を離れずに、ブランチの作成と公開、リモート管理、変更ファイルの確認、プルリクエスト作成ができます。",
             alt: "ソース管理用の抽象プレースホルダー画像。",
             row1Title: "ブランチと公開",
             row1Body: "Happier を離れずにブランチ作成、リモート管理、push ができます。",
-            row2Title: "Pull request を開く",
+            row2Title: "プルリクエストを開く",
             row2Body: "既存 PR を再利用するか、セッションから新しい PR を作成できます。",
             row3Title: "変更ファイルを確認",
             row3Body: "大きな変更でも、選んだファイルに集中できます。",
@@ -18092,14 +18092,14 @@ settingsSession: {
         },
                     desktop: {
             title: "より磨かれたデスクトップアプリ",
-            body: "よりクリーンなデスクトップシェル。磨かれた chrome、安全な余白、適切な場所の更新ステータスを備えています。",
+            body: "すっきりしたデスクトップ画面に、洗練されたウィンドウ枠と安全な余白を備え、更新状況も見やすい場所に表示します。",
             alt: "デスクトップアプリ用の抽象プレースホルダー画像。",
             row1Title: "よりクリーンな Chrome",
             row1Body: "サイドバー操作と更新ステータスがより自然に収まります。",
             row2Title: "集中しやすく",
             row2Body: "ウィンドウとセッション面が作業の邪魔をしにくくなりました。",
             row3Title: "安全なレイアウト",
-            row3Body: "プラットフォーム chrome とノッチ付き画面の余白をより適切に扱います。",
+            row3Body: "デスクトップの余白が、各プラットフォームのウィンドウ枠やノッチ付き画面により適切に対応します。",
         },}
             },
   },

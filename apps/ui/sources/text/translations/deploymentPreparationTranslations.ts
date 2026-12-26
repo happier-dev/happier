@@ -720,7 +720,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     addsVariables: '変数名',
     addsVariablesDetail: 'アプリが読む変数を名前だけ示し、値は含めません',
     askAgent: 'エージェントに設定を依頼',
-    askAgentBody: "Compose ファイルがありませんか？エージェントがこのリポジトリから作成し、pull request を開きます。",
+    askAgentBody: "Compose ファイルがありませんか？エージェントがこのリポジトリから作成し、プルリクエストを開きます。",
     noRepository: "このプロジェクトにはリポジトリが必要です。デプロイの準備前にプロジェクトのソースに追加してください。",
     askAgentNeedsRepository: "エージェントはファイルをプルリクエストとして提案するため、このプロジェクトにはまずリポジトリが必要です。",
     addRepository: "リポジトリを追加",

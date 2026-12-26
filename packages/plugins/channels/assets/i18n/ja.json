@@ -880,7 +880,7 @@
   "plugins.channels.surface.homeAppPlaceLink": "チャンネルのリンク",
   "plugins.channels.surface.homeAppPlaceLinkHelp": "{provider} でチャンネルのメニューを開き、「リンクをコピー」を選びます。",
   "plugins.channels.surface.homeAppPlaceLinkInvalid": "{provider} のチャンネルへのリンクではありません。",
-  "plugins.channels.surface.homeAppPlaceNote": "メッセージと返信は、読み取れる形でこの Home を通ります。{provider} のイベントから Workflow を開始するには、自分のアプリが必要です。",
+  "plugins.channels.surface.homeAppPlaceNote": "メッセージと返信は、読み取れる形でこの Home を通ります。{provider} のイベントからワークフローを開始するには、自分のアプリが必要です。",
   "plugins.channels.surface.anotherConnectionTitle": "別の接続",
   "plugins.channels.surface.anotherConnectionDescription": "{apps} の2つ目の接続（別のボットやワークスペースなど）。",
   "plugins.channels.surface.anotherConnectionAction": "追加…",
