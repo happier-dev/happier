@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactElement, ReactNode } from 'react';
+import { useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 
 import type { HappierUiTheme } from '../../environment/types.js';
@@ -90,6 +90,10 @@ export type HappierInputFieldProps<Value> = Readonly<{
   theme: HappierUiTheme;
 }>;
 
+function sameTextList(left: unknown, right: unknown): boolean {
+  return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((item, index) => item === right[index]);
+}
+
 /**
  * One typed field, drawn the same wherever it appears: an Action's form, a Workflow's inputs,
  * a widget's setup and a plugin's public `Form`. It picks the control from the field (text,
@@ -100,6 +104,10 @@ export type HappierInputFieldProps<Value> = Readonly<{
 export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): ReactElement {
   const { field, theme } = props;
   const presentation = resolveHappierActionFieldPresentation<Value>(field, props.value, props.selection);
+  // A list's value has no place for the separator just typed, so the text stays as typed while it still means that value.
+  const [typedList, setTypedList] = useState<string | null>(null);
+  const keepsTypedList = typedList !== null && presentation.kind === 'text' && field.widget === 'text_list'
+    && sameTextList(presentation.parseText(typedList), presentation.parseText(presentation.value));
   const title = field.prompt ?? field.title;
   const label = presentation.kind === 'text' && presentation.unitLabel ? `${title} (${presentation.unitLabel})` : title;
   const spokenLabel = props.accessibilityReading === undefined ? label : `${label}: ${props.accessibilityReading}`;
@@ -272,12 +280,15 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
         placeholder={field.placeholder}
         required={field.required}
         disabled={disabled}
-        value={presentation.value}
+        value={keepsTypedList ? typedList : presentation.value}
         secure={presentation.secure}
         keyboardType={presentation.keyboardType}
         multiline={presentation.multiline}
         theme={theme}
-        onChangeText={(text) => props.onChange(presentation.parseText(text))}
+        onChangeText={(text) => {
+          if (field.widget === 'text_list') setTypedList(text);
+          props.onChange(presentation.parseText(text));
+        }}
       />
     );
   }

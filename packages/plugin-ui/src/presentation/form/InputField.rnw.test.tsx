@@ -41,6 +41,36 @@ describe('a confidential field the host declares multiline', () => {
   });
 });
 
+describe('a list typed into one text field', () => {
+  it.each([
+    { separator: undefined, typed: '22, 8088', items: ['22', '8088'] },
+    { separator: 'newline' as const, typed: 'a.example\nb.example', items: ['a.example', 'b.example'] },
+  ])('keeps the separator while the next item is typed ($typed)', async ({ separator, typed, items }) => {
+    const changes = vi.fn();
+    let replace: (next: readonly string[]) => void = () => {};
+    function Ports() {
+      const [value, setValue] = useState<unknown>([]);
+      replace = setValue;
+      return <HappierInputField field={{ path: 'ports', title: 'Ports', widget: 'text_list', ...(separator ? { listSeparator: separator } : {}) }}
+        value={value} onChange={next => { changes(next); setValue(next); }} frame="none" theme={theme} testID="ports" />;
+    }
+    const view = mountThroughReactNativeWeb(<Ports />);
+    try {
+      const box = () => view.container.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea')!;
+      const write = (text: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box()), 'value')!.set!.call(box(), text);
+        box().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      for (const key of typed) await write(box().value + key);
+      expect(box().value).toBe(typed);
+      expect(changes).toHaveBeenLastCalledWith(items);
+      // A value from outside replaces what was typed.
+      await act(async () => replace(['443']));
+      expect(box().value).toBe('443');
+    } finally { view.unmount(); }
+  });
+});
+
 describe('one typed field decides how a fixed choice is drawn, for every form', () => {
   it('keeps an authored short select segmented when it declares a placeholder', async () => {
     const render = (value?: string) => <HappierInputField field={{ ...metric, placeholder: 'Choose a metric' }}
