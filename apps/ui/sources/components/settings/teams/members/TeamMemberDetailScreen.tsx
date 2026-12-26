@@ -45,7 +45,7 @@ import { isTeamHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runt
 import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
 import { getTeamMembersSnapshot, teamMembersQueryKey } from '@/sync/store/teams/teamsSnapshots';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 
 import { TeamSection } from '../TeamSection';
@@ -105,7 +105,7 @@ const TeamMemberLoadingHeader = React.memo(function TeamMemberLoadingHeader(prop
             meta={[
                 { key: 'role', text: teamRoleLabel('member'), pending: true },
                 { key: 'joined', text: t('teams.members.joined', {
-                    when: formatCalendarDate(REPRESENTATIVE_JOINED_AT, getPreferredLanguage()),
+                    when: formatCalendarDate(REPRESENTATIVE_JOINED_AT, undefined),
                 }), pending: true },
                 // The exact Team and Home, as the person's header says them.
                 props.teamName !== null
@@ -651,7 +651,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                     {
                         key: 'joined',
                         text: t('teams.members.joined', {
-                            when: formatCalendarDate(membership.joinedAt, getPreferredLanguage()),
+                            when: formatCalendarDate(membership.joinedAt, undefined),
                         }),
                     },
                     ...(managedBy ? [{ key: 'managed', testID: 'team-member-managed-by', text: managedBy }] : []),

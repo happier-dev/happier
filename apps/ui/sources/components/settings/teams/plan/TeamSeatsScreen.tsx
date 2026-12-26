@@ -293,7 +293,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
                   }
                   title={who.name}
                   subtitle={t('teams.billing.guestSince', {
-                    date: formatCalendarDate(membership.joinedAt, getPreferredLanguage()),
+                    date: formatCalendarDate(membership.joinedAt, undefined),
                   })}
                   mode="info"
                   showChevron={false}

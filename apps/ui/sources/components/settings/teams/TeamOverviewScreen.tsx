@@ -1,3 +1,4 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
@@ -257,7 +258,7 @@ const TeamAttentionSection = React.memo(function TeamAttentionSection(
   if (props.items.length === 0) return null;
   const seats = props.seats;
   const price = shownTeamSeatPrice(seats);
-  const seatPrice = price ? formatMinorAmount(price.amountMinor, price.currency, getPreferredLanguage()) : null;
+  const seatPrice = price ? formatMinorAmount(price.amountMinor, price.currency, getAppFormattingLocale()) : null;
   return (
     <ItemGroup
       title={t('homeGovernance.overviewPage.attention')}

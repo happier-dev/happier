@@ -3,7 +3,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { fetchHomeEconomicsOverview } from '@/sync/api/home/apiHomeEconomics';
@@ -43,7 +43,7 @@ export function HomeEconomicsGlance(props: Readonly<{ context: HomeAdministratio
             key: 'paying',
             label: t('homeGovernance.economics.colPaying'),
             // A Home that does not count them yet shows a dash, as the statement does for a figure it cannot give.
-            value: paying !== undefined ? formatWithCachedNumberFormatter(paying, getPreferredLanguage())
+            value: paying !== undefined ? formatWithCachedNumberFormatter(paying, undefined)
                 : read === null ? pending : '\u2014',
         },
         statementFact('operating-profit', t('homeGovernance.economics.operatingProfit')),

@@ -275,7 +275,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
     const readyFacts = issued ? teamInvitationReadyFacts({
         sent: deliveryResult?.status === 'sent',
         recipientMask: issued.invitation.recipientEmailMask,
-        expires: formatCalendarDate(issued.invitation.expiresAt, getPreferredLanguage()),
+        expires: formatCalendarDate(issued.invitation.expiresAt, undefined),
     }) : '';
     const footer = !canManageInvitations ? null : issued ? (
         <TeamInvitationReadyFooter busy={retryingDelivery} onAnother={startAnother} onDone={done} />

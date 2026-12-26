@@ -6,7 +6,7 @@ import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeS
 import type { ManagedMachineIncludedHoursV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import type { ManagedAsleepHours } from '@/sync/domains/pending/managedWakeProjection';
 import type { ManagedReceiptFact } from './managedMachineDisplay';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatCalendarDate, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 export type CloudComputerSource = CloudComputerOfferV1['sources'][number];
@@ -17,7 +17,7 @@ export type RunningCloudComputer = Readonly<{ managedId: string; teamId?: string
 
 /** Hours as the plan counts them. Rounded down, so nobody is told of an hour they don't have. */
 export function formatCloudComputerHours(millicredits: number): string {
-    return formatWithCachedNumberFormatter(Math.floor(millicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * 10) / 10, getPreferredLanguage(),
+    return formatWithCachedNumberFormatter(Math.floor(millicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * 10) / 10, undefined,
         { maximumFractionDigits: 1 });
 }
 
@@ -25,7 +25,7 @@ export function formatCloudComputerHours(millicredits: number): string {
 export function formatCloudComputerHoursReset(nowMs: number): string {
     const now = new Date(nowMs);
     // Noon keeps the calendar day the same in the person's own time zone.
-    return formatCalendarDate(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 12), getPreferredLanguage(), nowMs);
+    return formatCalendarDate(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 12), undefined, nowMs);
 }
 
 /** No hours for even a moment of the smallest computer; hours that aren't counted never run out. */
@@ -69,7 +69,7 @@ export function describeCloudComputerHours(funding: ManagedMachineIncludedHoursV
     return [...(payer ? [{ ...paidBy, value: payer }] : []), ...(counted ? [{ ...left,
         value: t('cloudComputers.hoursLeftOf', { left: formatCloudComputerHours(source.availableMillicredits!), total: formatCloudComputerHours(source.includedMillicredits!) }),
         note: [...(rate === 1 ? [] : [rate === 0.5 ? t('cloudComputers.rateHalf')
-            : t('cloudComputers.rateTimes', { times: formatWithCachedNumberFormatter(rate, getPreferredLanguage(), { maximumFractionDigits: 2 }) })]),
+            : t('cloudComputers.rateTimes', { times: formatWithCachedNumberFormatter(rate, undefined, { maximumFractionDigits: 2 }) })]),
             t('cloudComputers.preview')].join(' · ') + (held ? `\n${t('cloudComputers.heldWhileOn')}` : '') }] : [])];
 }
 

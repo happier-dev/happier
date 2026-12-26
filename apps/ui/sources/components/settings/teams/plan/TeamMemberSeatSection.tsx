@@ -1,3 +1,4 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import type { TeamMembershipV1 } from '@happier-dev/protocol/teams';
 
@@ -47,7 +48,7 @@ export const TeamMemberSeatSection = React.memo(function TeamMemberSeatSection(p
   // This member's slice of the pool, from the read the Team's Usage page shows by member; a guest uses their own plan.
   const usage = useTeamPlanRead(context, readTeamUsage, !guest);
   const price = shownTeamSeatPrice(seats.value);
-  const seatPrice = price ? formatMinorAmount(price.amountMinor, price.currency, getPreferredLanguage()) : null;
+  const seatPrice = price ? formatMinorAmount(price.amountMinor, price.currency, getAppFormattingLocale()) : null;
   const name = resolveAccountDisplayName({
     profile: membership.account, accountId: membership.accountId, viewerAccountId: context.scope.accountId,
   }).name;

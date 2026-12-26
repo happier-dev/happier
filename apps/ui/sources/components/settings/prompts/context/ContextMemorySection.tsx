@@ -1,3 +1,4 @@
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -84,7 +85,7 @@ export const ContextMemorySection = React.memo(function ContextMemorySection(pro
     const [budgetOpen, setBudgetOpen] = React.useState(false);
     const maxChars = entry?.maxChars;
     const budgetItems = React.useMemo(() => promptStackBudgetChoices(maxChars, {
-        everything: t('contextPages.load.everything'), words: count => t('contextPages.load.words', { count: count.toLocaleString() }),
+        everything: t('contextPages.load.everything'), words: count => t('contextPages.load.words', { count: formatWithCachedNumberFormatter(count) }),
     }).map(choice => ({ ...choice, disabled: props.disabled })), [maxChars, props.disabled]);
     const selectedBudget = budgetItems.find(choice => choice.maxChars === (maxChars ?? null))?.id ?? 'all';
     const body = (

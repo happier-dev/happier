@@ -3,7 +3,7 @@ import type { HomeComputeProviderV1, HomeComputeSizeV1 } from '@happier-dev/prot
 import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
 
 import { managedSizeDimensions } from '@/components/settings/machines/managed/managedConfigurationPresentation';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 
@@ -37,7 +37,7 @@ export function formatHomeComputeUsd(usd: number): string {
 }
 
 export function formatHomeComputeHours(hours: number): string {
-  return formatWithCachedNumberFormatter(Math.round(hours * 10) / 10, getPreferredLanguage());
+  return formatWithCachedNumberFormatter(Math.round(hours * 10) / 10, undefined);
 }
 
 /** What the month cost here, from the entry's rate; null without one. */

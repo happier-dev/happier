@@ -23,7 +23,7 @@ import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes
 import { isTeamLegacyCredentialRefusalV1, type TeamDirectoryGroupPageV1 } from '@happier-dev/protocol/teams';
 import { identityAdministrationFailure, identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
@@ -62,7 +62,7 @@ function formatTimestamp(value: string | null): string {
     if (value === null) return t('teams.authentication.directory.never');
     const timestamp = new Date(value);
     if (!Number.isFinite(timestamp.getTime())) return t('teams.authentication.directory.unknown');
-    return formatWithCachedDateTimeFormatter(timestamp, getPreferredLanguage(), {
+    return formatWithCachedDateTimeFormatter(timestamp, undefined, {
         dateStyle: 'medium',
         timeStyle: 'short',
     });

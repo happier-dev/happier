@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter, LOCAL_DATE_TIME_FIELDS } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { ActionFailureCauseV1Schema, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -111,7 +112,7 @@ export function readConnectedServiceRuntimeCooldownResetAtMs(error: unknown): nu
 
 function formatResetAt(error: unknown): string {
     const resetAtMs = readConnectedServiceRuntimeCooldownResetAtMs(error);
-    return resetAtMs === null ? t('connectedServices.errors.unknownResetTime') : new Date(resetAtMs).toLocaleString();
+    return resetAtMs === null ? t('connectedServices.errors.unknownResetTime') : formatWithCachedDateTimeFormatter(resetAtMs, undefined, LOCAL_DATE_TIME_FIELDS);
 }
 
 /**

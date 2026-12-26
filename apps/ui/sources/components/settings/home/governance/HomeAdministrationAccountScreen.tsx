@@ -42,7 +42,7 @@ import {
     signOutHomeAccountEverywhere,
     type HomeGovernanceMutationOutcome,
 } from '@/sync/ops/home/homeGovernanceOperations';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 
 import { HomeActivityRow } from './HomeAdministrationActivityScreen';
@@ -350,7 +350,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                 <Item
                     testID="home-account-created"
                     title={t('homeGovernance.person.created')}
-                    detail={formatCalendarDate(detail.createdAt, getPreferredLanguage(), now)}
+                    detail={formatCalendarDate(detail.createdAt, undefined, now)}
                     mode="info"
                     showChevron={false}
                 />

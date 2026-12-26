@@ -1,6 +1,6 @@
 import { OTHER_COMPUTER_SIGN_IN_METHOD_V1, type AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
 
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 
 function describeSignInMethod(method: string | null): string | null {
@@ -37,7 +37,7 @@ export function nameListedAccountSignIn(signIns: readonly AccountSignIn[], id: s
     if (!signIn) return null;
     const readName = (row: AccountSignIn) => describeAccountSignIn(row, row.machineId ? machineNames[row.machineId] : undefined).name?.trim() || null;
     const name = readName(signIn);
-    const date = formatCalendarDate(signIn.createdAt, getPreferredLanguage());
+    const date = formatCalendarDate(signIn.createdAt, undefined);
     const device = !name ? t('settingsAccount.deviceSignIns.unnamedDevice', { date })
         : signIns.some(row => row.id !== id && readName(row) === name)
             ? [name, t('settingsAccount.deviceSignIns.signedInAt', { date })].join(' · ') : name;

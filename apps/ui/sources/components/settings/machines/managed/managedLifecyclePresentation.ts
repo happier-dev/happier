@@ -1,4 +1,4 @@
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { ManagedCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
@@ -258,7 +258,7 @@ export function describeManagedLifecycleState(
           // After a refused Start the state's word and the reason say it; what usually starts it would contradict them.
           : refusal ? undefined : describeAsleepLine(state.wake),
           state.diskDeletionAt === undefined ? undefined : t('managedPower.stoppedDiskDeadline', {
-            date: formatCalendarDate(state.diskDeletionAt, getPreferredLanguage()),
+            date: formatCalendarDate(state.diskDeletionAt, undefined),
           }),
           // The page's notice that its hours are gone carries the date.
           state.deleteAt === undefined || state.wake?.kind === 'hoursGone' ? undefined

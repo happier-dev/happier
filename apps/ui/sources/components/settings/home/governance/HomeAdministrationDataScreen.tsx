@@ -31,7 +31,7 @@ import {
     setHomeSettings,
 } from '@/sync/ops/home/homeGovernanceOperations';
 import { t } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { HomeBackupsSection } from '../runtime/HomeRuntimeSections';
 import { HomeAdministrationSection } from './HomeAdministrationSection';
@@ -93,7 +93,7 @@ function domainEffect(domain: HomeRetentionDomain): string {
 }
 
 function formatCount(value: number): string {
-    return value.toLocaleString();
+    return formatWithCachedNumberFormatter(value);
 }
 
 function dryRunLine(result: HomeRetentionDryRunDomainResultV1 | undefined): string | null {

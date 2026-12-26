@@ -15,7 +15,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { getPreferredLanguage, t, tLoose } from '@/text';
+import { t, tLoose } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { useLocalRelayRuntimeControl } from './useLocalRelayRuntimeControl';
@@ -95,7 +95,7 @@ function formatTimestamp(value: string | null): string {
     const parsed = new Date(value);
     return Number.isNaN(parsed.getTime())
         ? t('personalHome.settings.unknownTimestamp')
-        : formatWithCachedDateTimeFormatter(parsed, getPreferredLanguage(), { dateStyle: 'medium', timeStyle: 'short' });
+        : formatWithCachedDateTimeFormatter(parsed, undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 type PersonalHomeDetailRow = Readonly<{

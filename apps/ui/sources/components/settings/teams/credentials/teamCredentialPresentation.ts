@@ -1,3 +1,4 @@
+import { findCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type {
     TeamCredentialBrokerPlacementV1,
     TeamCredentialRouteV1,
@@ -733,30 +734,15 @@ export function usageRequestMetricLabel(coverage: 'complete' | 'brokered_only'):
  * wrong about when their allowance returns. The month and time are still
  * formatted in the reader's language.
  */
-let cachedLimitResetUtcCtor: typeof Intl.DateTimeFormat | null = null;
-let cachedLimitResetUtcFormatter: Intl.DateTimeFormat | null = null;
-
-function getLimitResetUtcFormatter(): Intl.DateTimeFormat | null {
-    const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.DateTimeFormat : undefined;
-    if (typeof Ctor !== 'function') return null;
-    if (cachedLimitResetUtcCtor !== Ctor || cachedLimitResetUtcFormatter === null) {
-        cachedLimitResetUtcCtor = Ctor;
-        cachedLimitResetUtcFormatter = new Ctor(undefined, {
-            timeZone: 'UTC',
-            month: 'short',
-            day: 'numeric',
-            hour: 'numeric',
-            minute: '2-digit',
-        });
-    }
-    return cachedLimitResetUtcFormatter;
-}
+const LIMIT_RESET_UTC = Object.freeze({
+    timeZone: 'UTC', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+} as const);
 
 export function formatLimitResetUtc(resetsAtUtc: string): string | null {
     const at = Date.parse(resetsAtUtc);
     if (Number.isNaN(at)) return null;
     const date = new Date(at);
-    const formatter = getLimitResetUtcFormatter();
+    const formatter = findCachedDateTimeFormatter(undefined, LIMIT_RESET_UTC);
     return t('teams.credentials.limits.resetsUtc', {
         when: formatter ? formatter.format(date) : date.toISOString(),
     });
