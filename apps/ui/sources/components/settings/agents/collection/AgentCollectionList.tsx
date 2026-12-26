@@ -621,14 +621,12 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
             {customAcpRoute?.kind === 'draft' ? <CustomAcpDraftRow /> : null}
             {emptyRow}
             {groups.map((group) => group.rows.length > 0 ? (
-                // The purpose line names the chosen Machine, so its sections don't repeat it (R6, p4).
                 <ItemGroup key={group.key}
-                    title={machineLabel && group.key === 'onMachine' ? (offline ? t('machineDetailPage.offline') : t('capabilities.agentsHome.readyTitle'))
-                        : machineLabel && group.key === 'available' ? t('capabilities.agentsHome.addMoreTitle') : group.title}
+                    title={machineLabel && group.key === 'available' ? t('capabilities.agentsHome.addMoreTitle') : group.title}
                     description={machineLabel && group.key === 'available'
                         ? t('capabilities.agentsHome.addMoreOnMachine', { machine: machineLabel }) : undefined}>
                     {group.key === 'waiting'
-                        // Still being checked: held as cells at a cell's size, never listed under Ready.
+                        // Still being checked: held as cells at a cell's size.
                         ? <CardGridSheet testID="settings-agents-collection.grid.waiting" cells={[]} waiting={group.rows.length} />
                         : <CardGridSheet testID={`settings-agents-collection.grid.${group.key}`} cells={group.rows.map(gridCellOf)} />}
                 </ItemGroup>
