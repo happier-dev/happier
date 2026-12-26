@@ -12,6 +12,8 @@ import type { Prisma } from '@prisma/client';
 import { applyPendingSessionStateChange } from './applyPendingSessionStateChange';
 import { emitPendingChanged } from './publishPendingMutation';
 import { readSessionFollowWakeCoalescingSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { PendingRequestedActionV1StoredSchema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { RETURNED_CONDITIONAL_STEER_REASON } from './selectPendingProviderInvocation';
 
 export function readPendingFollowWakeCoalescingSource(inputAdmissionReceipt: unknown): string | undefined {
     return readSessionFollowWakeCoalescingSourceV1(readStoredSessionInputAdmissionReceipt(inputAdmissionReceipt)?.followDeliveryV1);
@@ -103,11 +105,22 @@ export async function settleEndedRunnerPendingClaims(binding: SessionPublisherBi
 export async function moveWaitingInputsToMachineInTx(tx: Tx, target: SessionInputMachineTargetV1): Promise<void> {
     const waiting = await tx.sessionPendingMessage.findMany({
         where: { sessionId: target.sessionId, targetExecutionRunId: null, status: 'queued', deliveryState: null },
-        select: { id: true, inputAdmissionReceipt: true },
+        select: { id: true, inputAdmissionReceipt: true, requestedAction: true },
     });
     for (const row of waiting) {
         const receipt = placeInputAdmissionReceipt(row.inputAdmissionReceipt, target);
-        if (receipt) await tx.sessionPendingMessage.update({ where: { id: row.id }, data: { inputAdmissionReceipt: receipt }, select: { id: true } });
+        const action = PendingRequestedActionV1StoredSchema.safeParse(row.requestedAction);
+        // The source turn is gone. Keep its waiting conditional steers on their own turns
+        // at the destination, with their original request and position intact.
+        const waitForOwnTurn = action.success && action.data.kind === 'steer_if_active';
+        if (receipt || waitForOwnTurn) await tx.sessionPendingMessage.update({
+            where: { id: row.id },
+            data: {
+                ...(receipt ? { inputAdmissionReceipt: receipt } : {}),
+                ...(waitForOwnTurn ? { deliveryBlockedReason: RETURNED_CONDITIONAL_STEER_REASON } : {}),
+            },
+            select: { id: true },
+        });
     }
 }
 

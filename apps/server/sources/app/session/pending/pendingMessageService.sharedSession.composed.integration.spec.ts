@@ -680,7 +680,7 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     };
 
-    const createCurrentPendingPublisher = async (params: { accountId: string; sessionId: string; socket?: object }) => {
+    const createCurrentPendingPublisher = async (params: { accountId: string; sessionId: string; socket?: object; installationId?: string }) => {
         const runtimeActivity = await db.session.findUniqueOrThrow({
             where: { id: params.sessionId },
             select: {
@@ -690,7 +690,11 @@ describe("pendingMessageService (shared sessions)", () => {
             },
         });
         const machineId = `machine-${randomUUID()}`;
-        await db.machine.create({ data: { id: machineId, accountId: params.accountId, metadata: "{}" } });
+        await db.machine.create({ data: { id: machineId, accountId: params.accountId, metadata: "{}",
+            ...(params.installationId ? { installationId: params.installationId,
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1 } : {}),
+        } });
         await db.accessKey.create({
             data: { accountId: params.accountId, machineId, sessionId: params.sessionId, data: "encrypted" },
         });
@@ -3126,6 +3130,85 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await settlePendingInputAdmission({ ...mutation, publisherAuthority, decision: {
             kind: "admit", finalContent: { t: "encrypted", c: "admitted-edited" }, requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "B".repeat(43) },
         } })).toMatchObject({ ok: true, result: { status: "accepted" } });
+    });
+
+    it.each(["plain", "encrypted"] as const)("rejoins the %s returned steer in order after the Session moves computers", async (mode) => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+        await getOrCreateServerIdentityId();
+        const owner = await createAccount("returned-steer-move-owner");
+        const session = await createSession(owner.id);
+        const scope = { actorUserId: owner.id, sessionId: session.id };
+        await db.session.update({ where: { id: session.id }, data: { encryptionMode: mode === "plain" ? "plain" : "e2ee" } });
+        const binding = { accountId: owner.id, sessionId: session.id };
+        const source = await createCurrentPendingPublisher({ ...binding, installationId: randomUUID() });
+        const activity = await source.presence.publishSnapshot({
+            socket: source.socket, binding: source, completeSnapshot: { state: "active", activeCount: 1 },
+        });
+        expect(activity.status).toBe("applied");
+        const admission = buildTrustedHostSessionInputAdmissionV1("ui");
+        const meta = { happierInputRequestV1: admission.request, [SESSION_MESSAGE_PROVENANCE_META_KEY]: admission.provenance };
+        const ids = ["q1", "q2", "fresh"];
+        const enqueue = (localId: string, machineId: string) => enqueuePendingMessage({
+            ...scope, localId, targetMachineId: machineId, requestedAction: { v: 1, kind: "steer_if_active" },
+            content: mode === "plain"
+                ? { t: "plain", v: { role: "user", content: { type: "text", text: localId }, meta } }
+                : { t: "encrypted", c: `request-${localId}` },
+        });
+        const settle = async (publisherAuthority: typeof source, claim: Awaited<ReturnType<typeof materializeNextPendingMessage>>) => {
+            if (!claim.ok || !claim.didMaterialize || !claim.message.inputAdmissionReceipt || !claim.message.localId) {
+                throw new Error("Missing Pending claim");
+            }
+            const { localId, inputAdmissionReceipt } = claim.message;
+            const finalContent = claim.message.seq !== null ? claim.message.content
+                : mode === "plain" ? { t: "plain" as const, v: {
+                    role: "user", content: { type: "text", text: localId }, meta: {
+                        ...withSessionInputAuthorityV1(meta, settleSessionInputRequestV1({ request: admission.request,
+                            currentSessionPermissionCeiling: "default", inputAdmissionReceipt })),
+                        [SESSION_MESSAGE_PROVENANCE_META_KEY]: settleSessionMessageProvenanceV1({ request: admission.request,
+                            requestedProvenance: admission.provenance, inputAdmissionReceipt }),
+                    },
+                } } : { t: "encrypted" as const, c: `admitted-${localId}` };
+            return settlePendingInputAdmission({ ...scope, publisherAuthority, localId, decision: { kind: "admit", finalContent } });
+        };
+        for (const localId of ids.slice(0, 2)) {
+            const result = await enqueue(localId, source.machineId);
+            expect(result.ok, JSON.stringify(result)).toBe(true);
+        }
+        const claim = await materializeNextPendingMessage({
+            ...scope, publisherAuthority: source, foregroundState: "active_steerable", deliveryTiming: "after_runtime_idle",
+        });
+        expect(claim).toMatchObject({ ok: true, didMaterialize: true, message: {
+            localId: "q1", providerAction: "steer", inputAdmissionReceipt: { admittedTarget: { machineId: source.machineId } },
+        } });
+        await expect(settle(source, claim)).resolves.toMatchObject({ ok: true, result: { status: "accepted" } });
+        await expect(blockPendingDelivery({ ...scope, publisherAuthority: source, localId: "q1", reason: "conditional_steer_unavailable" }))
+            .resolves.toMatchObject({ ok: true, didUpdate: true });
+        const destination = await createCurrentPendingPublisher({ ...binding, installationId: randomUUID() });
+        const fresh = await enqueue("fresh", destination.machineId);
+        expect(fresh.ok, JSON.stringify(fresh)).toBe(true);
+
+        for (const localId of ids) {
+            const next = await materializeNextPendingMessage({ ...scope, publisherAuthority: destination });
+            expect(next).toMatchObject({ ok: true, didMaterialize: true, message: {
+                localId, providerAction: "send", inputAdmissionReceipt: { admittedTarget: { machineId: destination.machineId } },
+            } });
+            await expect(settle(destination, next)).resolves.toMatchObject({
+                ok: true, result: { status: localId === "q1" ? "alreadyAccepted" : "accepted" },
+            });
+            await expect(resolveAcceptedPendingDelivery({ ...scope, publisherAuthority: destination, localId }))
+                .resolves.toMatchObject({ ok: true, didResolve: true });
+            if (localId === "q1") {
+                // The destination is still answering Q1. Q2 was waiting for the
+                // source's active turn and must have its own turn here.
+                await expect(materializeNextPendingMessage({
+                    ...scope, publisherAuthority: destination, foregroundState: "active_steerable",
+                })).resolves.toMatchObject({ ok: true, didMaterialize: false, pendingCount: 2 });
+            }
+        }
+        await expect(materializeNextPendingMessage({ ...scope, publisherAuthority: destination }))
+            .resolves.toMatchObject({ ok: true, didMaterialize: false, pendingCount: 0 });
+        const history = await db.sessionMessage.findMany({ where: { sessionId: session.id }, orderBy: { seq: "asc" }, select: { localId: true } });
+        expect(history.map(row => row.localId)).toEqual(ids);
     });
 
     it.each(["plain", "plain with historical missing retry evidence", "plain without admission provenance", "plain without equality provenance", "encrypted"] as const)("retains %s main input custody after a lost admission ACK until provider settlement", async (scenario) => {

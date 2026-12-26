@@ -458,12 +458,24 @@ export function projectSessionInputAdmissionReceipt(
 }
 
 /**
- * Whether two stored receipts are the same admission. Who asked for a start is written on a waiting message each time a
- * person sends it again, so it can differ from what the conversation already keeps for that message.
+ * Whether two stored receipts carry the same input admission. A waiting input can follow its Session to another
+ * computer, and the person asking to start it can change. Publisher authority is checked against the current placement.
  */
 export function isSameSessionInputAdmission(existing: SessionInputAdmissionReceiptV1 | null, current: SessionInputAdmissionReceiptV1 | null): boolean {
-    const admitted = (receipt: SessionInputAdmissionReceiptV1 | null) => receipt
-        && { ...receipt, startAskedByOwner: undefined, embedVisitorMayStartComputer: undefined };
+    const admitted = (receipt: SessionInputAdmissionReceiptV1 | null) => {
+        if (!receipt) return null;
+        const { admittedTarget, ...admission } = receipt;
+        return {
+            ...admission,
+            startAskedByOwner: undefined,
+            embedVisitorMayStartComputer: undefined,
+            admittedTarget: admittedTarget && {
+                homeId: admittedTarget.homeId,
+                accountId: admittedTarget.accountId,
+                sessionId: admittedTarget.sessionId,
+            },
+        };
+    };
     return isDeepStrictEqual(admitted(existing), admitted(current));
 }
 

@@ -3,7 +3,7 @@ import { readSessionMachineDriveRefusalInTx, type EffectiveSessionAccess } from 
 import type { Tx } from "@/storage/inTx";
 import { projectSessionAccessCapabilitiesV1, SessionMessagesPageV1Schema, SessionExternalShareableMessagesPageV1Schema, SessionInputAdmissionReceiptV1Schema } from "@happier-dev/protocol";
 import { UpdateBodySchema } from "@happier-dev/protocol/updates";
-import { buildSessionInputAdmissionReceipt, readStoredSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, projectSessionInputAdmissionReceipt,
+import { buildSessionInputAdmissionReceipt, readStoredSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameSessionInputAdmissionIssuer, projectSessionInputAdmissionReceipt,
     readStoredCommittedSessionInputMachineTarget } from "./sessionInputAdmission";
 import { buildNewMessageUpdate, buildMessageUpdatedUpdate } from "@/app/events/eventPayloadBuilders";
 import { serializePendingMaterializedMessage } from '@/app/session/pending/serializePendingMaterializedMessage';
@@ -14,6 +14,25 @@ const access: EffectiveSessionAccess = {
 };
 
 describe("Session input admission constraints", () => {
+    const admittedTarget = {
+        homeId: 'home', accountId: 'owner', sessionId: 'session', machineId: 'source', installationId: 'source-install',
+    };
+
+    it.each([
+        ['the same placement', admittedTarget, true],
+        ['a moved placement', { ...admittedTarget, machineId: 'target', installationId: 'target-install' }, true],
+        ['another Home', { ...admittedTarget, homeId: 'other-home' }, false],
+        ['another Account', { ...admittedTarget, accountId: 'other-account' }, false],
+        ['another Session', { ...admittedTarget, sessionId: 'other-session' }, false],
+        ['an unbound receipt', undefined, false],
+    ] as const)('compares a bound receipt to %s', (_label, target, same) => {
+        const input = { issuer: 'authenticatedAccount' as const, access };
+        const beforeMove = buildSessionInputAdmissionReceipt({ ...input, admittedTarget });
+        const current = buildSessionInputAdmissionReceipt({ ...input, ...(target ? { admittedTarget: target } : {}) });
+        expect(isSameSessionInputAdmission(beforeMove, current)).toBe(same);
+        expect(isSameSessionInputAdmission(current, beforeMove)).toBe(same);
+    });
+
     it('retains a Home-hosted Session target for input and refuses a retargeted or mixed placement', () => {
         const target = { kind: 'home', homeId: 'home', accountId: 'owner', sessionId: 'hosted' };
         const row = { id: 'hosted', accountId: 'owner', archivedAt: null, runtimeMachineTarget: target };
