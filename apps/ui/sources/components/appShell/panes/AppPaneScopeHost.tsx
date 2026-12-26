@@ -278,7 +278,7 @@ function DetailsBesideSideColumn(props: Readonly<{ pluginId: string | null; chil
 
 const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Readonly<{ paneAdapter: ResolvedPaneAdapter | null }>) => {
     const enclosingNavigationBinding = usePluginSurfaceDestinationNavigationBinding();
-    const { dispatch, getReadState, right, bottom, detailsOverlay, detailsOpen, detailsOverlayOpen, detailsOpenedFrom, mainHidden, overlayFocusReturnOwner } = useAppPaneContext(value => ({
+    const { dispatch, getReadState, right, bottom, detailsOverlay, detailsOpen, detailsOverlayOpen, detailsOpenedFrom, mainHidden, overlayFocusReturnOwner, terminalPageActive } = useAppPaneContext(value => ({
         dispatch: value.dispatch,
         getReadState: value.getReadState,
         right: value.state.scopes[props.scopeId]?.right,
@@ -291,6 +291,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         detailsOpenedFrom: value.state.scopes[props.scopeId]?.details.openedFrom ?? null,
         mainHidden: value.state.scopes[props.scopeId]?.mainHidden === true,
         overlayFocusReturnOwner: value.overlayFocusReturnOwner,
+        terminalPageActive: value.state.activeTerminalPageScopeId === props.scopeId,
     }));
     const pane = useAppPaneScope(props.scopeId, () => null);
     const openPaneWindow = useOpenPaneDestinationWindow();
@@ -326,9 +327,11 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
     const destinationDetails = props.destinationDetails;
     const destinationOwnsDetails = destinationDetails !== undefined;
     const presentDetailsOverlay = detailsPaneEnabled && detailsOverlayOpen;
-    const effectiveDetailsOpen = props.selectedPaneTabKey === undefined && (arrangement === 'editor' || presentDetailsOverlay || (destinationOwnsDetails
+    const keepDetailsMounted = props.selectedPaneTabKey === undefined && (arrangement === 'editor' || presentDetailsOverlay || (destinationOwnsDetails
         ? destinationDetails !== null
         : detailsPaneEnabled ? detailsOpen : false));
+    // The full-screen Terminal takes the phone page while Details keeps the open editor mounted.
+    const effectiveDetailsOpen = keepDetailsMounted && (besidePage || !terminalPageActive);
     const mainHiddenPreference = mainHidden;
     const resolveMainHidden = React.useCallback((layout: ResolvedPaneLayout) => (
         props.mainColumn !== undefined && mainHiddenPreference && layout.kind !== 'single'
@@ -699,7 +702,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
                 </RetainedPanelSurface>
             </>
         )
-        : effectiveDetailsOpen
+        : keepDetailsMounted
             ? renderBuiltinPane({
                 adapter: detailsPaneBuiltinAdapter,
                 selectedDestination: null,

@@ -13,6 +13,7 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installSessionDetailsPanelNonRnModuleMocks } from '@/components/sessions/panes/sessionDetailsPanelNonRnModuleMocks';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
+import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
 import type { SelectedPaneDestinationV1 } from '@/components/appShell/panes/model/selectedPaneDestination';
 import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, WidgetAreaLayoutV1Schema } from '@happier-dev/protocol/widgets';
 
@@ -86,11 +87,14 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-async function renderProject(page: 'context' | 'overview' = 'context') {
+async function renderProject(
+    page: 'context' | 'overview' | 'code' = 'context',
+    surface?: React.ComponentProps<typeof ProjectDetailScreen>['surface'],
+) {
     await act(async () => root.render(<runtime.Wrapper>
         <DestinationInstanceHost tabId="fixture-project" ref={{ kind: 'project', params: { id: 'wr_1', serverId: runtime.serverId } }}
             pathname="/projects/wr_1" focused visible stackOwned>
-            <ProjectDetailScreen workspaceRefId="wr_1" serverId={runtime.serverId} page={page} />
+            <ProjectDetailScreen workspaceRefId="wr_1" serverId={runtime.serverId} page={page} surface={surface} />
         </DestinationInstanceHost>
     </runtime.Wrapper>));
 }
@@ -122,6 +126,22 @@ function restoreRightPane(right: Readonly<{
 }
 
 describe('Project companion pane dismissal in the DOM', () => {
+    it('shows the phone Terminal while retaining an open Project file', async () => {
+        await renderProject('code');
+        await act(async () => runtime.pane.openDetailsTab(createWorkspaceFileDetailsTab('index.html'), { intent: 'pinned' }));
+        expect(element('multi-pane-details-modal').getAttribute('aria-modal')).toBe('true');
+        const fileColumn = element('multi-pane-details-overlay');
+
+        await renderProject('code', 'terminal');
+        expect(element('project-terminal-screen')).toBeTruthy();
+        expect(container.querySelector('[data-testid="multi-pane-details-modal"]')).toBeNull();
+        expect(element('multi-pane-details-parked').getAttribute('aria-hidden')).toBe('true');
+
+        await renderProject('code');
+        expect(element('multi-pane-details-modal').getAttribute('aria-modal')).toBe('true');
+        expect(element('multi-pane-details-overlay')).toBe(fileColumn);
+    });
+
     it.each(['git', 'files'])('lands on the phone Project without the restored %s sheet, then opens it explicitly', async (tabId) => {
         restoreRightPane({ isOpen: true, activeTabId: tabId, selectedDestination: { kind: 'builtin', id: tabId } });
         await renderProject('overview');
