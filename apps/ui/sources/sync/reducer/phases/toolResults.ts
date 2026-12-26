@@ -1,5 +1,6 @@
 import type { TracedMessage } from '../reducerTracer';
 import type { ReducerState } from '../reducer';
+import { isStreamingToolResultMessage } from '../helpers/streamingToolResult';
 import { applyToolResultUpdateToReducerMessage } from '../helpers/applyToolResultUpdateToReducerMessage';
 import { bufferOrphanToolResult } from '../helpers/orphanToolResults';
 import type { ToolResultUpdate } from '../helpers/toolResultUpdateTypes';
@@ -77,7 +78,7 @@ export function runToolResultsPhase(params: Readonly<{
                             state,
                             toolUseId: c.tool_use_id,
                             result: {
-                                key: `${msg.id}:${contentIndex}`,
+                                key: `${msg.id}:${contentIndex}:${isStreamingToolResultMessage(msg) ? 0 : 1}`,
                                 createdAt: msg.createdAt,
                                 meta: resultMeta,
                                 toolResult,

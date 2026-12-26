@@ -1,3 +1,12 @@
+import type { NormalizedMessage } from '../../typesRaw';
+
+// A durable ACP result row can carry progress first and a final result under the same id.
+export function isStreamingToolResultMessage(message: NormalizedMessage): boolean {
+  if (message.role !== 'agent' || message.content.length !== 1) return false;
+  const result = message.content[0];
+  return result?.type === 'tool-result' && coerceStreamingToolResultChunk(result.content) !== null;
+}
+
 export function coerceStreamingToolResultChunk(
   value: unknown
 ): { stdoutChunk?: string; stderrChunk?: string } | null {

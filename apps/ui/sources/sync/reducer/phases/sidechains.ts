@@ -2,6 +2,7 @@ import type { ToolCall } from '../../domains/messages/messageTypes';
 import type { TracedMessage } from '../reducerTracer';
 import type { ReducerMessage, ReducerState } from '../reducer';
 import { getSidechainThinkingMergeCursor, setSidechainThinkingMergeCursor } from '../helpers/mergeCursors';
+import { isStreamingToolResultMessage } from '../helpers/streamingToolResult';
 import { applyToolResultUpdateToReducerMessage } from '../helpers/applyToolResultUpdateToReducerMessage';
 import { selectToolResultSessionMediaMeta } from '@/sync/domains/sessionMedia/sessionMediaMessageMeta';
 import { normalizeThinkingChunk, unwrapThinkingText } from '../helpers/thinkingText';
@@ -38,8 +39,8 @@ export function runSidechainsPhase(params: Readonly<{
         // Skip if we already processed this message (durable stream segments are upserts and must be applied repeatedly).
         if (!isStreamSegment && state.messageIds.has(msg.id)) continue;
 
-        // Mark as processed
-        state.messageIds.set(msg.id, msg.id);
+        // The tracer dedupes progress. Leave the row open for its final result.
+        if (!isStreamingToolResultMessage(msg)) state.messageIds.set(msg.id, msg.id);
         stateChanged = true;
 
         // Get or create the sidechain array for this Task

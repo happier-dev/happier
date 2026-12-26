@@ -61,6 +61,7 @@
 
 import { NormalizedMessage } from '../typesRaw';
 import { isDebugFlagEnabled } from './helpers/debugFlags';
+import { isStreamingToolResultMessage } from './helpers/streamingToolResult';
 import { readStreamSegmentMetaV1 } from './helpers/streamSegmentMeta';
 import { readAcpToolCallSnapshotRevision } from './helpers/toolCallSnapshotRevision';
 
@@ -255,6 +256,7 @@ function getProcessedKey(message: NormalizedMessage): string {
             const thinking = typeof first?.thinking === 'string' ? first.thinking : '';
             return `thinking:${hashStringFNV1a32(thinking)}:${thinking.length}`;
         }
+        if (type === 'tool-result' && isStreamingToolResultMessage(message)) return 'progress';
         if (type === 'tool-call') {
             const revision = readAcpToolCallSnapshotRevision(first?.input);
             if (revision !== null) return `tool:${revision}`;

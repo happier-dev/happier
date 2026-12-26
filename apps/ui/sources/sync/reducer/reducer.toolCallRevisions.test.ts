@@ -63,6 +63,44 @@ describe('transcript reducer stable tool-call revisions', () => {
             .not.toHaveProperty('staleOnly');
     });
 
+    it.each(['main', 'sidechain', 'before call'])('accepts a final result on the same row as progress (%s)', (scope) => {
+        const state = createReducer();
+        const sidechainId = scope === 'sidechain' ? 'parent' : undefined;
+        const call = {
+            ...toolRevision({ name: 'Terminal', input: {}, revision: 1 }),
+            isSidechain: Boolean(sidechainId),
+            sidechainId,
+        };
+        const result = (content: unknown): NormalizedMessage => ({
+            id: 'stable-result-row',
+            localId: 'stable-result-local-id',
+            seq: 8,
+            createdAt: 1_001,
+            role: 'agent',
+            isSidechain: Boolean(sidechainId),
+            sidechainId,
+            content: [{
+                type: 'tool-result', tool_use_id: 'opaque-tool-call-id', content, is_error: false,
+                uuid: 'stable-result-uuid', parentUUID: null,
+            }],
+        });
+        const chunk = result({ stdoutChunk: 'first ', _stream: true, _terminal: true });
+        const final = result({ stdout: 'first last', _terminal: true });
+        const tool = () => {
+            const ids = sidechainId ? state.sidechainToolIdToMessageId : state.toolIdToMessageId;
+            return state.messages.get(ids.get('opaque-tool-call-id')!)?.tool;
+        };
+
+        if (scope !== 'before call') reducer(state, [call]);
+        reducer(state, [chunk]);
+        reducer(state, [chunk]);
+        if (scope !== 'before call') expect(tool()).toMatchObject({ state: 'running', result: { stdout: 'first ' } });
+        reducer(state, [final]);
+        if (scope === 'before call') reducer(state, [call]);
+        expect(tool()).toMatchObject({ state: 'completed', result: { stdout: 'first last' } });
+        expect(reducer(state, [final]).messages).toHaveLength(0);
+    });
+
     it('keeps permission arguments authoritative while advancing ACP revision metadata', () => {
         const state = createReducer();
         const agentState: AgentState = {
