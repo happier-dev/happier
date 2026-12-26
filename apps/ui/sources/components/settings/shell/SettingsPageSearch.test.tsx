@@ -92,6 +92,12 @@ const { storage: storageStore } = await import('@/sync/domains/state/storage');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { localSettingsParse } = await import('@/sync/domains/settings/localSettings');
 const { Item } = await import('@/components/ui/lists/Item');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+await import('@/components/navigation/shell/PhoneMainTabLine');
+
+function withAccount(content: React.ReactElement) {
+    return <InjectedAuthProvider credentials={null} authenticatedDisplay>{content}</InjectedAuthProvider>;
+}
 const initialSettingsCatalogStorage = storageStore.getState();
 
 beforeEach(async () => {
@@ -116,11 +122,11 @@ describe('SettingsPageSearch', () => {
     async function renderSearch() {
         const { SettingsPageSearch } = await import('./SettingsPageSearch');
         const { SettingsShell } = await import('./SettingsShell');
-        return await renderScreen(
+        return await renderScreen(withAccount(
             <SettingsShell><SettingsPageSearch>
                 <Item testID="settings-overview-content" title="overview" />
             </SettingsPageSearch></SettingsShell>,
-        );
+        ));
     }
 
     async function openSearchField(screen: Awaited<ReturnType<typeof renderSearch>>) {
@@ -139,7 +145,20 @@ describe('SettingsPageSearch', () => {
         });
     }
 
-    it('places the phone Side Chat launcher beside search in the Settings title row', async () => {
+    it('keeps the phone main tab controls above Settings while searching', async () => {
+        const screen = await renderSearch();
+        await openSearchField(screen);
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('main-tab-nav-row')).toBeTruthy();
+            expect(screen.findByTestId('main-header-home-line')).toBeTruthy();
+            expect(screen.findByTestId('main-header-action-operations')).toBeTruthy();
+            expect(screen.findByTestId('main-header-account-avatar')).toBeTruthy();
+        });
+        expect(screen.findByTestId('settings-page-search')).toBeTruthy();
+        expect(screen.findByTestId('settings-overview-content')).toBeTruthy();
+    });
+
+    it('keeps the phone Side Chat launcher above search in the main tab row', async () => {
         const { SettingsPageSearch } = await import('./SettingsPageSearch');
         const { SettingsShell } = await import('./SettingsShell');
         const { SideChatLauncherReserveContext, SideChatInFlowLauncherContext, useSideChatTitleRowClaims } =
@@ -152,16 +171,15 @@ describe('SettingsPageSearch', () => {
                 </SideChatInFlowLauncherContext.Provider>
             </SideChatLauncherReserveContext.Provider>;
         }
-        const screen = await renderScreen(<LauncherHost />);
-        expect(screen.findByTestId('settings-page-header-side-chat-reserve')).toBeTruthy();
+        const screen = await renderScreen(withAccount(<LauncherHost />));
+        expect(screen.findByTestId('main-tab-nav-row-side-chat-reserve')).toBeTruthy();
+        expect(screen.findByTestId('settings-page-header-side-chat-reserve')).toBeNull();
         expect(screen.findByTestId('test-side-chat-launcher')).toBeTruthy();
         await openSearchField(screen);
         expect(screen.findByTestId('settings-page-search')).toBeTruthy();
     });
 
-    // Opus visual CHANGES (12-18): the Settings overview's account header, below the title row, took the launcher and
-    // drew it orphaned under "Your account". Only the title row stands in the page's top corner.
-    it('keeps the phone Side Chat launcher in the title row when the page body draws its own header', async () => {
+    it('keeps the phone Side Chat launcher in the top row when the page body draws its own header', async () => {
         const { SettingsPageSearch } = await import('./SettingsPageSearch');
         const { SettingsShell } = await import('./SettingsShell');
         const { PageHeader } = await import('@/components/ui/layout/PageHeader');
@@ -177,20 +195,15 @@ describe('SettingsPageSearch', () => {
                 </SideChatInFlowLauncherContext.Provider>
             </SideChatLauncherReserveContext.Provider>;
         }
-        const screen = await renderScreen(<LauncherHost />);
+        const screen = await renderScreen(withAccount(<LauncherHost />));
         expect(screen.findByTestId('settings-account-header')).toBeTruthy();
         expect(screen.findByTestId('settings-account-header-side-chat-reserve')).toBeNull();
-        const titleRowSlot = screen.findByTestId('settings-page-header-side-chat-reserve');
+        const titleRowSlot = screen.findByTestId('main-tab-nav-row-side-chat-reserve');
         expect(titleRowSlot?.findAll(node => node.props.testID === 'test-side-chat-launcher').length).toBeGreaterThan(0);
         expect(screen.findAllByTestId('settings-page-search-toggle').length).toBeGreaterThan(0);
     });
 
-    // VOICE-VISUAL 12-19: live on a 390 phone the search toggle's hit area was 40 px wide, its trailing side taken by the
-    // launcher's target. Between the toggle's square and the launcher's there is room for both whole 44 px targets.
-    it('leaves the search toggle and the title-row Side Chat launcher each a whole touch target', async () => {
-        const { StyleSheet } = await import('react-native');
-        const { HAPPIER_ICON_BUTTON_SIZE, HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
-        const { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE: target } = await import('@happier-dev/plugin-ui/environment');
+    it('keeps the search and Side Chat touch targets in separate rows', async () => {
         const { SettingsPageSearch } = await import('./SettingsPageSearch');
         const { SettingsShell } = await import('./SettingsShell');
         const { SideChatLauncherReserveContext, SideChatInFlowLauncherContext, useSideChatTitleRowClaims } =
@@ -203,15 +216,13 @@ describe('SettingsPageSearch', () => {
                 </SideChatInFlowLauncherContext.Provider>
             </SideChatLauncherReserveContext.Provider>;
         }
-        const screen = await renderScreen(<LauncherHost />);
-        const slot = screen.findHostByTestId('settings-page-header-side-chat-reserve');
-        expect(slot).toBeTruthy();
-        let row = slot?.parent ?? null;
-        while (row && typeof StyleSheet.flatten(row.props.style)?.gap !== 'number') row = row.parent;
-        const rowGap = StyleSheet.flatten(row?.props.style)?.gap as number;
-        const freeSpace = rowGap + (StyleSheet.flatten(slot?.props.style)?.marginLeft as number);
-        // A finger's title-row control is drawn at the page control height; the launcher at the icon-button square.
-        expect(freeSpace).toBeGreaterThanOrEqual((target - HAPPIER_PAGE_METRICS.controlHeightPx) / 2 + (target - HAPPIER_ICON_BUTTON_SIZE) / 2);
+        const screen = await renderScreen(withAccount(<LauncherHost />));
+        const nav = screen.findHostByTestId('main-tab-nav-row')!;
+        const title = screen.findHostByTestId('settings-page-header')!;
+        expect(nav.findAllByProps({ testID: 'test-side-chat-launcher' })).toHaveLength(1);
+        expect(nav.findAllByProps({ testID: 'settings-page-search-toggle' })).toHaveLength(0);
+        expect(title.findAllByProps({ testID: 'settings-page-search-toggle' }).length).toBeGreaterThan(0);
+        expect(title.findAllByProps({ testID: 'test-side-chat-launcher' })).toHaveLength(0);
     });
 
     // Owner 11-10: Settings is a main screen, its search a magnifier on the title row, opening the field beneath.
@@ -260,14 +271,14 @@ describe('SettingsPageSearch', () => {
 
         // Hosted Settings replaces its selected leaf, not the shared layout/shell.
         await act(async () => {
-            screen.update(<SettingsShell><Item testID="appearance-leaf" title="appearance" /></SettingsShell>);
+            screen.update(withAccount(<SettingsShell><Item testID="appearance-leaf" title="appearance" /></SettingsShell>));
         });
         expect(screen.findByTestId('settings-page-search')).toBeNull();
         expect(screen.findByTestId('appearance-leaf')).toBeTruthy();
         await act(async () => {
-            screen.update(<SettingsShell><SettingsPageSearch>
+            screen.update(withAccount(<SettingsShell><SettingsPageSearch>
                 <Item testID="settings-overview-content" title="overview" />
-            </SettingsPageSearch></SettingsShell>);
+            </SettingsPageSearch></SettingsShell>));
         });
         expect(screen.findByTestId('settings-page-search')?.props.value).toBe('itemDensity');
         expect(screen.findByTestId('settings-page-search.result.setting.appearance.density')).toBeTruthy();

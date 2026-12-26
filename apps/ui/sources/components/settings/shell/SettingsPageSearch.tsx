@@ -11,8 +11,8 @@ import { SettingsQueryResults, useSettingsSearch } from '@/components/settings/s
 import { useSettingsPageSearchQuery } from './SettingsPageSearchContext';
 import { SettingsPageHeader } from './SettingsPageHeader';
 import { CollectionSearchToggle } from '@/components/ui/lists/collection/CollectionList';
-import { useMainScreenSearch } from '@/components/navigation/shell/MainScreenHeader';
-import { NavigationPageTopTaken, NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
+import { PhoneMainScreenLine, useMainScreenSearch } from '@/components/navigation/shell/MainScreenHeader';
+import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -44,11 +44,12 @@ export const SettingsPageSearch = React.memo(function SettingsPageSearch(props: 
     // edge (the pane header's shade), rather than rows sliding under it bare. A live query swaps the body for the
     // windowed results list. The page draws its own title, so no bar above it does.
     return (
-        <NavigationTitleChromeProvider showsTitle={false} pageTopOpen={phone}>
+        <NavigationTitleChromeProvider showsTitle={false}>
         <PaneHeaderScrollScope>
         <View style={styles.page}>
             <View style={styles.searchBand}>
                 <PhonePageBackLine control={null} page />
+                {phone ? <PhoneMainScreenLine /> : null}
                 <NavigationBackChromeProvider control={phone ? phoneBack : inheritedBack}>
                     <SettingsPageHeader
                         testID="settings-page-header"
@@ -76,19 +77,15 @@ export const SettingsPageSearch = React.memo(function SettingsPageSearch(props: 
                 ) : null}
                 <PaneHeaderShade />
             </View>
-            {/* The title row above holds the page's top corner (and the phone Side Chat launcher there): a header the
-                body draws, such as the overview's account block, stands below it (Opus visual CHANGES 12-18). */}
-            <NavigationPageTopTaken taken>
-                {search.active ? (
-                    <SettingsQueryResults
-                        presentation="page"
-                        query={search.normalizedQuery}
-                        testIDPrefix="settings-page-search.result"
-                        emptyTestID="settings-page-search.empty"
-                        onOpen={search.openRoute}
-                    />
-                ) : <ItemList testID="settings-page-body" style={styles.body}>{props.children}</ItemList>}
-            </NavigationPageTopTaken>
+            {search.active ? (
+                <SettingsQueryResults
+                    presentation="page"
+                    query={search.normalizedQuery}
+                    testIDPrefix="settings-page-search.result"
+                    emptyTestID="settings-page-search.empty"
+                    onOpen={search.openRoute}
+                />
+            ) : <ItemList testID="settings-page-body" style={styles.body}>{props.children}</ItemList>}
         </View>
         </PaneHeaderScrollScope>
         </NavigationTitleChromeProvider>

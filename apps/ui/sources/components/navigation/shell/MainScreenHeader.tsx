@@ -43,6 +43,14 @@ const LazyPhoneMainTabLine = retryableLazy(
   () => import('./PhoneMainTabLine').then((module) => ({ default: module.PhoneMainTabLine })),
 );
 
+export function PhoneMainScreenLine() {
+  return (
+    <React.Suspense fallback={null}>
+      <LazyPhoneMainTabLine />
+    </React.Suspense>
+  );
+}
+
 /** Spaces supply their tab inset. The header seats the strip on the same gutter as a column. */
 export function MainScreenHeaderStrip({ children }: Readonly<{ children: React.ReactNode }>) {
   return <View style={{
@@ -211,11 +219,7 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
     <View ref={headRef} style={styles.head}>
       {phone && mainScreen ? <Stack.Screen options={MAIN_SCREEN_BAR} /> : null}
       {/* Every phone main screen opens on the same line: the Home it is on, Activity and the avatar (F2, owner Q4). */}
-      {phone && mainScreen ? (
-        <React.Suspense fallback={null}>
-          <LazyPhoneMainTabLine />
-        </React.Suspense>
-      ) : null}
+      {phone && mainScreen ? <PhoneMainScreenLine /> : null}
       <NavigationPageTopTaken taken={phone && mainScreen}>
       <NavigationLargeTitleProvider largeTitle={phone}>
         <PageHeader
