@@ -2,6 +2,7 @@ import { readDesignHandoff } from './designMessages.js';
 import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { describe, expect, it } from 'vitest';
 
+import { DESIGN_ACTION_IDS, designActionName } from '../actions/designActionIds.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import {
@@ -88,7 +89,7 @@ describe('Draw → Send', () => {
       title: 'Launch card',
       artifactId: 'work-1',
       reference: { kind: 'artifact', serverId: 'home', artifactId: 'work-1' },
-      note: ' Make the headline bigger ',
+      note: ' Which headline reads better? ',
       redesignSessionId: 'preferred-redesign',
       image: { pngBase64: 'iVBORw0KGgo=', title: 'Launch card', revision: 7,
         frames: [{ frameId: 'hero', title: 'Hero', frameRevision: 3 }] },
@@ -110,7 +111,7 @@ describe('Draw → Send', () => {
       delivery: 'configured',
       defaults: { destination: { kind: 'existing', session: 'preferred-redesign' }, delivery: 'compose' },
       input: {
-        text: 'Feedback on "Launch card" (Design Work work-1), revision 7: Make the headline bigger\nFrames: Hero (hero, revision 3).\nMarked areas (x,y width×height in design pixels): 10,20 100×40.\nPropose the change on this design with happier.design/actions/proposals/create. Leave the project’s code as it is.',
+        text: `Feedback on "Launch card" (Design Work work-1), revision 7: Which headline reads better?\nFrames: Hero (hero, revision 3).\nMarked areas (x,y width×height in design pixels): 10,20 100×40.\nIf this asks for a change, propose it on this design with ${designActionName(DESIGN_ACTION_IDS.proposalsCreate)}; if it asks a question, answer it. Leave the project's code as it is.`,
         mediaSource: { kind: 'suppliedImage', pngBase64: 'iVBORw0KGgo=', name: expect.stringContaining('revision 7') },
       },
     });

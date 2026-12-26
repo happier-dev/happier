@@ -236,9 +236,8 @@ export function designMarkupHandoff(
           `Marked areas (x,y width×height in design pixels): ${regions.join('; ')}.`,
         ]
       : []),
-    // A Session that builds this design would otherwise make the change in its code.
     ...(existing && input.artifactId
-      ? [`Propose the change on this design with ${designActionName(DESIGN_ACTION_IDS.proposalsCreate)}. Leave the project’s code as it is.`]
+      ? [`If this asks for a change, propose it on this design with ${designActionName(DESIGN_ACTION_IDS.proposalsCreate)}; if it asks a question, answer it. Leave the project's code as it is.`]
       : []),
   ].join('\n');
   return {
