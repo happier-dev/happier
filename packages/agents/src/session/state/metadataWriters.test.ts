@@ -4,6 +4,7 @@ import * as metadataWriters from './metadataWriters.js';
 import { resolvePermissionIntentFromSessionMetadata } from './metadataReaders.js';
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { snapshotSessionRolesAtSpawnV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 describe('metadataWriters', () => {
@@ -43,7 +44,7 @@ describe('metadataWriters', () => {
   });
 
   it('keeps the Role a Session starts as on another person\'s Machine, without a copy of its text', () => {
-    const roleOf = (start: { roleId?: string }) => {
+    const roleOf = (start: { roleId?: string; initialSessionRolesV1?: SessionRolesV1 }) => {
       const owner = createSessionOwnerMetadataV1({ metadata: metadataWriters.buildScopedSessionBirthMetadata('machine-shared', {
         directory: { kind: 'path', path: '/work/shared' }, ...start }) });
       if (!owner.ok) throw new Error('Invalid birth metadata');
@@ -51,6 +52,11 @@ describe('metadataWriters', () => {
     };
     expect(roleOf({ roleId: 'role-dock-reader' })).toMatchObject({ roleId: 'role-dock-reader', sessionRoles: {} });
     expect(roleOf({})).toBeUndefined();
+    // Started as a Crew, it keeps the members too: that Machine can't add them, and the person's app shows them from here.
+    const crewStart = snapshotSessionRolesAtSpawnV1({ roleId: 'role-dock-reader', roles: {},
+      crew: { source: { kind: 'account' }, rows: [{ rowId: 'builder', label: 'Builder', as: 'session', job: 'Fix blockers' }] },
+      startedCrewRow: { rowId: 'lead', title: 'Release crew', job: 'Lead' } });
+    expect(roleOf({ roleId: 'role-dock-reader', initialSessionRolesV1: crewStart })).toEqual(crewStart);
   });
 
   it.each(['read-only', 'yolo'] as const)('keeps the permission mode %s a Session starts in on another person\'s Machine', permissionMode => {

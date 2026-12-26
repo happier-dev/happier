@@ -1460,7 +1460,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         requesterSettings ??= await account.readSettings();
                     }
                     const projection = createSessionOwnerMetadataV1({ metadata: { ...buildScopedSessionBirthMetadata(root.machineId, {
-                        ...spawnInput, directory: spawnInput.directory, ...(requesterSettings ? { accountSettings: requesterSettings } : {}),
+                        ...spawnInput, directory: spawnInput.directory, initialSessionRolesV1: params.invocation?.admittedSessionRolesV1,
+                        ...(requesterSettings ? { accountSettings: requesterSettings } : {}),
                     }),
                         // Every pool is one account by now. The person's own devices read here which accounts to lend again.
                         ...(spawnInput.connectedServices ? { connectedServices: spawnInput.connectedServices } : {}),

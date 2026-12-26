@@ -1109,6 +1109,10 @@ describe('captured Account Action response decoding', () => {
         const otherMoved = caller === 'another Session than the moved one';
         const moves = caller === 'moved Session' || otherMoved;
         const ownRefused = caller === 'own connected account that needs a new sign-in';
+        // A Crew the person's own app opened; its members are shown from the Session's private facts.
+        const { snapshotSessionRolesAtSpawnV1 } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
+        const crewStart = fullAccess && composer ? snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' },
+            rows: [{ rowId: 'builder', label: 'Builder', as: 'session', job: 'Fix blockers' }] } }) : undefined;
         const startRole = caller === 'changed Role, Restricted access' ? 'reviewer' : caller === 'unchanged Role, Restricted access' ? 'planner' : undefined;
         const ownAccount = caller === 'own connected account' || caller === 'own connected account, Restricted access' || startRole !== undefined || ownRefused;
         const { composeConnectedServiceTeamCredentialBindingIntents } = await import('@/components/sessions/new/modules/connectedServicesNewSessionBindings');
@@ -1230,7 +1234,7 @@ describe('captured Account Action response decoding', () => {
                     ...(unfinishedUpgrade ? {} : { contentRoot: deriveAccountContentRootV2(requesterSecret) }) } }))
                 .toMatchObject({ ok: true, ownerMetadata: { workspace: { machineId, path: '/tmp' },
                     runtime: { sessionConfigOptionOverridesV1: { overrides: { not_an_option_of_this_agent: { value: true } } } },
-                    ...(composer ? { work: { memoryEnabled: fullAccess } } : {}),
+                    ...(composer ? { work: { memoryEnabled: fullAccess, ...(crewStart ? { sessionRolesV1: crewStart } : {}) } } : {}),
                     // The accounts this start lends, as single accounts, so the person's own devices can lend them again.
                     ...(ownAccount ? { connectedServices: { connectedServices: ownCodex.selection } } : {}),
                     // So does each Saved Secret it sends, and the computer it sent them to.
@@ -1365,6 +1369,8 @@ describe('captured Account Action response decoding', () => {
             const result = executeOriginalAccountMachineAction({ account: captured, actionId: root.actionId, requestId: root.requestId,
                 authority: 'present_user', machineId, restrictedSpawnBeforeActionSelection: beforeRules, signal: cancellation.signal,
                 ...(moves ? { movesSession: { sessionId, dataKey: movedKey, recap: { maxSeedChars: 9000 }, leave: async () => null, onSecretsSent } } : {}),
+                ...(crewStart ? { invocation: { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const,
+                    admittedSessionRolesV1: crewStart } } : {}),
                 input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },

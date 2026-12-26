@@ -504,15 +504,16 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
  * The private facts of a Session its person starts on another person's Machine. That Machine can't open or extend
  * them, so they must already name where the Session runs, or the person's own devices can't reach it, the permission
  * mode, or those devices send 'default' with every message, the model with its source, or they take it for one of the
- * Agent's own, and the Agent's mode and options and the Role, or they show none.
+ * Agent's own, and the Agent's mode and options, the Role and the Crew it was started as, or they show none.
  */
 export function buildScopedSessionBirthMetadata(
     machineId: string,
     start: Parameters<typeof applyInitialSessionCreationFactsToMetadata>[1]
         & BirthChoices
-        & Readonly<{ roleId?: string; agentModeId?: string; configuration?: AgentSessionConfigurationSnapshotV1; directory: Readonly<{ kind: 'path'; path: string } | { kind: 'managed' }> }>,
+        & Readonly<{ roleId?: string; initialSessionRolesV1?: SessionRolesV1; agentModeId?: string; configuration?: AgentSessionConfigurationSnapshotV1; directory: Readonly<{ kind: 'path'; path: string } | { kind: 'managed' }> }>,
 ) {
     const { directory, roleId, configuration } = start;
+    const sessionRolesV1 = start.initialSessionRolesV1 ?? (roleId ? snapshotSessionRolesAtSpawnV1({ roleId, roles: {} }) : undefined);
     const modeId = start.agentModeId ?? configuration?.mode.value;
     const chosen = applySessionConfigOptionOverridesToMetadata(applyBirthChoices({ machineId,
         ...(directory.kind === 'path' ? { path: directory.path } : { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } }),
@@ -520,7 +521,7 @@ export function buildScopedSessionBirthMetadata(
     const birth = applyInitialSessionCreationFactsToMetadata(modeId ? applyAcpSessionModeIntentSessionMetadata(chosen, {
         v: 1, modeId, updatedAt: configuration?.mode.updatedAtMs || Date.now(),
     }) : chosen, start);
-    return { ...birth, work: { ...birth.work, ...(roleId ? { sessionRolesV1: snapshotSessionRolesAtSpawnV1({ roleId, roles: {} }) } : {}) } };
+    return { ...birth, work: { ...birth.work, ...(sessionRolesV1 ? { sessionRolesV1 } : {}) } };
 }
 
 export function applySessionConfigOptionOverridesToMetadata<TMetadata extends SessionMetadata>(
