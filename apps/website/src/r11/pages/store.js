@@ -80,7 +80,8 @@ function markHTML(it, size = '') {
 
 /* ── Data ───────────────────────────────────────────────────────────────── */
 let DATA, ITEMS = [], BY_SLUG = new Map();
-// kind: the tab; source: one source inside it (null = all of the kind's sources); limit: rows shown per search group.
+const MOST_USED = Symbol('most-used');
+// The browse selection is all sources, one source, or Community listings ordered by use.
 const state = { kind: 'all', source: null, q: '', active: -1, limit: 0 };
 const storeData = createStoreData();
 const pageCache = new Map(), opened = new Map(), searchRows = new Map();
@@ -96,8 +97,8 @@ function applyStoreData(data) {
     for (const key of opened.keys()) if (key.startsWith(`${kind}|`)) opened.delete(key);
   }
   DATA = data;
-  if (state.source && !runsOf(state.kind).some(run => run.id === state.source)) state.source = null;
   ITEMS = DATA.items.filter(it => KIND[it.kind]).map(prepareRow);
+  if (state.source === MOST_USED ? !hasAdoption(state.kind) : state.source && !runsOf(state.kind).some(run => run.id === state.source)) state.source = null;
   BY_SLUG = new Map(ITEMS.map((it) => [it.slug, it]));
 }
 
@@ -105,6 +106,7 @@ async function load() {
   applyStoreData(await storeData.index());
 }
 const previewOf = (kind) => ITEMS.filter(it => it.kind === kind);
+const hasAdoption = (kind) => ITEMS.some(it => it.kind === kind && it.adoption);
 const countOf = (kind) => DATA.kinds[kind]?.count ?? 0;
 
 /* ── Sources: who lists each kind, read from the export's manifest ──────── */
@@ -122,6 +124,12 @@ const staleSources = (kind) => runsOf(kind).filter(r => DATA.sources[r.id]?.erro
 /* ── Paged lists: one page file at a time, nothing more than the person asks to see ── */
 const PAGE = () => DATA.pageSize;
 function viewOf(kind, source) {
+  if (source === MOST_USED) {
+    const ranked = previewOf(kind).filter(it => it.adoption).sort((a, b) => b.adoption.uses - a.adoption.uses);
+    const key = `${kind}|most-used`, n = opened.get(key) || 1;
+    const rows = ranked.slice(0, n * PAGE());
+    return { key, total: ranked.length, rows, n, more: rows.length < ranked.length };
+  }
   const run = source ? runsOf(kind).find(r => r.id === source) : null;
   const first = run ? Math.floor(run.start / PAGE()) + 1 : 1;
   const last = run ? Math.floor((run.start + run.count - 1) / PAGE()) + 1 : DATA.kinds[kind]?.pages ?? 0;
@@ -139,7 +147,12 @@ const ofKind = (kind) => { const v = viewOf(kind, state.kind === kind ? state.so
 // Opens the next page; a source that starts late in a page reads one more so a step never shows a handful of rows.
 async function loadMore(kind, source) {
   const data = DATA;
-  const before = viewOf(kind, source).rows.length;
+  const current = viewOf(kind, source);
+  if (source === MOST_USED) {
+    if (current.more) opened.set(current.key, current.n + 1);
+    return;
+  }
+  const before = current.rows.length;
   for (let v = viewOf(kind, source); v.more; v = viewOf(kind, source)) {
     const page = v.first + v.n;
     if (!pageCache.has(`${kind}/${page}`)) {
@@ -207,7 +220,7 @@ function highlight(text, q) {
 /* ── Rows ──────────────────────────────────────────────────────────────── */
 // A row names its kind when kinds mix (a job), and its source when its kind has several (Coolify or Dokploy, Claude or Cursor).
 function rowHTML(it, { q = '', mixed = false, option = false } = {}) {
-  const filtered = state.kind === it.kind && state.source && !state.q.trim();
+  const filtered = state.kind === it.kind && state.source === it.sourceId && !state.q.trim();
   const verified = verifiedLabel(it);
   const tag = mixed ? KIND[it.kind].one : runsOf(it.kind).length > 1 && !filtered ? sourceName(it.sourceId) : '';
   return `<li role="presentation"><a class="row spot" href="#${it.slug}" id="opt-${it.slug}" ${option ? 'role="option" aria-selected="false"' : ''}>
@@ -215,6 +228,8 @@ function rowHTML(it, { q = '', mixed = false, option = false } = {}) {
     <span class="row__text">
       <span class="row__name"><b>${highlight(it.title, q)}</b>${verified ? `<span class="v">${ICON.check}${esc(verified)}</span>` : ''}${tag ? `<span class="row__kind">${esc(tag)}</span>` : ''}</span>
       <span class="row__desc">${highlight(it.description, q)}</span>
+      ${it.adoption ? `<span class="row__desc">${[it.publisher?.name, nOf(it.adoption.uses, 'use'), nOf(it.adoption.likes, 'like'),
+        it.adoption.followers ? nOf(it.adoption.followers, 'follower') : null].filter(Boolean).map(esc).join(' · ')}</span>` : ''}
     </span>
     <span class="row__go">${ICON.chev}</span></a></li>`;
 }
@@ -314,6 +329,9 @@ function sourcesHTML(k) {
   if (runs.length > 1) {
     const chip = (id, label, n) => `<button type="button" data-source="${esc(id)}" aria-pressed="${(state.source || '') === id}">${esc(label)} <span class="n">${fmtN(n)}</span></button>`;
     out.push(`<div class="srcs" role="group" aria-label="Source">${chip('', 'All', countOf(k.id))}${runs.map((r) => chip(r.id, sourceName(r.id), r.count)).join('')}</div>`);
+  }
+  if (hasAdoption(k.id)) {
+    out.push(`<div class="srcs"><button type="button" data-most-used aria-pressed="${state.source === MOST_USED}">Most used</button></div>`);
   }
   out.push(boundHTML(k));
   // A community source the app also checks for this kind, with nothing published yet: its listings appear on the next refresh.
@@ -509,13 +527,16 @@ addEventListener('keydown', (e) => {
 const isTyping = (t) => t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
 
 document.addEventListener('click', (e) => {
-  const t = e.target.closest('[data-kind],[data-clear],[data-add-slug],[data-close],[data-add-close],[data-source],[data-more],[data-more-results],[data-tour-tab]');
+  const t = e.target.closest('[data-kind],[data-clear],[data-add-slug],[data-close],[data-add-close],[data-source],[data-most-used],[data-more],[data-more-results],[data-tour-tab]');
   if (!t) return;
   if (t.matches('[data-tour-tab]')) setTour(Number(t.dataset.tourTab));
-  else if (t.matches('[data-source]')) {
-    const source = t.dataset.source || null;
+  else if (t.matches('[data-source],[data-most-used]')) {
+    const ranked = t.hasAttribute('data-most-used');
+    const source = ranked ? (state.source === MOST_USED ? null : MOST_USED) : t.dataset.source || null;
     if (source === state.source) return;
-    state.source = source; render(); refreshRows();
+    state.source = source; render();
+    if (ranked) view.querySelector('[data-most-used]')?.focus({ preventScroll: true });
+    refreshRows();
   }
   else if (t.matches('[data-more]')) showMore();
   else if (t.matches('[data-more-results]')) {
@@ -695,6 +716,9 @@ function listingBody(it, { related = '#page-', lede = null } = {}) {
     it.updatedAt ? ['Updated', fmtDate(it.updatedAt)] : null,
     ['Listed in', src ? linkTo(src.url, src.title) || esc(src.title) : null],
     it.publisher?.namespace ? ['Namespace', esc(it.publisher.namespace), true] : null,
+    it.adoption ? ['Uses', fmtN(it.adoption.uses)] : null,
+    it.adoption ? ['Likes', fmtN(it.adoption.likes)] : null,
+    it.adoption ? ['Followers', fmtN(it.adoption.followers)] : null,
   ].filter(Boolean);
   const links = [['Website', safeUrl(it.links?.website)], ['Repository', safeUrl(it.links?.repository)], ['Docs', safeUrl(it.links?.docs)]].filter((l) => l[1]);
   const r = it.runs;
