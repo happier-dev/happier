@@ -7257,12 +7257,14 @@ export function useSessionComposerController({
     const placeSideQuestionInFooter = !hasComposerInput && ownsComposerSeat && !isEncryptedSessionLocked && sideQuestionEntryScope !== null;
     const sideQuestionOpen = sideQuestion?.open === true;
     const footerSideQuestion = React.useMemo(() => placeSideQuestionInFooter && sideQuestionBadge ? (
-        <SessionInstrumentStrip
-            collapseWhenEmpty
-            statusBadges={[sideQuestionBadge]}
-            activeStatusBadgeKey={sideQuestionOpen ? SIDE_QUESTION_STATUS_BADGE_KEY : null}
-            onActiveStatusBadgeKeyChange={changeActiveStatusBadgeKey}
-        />
+        <ComposerAuxiliaryFrame>
+            <SessionInstrumentStrip
+                collapseWhenEmpty
+                statusBadges={[sideQuestionBadge]}
+                activeStatusBadgeKey={sideQuestionOpen ? SIDE_QUESTION_STATUS_BADGE_KEY : null}
+                onActiveStatusBadgeKeyChange={changeActiveStatusBadgeKey}
+            />
+        </ComposerAuxiliaryFrame>
     ) : null, [placeSideQuestionInFooter, sideQuestionBadge, sideQuestionOpen, changeActiveStatusBadgeKey]);
     const externalTranscriptSnapshotNotice = externalTranscriptAuthority?.kind === 'server_snapshot'
         && (!hasComposerInput || !externalTranscriptSnapshotBanner.collapsed) ? (
