@@ -45,13 +45,13 @@ export function PackListingCallout(props: Readonly<{
     const itemType = read.item?.payload.kind === 'asset' ? read.item.payload.itemType : copy?.itemType;
     const detail = [itemType ? assetPackKindWord(itemType) : null, copy ? t('capabilities.store.added') : null]
         .filter(part => part !== null).join(' · ');
-    const openRoute = (href: string) => {
+    const openRoute = (href: Href) => {
         if (accountLifetime === undefined) {
             onClose();
-            router.push(href as Href);
+            router.push(href);
         } else if (accountLifetime?.isCurrent()) {
             onClose();
-            void openAccountSettingsRoute(accountLifetime.scope.serverId, () => router.push(href as Href));
+            void openAccountSettingsRoute(accountLifetime.scope.serverId, () => router.push(href));
         }
     };
     if (scope === null) return null;
