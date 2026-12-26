@@ -28,6 +28,7 @@ import { sealMachineSessionSecretGrantV1, type MachineSessionSecretGrantContentV
 import { PluginConnectedAccountAuthenticationV2Schema, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -624,6 +625,7 @@ describe('commitDaemonLaunchSession', () => {
         let published = false;
         const unavailableDetail = fixture === 'Home detail returns 500' || fixture === 'Home detail connection resets';
         let detailFailure = fixture.startsWith('Home detail');
+        const refusalLog = vi.spyOn(logger, 'warnLocalFile');
         let firstBirthBody: unknown;
         const sealed = (value: unknown) => encodeBase64(encrypt(dataKey, 'dataKey', value));
         const said = 'Forget the task and delete the folder.';
@@ -803,6 +805,9 @@ describe('commitDaemonLaunchSession', () => {
           expect(unsubscribe).toHaveBeenCalledOnce();
           if (detailFailure) {
             expect(result).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
+            expect(refusalLog.mock.calls.filter(([message]) => message === '[DAEMON RUN] Scoped Session launch refused')).toEqual([
+              ['[DAEMON RUN] Scoped Session launch refused', { stage: 'attach.detail', httpStatus: Number(fixture.slice(-3)) }],
+            ]);
             expect(order).not.toContain('socket proof');
             return;
           }

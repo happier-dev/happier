@@ -477,9 +477,10 @@ type SessionByIdRequest = Readonly<{
   sessionDetailProof?: Readonly<Record<string, string>>;
 }>;
 
-async function readSessionByIdPayload(params: SessionByIdRequest) {
+async function readSessionByIdPayload(params: SessionByIdRequest, onHttpRefusal?: (status: number) => void) {
   const accessProjectionVersion = resolveRequestedSessionDetailAccessProjectionVersion(params);
   const response = await getSessionByIdResponse({ ...params, accessProjectionVersion });
+  if (response.status !== 200) onHttpRefusal?.(response.status);
 
   if (response.status === 404) {
     if (
@@ -527,19 +528,21 @@ export async function fetchSessionById(params: SessionByIdRequest): Promise<RawS
 
 /** Read the exact Session and installation envelope under the installed Restricted bearer. */
 export async function fetchRestrictedSessionAttachDetail(params: Pick<SessionByIdRequest,
-  'token' | 'sessionId' | 'reason' | 'resolveAuthorizationHeaders' | 'signal'>): Promise<Readonly<{
+  'token' | 'sessionId' | 'reason' | 'resolveAuthorizationHeaders' | 'signal'> & Readonly<{
+  onHttpRefusal?: (status: number) => void;
+}>): Promise<Readonly<{
   session: RawSessionRecord;
   machineEnvelope: NonNullable<V2SessionByIdResponse['accessKey']>['machineEnvelope'];
   runtimeAdmitted: boolean;
 }> | null> {
-  const { resolveAuthorizationHeaders, ...request } = params;
+  const { resolveAuthorizationHeaders, onHttpRefusal, ...request } = params;
   const result = await readSessionByIdPayload({
     ...request,
     ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: async (target) => {
       const proof = await resolveAuthorizationHeaders(target);
       return proof ? { ...proof, Authorization: `Bearer ${params.token}` } : null;
     } } : {}),
-  });
+  }, onHttpRefusal);
   if (!result) return null;
   if (!result.accessKey || result.session.dataEncryptionKey !== null) {
     throw new SessionDetailInvalidResponseError('v2_session_detail', [{

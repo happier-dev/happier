@@ -1,5 +1,6 @@
 import { areAccountScopedWritesAllowedForFencedRow } from '@/app/encryption/accountScopedWritePolicy';
 import { readSessionOwnerContentWrites } from '@/app/session/metadata/sessionOwnerContentWrites';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { decodeSessionStoredContent, encodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
 import { initializeSessionOwnerReadStateInTx } from "@/app/session/personal/readState";
 import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
@@ -236,8 +237,14 @@ export async function insertLayout1SessionRowInTx(
             sessionMode: effectiveEncryptionMode, accountMode: params.ownerAccountMode,
             metadataVersion: 0, metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1 });
     if (prepared.displayProjectionV1 != null && !display?.ok) throw new SessionOwnerEnvelopeError();
+    const scopedStepBirth = prepared.restrictedSpawnBirth === true && prepared.originKind === "run_step";
+    const runSealedOwnerMetadata = scopedStepBirth && prepared.ownerRecipientContentPublicKeyFingerprint !== undefined;
+    // This metadata was sealed with the Run's step key. Its admitted metadata envelope
+    // uses v2 even while the Account itself still writes the predecessor format.
+    if (runSealedOwnerMetadata && (prepared.ownerMetadata.t !== 'encrypted'
+        || !prepared.ownerMetadata.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX))) throw new SessionOwnerEnvelopeError();
     if (!areAccountScopedWritesAllowedForFencedRow(params.ownerAccount, readSessionOwnerContentWrites(
-        prepared.ownerMetadata, display?.ok ? display.projection.owner : undefined,
+        runSealedOwnerMetadata ? undefined : prepared.ownerMetadata, display?.ok ? display.projection.owner : undefined,
     ))) {
         // The Account's own content already uses the current format: its creator may prepare this Session again.
         if (params.ownerAccount.accountScopedWriteV2At !== null) throw new SessionOwnerKeyRetiredError();
@@ -280,8 +287,6 @@ export async function insertLayout1SessionRowInTx(
     const signedBirth = prepared.enrolledManagedBirth && (!prepared.managedCreation || inPlace || ownerRecipientFingerprint !== undefined)
         ? await readSignedSessionBirthInTx(tx, prepared.accountId, prepared.enrolledManagedBirth)
         : null;
-    // A step Session another person's computer starts for an encrypted Run: only the owner's public key is known there.
-    const scopedStepBirth = prepared.restrictedSpawnBirth === true && prepared.originKind === "run_step";
     if (ownerRecipientFingerprint !== undefined && !signedBirth && !scopedStepBirth) throw new SessionCreationOriginError();
     const restrictedBirthInstallation = prepared.restrictedSpawnBirth && authorization && !("binding" in authorization)
         ? authorization : undefined;

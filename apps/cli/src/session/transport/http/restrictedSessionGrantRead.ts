@@ -27,6 +27,7 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   authorizeRequest(request: Readonly<{ method: string; path: string; body: unknown }>):
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   signal?: AbortSignal;
+  onHttpRefusal?: (status: number, grantRefusal?: string) => void;
 }>): Promise<ReadonlyMap<string, MachineSessionSecretGrantContentV1> | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }>
   | Readonly<{ missing: readonly MachineSessionSecretGrantSubjectV1['credential'][] }> | null> {
   input.signal?.throwIfAborted();
@@ -41,9 +42,14 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   const response = await axios.post<unknown>(`${input.serverUrl}${path}`, request, { headers,
     signal: input.signal, maxRedirects: 0, validateStatus: () => true });
   input.signal?.throwIfAborted();
-  if (response.status !== 200) return null;
   const result = SessionSecretGrantResultV1Schema.safeParse(response.data);
-  if (!result.success || !result.data.ok) return null;
+  if (response.status !== 200 || !result.success || !result.data.ok) {
+    const grantRefusal = result.success && !result.data.ok ? result.data.error
+      : response.status === 403 && response.data && typeof response.data === 'object'
+        && Reflect.get(response.data, 'error') === 'credential_scope_denied' ? 'credential_scope_denied' : undefined;
+    input.onHttpRefusal?.(response.status, grantRefusal);
+    return null;
+  }
   const subjectKey = (credential: MachineSessionSecretGrantSubjectV1['credential']) =>
     machineSecretGrantSubjectKey({ v: 1, kind: 'session', ...body, credential });
   const asked = new Set(input.credentials.map(subjectKey));

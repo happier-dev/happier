@@ -103,6 +103,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   onReadiness?: ApiMachineClient['onRestrictedSessionBirthReadiness'];
   remainingStartupMs?: () => number;
   signal?: AbortSignal;
+  onRefusal?: (stage: string, httpStatus?: number, grantRefusal?: string) => void;
 }>): Promise<RestrictedDaemonSessionGrants | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }>
   | MissingSessionGrants | null> {
   const { binding, token, authority, sessionId, selection, connectedSelection, teamSelection, suppliedSecretNames, chosenSkills, signal } = input;
@@ -172,7 +173,9 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     if (missing.every(({ kind }) => kind === 'startProject')) return { projectMissing: true };
     if (missing.some(({ kind }) => kind === 'teamCredential')) return { teamCredentialMissing: true };
     const missingSecretNames = selection.flatMap(({ name, credential }) => missing.includes(credential) ? [name] : []);
-    return missingSecretNames.length > 0 ? { missingSecretNames } : null;
+    if (missingSecretNames.length > 0) return { missingSecretNames };
+    if (missing.some(({ kind }) => kind === 'connectedService')) input.onRefusal?.('grants.connected_account_missing');
+    return null;
   };
   // The Agent may ask for a Team model only once the Home has the member's pick. What was picked is the start's, never the Home's later answer.
   const readRecordedModel = async (grants: RestrictedDaemonSessionGrants, readSignal?: AbortSignal): Promise<RestrictedDaemonSessionGrants | null> => {
@@ -187,7 +190,10 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   const confirmed = await readConfirmedRestrictedMachineInstallation(signIn)
     ?? (binding.accountEncryptionMode === 'plain' ? await readUnsignedRestrictedMachineInstallation(signIn) : null);
   signal?.throwIfAborted();
-  if (!confirmed || confirmed.accountId !== custodianAccountId) return null;
+  if (!confirmed || confirmed.accountId !== custodianAccountId) {
+    input.onRefusal?.('grants.installation');
+    return null;
+  }
 
   // Subscribe before the first read so publication during that read is retained.
   let observed = 0;
@@ -212,6 +218,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       const reading = observed;
       const publicationBeforeRead = published;
       if (readSignal?.aborted) return missing;
+      input.onRefusal?.('grants');
       const grants = await readInstalledRestrictedSessionGrants({ sessionId, binding,
         serverUrl: authority.projection.serverHttpBaseUrl, installationPrivateKey: confirmed.installation.privateKey,
         installationXWingSeed: seed, credentials, optional,
@@ -224,6 +231,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
           return createSessionDataKeyCipher(sessionKey);
         },
         authorizeRequest: request => authority.authorizeRequest(request, readSignal), signal: readSignal,
+        onHttpRefusal: (status, reason) => input.onRefusal?.('grants.read', status, reason),
       });
       if (grants && 'withheld' in grants) return grants;
       missing = grants && 'missing' in grants ? readMissing(grants.missing) : null;

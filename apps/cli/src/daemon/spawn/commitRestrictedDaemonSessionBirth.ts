@@ -45,6 +45,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   managedCreation?: SessionManagedCreationV1;
   keptOutsideHome?: boolean;
   signal?: AbortSignal;
+  onHttpRefusal?: (status: number) => void;
 }>) {
   const { authorization, authority, token, metadata, signal } = input;
   const { binding } = authorization;
@@ -91,6 +92,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
     authorizeRequest: request => authority.authorizeRequest(request, signal), signal,
     validateStatus: () => true,
   });
+  if (response.status !== 200) input.onHttpRefusal?.(response.status);
   const refusal = workflowStep && response.status !== 200 ? readSessionInitialAccessServerError(response.data, response.status) : null;
   if (refusal) throw refusal;
   const result = restrictedBirthResponse.safeParse(response.data);

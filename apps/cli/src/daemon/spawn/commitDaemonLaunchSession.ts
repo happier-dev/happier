@@ -53,6 +53,7 @@ import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/par
 import { parseActionExecuteFailure, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readHttpStatus } from '@/api/client/httpStatusError';
+import { logger } from '@/ui/logger';
 
 
 type SpawnError = Extract<SpawnSessionResult, { type: 'error' }>;
@@ -147,9 +148,16 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   if (direct && !canStartDirectSessionV1(input.agentId)) return { ok: false, result: projectSpawnValidationFailure(
     'direct_session_unavailable', 'This Agent can\u2019t start a Direct Session. Start it with its messages stored on your Home, or choose another Agent.') };
   if (scoped) {
-    const refuse = () => ({ ok: false as const, result: projectSpawnValidationFailure('credential_scope_denied') });
+    let refusal: { stage: string; httpStatus?: number; grantRefusal?: string } | undefined;
+    const noteRefusal = (stage: string, httpStatus?: number, grantRefusal?: string) => {
+      refusal = { stage, ...(httpStatus !== undefined ? { httpStatus } : {}), ...(grantRefusal ? { grantRefusal } : {}) };
+    };
+    const refuse = (stage: string) => {
+      logger.warnLocalFile('[DAEMON RUN] Scoped Session launch refused', refusal ?? { stage });
+      return { ok: false as const, result: projectSpawnValidationFailure('credential_scope_denied') };
+    };
     const authorization = readScopedSessionStart({ token: input.credentials.token, options });
-    if (!authorization) return refuse();
+    if (!authorization) return refuse('start_authorization');
     const { token } = input.credentials;
     const authority = readRestrictedSessionHttpAuthority(authorization, token);
     const selection = options.secretReferenceOverlay
@@ -162,7 +170,10 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ? readRestrictedSpawnTeamSelectionV1({ connectedServices: connectedServices.data,
         teamCredentialBindings: options.teamCredentialBindings, modelSelection: options.modelSelection })
       : null;
-    if (!authority || !selection || !connectedSelection || !teamSelection) return refuse();
+    if (!authority) return refuse('home_authorization');
+    if (!selection) return refuse('secret_selection');
+    if (!connectedSelection) return refuse('connected_service_selection');
+    if (!teamSelection) return refuse('team_selection');
     if (options.initialTriggers?.length || input.initialTriggerDrafts?.length) {
       return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult({
         kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED,
@@ -181,7 +192,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const { movesSession } = authorization.binding;
     const existingSessionId = scopedSessionReopen?.sessionId ?? movesSession?.sessionId;
     if (!scopedSessionReopen && movesSession && authorization.binding.accountEncryptionMode === 'e2ee'
-      && readRestrictedSessionBirthCarrier(authorization)?.birth.sessionId !== movesSession.sessionId) return refuse();
+      && readRestrictedSessionBirthCarrier(authorization)?.birth.sessionId !== movesSession.sessionId) return refuse('move_birth_carrier');
     const requester = readScopedSessionRequester({ token, options });
     const unreadRecap = (error: unknown) => {
       if (error instanceof SessionMoveRecapUnavailableError) return { unread: error };
@@ -195,14 +206,18 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ? { sessionId: existingSessionId, created: false, organizationPlacement: { folderId: null, tagIds: [] } }
       : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
       metadata: launchMetadata, keptOutsideHome: direct, managedCreation: options.managedCreation,
+      onHttpRefusal: status => noteRefusal('birth', status),
     }).catch(error => {
       const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
       if (errorDetail) return { errorDetail };
       const status = readHttpStatus(error);
-      if (status === 401 || status === 403 || status === 404 || status === 409) return null;
+      if (status === 401 || status === 403 || status === 404 || status === 409) {
+        noteRefusal('birth', status);
+        return null;
+      }
       throw error;
     });
-    if (!birth) return refuse();
+    if (!birth) return refuse('birth');
     if ('errorDetail' in birth) return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult(birth.errorDetail) };
     if (!scopedSessionReopen) {
       const bindingWork = input.onCommitted?.({ sessionId: birth.sessionId, created: birth.created });
@@ -212,7 +227,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     }
     // The grants and the Session open with one key: the one the person's sealed start brought.
     const sessionRead = { sessionId: birth.sessionId, binding: authorization.binding, authority, token, signal,
-      sessionKeyDigest: requester?.sessionKeyDigest, reportHomeReadFailure: true as const };
+      sessionKeyDigest: requester?.sessionKeyDigest, reportHomeReadFailure: true as const, onRefusal: noteRefusal };
     const grants = await readRestrictedDaemonSessionEnvironment({
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, teamSelection, signal,
       suppliedSecretNames: requester?.startValues?.secretEnvironmentNames ?? [], chosenSkills: requester?.startValues?.skills ?? [],
@@ -220,17 +235,19 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...(scopedSessionReopen && requester?.startValues?.mcp
         ? { optionalSecretNames: listStartToolKeysV1(requester.startValues.mcp).map(({ name }) => name) } : {}),
       openSession: () => openRestrictedDaemonSession(sessionRead),
+      onRefusal: noteRefusal,
       readRecordedTeamModel: input.readRecordedTeamModel
         ?? ((id, readSignal) => createScopedSessionTeamModelReads({ authority, token, sessionId: id }).readRecorded(readSignal)),
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
     });
-    if (grants === null) return refuse();
+    if (grants === null) return refuse('grants');
     if ('projectMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure(startProjectMissing.code, startProjectMissing.message) };
     if ('teamCredentialMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') };
     if ('missingSecretNames' in grants) return { ok: false as const, result: projectSpawnValidationFailure('saved_secret_unavailable',
       describeMissingStartSecrets(grants.missingSecretNames, requester?.startValues, scopedSessionReopen !== undefined)) };
     // The Team owner's reason passes through as the refusal, so the member sees why their pick was not delivered.
     if ('withheld' in grants) return { ok: false as const, result: projectSpawnValidationFailure(teamCredentialRefusalCodeV1(grants.withheld)) };
+    refusal = undefined;
     const attach = await resolveRestrictedDaemonSessionAttach({ ...sessionRead,
       ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId, localPersonStopAt: scopedSessionReopen.localPersonStopAt } : {}),
       // Once the Agent has answered here it resumes its own conversation instead.
@@ -242,12 +259,13 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     if (attach && 'resumeRefusal' in attach && attach.resumeRefusal) {
       return { ok: false as const, result: projectSpawnValidationFailure(attach.resumeRefusal) };
     }
-    if (!attach?.ok || !attach.attachPayload.snapshot) return refuse();
+    if (!attach?.ok || !attach.attachPayload.snapshot) return refuse('attach.snapshot');
     const sign = async (path: string) => RestrictedSessionSocketProofSchema.safeParse(
       await authority.authorizeRequest({ method: 'GET', path }, signal));
     const proof = await sign(bindRestrictedSessionSocketSigningPathV1(birth.sessionId));
     const detailProof = await sign(`/v2/sessions/${encodeURIComponent(birth.sessionId)}`);
-    if (!proof.success || !detailProof.success) return refuse();
+    if (!proof.success) return refuse('attach.socket_proof');
+    if (!detailProof.success) return refuse('attach.detail_proof');
     const creationOutcome = { disposition: birth.created ? 'created' as const : 'rejoined' as const,
       organizationPlacement: birth.organizationPlacement };
     const { secretReferenceOverlay: _selectedGrants, ...launchOptions } = options;

@@ -4,6 +4,7 @@ import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/
 import { resolveSessionAutoResumeAdmissionV1, SESSION_EXPLICIT_STOP_METADATA_KEY } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { readHttpStatus } from '@/api/client/httpStatusError';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { openInstallationSealedDataKey } from '@/api/machine/openMachineInstallationDataKey';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
@@ -31,6 +32,7 @@ type RestrictedDaemonSessionRead = Readonly<{
   sessionKeyDigest: string | undefined;
   signal?: AbortSignal;
   reportHomeReadFailure?: true;
+  onRefusal?: (stage: string, httpStatus?: number) => void;
 }>;
 
 /**
@@ -56,43 +58,54 @@ export async function openRestrictedDaemonSession(input: RestrictedDaemonSession
     signal?.throwIfAborted();
     return null;
   });
-  if (!headers) return null;
+  const refuse = (stage: string, httpStatus?: number) => {
+    input.onRefusal?.(stage, httpStatus);
+    return null;
+  };
+  if (!headers) return refuse('attach.authorize');
+  let httpStatus: number | undefined;
   const detail = await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () =>
     fetchRestrictedSessionAttachDetail({ token, sessionId, reason: 'manual-recovery', signal,
-      resolveAuthorizationHeaders: request => request.method === 'GET' && request.path === path ? headers : null })).catch(error => {
+      resolveAuthorizationHeaders: request => request.method === 'GET' && request.path === path ? headers : null,
+      onHttpRefusal: status => { httpStatus = status; } })).catch(error => {
     signal?.throwIfAborted();
+    httpStatus ??= readHttpStatus(error) ?? undefined;
     if (input.reportHomeReadFailure && classifyServerEndpointError(error).retryable) {
       throw new PluginError({ code: 'server_unreachable', retryable: true, message: REQUESTER_HOME_READ_UNAVAILABLE_MESSAGE }, { cause: error });
     }
     return null;
   });
-  if (!detail?.runtimeAdmitted || detail.session.id !== sessionId || detail.session.encryptionMode !== binding.accountEncryptionMode) return null;
+  if (!detail) return refuse('attach.detail', httpStatus);
+  if (!detail.runtimeAdmitted || detail.session.id !== sessionId || detail.session.encryptionMode !== binding.accountEncryptionMode) {
+    return refuse('attach.admission');
+  }
   const rawSession = detail.session;
   try {
     if (binding.accountEncryptionMode === 'plain' && detail.machineEnvelope === null) {
       return { rawSession, material: { mode: 'plain' } };
     }
-    if (binding.accountEncryptionMode !== 'e2ee' || !detail.machineEnvelope) return null;
+    if (binding.accountEncryptionMode !== 'e2ee' || !detail.machineEnvelope) return refuse('attach.envelope');
     const recipientResult = recipientPromise ? await recipientPromise : null;
     if (recipientResult && !recipientResult.ok) throw recipientResult.error;
     const recipient = recipientResult?.value ?? null;
-    if (!recipient || recipient.accountId !== binding.custodianAccountId) return null;
+    if (!recipient || recipient.accountId !== binding.custodianAccountId) return refuse('attach.installation');
     const key = await openInstallationSealedDataKey({ envelope: detail.machineEnvelope, scope: { purpose: 'session', sessionId },
       homeServerIdentityId: homeId, machineId, ...recipient });
     // Anyone can seal a key to this installation, so the Home's answer alone doesn't say whose key it is.
     if (key && digestScopedSessionKey(sessionId, key) !== input.sessionKeyDigest) {
       key.fill(0);
-      return null;
+      return refuse('attach.session_key');
     }
-    return key ? { rawSession, material: { mode: 'e2ee', dataEncryptionKey: key } } : null;
+    return key ? { rawSession, material: { mode: 'e2ee', dataEncryptionKey: key } } : refuse('attach.envelope');
   } catch {
     signal?.throwIfAborted();
-    return null;
+    return refuse('attach.envelope');
   }
 }
 
 /** Opens a scoped Session this Machine runs, or can run again, with that Session's own kept start. The caller clears the key. */
-export async function openKeptScopedSession(kept: StoppedScopedSession, home: Parameters<typeof readScopedSessionHomeAuthority>[0], signal?: AbortSignal) {
+export async function openKeptScopedSession(kept: StoppedScopedSession,
+  home: Parameters<typeof readScopedSessionHomeAuthority>[0], signal?: AbortSignal) {
   const { sessionId, scopedSessionRequester: requester } = kept;
   const signed = await readScopedSessionHomeAuthority(home, requester);
   if (!signed) return null;

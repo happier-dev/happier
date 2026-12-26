@@ -5586,6 +5586,9 @@ describe("external Action execution authorization", () => {
         });
 
         it('starts a step Session of an encrypted guest’s Run on the computer that runs it, and of no other Run', async () => {
+            const { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } =
+                await import('../../../../../../cli/src/daemon/spawn/commitRestrictedDaemonSessionBirth');
+            const { retainRestrictedSessionBirthCarrier } = await import('../../../../../../cli/src/daemon/sessionEncryption/restrictedSessionBirthCarrier');
             const { deriveRestrictedSpawnSessionCreationTagV1, publishRestrictedSpawnSessionV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
             const { createSessionDataKeyCipher } = await import('../../../../../../cli/src/api/encryption');
             const { SESSION_LAUNCH_HEADER_V1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
@@ -5654,13 +5657,58 @@ describe("external Action execution authorization", () => {
                 expect(changed.json()).toEqual({ error: 'recipient_changed' });
                 expect(await db.session.count({ where: { accountId: requester.accountId } })).toBe(0);
 
-                const { response, sessionId, authorization, dataKey } = await start(runId);
-                expect(response.statusCode, response.body).toBe(200);
+                // The Run already has its own encryption. The Account still writes predecessor ciphertext.
+                await db.account.update({ where: { id: requester.accountId }, data: { accountScopedWriteV2At: null } });
+                const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+                const { minted, creationKey } = await mintStep(crypto.randomUUID());
+                expect(minted.statusCode, minted.body).toBe(200);
+                const signed = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                authorizationRequests.set(signed.token, { target: signed.binding.target, installationId, requestId: creationKey });
+                const authorization = {
+                    ...signed,
+                    requesterHttpProjection: {
+                        accountId: requester.accountId, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl,
+                        accountEncryptionMode: 'e2ee' as const, isCurrent: async () => true,
+                        createRequestHeaders: async (request: Omit<Parameters<typeof machineHeaders>[0], 'authorizationToken' | 'privateKey'>) =>
+                            machineHeaders({ ...request, authorizationToken: signed.token, privateKey: fixture.keyPair.secretKey }),
+                    },
+                };
+                const authority = readRestrictedSessionHttpAuthority(authorization, installedBearer);
+                if (!authority || !authorization.installationRecipient) throw new Error('Expected the installed Session authority');
+                const sealed = sealWorkflowStepSessionBirthV1({ runDataKey: randomBytes(32), sessionId: crypto.randomUUID(),
+                    ownerMetadata: { v: 1 }, recipient, kem: await loadXWingDraft11(), randomBytes });
+                const { sessionId } = sealed;
+                const dataKey = decodeBase64(sealed.sessionDataKey);
+                const requestGrant = (bearer: string): Parameters<typeof publishRestrictedSpawnSessionV1>[0]['request'] =>
+                    async (method, url, payload, headers) => {
+                        const sent = await app.inject({ method, url, payload: payload as Record<string, unknown>,
+                            headers: { authorization: `Bearer ${bearer}`, ...headers } });
+                        return { status: sent.statusCode, ok: sent.statusCode === 200, body: sent.json() };
+                    };
+                const publishProviderKey = async (bornSessionId: string) => {
+                    await publishRestrictedSpawnSessionV1({
+                        authorization, installation: authorization.installationRecipient!, sessionId: bornSessionId, dataKey,
+                        randomBytes, checkCurrent: () => {}, createSessionCipher: createSessionDataKeyCipher,
+                        selected: [{ credential: { kind: 'startEnvironment' }, open: async () =>
+                            ({ kind: 'startEnvironment', values: { OPENAI_API_KEY: 'guest-provider-fixture' } }) }],
+                        request: requestGrant(guestBearer),
+                    });
+                };
+                retainRestrictedSessionBirthCarrier(authorization, { birth: sealed, startValues: { secretEnvironmentNames: ['OPENAI_API_KEY'] },
+                    workflowStep: { runId, workDepth: 1, recipientFingerprint: recipient.bindingFingerprint, publishKey: publishProviderKey } });
+                let birthStatus: number | undefined;
+                const birth = await commitRestrictedDaemonSessionBirth({
+                    authorization, authority, token: installedBearer, metadata: { path: '/tmp', host: 'fixture' },
+                    onHttpRefusal: status => { birthStatus = status; },
+                });
+                expect(birth, `Session birth returned HTTP ${birthStatus}`).toMatchObject({ sessionId, created: true });
+                expect(await db.machineSecretGrant.count({ where: { sessionId, machineId } })).toBe(1);
                 expect(await db.session.findUniqueOrThrow({ where: { id: sessionId } })).toMatchObject({ accountId: requester.accountId,
                     originKind: 'run_step', originRunId: runId, workDepth: 1, encryptionMode: 'e2ee' });
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ producedSessionId: sessionId });
 
                 // The account the guest lent this Run goes to that one Session, with the start the Home signed for it.
+                await db.account.update({ where: { id: requester.accountId }, data: { accountScopedWriteV2At: shared.currentPolicyAt } });
                 const service = { pluginId: 'example.oauth', localId: 'mail' };
                 expect((await mutateQualifiedConnectedServiceCredential({ accountId: requester.accountId, ref: { service, accountId: 'work' },
                     expectedCredentialRevision: null, authenticationModeId: 'token', content: { t: 'encrypted', c: sealConnectedServiceCredentialCiphertext({
@@ -5676,11 +5724,8 @@ describe("external Action execution authorization", () => {
                         createSessionCipher: createSessionDataKeyCipher,
                         selected: [{ credential: { kind: 'connectedService', service, accountId: 'work' }, open: async () => ({ kind: 'connectedService',
                             authenticationModeId: 'token', credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1, values: { token: 'guest-token' } } }) }],
-                        request: async (method, path, payload, headers) => {
-                            const sent = await app.inject({ method, url: path, payload: payload as Record<string, unknown>,
-                                headers: { authorization: `Bearer ${bearer}`, ...headers } });
-                            return { status: sent.statusCode, ok: sent.statusCode === 200, body: sent.json() };
-                        } });
+                        request: requestGrant(bearer),
+                    });
                 const lentRows = () => db.machineSecretGrant.count({ where: { sessionId, connectedAccountId: 'work' } });
                 // Not with a sign-in made for another computer, and not with the signed start of another Session.
                 const { minted: otherStep } = await mintStep(crypto.randomUUID());
