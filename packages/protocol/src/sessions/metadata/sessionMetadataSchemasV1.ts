@@ -26,7 +26,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { SessionPermissionApprovalReviewerClaimV1Schema } from '../permissions/v1.js';
 import { SessionPublisherGenerationV1Schema } from '../control/machineSessionTerminalV1.js';
 import { SessionForkVisualsV1Schema } from '../board/forkVisualCopies.js';
-import { SessionUserActionRequiredOccurrenceV1Schema } from '../userActionRequiredOccurrenceV1.js';
+import { SessionAgentStateActivitySummaryV1Schema } from './sessionAgentStateActivitySummaryV1.js';
 import { SessionCapabilityNoticeV1Schema } from '../messages/sessionCapabilityNoticeV1.js';
 import { SessionDisplayProjectionV1Schema } from './sessionDisplaySchemasV1.js';
 import { TranscriptViewPreferencesSchema } from './transcriptToolCalls.js';
@@ -201,14 +201,6 @@ export type SessionMetadataEnvelopeTupleV1 = z.infer<
 const SessionMetadataSharedPatchV1Schema = lazyZodSchema(() => z.strictObject({
   ciphertext: SessionOpaqueCiphertextSchema,
   expectedVersion: SessionEnvelopeVersionSchema,
-}));
-
-export const SessionAgentStateActivitySummaryV1Schema = lazyZodSchema(() => z.strictObject({
-  pendingPermissionRequestCount: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
-  pendingUserActionRequestCount: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
-  pendingRequestNewestCreatedAt: z.nullable(TimestampSchema),
-  /** Newly pending main-turn requests, committed with this exact Agent-state revision. */
-  newUserActionRequiredOccurrences: z.optional(z.array(SessionUserActionRequiredOccurrenceV1Schema)),
 }));
 
 /** Shared host confirmations require approval, independent of the owner's Agent state. */

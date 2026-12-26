@@ -17,7 +17,7 @@ import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '../../actions/actionIds.j
 import { ActionApprovalRequestCreatedResultSchema } from '../../actions/actionExecutionResult.js';
 import { DiscussionAddressingV1Schema, DiscussionAddressV1Schema } from '../../discussions/references.js';
 import { SessionMessageReplyPublicationV1Schema } from './sessionMessageReplyPublicationV1.js';
-import { SessionAgentStateActivitySummaryV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
+import { SessionAgentStateActivitySummaryV1Schema } from '../metadata/sessionAgentStateActivitySummaryV1.js';
 import { SessionAutoResumeRefusalV1Schema } from '../metadata/sessionExplicitStopV1.js';
 export { SessionMessageReplyPublicationV1Schema, SessionMessageReplyPublicationFailureV1Schema,
   classifySessionMessageReplyPublicationFailureV1 } from './sessionMessageReplyPublicationV1.js';
