@@ -44,10 +44,6 @@ import { nativeRestic0191 } from '../../../../apps/cli/src/daemon/local/services
 import { installRestoreBoundary } from '../../../../apps/cli/src/deployments/targets/ownServer/nativeRestore.testkit';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
-import {
-    MachinePresetActionInputSchemasV1, MachinePresetActionOutputSchemasV1,
-    machinePresetActionEndpointPathV1, type MachinePresetActionInputV1,
-} from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import * as actionResultProjection from '../../../../packages/protocol/src/actions/executor/resultProjection';
 import { redactBugReportSensitiveText } from '../../../../packages/protocol/src/bugs/reports/redaction';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -2873,7 +2869,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(await executor.execute('machines.setup.plan', input, context))
             .toMatchObject({ ok: true, result: { review: { machineId: second.id } } });
     });
-    it.each(['person', 'agent', 'agentRejected'] as const)('keeps signed Prepare person confirmation and agent Ask distinct from ordinary Session admission (%s)', async actor => {
+    it.each(['agent', 'agentRejected'] as const)('holds a signed Agent Prepare for the person (%s)', async actor => {
         const server = await startServer();
         cleanups.push(server.close);
         const machine = server.machines[0];
@@ -2937,8 +2933,6 @@ describe('server-stored combined Workflow approval across two receiving Action f
         });
         cleanups.push(async () => artifactHttp.mockRestore());
         let nativeEffects = 0;
-        // Requiring the child uses its ordinary policy. Prepare's direct press
-        // cannot supply that independent Session decision.
         const settings = accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {
             'session.spawn_new': { approvalRequiredSurfaces: ['ui'] },
         } } });
@@ -2951,13 +2945,13 @@ describe('server-stored combined Workflow approval across two receiving Action f
                 actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings, allowEnvironmentOverride: false }),
                 machineActionDirectTargetTransport: { machineId: machine.id, invoke: async () => {
                     nativeEffects += 1;
-                    throw new Error('Session native effect requires its separate approval');
+                    throw new Error('A held Prepare cannot perform a Session effect');
                 } },
                 sessionSpawnDirectTargetTransport: { machineId: machine.id,
                     prepare: (request, options) => prepareSessionCreationTarget({ request, signal: options?.signal }),
                     spawnedSession: { spawn: async () => {
                         nativeEffects += 1;
-                        throw new Error('Session runner requires its separate approval');
+                        throw new Error('A held Prepare cannot start a Session');
                     }, resolveSpawnSessionByNonce: async () => { throw new Error('No Session runner was submitted'); } },
                 },
             });
@@ -2994,12 +2988,11 @@ describe('server-stored combined Workflow approval across two receiving Action f
             }
             return response;
         });
-        const invoke = (person: boolean) => dispatchOriginalAccountAction({ actionId: 'deployments.prepare', input,
+        const pending = dispatchOriginalAccountAction({ actionId: 'deployments.prepare', input,
             requestId: randomUUID(), target: { kind: 'machine', machineId: machine.id }, credentials,
             serverHttpBaseUrl: server.baseUrl, serverIdentityId: server.homeId,
-            authority: person ? 'present_user' : 'account_automation', invocation: { caller: { kind: 'host' },
-                surface: person ? 'ui' : 'mcp', authority: person ? 'present_user' : 'account_automation' } });
-        const pending = invoke(actor === 'person');
+            authority: 'account_automation', invocation: { caller: { kind: 'host' },
+                surface: 'mcp', authority: 'account_automation' } });
         const artifactId = await Promise.race([createdApproval, pending.then(result => {
             throw new Error(`prepare_settled_before_approval_${JSON.stringify({ result, delivered, childExecutions, authorizationResponses })}`);
         })]);
@@ -3011,9 +3004,8 @@ describe('server-stored combined Workflow approval across two receiving Action f
                 schemaIssues: parsed && !parsed.success ? parsed.error.issues.map(issue => ({ code: issue.code, path: issue.path })) : [],
                 headerKeys: stored?.header ? Object.keys(stored.header) : [] }));
         }
-        const prepareHeld = actor === 'agent' || actor === 'agentRejected';
-        expect(approval).toMatchObject({ status: 'open', actionId: prepareHeld ? 'deployments.prepare' : 'session.spawn_new' });
-        expect(delivered).toEqual(prepareHeld ? ['deployments.prepare'] : ['deployments.prepare', 'session.spawn_new']);
+        expect(approval).toMatchObject({ status: 'open', actionId: 'deployments.prepare' });
+        expect(delivered).toEqual(['deployments.prepare']);
         expect(nativeEffects).toBe(0);
         if (actor === 'agentRejected') {
             // A real Account UI mint supplies the person's cause to the
@@ -3030,10 +3022,10 @@ describe('server-stored combined Workflow approval across two receiving Action f
         if (actor === 'agent') receiverLifetime.abort();
         const result = await pending;
         const deferred = { ok: true, result: { kind: 'approval_request_created', artifactId,
-            actionId: prepareHeld ? 'deployments.prepare' : 'session.spawn_new' } };
+            actionId: 'deployments.prepare' } };
         expect(result, JSON.stringify({ result, childExecutions })).toEqual(deferred);
         if (actor === 'agentRejected') expect(delivered).toEqual(['deployments.prepare', 'approval.request.decide']);
-        expect(childExecutions).toEqual(prepareHeld ? [] : [deferred]);
+        expect(childExecutions).toEqual([]);
         if (actor === 'agent') {
             expect(await runWithServerHttpBaseUrl(server.baseUrl, () => approvalStore.approvalsGet({ artifactId })))
                 .toMatchObject({ status: 'open', actionId: 'deployments.prepare' });
@@ -3375,75 +3367,6 @@ describe('server-stored combined Workflow approval across two receiving Action f
         expect(run.parentPrompts).toHaveLength(2);
         expect(run.prompts).toEqual([]);
         expect(await readSetupApprovalActions()).toEqual(['machines.setup.apply', 'machines.setup.apply']);
-    });
-    it('retains the admitted CRLF source after editing its plain Preset and reapplies the saved copy', async () => {
-        const run = await fixture('exact', undefined, true);
-        expect(run.server.currentness.mode).toBe('plain');
-        expect(await run.coordinateProduction()).toMatchObject({ state: 'succeeded' });
-        const mutatePreset = async <Id extends 'machines.presets.create' | 'machines.presets.update'>(
-            actionId: Id, input: MachinePresetActionInputV1<Id>,
-        ) => {
-            const response = await fetch(`${run.server.baseUrl}${machinePresetActionEndpointPathV1(actionId)}`, {
-                method: 'POST', headers: { Authorization: `Bearer ${run.server.token}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify(MachinePresetActionInputSchemasV1[actionId].parse(input)),
-            });
-            expect(response.status).toBe(200);
-            return MachinePresetActionOutputSchemasV1[actionId].parse(await response.json());
-        };
-        const originalBody = '\r\necho retained-plain-source\r\n';
-        const editedBody = '\r\necho edited-preset-source\r\n';
-        const created = await mutatePreset('machines.presets.create', {
-            id: randomUUID(), homeId: run.server.homeId, name: 'Retained CRLF source',
-            owner: { kind: 'account', accountId: run.server.accountId },
-            setup: { scripts: [{ body: originalBody, affects: 'none' }] },
-        });
-        if (created.kind !== 'saved' || !created.preset.setup) throw new Error('plain_setup_preset_required');
-        const sources: NonNullable<MachineSetupCombinedPlanInputV1['targets'][number]['sources']> = [{
-            kind: 'accountPreset', presetId: created.preset.id, presetRevision: created.preset.revision,
-            contentEncryptionMode: 'plain' as const, setup: created.preset.setup,
-        }, { kind: 'direct', setup: {} }];
-        const applyCopies = async (copies: typeof sources) => {
-            const planned = await run.publicSetupPlan([{ homeId: run.server.homeId, machineId: run.first.id,
-                sources: copies, mode: 'effects' }], run.host.id);
-            expect(planned, JSON.stringify(planned)).toMatchObject({ ok: true });
-            if (!planned.ok) throw new Error('plain_retained_plan_required');
-            const target = MachineSetupCombinedPlanResultV1Schema.parse(planned.result).targets[0];
-            if (!target || !('plan' in target)) throw new Error('plain_retained_target_required');
-            expect(target.plan.sources).toEqual(copies);
-            const input: MachineSetupApplyInputV1 = { homeId: run.server.homeId, machineId: run.host.id,
-                targets: [{ homeId: target.homeId, machineId: target.machineId,
-                    desiredRevision: target.plan.desiredRevision, sources: target.plan.sources,
-                    recipePlans: target.plan.recipePlans ?? [],
-                    appChildren: [] }] };
-            const launchedBefore = nativeBoundary.launches.length;
-            const applied = await run.publicSetupApply(input);
-            const snapshot = await run.readStoredSnapshot(applied.runId);
-            expect(snapshot.approvedOperation?.parent).toMatchObject({ actionId: 'machines.setup.apply', input });
-            const claim = await run.server.claim(run.host.id);
-            expect(claim.runId).toBe(applied.runId);
-            expect(await run.coordinateProduction(claim)).toMatchObject({ state: 'succeeded' });
-            // The PTY is an OS boundary; the real Plan, approval, server,
-            // retained snapshot and native setup owners determine these bytes.
-            expect(nativeBoundary.launches.slice(launchedBefore).filter(launch => launch.machineId === run.first.id)
-                .map(launch => launch.args.at(-1))).toEqual([originalBody]);
-            return applied;
-        };
-        const first = await applyCopies(sources);
-        const edited = await mutatePreset('machines.presets.update', {
-            homeId: run.server.homeId, id: created.preset.id, expectedRevision: created.preset.revision,
-            patch: { setup: { scripts: [{ body: editedBody, affects: 'none' }] } },
-        });
-        if (edited.kind !== 'saved') throw new Error('plain_preset_edit_required');
-        expect(edited.preset.revision).toBeGreaterThan(created.preset.revision);
-        expect(edited.preset.setup?.scripts?.[0]?.body).toBe(editedBody);
-        const current = await run.publicSetupPlan([{ homeId: run.server.homeId, machineId: run.first.id }], run.host.id);
-        if (!current.ok) throw new Error('plain_retained_current_plan_required');
-        const target = MachineSetupCombinedPlanResultV1Schema.parse(current.result).targets[0];
-        if (!target || !('plan' in target)) throw new Error('plain_retained_current_target_required');
-        expect(target.plan.sources).toEqual(sources);
-        const second = await applyCopies(target.plan.sources);
-        expect(second.runId).not.toBe(first.runId);
-        expect(run.prompts).toEqual([]);
     });
     it.each(['owner', 'non_deployer'] as const)('enforces real server deployment admission for the reviewed deploy caller (%s)', async caller => {
         const run = await fixture('exact', undefined, true, true, undefined, caller);

@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred } from '@/testkit/async/deferred';
 import axios from 'axios';
 import { MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema, MachineSetupReportInputV1Schema, machineSetupApplyTargetFromPlanV1,
-  type MachineSetupOpaquePresetSourceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+  type MachineSetupOpaquePresetSourceV1, type MachineSetupPlanResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { accountSettingsParse, formatSavedSecretCatalogReferenceV1, sealSavedSecretResourceStoredContentV1, machineSetupItemKeyV1 } from '@happier-dev/protocol';
 import { commitActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -850,6 +850,46 @@ describe('admitted Machine setup snapshot lifetime', () => {
     expect(await fixture.client.getMachineSetupDesiredSnapshot()).toEqual(before);
     expect(post).not.toHaveBeenCalled();
     expect(fixture.rootLaunches).toEqual([]);
+  });
+  it('reapplies the admitted CRLF script after its plain Preset changes on Home', async () => {
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode: 'plain' });
+    const target = { homeId: 'srv_home', machineId: fixture.machine.id };
+    const originalBody = '\r\necho retained-plain-source\r\n';
+    const preset = { kind: 'accountPresetOpaque' as const, presetId: 'retained-crlf', presetRevision: 1,
+      setupRevision: 1, contentEncryptionMode: 'plain' as const };
+    const direct = { kind: 'direct' as const, setup: {} };
+    const sources = [preset, direct];
+    let published = { revision: 1, body: originalBody };
+    const home = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      expect(new URL(String(url)).pathname).toBe('/v1/machines/setup/resolve');
+      if (typeof body === 'object' && body !== null && 'purpose' in body) {
+        return { status: 200, data: { purpose: 'creationOrigin' } };
+      }
+      return { status: 200, data: { sources: [{ ...preset, presetRevision: published.revision,
+        setupRevision: published.revision, presetContent: { recipientEnvelope: null, content: { t: 'plain', v: {
+          v: 1, name: 'Retained CRLF source', setup: { scripts: [{ body: published.body, affects: 'none' }] },
+        } } } }, direct] } };
+    });
+    onTestFinished(() => home.mockRestore());
+    nativeTerminal.onLaunch = () => queueMicrotask(() => nativeTerminal.exit?.(0));
+
+    const applyCopies = async (copies: MachineSetupPlanResultV1['sources'], requestId: string) => {
+      const plan = MachineSetupPlanResultV1Schema.parse(await fixture.machineSetupPlan({
+        input: { ...target, sources: copies, mode: 'effects' }, context: fixture.context('machines.setup.plan'),
+      }));
+      expect(await fixture.apply({ input: machineSetupApplyTargetFromPlanV1(target, plan),
+        context: fixture.context('machines.setup.apply', requestId) })).toMatchObject({ operationId: expect.any(String) });
+    };
+    await applyCopies(sources, 'attach-crlf');
+    expect(nativeTerminal.launches.map(launch => launch.args.at(-1))).toEqual([originalBody]);
+
+    published = { revision: 2, body: '\r\necho edited-preset-source\r\n' };
+    const current = MachineSetupPlanResultV1Schema.parse(await fixture.machineSetupPlan({
+      input: target, context: fixture.context('machines.setup.plan'),
+    }));
+    expect(current.sources).toEqual(sources);
+    await applyCopies(current.sources, 'reapply-crlf');
+    expect(nativeTerminal.launches.map(launch => launch.args.at(-1))).toEqual([originalBody, originalBody]);
   });
   it.each([
     { unavailable: 'locks', present: false, mode: 'plain' },
