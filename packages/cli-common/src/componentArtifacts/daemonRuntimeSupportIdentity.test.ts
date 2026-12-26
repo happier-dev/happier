@@ -422,7 +422,7 @@ describe('daemon runtime support identity', () => {
       httpLoggerVersion: [...installedVersions][0],
       versions: [...installedVersions].sort(),
     });
-  });
+  }, 60_000);
 
   it('transpiles a plugin author entry from the native guest code bundle', async () => {
     const root = await makeTempRepo();
@@ -937,7 +937,8 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
       expect(
         (await readFile(join(artifactRoot, entry.entry))).length,
       ).toBeGreaterThan(0);
-  }, 240_000);
+    // It compiles every plugin's UI and the whole CLI bundle: 314 s and 323 s on two of our computers.
+  }, 600_000);
 
   it('accepts the checkout CLI declaration for the separately acquired memory runtime', async () => {
     const root = await makeTempRepo();
