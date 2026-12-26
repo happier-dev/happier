@@ -1458,14 +1458,14 @@ describe('ConnectionStatusControl (native popover config)', () => {
             await act(async () => {
                 localItem?.onPress?.();
             });
-            expect(connectionMocks.switchConnectionToActiveServer).not.toHaveBeenCalled();
+            expect(connectionMocks.retryActiveServerConnection).not.toHaveBeenCalled();
 
             await act(async () => {
                 companyItem?.onPress?.();
             });
 
             await vi.waitFor(() => {
-                expect(connectionMocks.switchConnectionToActiveServer).toHaveBeenCalledTimes(1);
+                expect(connectionMocks.retryActiveServerConnection).toHaveBeenCalledTimes(1);
                 expect(authMocks.refreshFromActiveServer).toHaveBeenCalledTimes(1);
                 expect(profiles.getTabActiveServerId()).toBe(company.id);
             });
@@ -1628,7 +1628,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
             });
 
             // The switch is serialized behind the persisted Home selection write.
-            await vi.waitFor(() => expect(connectionMocks.switchConnectionToActiveServer).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(connectionMocks.retryActiveServerConnection).toHaveBeenCalledTimes(1));
             await vi.waitFor(() => expect(authMocks.refreshFromActiveServer).toHaveBeenCalledTimes(1));
 
             await act(async () => {
@@ -1720,7 +1720,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
             await pressRowButton(`target-use-server-${company.id}`);
 
             expect(modalMocks.confirm).not.toHaveBeenCalled();
-            await vi.waitFor(() => expect(connectionMocks.switchConnectionToActiveServer).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(connectionMocks.retryActiveServerConnection).toHaveBeenCalledTimes(1));
             await vi.waitFor(() => expect(authMocks.refreshFromActiveServer).toHaveBeenCalledTimes(1));
             await vi.waitFor(() => expect(routerMocks.replace).toHaveBeenCalledWith('/'));
 
@@ -1817,7 +1817,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
                 expect(profiles.loadHomeViewState()?.activeTargetKind).toBe('server');
                 expect(profiles.loadHomeViewState()?.activeTargetId).toBe(local.id);
                 expect(profiles.getTabActiveServerId()).toBe(credentialed.id);
-                expect(connectionMocks.switchConnectionToActiveServer).toHaveBeenCalledTimes(1);
+                expect(connectionMocks.retryActiveServerConnection).toHaveBeenCalledTimes(1);
                 expect(authMocks.refreshFromActiveServer).toHaveBeenCalledTimes(1);
                 expect(routerMocks.replace).not.toHaveBeenCalled();
             });
