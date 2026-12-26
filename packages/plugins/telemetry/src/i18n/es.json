@@ -57,7 +57,7 @@
   "plugins.telemetry.exceptions.noStackRecorded": "No se registró la traza de pila",
   "plugins.telemetry.exceptions.noStackRecorded.description": "Esta ocurrencia llegó sin una traza de pila.",
   "plugins.telemetry.exceptions.occurrenceHomeUnavailable": "Ocurrencias no disponibles",
-  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description": "Abre esta incidencia desde su espacio de origen para leer las ocurrencias y las trazas de pila.",
+  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description": "Abre esta incidencia desde su Home para leer las ocurrencias y las trazas de pila.",
   "plugins.telemetry.exceptions.occurrencesLabel": "Ocurrencias de esta excepción, de más reciente a más antigua",
   "plugins.telemetry.exceptions.olderOccurrences": "Ocurrencias anteriores",
   "plugins.telemetry.exceptions.readingOccurrences": "Leyendo las ocurrencias del recolector",

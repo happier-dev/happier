@@ -1542,7 +1542,7 @@ export const newAppTranslations: Readonly<
     computerNeeded:
       'Un agente necesita un ordenador donde construir. Añade uno; no se pierde nada de lo que escribiste.',
     addComputer: 'Añadir un ordenador',
-    machineHomeMismatch: "Este ordenador se ha unido a otro hogar. Úsalo desde allí o añade un ordenador aquí.",
+    machineHomeMismatch: "Este ordenador se ha unido a otro Home. Úsalo desde allí o añade un ordenador aquí.",
     details: 'Detalles para desarrolladores',
     detailStarter: 'Plantilla',
     detailBuiltWith: 'Hecha con',
