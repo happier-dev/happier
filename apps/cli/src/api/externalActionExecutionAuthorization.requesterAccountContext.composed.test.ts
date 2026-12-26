@@ -3602,7 +3602,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
     for (const [actionId, input] of [
       ['session.message.send', { sessionId, message: 'hello', reply: 'wait', timeoutSeconds: 30 }],
-      ['session.history.get', { sessionId }], ['execution.run.list', { sessionId }], ['session.goal.set', goal],
+      ['session.history.get', { sessionId }], ['session.goal.set', goal],
       ['session.permission_mode.set', { sessionId, permissionMode: 'read-only' }], ['session.fork', { sessionId }],
       ['session.open', { sessionId, intent: 'resume' }], ['session.stop', { sessionId }], ['session.delete', { sessionId }],
       ['review.start', { ...reviewInput, sessionId }],
@@ -3613,7 +3613,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
       expect(events, actionId).toEqual([]);
     }
-    // Work on the Machine itself, detached Review/Run starts, and the same Session Action on any other Machine, still go.
+    // Work on the Machine itself, detached Review/Run starts, reading their own kept Runs, and the same Session Action on any other Machine, still go.
+    expect((await dispatch('execution.run.list', { sessionId }, true)).events).toEqual(['home-authorized', 'dispatch']);
     expect((await dispatch('review.start', { ...reviewInput, target: { kind: 'detached' } }, true)).events).toEqual(['home-authorized', 'dispatch']);
     expect((await dispatch('execution.run.start', detachedRunInput, true)).events).toEqual(['home-authorized', 'dispatch']);
     expect((await dispatch('agents.models.list', ownMachineInput, true)).events).toEqual(['home-authorized', 'dispatch']);
