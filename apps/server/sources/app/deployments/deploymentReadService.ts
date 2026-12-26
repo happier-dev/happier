@@ -434,7 +434,15 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
                 const coverage = await readEnvironmentSecretGrantCoverageInTx(tx, {
                     environmentId: loaded.row.id, requiredSecretUses: required.requiredSecretUses,
                 });
-                return { required, coverage };
+                // Seals of earlier revisions stay for what serves now; a new deploy needs the stored one.
+                const stored = new Map<string, number>();
+                for (const ids of portableQueryChunks({ values: [...new Set(required.requiredSecretUses.map(use => use.resourceId))], bindingsPerValue: 1 })) {
+                    for (const row of await tx.savedSecretResource.findMany({ where: { id: { in: [...ids] } }, select: { id: true, revision: true } })) {
+                        stored.set(row.id, row.revision);
+                    }
+                }
+                const revisionsCurrent = required.requiredSecretUses.every(use => stored.get(use.resourceId) === use.resourceRevision);
+                return { required, coverage, revisionsCurrent };
             })(),
             includeRuntimeReinstall && reinstalled.length > 0 && !loaded.row.deletedAt && loaded.admission.canManage
                 ? admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner,
@@ -442,7 +450,7 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
                     .then(failure => failure === null)
                 : Promise.resolve(false),
         ]);
-        const { required, coverage } = secretScopeFacts;
+        const { required, coverage, revisionsCurrent } = secretScopeFacts;
         const unavailableResource = captures?.some(capture => !current.has(formatSharedSavedSecretRefV1(capture.resourceId)));
         const changedResource = captures?.some(capture => current.get(formatSharedSavedSecretRefV1(capture.resourceId)) !== capture.revision);
         secretScope = {
@@ -450,7 +458,7 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
             // A saved binding gives the workload access through the exact installation seal.
             // The requester's catalog access only explains how to repair missing coverage.
             ...(required.status === 'incomplete' ? { status: 'unavailable', reason: 'secret_scope_requirements_unavailable' }
-                : coverage.missingGrantCount === 0 ? { status: 'ready', reason: 'secret_scope_current' }
+                : coverage.missingGrantCount === 0 && revisionsCurrent ? { status: 'ready', reason: 'secret_scope_current' }
                     : unavailableResource ? { status: 'unavailable', reason: 'secret_scope_resource_unavailable' }
                         : changedResource ? { status: 'actionNeeded', reason: 'secret_scope_resource_revision_changed' }
                             : { status: 'actionNeeded', reason: 'secret_scope_grants_required' }),

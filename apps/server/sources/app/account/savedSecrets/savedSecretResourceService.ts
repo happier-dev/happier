@@ -21,7 +21,7 @@ import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectS
 import type { SavedSecretBackupRekeyRequiredV1, SavedSecretGrantAutomationScopeInputV1, SharedSavedSecretListInputV1, SharedHostedCredentialListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { AccountSettingsUpgradeInputV1 } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import { deleteObsoleteSavedSecretInstallationGrantsInTx } from '@/app/deployments/environmentSecretGrantRepository';
+import { retireObsoleteSavedSecretGrantsInTx } from '@/app/deployments/environmentSecretGrantRepository';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { SavedSecretReferenceCensusV1Schema, SavedSecretPromoteReferenceCensusV1Schema, SavedSecretCatalogMutationsV1Schema, SavedSecretOpaquePresetRewritesV1Schema, SavedSecretPersonalPromotionsV1Schema,
     type SavedSecretReferenceCensusV1, type SavedSecretPromoteReferenceCensusV1, type SavedSecretCatalogMutationsV1,
@@ -624,8 +624,10 @@ async function markResourceChangedForAccounts(
     resourceId: string,
     revision: number,
     accountIds: readonly string[],
+    options?: Readonly<{ dropEnvironmentGrants: boolean }>,
 ): Promise<void> {
-    await deleteObsoleteSavedSecretInstallationGrantsInTx(tx, { resourceId, revision });
+    await retireObsoleteSavedSecretGrantsInTx(tx, { resourceId, revision,
+        dropEnvironmentGrants: options?.dropEnvironmentGrants ?? false });
     await markAccountsChanged(tx, {
         accountIds,
         kind: "savedSecretResource",
@@ -1283,7 +1285,7 @@ export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Reado
                 data: { revision, storedContent: storeContent(row.id, withdrawn) },
             });
         }
-        await markResourceChangedForAccounts(tx, row.id, revision, [input.ownerAccountId]);
+        await markResourceChangedForAccounts(tx, row.id, revision, [input.ownerAccountId], { dropEnvironmentGrants: true });
     }
 }
 
@@ -2610,6 +2612,7 @@ export async function setSavedSecretResourceGrantsInTx(
         input.resourceId,
         input.expectedRevision + 1,
         [...new Set([...before, ...after])],
+        { dropEnvironmentGrants: removedAccounts.length > 0 || removedTeams.length > 0 || removedGroups.length > 0 },
     );
     return { ok: true, value: { resourceId: input.resourceId, revision: input.expectedRevision + 1 } };
 }
@@ -2908,7 +2911,8 @@ export async function updateSavedSecretResourceInTx(
         // A held Saved Secret can change without changing its Connected Account revision.
         await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: input.accountId, heldSecretResourceId: input.resourceId });
     }
-    await markResourceChangedForAccounts(tx, input.resourceId, input.expectedRevision + 1, authorizedAccountIds);
+    await markResourceChangedForAccounts(tx, input.resourceId, input.expectedRevision + 1, authorizedAccountIds,
+        { dropEnvironmentGrants: Boolean(transition) || pureCloudWithdrawal });
     return { ok: true, value: { resourceId: input.resourceId, revision: input.expectedRevision + 1 } };
 }
 

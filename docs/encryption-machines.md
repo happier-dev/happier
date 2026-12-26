@@ -735,28 +735,27 @@ placement from existing identities; it adds no label, receipt or retained map.
 No retained binding producer, new persistence or Home secret-admission request
 is added; no settled-generation grant-read arm is enabled.
 Withdrawal refuses later launches and does not stop an already running service.
-Saved Secret revision changes delete older installation grants in the same
-resource transaction. A same-revision key-envelope repair keeps current grants;
-non-secret variable grants and Machine connector grants are unaffected. The
-running generation may finish using its in-memory sanitizer, but deleted
-ciphertext is not retained for log recovery. Resource deletion uses the existing
-foreign-key cascade.
+Changing a Saved Secret's value or name, or adding a share, keeps its existing
+Environment installation seals. A binding save while a deployment is serving
+keeps earlier seals for the same secret so the incumbent can stay up or be
+restored after a failed rollout. With no deployment serving, a binding save
+replaces obsolete seals. Each seal applies to one exact revision, Environment,
+and installation. A newer binding needs its own seal. Revision changes still
+clear stale Session ciphertext, and resource deletion uses the foreign-key
+cascade.
 Development-source Saved Secret payload, label and mode updates first consume
 existing Environment use facts. A current-revision backup repository-password
-pin refuses the update with `backup_rekey_required`, before advancing the
-revision or withdrawing its installation grants. Older captures with incomplete
-routing require refreshed binding-use metadata before replacement. The refusal
+pin refuses the update with `backup_rekey_required` before advancing the
+revision. Older captures with incomplete routing require refreshed binding-use
+metadata before replacement. The refusal
 names only Environments the caller can read; other uses remain a boolean.
 Internal Account-mode migrations preserve the value and re-seal it when
 switching between Plain and E2EE, so they bypass this replacement refusal
-after the existing transition and key checks. Ordinary replacements do not. Known
-non-password backup credentials and audience withdrawal keep their existing
-behavior. This adds no retained old-revision grants or separate backup-use
-table. Explicit backup re-keying creates a separate Saved Secret from the
-entered replacement, adds and verifies its repository key while the old
-password is available, then changes the Environment password binding by CAS.
-Only after all affected backups are re-keyed does the original replacement
-withdraw the old revision.
+after the existing transition and key checks. Explicit backup re-keying creates
+a separate Saved Secret from the entered replacement, adds and verifies its
+repository key while the old password is available, then changes the Environment
+password binding by CAS. The original Saved Secret can be replaced once all
+affected backups are re-keyed.
 Environment admission derives the current Account or Team principal from its
 Source. A Team workload needs that Team's explicit Machine grant. For a Saved
 Secret, its actual owner can consent by linking it; a non-owner configurer needs
@@ -764,12 +763,13 @@ the secret owner's grant to that Team, not just personal secret access. Private
 deployment Artifacts must carry an admin grant to the same Team. The binding CAS
 uses the canonical resource reader's ownership result and checks Team consent
 for somebody else's secret. Launch consumes its exact installation seals;
-it does not re-list resource ownership, audience or key envelopes. Owner
-withdrawal/revision changes remove obsolete seals in the existing resource
-transaction, and unlinking removes unneeded seals through the binding writer,
-so the next acquisition gets no withdrawn material. New binding preparation
-still requires the current manager's admitted resource access. Source visibility and
-audience administration alone do not confer workload management.
+it does not re-list resource ownership, audience or key envelopes. Removing a
+share withdraws that Saved Secret's Environment seals in the resource
+transaction. Removing an Environment or withdrawing an installation also removes
+its seals, so the next acquisition gets no withdrawn material. New binding
+preparation still requires the current manager's admitted resource access.
+Source visibility and audience administration alone do not confer workload
+management.
 For an already admitted deployment operation, installed secret delivery uses the
 current Source principal's Machine grant without requiring the daemon custodian's
 Source membership. Candidate review and binding preparation still require the

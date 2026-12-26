@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
-import { readEnvironmentMachineSecretGrantsInTx } from './environmentSecretGrantRepository';
+import { readEnvironmentMachineSecretGrantsInTx, readEnvironmentSecretGrantCoverageInTx } from './environmentSecretGrantRepository';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as serverLog from '@/utils/logging/log';
 import nacl from 'tweetnacl';
@@ -40,7 +40,7 @@ import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, AccountSignInForOtherComp
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
-import { createSavedSecretResourceInTx, setSavedSecretResourceGrantsInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { createSavedSecretResourceInTx, setSavedSecretResourceGrantsInTx, updateSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { auth } from '@/app/auth/auth';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -56,6 +56,7 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecu
 import { projectRegistryAppUpdateAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createDeploymentEnvironmentInTx, setDeploymentEnvironmentBindingsInTx, updateDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
+import { deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { createDeploymentInTx } from './deploymentService';
 import { readEnvironmentSecretLaunchAdmissionInTx } from './environmentSecretLaunchAdmission';
 import { syncEnvironmentSecretGrantsInTx } from './environmentSecretGrantRepository';
@@ -120,7 +121,7 @@ describe('private installed Environment secret launch transport', () => {
 
     async function admittedTeamDelivery(mode: 'plain' | 'e2ee' = 'plain', distinctController = false, roleService?: string,
         runtimePlacement: 'host' | 'plugin' = 'host', secretValue = 'launch-trims-private-sentinel',
-        installedIdentity?: ReturnType<typeof readOrCreateInstallationIdentitySync>) {
+        installedIdentity?: ReturnType<typeof readOrCreateInstallationIdentitySync>, captureRuntimeUse = false) {
         const owner = await createEncryptionFixtureAccount(mode);
         const requester = await createEncryptionFixtureAccount(mode);
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -216,9 +217,21 @@ describe('private installed Environment secret launch transport', () => {
                     ? { resourceId, mode, content: resourceContent }
                     : { resourceId, mode, resourceDataKey: resourceKey, content: resourceContent, randomBytes: nacl.randomBytes }) }));
             if (!resource.ok) throw new Error(resource.error);
-            return { resourceId, resourceRevision: resource.value.revision };
+            return { resourceId, resourceRevision: resource.value.revision, resourceKey };
         }
-        const { resourceId, resourceRevision } = await createCredential();
+        const { resourceId, resourceRevision, resourceKey } = await createCredential();
+        const reviseCredential = (change: 'rotate' | 'rename' = 'rotate') => {
+            const content = change === 'rotate'
+                ? { ...resourceContent, value: 'rotated-fixture' }
+                : { ...resourceContent, name: 'Renamed credential' };
+            return inTx(tx => updateSavedSecretResourceInTx(tx, {
+                accountId: owner.id, resourceId, expectedRevision: resourceRevision,
+                displayName: content.name, kind: content.kind,
+                storedContent: sealSavedSecretResourceStoredContentV1(mode === 'plain'
+                    ? { resourceId, mode, content }
+                    : { resourceId, mode, resourceDataKey: resourceKey, content, randomBytes: nacl.randomBytes }),
+            }));
+        };
         const grant: MachineSecretGrantV1 = { v: 1, kind: 'secret', environmentId: environment.environmentId,
             machineId, installationId, resourceId, resourceRevision, sealedContent: storedSeal(owner.id, 'launch-trims-installed-ciphertext') };
         const secretSource = { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision };
@@ -227,7 +240,7 @@ describe('private installed Environment secret launch transport', () => {
             : { purpose: 'variable', phase: 'runtime', name: 'TOKEN', grantRef: crypto.randomUUID(), source: secretSource }] });
         const boundContent = await artifact('deployment-environment.v1', boundDefinition);
         const preparedBindings = { grants: [grant],
-            referencedSavedSecretRevisions: roleService ? captureDeploymentBindingSavedSecretRevisionsV1(boundDefinition.bindings)
+            referencedSavedSecretRevisions: roleService || captureRuntimeUse ? captureDeploymentBindingSavedSecretRevisionsV1(boundDefinition.bindings)
                 : [{ resourceId, revision: resourceRevision }] };
         // A plugin link's bindings writer owns provider variables and adds no
         // Machine grants; its runtime grants come from the Environment writer.
@@ -258,7 +271,7 @@ describe('private installed Environment secret launch transport', () => {
             accountId: requester.id, deploymentSecretLaunch: { requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(body) } },
             privateKey: keys.secretKey }) };
         return { owner, requester, team, keys, controller, authorization, resourceId, resourceRevision, grant, payload,
-            artifact, content, envelopes, recipients, receipt, createCredential,
+            artifact, content, envelopes, recipients, receipt, createCredential, reviseCredential,
             url: `/v1/deployments/environments/${environment.environmentId}/secret-launch-admission` };
     }
 
@@ -299,6 +312,86 @@ describe('private installed Environment secret launch transport', () => {
                 'deployments.receipts.get')).toBe(expected);
         }
     });
+    it.each(['rotate', 'rename', 'add share', 'withdraw'] as const)('delivers the exact admitted installation grant after %s while consent remains', async change => {
+        const f = await admittedTeamDelivery();
+        const resource = { accountId: f.owner.id, resourceId: f.resourceId, expectedRevision: f.resourceRevision };
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const readRevisions = async () => {
+                const response = await app.inject({ method: 'POST', url: f.url,
+                    headers: { 'x-test-user-id': f.requester.id }, payload: f.payload });
+                expect(response.statusCode).toBe(200);
+                const result = response.json<{ ok: boolean; grants: MachineSecretGrantV1[] }>();
+                expect(result.ok).toBe(true);
+                return result.grants.filter(grant => grant.kind === 'secret')
+                    .map(grant => ({ resourceId: grant.resourceId, revision: grant.resourceRevision }));
+            };
+            const exact = [{ resourceId: f.resourceId, revision: f.resourceRevision }];
+            expect(await readRevisions()).toEqual(exact);
+            if (change === 'rotate' || change === 'rename') {
+                expect(await f.reviseCredential(change))
+                    .toMatchObject({ ok: true, value: { revision: f.resourceRevision + 1 } });
+            } else {
+                const teamGrants = [];
+                if (change === 'add share') {
+                    const additionalTeam = await db.team.create({ data: { name: 'Additional credential audience' } });
+                    const additionalRecipient = await createEncryptionFixtureAccount('plain');
+                    await db.teamMembership.createMany({ data: [
+                        { teamId: additionalTeam.id, accountId: f.owner.id, role: 'owner' },
+                        { teamId: additionalTeam.id, accountId: additionalRecipient.id, role: 'admin' },
+                    ] });
+                    teamGrants.push(f.team.id, additionalTeam.id);
+                }
+                expect(await inTx(tx => setSavedSecretResourceGrantsInTx(tx, { ...resource,
+                    accountGrants: [], teamGrants, groupGrants: [] })))
+                    .toMatchObject({ ok: true, value: { revision: f.resourceRevision + 1 } });
+            }
+            expect(await readRevisions()).toEqual(change === 'withdraw' ? [] : exact);
+        });
+    });
+
+    it.each([
+        { mode: 'plain', serving: true },
+        { mode: 'e2ee', serving: true },
+        { mode: 'plain', serving: false },
+    ] as const)('keeps the earlier exact grant on rebind only while serving ($mode, $serving)', async ({ mode, serving }) => {
+        const f = await admittedTeamDelivery(mode, false, undefined, 'host', undefined, undefined, true);
+        const { environmentId, targetLinkId, machineId, installationId } = f.payload;
+        const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId }, select: { revision: true } });
+        if (serving) {
+            await db.deployment.update({ where: { id: f.receipt.deploymentId }, data: { state: 'succeeded' } });
+            await db.deploymentTargetLink.update({ where: { id: targetLinkId }, data: {
+                activeDeploymentId: f.receipt.deploymentId,
+                machines: { updateMany: { where: { machineId, installationId }, data: { state: 'active' } } },
+            } });
+        }
+        expect(await f.reviseCredential()).toMatchObject({ ok: true, value: { revision: f.resourceRevision + 1 } });
+        const revisions = async () => (await inReadSnapshot(tx => readEnvironmentMachineSecretGrantsInTx(tx, { environmentId })))
+            .flatMap(grant => grant.kind === 'secret' ? [grant.resourceRevision] : []).sort((a, b) => a - b);
+        expect(await revisions()).toEqual([f.resourceRevision]);
+        const resourceRevision = f.resourceRevision + 1;
+        const coverage = () => inReadSnapshot(tx => readEnvironmentSecretGrantCoverageInTx(tx, { environmentId,
+            requiredSecretUses: [{ resourceId: f.resourceId, resourceRevision, machineId, installationId }] }));
+        expect(await coverage()).toEqual({ requiredGrantCount: 1, missingGrantCount: 1 });
+        const grantRef = crypto.randomUUID();
+        const bindings = [{ purpose: 'variable', phase: 'runtime', name: 'TOKEN', grantRef,
+            source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(f.resourceId), resourceRevision } }] as const;
+        const boundContent = await f.artifact('deployment-environment.v1', { ...f.content, bindings });
+        const result = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, f.owner.id, { serverId, environmentId,
+            expectedRevision: environment.revision, ...boundContent,
+            grants: [{ ...f.grant, resourceRevision, sealedContent: storedSeal(f.owner.id, 'rotated-installation-fixture') }],
+            referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(bindings),
+        }));
+        expect(result).toMatchObject({ ok: true, revision: environment.revision + 1 });
+        expect(await revisions()).toEqual(serving ? [f.resourceRevision, resourceRevision] : [resourceRevision]);
+        expect(await coverage()).toEqual({ requiredGrantCount: 1, missingGrantCount: 0 });
+        if (mode === 'plain' && serving) {
+            const removed = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.owner.id, { serverId, environmentId,
+                expectedRevision: environment.revision + 1, requestKey: crypto.randomUUID(), detachKeepRunning: true }));
+            expect(removed).toMatchObject({ ok: true });
+            expect(await revisions()).toEqual([]);
+        }
+    });
+
     it('keeps health Domain reads on the live admitted target at the scope owner', async () => {
         const f = await admittedTeamDelivery();
         const { isDeploymentReadOperandInAdmittedScopeInTx: inScope } = await import('./deploymentPreparationAuthorization');
@@ -1946,12 +2039,13 @@ describe('private installed Environment secret launch transport', () => {
 
     it.each(['plain', 'e2ee'] as const)('removes an own-server data role from %s custody and preserves the other exact grants', async mode => {
         const kept = await admittedTeamDelivery(mode, false, 'db');
-        const removed = await kept.createCredential();
-        const grants = [kept.grant, { ...kept.grant, ...removed, sealedContent: storedSeal(kept.owner.id, 'removed-write-ciphertext') }];
+        const { resourceId, resourceRevision } = await kept.createCredential();
+        const grants = [kept.grant, { ...kept.grant, resourceId, resourceRevision,
+            sealedContent: storedSeal(kept.owner.id, 'removed-write-ciphertext') }];
         const readRole = { purpose: 'dataRole' as const, service: 'db', role: 'readOnlyPassword' as const,
             source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(kept.resourceId), resourceRevision: kept.resourceRevision } };
         const writeRole = { ...readRole, role: 'write' as const,
-            source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(removed.resourceId), resourceRevision: removed.resourceRevision } };
+            source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision } };
         const row = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: kept.payload.environmentId } });
         const current = { serverId, environmentId: row.id, expectedRevision: row.revision };
         const withWrite = await kept.artifact('deployment-environment.v1', { ...kept.content, bindings: [readRole, writeRole] });
@@ -2069,14 +2163,14 @@ describe('private installed Environment secret launch transport', () => {
             expect(delivered.json()).toEqual({ ok: true, grants: [grant] });
             expect(delivered.body).not.toContain('launch-trims-private-sentinel');
 
-            // An owner revision change prunes the old seal and must refuse new use.
+            // Another revision keeps the pinned seal for what serves, but a new deploy needs the current one.
             expect(await inTx(tx => setSavedSecretResourceGrantsInTx(tx, { accountId: f.owner.id,
                 resourceId: f.resourceId, expectedRevision: withdrawn.value.revision,
                 accountGrants: [], teamGrants: [], groupGrants: [] }))).toMatchObject({ ok: true });
             expect(await readEnvironment()).toMatchObject({
                 savedSecretRevisions: [],
                 secretScope: { status: 'unavailable', reason: 'secret_scope_resource_unavailable',
-                    requiredGrantCount: 1, missingGrantCount: 1 },
+                    requiredGrantCount: 1, missingGrantCount: 0 },
             });
         });
     });

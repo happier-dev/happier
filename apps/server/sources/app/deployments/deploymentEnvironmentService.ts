@@ -1329,6 +1329,8 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         .map(capture => capture.resourceId));
     const writer = platformVariables ? 'variables' : managedPlatformBindings ? 'managedDataRoles'
         : placement ? 'environment' : backupConfigure ? 'backupBindings' : 'bindings';
+    // References survive authoring before placement; grants cover only current installations.
+    const secretRevisions = new Map(input.referencedSavedSecretRevisions.map(ref => [ref.resourceId, ref.revision]));
     let grants: readonly MachineSecretGrantV1[] = input.grants;
     if (input.retainGrantsForOwnServerDataRoleRemoval) {
         if (placement || databaseReadBinding || link?.sourceKind !== 'host' || link.targetKind !== 'ownServer'
@@ -1340,7 +1342,8 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
             previous.content.bindings, preparedContent.content.bindings, removed))) return deploymentFailure('deployment_conflict');
         // Revocation needs no installation proof and sends no seal to the requester. The existing CAS
         // can only retain stored envelopes byte for byte or delete them with the removed resources.
-        grants = existingGrants.filter(grant => grant.kind !== 'secret' || !removed.has(grant.resourceId));
+        grants = existingGrants.filter(grant => grant.kind !== 'secret' || (!removed.has(grant.resourceId)
+            && secretRevisions.get(grant.resourceId) === grant.resourceRevision));
     }
     const capturesOutsideWriter = (captures: typeof input.referencedSavedSecretRevisions) =>
         normalizeDeploymentBindingSavedSecretRevisionsV1(captures.flatMap(capture => {
@@ -1392,8 +1395,6 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         : existingGrants.filter(existing => grants.some(grant => isDeepStrictEqual(existing, grant)));
     if (retainedGrants === null) return deploymentFailure('deployment_conflict');
     const retainedSubjects = new Map(retainedGrants.map(grant => [machineSecretGrantSubjectKey(grant), grant]));
-    // References survive authoring before placement; grants cover only current installations.
-    const secretRevisions = new Map(input.referencedSavedSecretRevisions.map(ref => [ref.resourceId, ref.revision]));
     const subjects = new Set<string>();
     const recipients = new Map<string, { machineId: string; installationId: string; role: 'target' | 'build' | 'controller' }>();
     for (const grant of grants) {
@@ -1432,7 +1433,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
             environmentId: input.environmentId, resourceId: capture.resourceId, resourceRevision: capture.revision }))))
         return deploymentFailure('deployment_conflict');
     if (!backupConfigure && existingGrants.some(grant => grant.kind === 'secret' && backupOnlyResourceIds.has(grant.resourceId)
-        && !subjects.has(machineSecretGrantSubjectKey(grant)))) return deploymentFailure('deployment_conflict');
+        && secretRevisions.get(grant.resourceId) === grant.resourceRevision && !subjects.has(machineSecretGrantSubjectKey(grant)))) return deploymentFailure('deployment_conflict');
     if (managedPlatformBindings && (retainedGrants.some(grant => !subjects.has(machineSecretGrantSubjectKey(grant)))
         || !preparedContent.content && controllerInstallation && [...managedPlatformCaptures].some(([resourceId, resourceRevision]) =>
             !subjects.has(machineSecretGrantSubjectKey({ ...controllerInstallation, v: 1, kind: 'secret',
@@ -1544,6 +1545,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const grantsChanged = await syncEnvironmentSecretGrantsInTx(tx, { environmentId: loaded.row.id, grants, existingGrants,
         issuer: { homeId: input.serverId, accountId: actorAccountId },
         ...(!contentOrPlacementChanged ? { admitMutation } : {}),
+        ...(link?.activeDeploymentId ? { servingSecretRevisions: secretRevisions } : {}),
         ...(retainAcceptedBuildCustody ? { retainAcceptedBuildCustody: true } : {}) });
     if (grantsChanged === null) return deploymentFailure('deployment_conflict');
     if (typeof grantsChanged === 'object') return grantsChanged;

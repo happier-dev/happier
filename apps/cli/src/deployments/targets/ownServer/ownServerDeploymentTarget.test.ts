@@ -359,7 +359,7 @@ describe('own-server target at the Action host boundary', () => {
         ...(['promote_repository_production', 'promote_repository_production_rebuild', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'adopted_other_environment', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_required', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_restore', 'public_backup_restore_unverified', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['telemetry_delivery', 'telemetry_own_collector', 'telemetry_no_header'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
-        ...(['stop_first_route_direct', 'stop_first_route_tunnel', 'stop_first_route_network_refused', 'stop_first_route_unknown', 'stop_first_replaces_start_first', 'stop_first_replaces_start_first_network_refused', 'candidate_start_first_network_refused'] as const)
+        ...(['stop_first_route_direct', 'stop_first_route_direct_rotated_network_refused', 'stop_first_route_tunnel', 'stop_first_route_network_refused', 'stop_first_route_unknown', 'stop_first_replaces_start_first', 'stop_first_replaces_start_first_network_refused', 'candidate_start_first_network_refused', 'candidate_start_first_rotated', 'candidate_start_first_rotated_network_refused'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['candidate_start_first_restore_before_value', 'candidate_start_first_restore_other_environment', 'candidate_backup_configured_before_value'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
@@ -401,6 +401,7 @@ describe('own-server target at the Action host boundary', () => {
         const replacesStartFirst = scenario.startsWith('stop_first_replaces_start_first');
         const replaceRoute = replacesStartFirst || scenario.startsWith('stop_first_route');
         const networkRefused = scenario.endsWith('_network_refused');
+        const rotatesSecret = scenario.startsWith('candidate_start_first_rotated') || scenario === 'stop_first_route_direct_rotated_network_refused';
         let networkAttempts = 0;
         const storedPrivatePublication = sourceKind === 'stored';
         const migrationBackup = scenario.startsWith('candidate_backup_configured') || scenario.startsWith('public_backup');
@@ -4706,6 +4707,18 @@ describe('own-server target at the Action host boundary', () => {
                     receipt: { ...request.receipt, deploymentId: receipt.deployment.id, deploymentRevision: 1 },
                     context: { ...request.context, operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } } };
                 if (startFirst || replacesStartFirst) environment.content.ownServer!.rollout = startFirst ? 'startFirst' : 'recreate';
+                if (rotatesSecret) {
+                    // The serving receipt still uses the old seal while the candidate uses the new one.
+                    startSecretValue();
+                    environment.content.bindings = [createDeploymentSecretVariableBindingV1({
+                        name: secretBinding.name, phase: 'runtime', resourceId: 'review-secret', resourceRevision: 2,
+                    })];
+                    runtimeGrants.push(await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer,
+                        secretMark: environmentSecretMarkFixture(environment.content.secretAnchor!.value, 'grant'),
+                        subject: { v: 1, kind: 'secret', machineId: 'machine-a', installationId: 'installation-a',
+                            environmentId: environment.environment.id, resourceId: 'review-secret', resourceRevision: 2 },
+                        installationXWingPublicKey, content: { kind: 'secret', value: 'release-two-fixture' } }));
+                }
                 environmentReads = 0;
             }
             const candidateMigration = scenario.startsWith('candidate_') && !startFirst;
@@ -5006,6 +5019,11 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     const route = JSON.stringify(caddyState?.server ?? null);
                     for (const id of current) expect(route).toContain(`${id.slice(0, 12)}:3000`);
                 }
+                if (rotatesSecret) {
+                    const servingEnvironment = await docker.readRuntimeEnvironment('app');
+                    expect(servingEnvironment.DEPLOY_PASSWORD === 'review-secret-value-sentinel',
+                        'the serving release uses its original fixture value').toBe(true);
+                }
                 return;
             }
             if (replaceRoute) {
@@ -5044,6 +5062,9 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 const result = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
                     phase: 'activate', selectedDeploymentId: receipt.deployment.id });
                 phase('start-first-settled');
+                if (scenario !== 'candidate_start_first_unknown') {
+                    expect(result, result.ok ? 'activated' : result.errorCode).toMatchObject({ ok: true, state: 'running' });
+                }
                 const native = (await docker.readInvocations()).slice(before);
                 expect(routeWrites).toHaveLength(1);
                 const stop = native.findIndex(call => call.args[0] === 'container' && call.args[1] === 'stop');
@@ -5056,12 +5077,16 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     expect(stop).toBe(-1);
                     expect(native.some(call => call.args[0] === 'container' && call.args[1] === 'rm')).toBe(false);
                 } else {
-                    expect(result, result.ok ? 'activated' : result.errorCode).toMatchObject({ ok: true, state: 'running' });
                     assertOwnStopsExpected();
                     expect(stop).toBeGreaterThanOrEqual(0);
                     expect(before + stop).toBeGreaterThanOrEqual(routeWrites[0]!);
                     expect(native[stop]!.args).toEqual(['container', 'stop', ...incumbentNativeIds]);
                     expect(receipt.content.machineResults).toEqual([expect.objectContaining({ activation: 'succeeded', health: 'healthy' })]);
+                }
+                if (rotatesSecret) {
+                    const servingEnvironment = await docker.readRuntimeEnvironment('app');
+                    expect(servingEnvironment.DEPLOY_PASSWORD === 'release-two-fixture',
+                        'the newly serving release uses the rotated fixture value').toBe(true);
                 }
                 if (reverseStartFirst) {
                     if (scenario === 'candidate_start_first_restore_join_recovery') {

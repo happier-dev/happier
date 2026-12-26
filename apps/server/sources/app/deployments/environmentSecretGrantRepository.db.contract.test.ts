@@ -518,15 +518,12 @@ describe('Environment installation grants and complete resource captures', () =>
                 expect((await snapshot()).grants, 'same-revision key repair keeps exact current installation grants').toEqual(committed.grants);
                 const rotated = await inTx(tx => updateSavedSecretResourceInTx(tx, rotating));
                 expect(rotated, JSON.stringify(rotated)).toMatchObject({ ok: true, value: { revision: 2 } });
-                expect((await snapshot()).grants.filter(row => row.kind === 'secret' && row.resourceId === resourceId),
-                    'rotation deletes retired ciphertext instead of retaining it for generation logs').toEqual([]);
+                expect((await snapshot()).grants).toEqual(committed.grants);
                 expect((await snapshot()).environment).toMatchObject({
                     referencedSavedSecretRevisions: [{ resourceId, revision: 1 }],
                 });
-                expect(await census(), 'old bindings remain references when rotation retires delivery grants').toBe('referenced');
+                expect(await census()).toBe('referenced');
                 expect(await deleteResource()).toEqual({ ok: false, error: 'resource_in_use' });
-                expect((await snapshot()).grants.filter(row => row.kind === 'environmentValues'))
-                    .toEqual(committed.grants.filter(row => row.kind === 'environmentValues'));
                 await refuse({ ...input, expectedRevision: accepted.json().revision });
                 return;
             }
@@ -609,13 +606,17 @@ describe('Environment installation grants and complete resource captures', () =>
                 payload: { ...unboundInput, ...opaqueReference, expectedRevision: edited.json().revision } });
             expect(recaptured.statusCode, recaptured.body).toBe(200);
             expect(await census()).toBe('unreferenced');
+            // Exercise deletion of an unreferenced resource with a historical installation seal.
+            expect(await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: environment.environmentId,
+                issuer: { homeId: serverId, accountId: owner.id }, grants: [grant] }))).toBe(true);
             expect(await deleteResource()).toMatchObject({ ok: true });
             expect(await db.savedSecretResource.findUnique({ where: { id: resourceId } })).toBeNull();
+            expect((await snapshot()).grants).toEqual([]);
         });
     }
 
     it.each(['plain', 'e2ee', 'team'] as const)('commits %s captures atomically and rechecks resource authority at the actual binding transaction', roundtrip);
-    it('retires rotated exact grants while preserving same-revision repair and non-secret delivery', () => roundtrip('rotation'));
+    it('keeps exact installation grants after rotation and same-revision repair', () => roundtrip('rotation'));
     it('keeps another Account never-shared private resource independent of an opaque Environment', () => roundtrip('isolation'));
     it('authors backup credential references through the binding transaction before placement', () => roundtrip('backupBeforePlacement'));
     it('refuses operational purposes without a current destination, Domain or data/native owner', () => roundtrip('operational'));

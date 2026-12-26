@@ -128,6 +128,8 @@ export async function syncEnvironmentSecretGrantsInTx(tx: Tx, input: Readonly<{
     existingGrants?: readonly MachineSecretGrantV1[];
     /** The semantic writer has proved unchanged immutable content and captures. */
     retainAcceptedBuildCustody?: true;
+    /** A serving deployment can still need earlier seals for the resources being rebound. */
+    servingSecretRevisions?: ReadonlyMap<string, number>;
     /** The public semantic writer admits an actual seal mutation, not equal-seal maintenance. */
     admitMutation?: () => Promise<DeploymentFailure | null>;
 }>): Promise<boolean | null | DeploymentFailure> {
@@ -172,7 +174,12 @@ export async function syncEnvironmentSecretGrantsInTx(tx: Tx, input: Readonly<{
         }
     }
     for (const [subjectKey, grant] of existing) {
-        if (!desired.has(subjectKey) && !retainedBuild(grant)) toDelete.push(subjectKey);
+        if (desired.has(subjectKey) || retainedBuild(grant)) continue;
+        if (grant.kind === 'secret') {
+            const wanted = input.servingSecretRevisions?.get(grant.resourceId);
+            if (wanted !== undefined && grant.resourceRevision < wanted) continue;
+        }
+        toDelete.push(subjectKey);
     }
     if (!toCreate.length && !toDelete.length) return false;
     if (input.admitMutation) {
@@ -309,15 +316,16 @@ export async function readEnvironmentsMachineSecretGrantsInTx(
 }
 
 /**
- * Resource revision changes retire delivery authority, never incumbent memory sanitizers. A Session's row stays without
- * content: it says that this Session needs the changed secret, which its own person's device seals again.
+ * A Session's row stays without content so its person's device can seal the changed value again.
+ * Environment seals remain usable by the exact installed subject until delivery is withdrawn.
  */
-export async function deleteObsoleteSavedSecretInstallationGrantsInTx(tx: Tx, input: Readonly<{
+export async function retireObsoleteSavedSecretGrantsInTx(tx: Tx, input: Readonly<{
     resourceId: string;
     revision: number;
+    dropEnvironmentGrants: boolean;
 }>): Promise<void> {
     const obsolete = { resourceId: input.resourceId, resourceRevision: { lt: input.revision } };
-    await tx.machineSecretGrant.deleteMany({ where: { kind: 'secret', ...obsolete } });
+    if (input.dropEnvironmentGrants) await tx.machineSecretGrant.deleteMany({ where: { kind: 'secret', ...obsolete } });
     await tx.machineSecretGrant.updateMany({ where: { kind: 'session', ...obsolete }, data: { contentEnvelope: '' } });
 }
 
