@@ -1,4 +1,3 @@
-import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { createUnservedHttpReadLedger } from '@/dev/testkit/harness/unservedHttpReads';
@@ -7,7 +6,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createExistingSessionDirectoryPreflightResult, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -16,7 +15,7 @@ import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoring
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createExternalActionAccountHttpBoundary, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { installNewSessionScreenModelCommonModuleMocks } from './newSessionScreenModelTestHelpers';
 import { createNewSessionPromptStore } from './screenModel/newSessionPromptStore';
@@ -1654,18 +1653,13 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { Modal } = await import('@/modal');
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
-        const { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
-            projectExternalActionManagedAdmissionV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
-        const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
         const { ManagedInstallationResponseV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
-        const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { decodeBase64, encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
         const { createDelegatedManagedPresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
         const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
         const nacl = (await import('tweetnacl')).default;
         const ordinary = await createManagedDraft();
-        const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6));
-        const installationPublicKey = encodeBase64(installationKeys.publicKey, 'base64url');
-        const machineInstallationPublicKey = encodeBase64(installationKeys.publicKey, 'base64');
+        const installationPublicKey = encodeBase64(decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'), 'base64url');
         const preset = createDelegatedManagedPresetFixture({ preset: { id: 'team-preset', homeId: runtime.serverIdentityId,
             revision: 1, name: 'Team sandbox', owner: { kind: 'team', teamId: 'team' }, launch: ordinary.receipt.launch,
             controller: ordinary.receipt.controller, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
@@ -1741,10 +1735,42 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         let answer: boolean | undefined;
         const operationReads: unknown[] = [];
         const taskResponses: ReturnType<typeof ManagedInstallationResponseV1Schema.parse>[] = [];
+        const expectedTaskResponses = [
+            expect.objectContaining({ delivery: { kind: 'terminalPairing' } }),
+            expect.objectContaining({ homeId: row.homeId, managedId: row.id, operationId: operation.operationId,
+                taskId: 'requester-task', controller: row.controller, expectedIntentRevision: 1,
+                expectedPromptKind: question.kind, answer: { approved: true } }),
+        ];
         const pairingApprovals: unknown[] = [];
         const controllerReads: string[] = [];
         const consentRequests: string[] = [];
         const guest = nacl.box.keyPair();
+        const http = { serverUrl: 'https://session-pane.test', serverIdentityId: row.homeId, accountId: 'account-a',
+            custodian: { accountId: 'company', displayName: 'Company' }, machineId: controller.machineId,
+            installationId: controller.installationId, tokenEpoch: 0, requesterInvocation: 'optional' } as const;
+        const acquire = await createExternalActionAccountHttpBoundary({ ...http, actionId: 'machines.managed.acquire',
+            managedAcquireDelegation: true,
+            execute: (input, { target }) => {
+                managedAcquireRequests.push({ target, input });
+                return { managedId: row.id, operation: { operationId: operation.operationId } };
+            },
+        });
+        const listOperations = await createExternalActionAccountHttpBoundary({ ...http, actionId: 'action.operations.list',
+            managedOperationResourceId: row.id,
+            execute: input => {
+                expect(input).toMatchObject({ managed: { homeId: row.homeId, managedId: row.id } });
+                return { items: journey === 'reloaded with nothing installing' ? [] : [operation], nextCursor: null };
+            },
+        });
+        const getOperation = await createExternalActionAccountHttpBoundary({ ...http, actionId: 'action.operations.get',
+            managedOperationResourceId: row.id,
+            execute: input => {
+                operationReads.push(input);
+                if (answer === true) managedMachine = { ...row, enrolledMachineId: 'm1' };
+                return { kind: 'found', operation: answer === undefined ? operation
+                    : { ...operation, revision: 2, state: answer ? 'succeeded' : 'cancelled', settledAt: 2 } };
+            },
+        });
         managedConsentHttp = async (path, init) => {
             consentRequests.push(path);
             if (path === managedMachineActionEndpointPathV1('machines.managed.get')) return Response.json({
@@ -1758,58 +1784,17 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => {
                 if (id === controller.machineId) {
                     controllerReads.push(path);
-                    return {
-                        ...createPlainSharedMachineRowFixture({ id, custodianAccountId: 'company',
-                            machine: createMachineFixture({ id, activeAt: Date.now() }) }),
-                        installationId: controller.installationId,
-                        installationPublicKey: machineInstallationPublicKey,
-                    };
+                    return getOperation.machine;
                 }
                 // The enrolled guest is the requester's own Machine; its spawn admission is the served boundary's.
                 return managedActionHttp?.machine.id === id ? managedActionHttp.machine : createPlainMachineRowFixture({ id, accountId: 'account-a' });
             });
-            if (path === '/v1/actions/action.operations.get/execution-authorization'
-                || path === '/v1/actions/action.operations.list/execution-authorization'
-                || path === '/v1/actions/machines.managed.acquire/execution-authorization') {
-                const actionId = path.includes('machines.managed.acquire') ? 'machines.managed.acquire'
-                    : path.includes('action.operations.list') ? 'action.operations.list' : 'action.operations.get';
-                const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
-                const managedAdmission = envelope.v === 1
-                    ? projectExternalActionManagedAdmissionV1(actionId, envelope.input) : envelope.managedAdmission;
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'exact-resource-root', installationRecipient: installationRecipientAnswerFixture(installationKeys, controller.installationId), binding: {
-                    serverIdentityId: row.homeId, accountId: 'account-a', authentication: { kind: 'account', tokenEpoch: 0 },
-                    machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'company',
-                    accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId,
-                    target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                    ...(actionId === 'machines.managed.acquire' ? {} : { managedAdmission }),
-                } }));
+            if (path === '/v1/actions/action.operations.list' && journey === 'reloaded out of reach') {
+                return Response.json({ error: 'unavailable' }, { status: 503 });
             }
-            if (path === '/v1/actions/machines.managed.acquire') {
-                const body: unknown = JSON.parse(String(init?.body));
-                if (!body || typeof body !== 'object' || !('envelope' in body)) throw new Error('Expected signed acquire');
-                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope);
-                managedAcquireRequests.push(envelope);
-                return Response.json({ v: 1, actionId: 'machines.managed.acquire', requestId: envelope.requestId,
-                    execution: { ok: true, result: { managedId: row.id, operation: { operationId: operation.operationId } } } });
-            }
-            if (path === '/v1/actions/action.operations.list') {
-                if (journey === 'reloaded out of reach') return Response.json({ error: 'unavailable' }, { status: 503 });
-                const body: unknown = JSON.parse(String(init?.body));
-                if (!body || typeof body !== 'object' || !('envelope' in body)) throw new Error('Expected signed operation list');
-                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope);
-                expect(envelope.input).toMatchObject({ managed: { homeId: row.homeId, managedId: row.id } });
-                return Response.json({ v: 1, actionId: 'action.operations.list', requestId: envelope.requestId,
-                    execution: { ok: true, result: { items: journey === 'reloaded with nothing installing' ? [] : [operation], nextCursor: null } } });
-            }
-            if (path === '/v1/actions/action.operations.get') {
-                const body: unknown = JSON.parse(String(init?.body));
-                if (!body || typeof body !== 'object' || !('envelope' in body)) throw new Error('Expected signed operation read');
-                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope);
-                operationReads.push(envelope.input);
-                if (answer === true) managedMachine = { ...row, enrolledMachineId: 'm1' };
-                return Response.json({ v: 1, actionId: 'action.operations.get', requestId: envelope.requestId,
-                    execution: { ok: true, result: { kind: 'found', operation: answer === undefined ? operation
-                        : { ...operation, revision: 2, state: answer ? 'succeeded' : 'cancelled', settledAt: 2 } } } });
+            if (path.startsWith('/v1/actions/')) {
+                const url = new URL(path, http.serverUrl);
+                return await acquire.handle(url, init) ?? await listOperations.handle(url, init) ?? await getOperation.handle(url, init);
             }
             if (path === MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1) return Response.json({ kind: 'resolved', controller,
                 controllerAccess: { installationPublicKey, custodian: { accountId: 'company' } } });
@@ -1883,11 +1868,15 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 } else {
                     // The computer waits for the person's sign-in; the page they sent from answers it, reloaded or not.
                     await vi.waitFor(() => expect(taskResponses, JSON.stringify(hook.getCurrent().managedMachineCreationProgress))
-                        .toContainEqual(expect.objectContaining({ answer: { approved: true } })));
+                        .toEqual(expectedTaskResponses));
                     expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'acquiring', managedId: row.id,
                         operation: { operationId: operation.operationId } });
                     expect(card()?.title).not.toBe(interrupted);
                     expect(card()?.steps.map(step => step.state)).toEqual(['succeeded', 'running', 'pending', 'pending']);
+                }
+                if (journey === 'reloaded with nothing installing' || journey === 'reloaded out of reach') {
+                    expect(taskResponses).toEqual([]);
+                    expect(pairingApprovals).toEqual([]);
                 }
                 expect(managedAcquireRequests).toEqual([]);
                 expect(spawnRequests).toEqual([]);
@@ -1922,12 +1911,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 managed: { homeId: row.homeId, managedId: row.id }, operationId: operation.operationId,
                 waitForTerminal: true, includeManagedPrompt: true,
             })));
-            expect(taskResponses).toEqual([
-                expect.objectContaining({ delivery: { kind: 'terminalPairing' } }),
-                expect.objectContaining({ homeId: row.homeId, managedId: row.id, operationId: operation.operationId,
-                    taskId: 'requester-task', controller: row.controller, expectedIntentRevision: 1,
-                    expectedPromptKind: question.kind, answer: { approved: true } }),
-            ]);
+            expect(taskResponses).toEqual(expectedTaskResponses);
             // An opaque preset row's structural correlation never makes the sealed native resource public (projectManagedEnrollmentCorrelationV1).
             expect(taskResponses[1]).not.toHaveProperty('resource');
             // A direct structural origin proves its current foreign controller through the one
