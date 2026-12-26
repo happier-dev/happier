@@ -10,7 +10,8 @@ import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE
 import { DeploymentPreviewProvenanceV1Schema } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { DeploymentEnvironmentUpdatePatchV1Schema, type DeploymentEnvironmentUpdateInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { deploymentRevisionLabelV1 as deploymentRevisionLabel } from '@happier-dev/deployments';
-import { formatHappierDataBytes, joinHappierFacts, type HappierDecisionBlockItem } from '@happier-dev/plugin-ui/presentation';
+import { joinHappierFacts, type HappierDecisionBlockItem } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { Icon } from '@/components/ui/icons/Icon';
 import { areDeploymentSourceLabelsEqualV1, DeploymentApprovalReviewV1Schema, DeploymentRemovalApprovalReviewV1Schema, type DeploymentRemovalReviewV1, type DeploymentApprovalReviewV1, type DeploymentFolderReviewRevisionV1, type DeploymentPlatformCreateReviewV1, type DeploymentMachineReviewV1, type DeploymentReviewRevisionV1, type DeploymentReviewRiskKindV1, type DeploymentReviewServiceV1, type DeploymentReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
@@ -322,7 +323,7 @@ export function describeDeploymentFolderReviewFiles(folder: DeploymentFolderRevi
   return [
     { key: 'folderFiles', label: t('projects.deployments.review.folderFiles'),
       value: t('projects.deployments.review.folderContents', { count: folder.fileCount,
-        size: formatHappierDataBytes(folder.totalBytes, { kind: 'storage' }) }) },
+        size: formatAppDataBytes(folder.totalBytes, { kind: 'storage' }) }) },
     // Each path left out with its reason, as names: the shared value collapses a long list past a handful.
     { key: 'folderExcluded', label: t('projects.deployments.review.folderExcluded'),
       value: excluded.length ? excluded.join('\n') : t('projects.deployments.review.folderNoneExcluded'),
@@ -345,7 +346,7 @@ const sentences = (...parts: readonly (string | null | false | undefined)[]) => 
 function describeReceivingImageStagingDisk(fact: DeploymentMachineReviewV1['receivingImageStagingDisk']) {
   if (!fact) return null;
   const bytes = (value: number | null) => value === null
-    ? t('common.unknown') : formatHappierDataBytes(value, { kind: 'storage' });
+    ? t('common.unknown') : formatAppDataBytes(value, { kind: 'storage' });
   const { diskNeeds } = fact;
   return { title: t('projects.deployments.settingsSections.receivingImageStagingDisk'),
     value: bytes(fact.stagingFreeBytes),

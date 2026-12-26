@@ -1,9 +1,9 @@
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
-const formatBytes = (bytes: number) => formatHappierDataBytes(bytes, { kind: 'storage' });
+const formatBytes = (bytes: number) => formatAppDataBytes(bytes, { kind: 'storage' });
 
 /**
  * Storage view lab scene 3: the single-item confirmations use the same dialog as Artifact delete.

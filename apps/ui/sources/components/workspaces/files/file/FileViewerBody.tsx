@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -107,7 +107,7 @@ function BinaryIdentity(props: FileViewerBodyProps) {
   const kind = t(props.viewer.labelKey as never) as string;
   const facts =
     typeof props.sizeBytes === 'number'
-      ? `${kind} · ${formatHappierDataBytes(props.sizeBytes, { kind: 'storage' })}`
+      ? `${kind} · ${formatAppDataBytes(props.sizeBytes, { kind: 'storage' })}`
       : kind;
   return (
     <View style={styles.page} testID={props.testID}>

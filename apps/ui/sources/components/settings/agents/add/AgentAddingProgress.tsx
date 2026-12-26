@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import type { MachineAgentJob } from '@/agents/machineAgents/machineAgentTypes';
 import { useAgentInstallJob } from '@/agents/machineAgents/installJobs/useAgentInstallJob';
@@ -261,10 +261,10 @@ export function AgentInstallProgressItem(
             {progress.bytesDone !== null && progress.bytesTotal ? (
               <Text variant="meta" style={[quiet, styles.bytes]}>
                 {t('capabilities.agentAdd.adding.bytes', {
-                  done: formatHappierDataBytes(progress.bytesDone, {
+                  done: formatAppDataBytes(progress.bytesDone, {
                     kind: 'storage',
                   }),
-                  total: formatHappierDataBytes(progress.bytesTotal, {
+                  total: formatAppDataBytes(progress.bytesTotal, {
                     kind: 'storage',
                   }),
                 })}

@@ -8,7 +8,7 @@ import { Text } from '@/components/ui/text/Text';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import type { WorkspaceDownloadState, WorkspaceUploadState } from '@/hooks/workspaces/transfers/useWorkspaceFileTransfers';
 import { Icon } from '@/components/ui/icons/Icon';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
@@ -55,8 +55,8 @@ function UploadRow(props: Readonly<{ state: Extract<WorkspaceUploadState, { stat
             : t('files.transfers.uploading', {
                 completed: completedFiles,
                 total: totalFiles,
-                uploaded: formatHappierDataBytes(props.state.uploadedBytes, { kind: 'storage' }),
-                totalBytes: formatHappierDataBytes(props.state.totalBytes, { kind: 'storage' }),
+                uploaded: formatAppDataBytes(props.state.uploadedBytes, { kind: 'storage' }),
+                totalBytes: formatAppDataBytes(props.state.totalBytes, { kind: 'storage' }),
             });
 
     const progress = resolveProgress(props.state.uploadedBytes, props.state.totalBytes);
@@ -86,8 +86,8 @@ function DownloadRow(props: Readonly<{ state: Extract<WorkspaceDownloadState, { 
     const { theme } = useUnistyles();
     const label = t('files.transfers.downloading', {
         name: props.state.name,
-        downloaded: formatHappierDataBytes(props.state.downloadedBytes, { kind: 'storage' }),
-        totalBytes: formatHappierDataBytes(props.state.totalBytes, { kind: 'storage' }),
+        downloaded: formatAppDataBytes(props.state.downloadedBytes, { kind: 'storage' }),
+        totalBytes: formatAppDataBytes(props.state.totalBytes, { kind: 'storage' }),
     });
     const progress = resolveProgress(props.state.downloadedBytes, props.state.totalBytes);
 

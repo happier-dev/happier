@@ -1,5 +1,5 @@
 import type { MemoryStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import {
   hasKnownEmptyMemoryIndexContent,
   readMemoryStatusTelemetry,
@@ -54,7 +54,7 @@ export function presentDaemonMemoryStatus(
     state,
     lightMb: bytesToRoundedMb(status.tier1DbBytes),
     deepMb: bytesToRoundedMb(status.deepDbBytes),
-    lightSize: typeof status.tier1DbBytes === 'number' ? formatHappierDataBytes(status.tier1DbBytes, { kind: 'storage' }) : null,
-    deepSize: typeof status.deepDbBytes === 'number' ? formatHappierDataBytes(status.deepDbBytes, { kind: 'storage' }) : null,
+    lightSize: typeof status.tier1DbBytes === 'number' ? formatAppDataBytes(status.tier1DbBytes, { kind: 'storage' }) : null,
+    deepSize: typeof status.deepDbBytes === 'number' ? formatAppDataBytes(status.deepDbBytes, { kind: 'storage' }) : null,
   };
 }

@@ -2,7 +2,8 @@ import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { CapacityBar, StackedSeriesChart, formatHappierDataBytes, formatHappierDataBytesParts } from '@happier-dev/plugin-ui/presentation';
+import { CapacityBar, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes, formatAppDataBytesParts } from '@/utils/datetime/formatAppDataBytes';
 import type { MachineResourceAttentionV1, MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { resolveMachineCoreCount } from '@/components/machines/vitals/machineVitalsPresentation';
 
@@ -421,10 +422,10 @@ function readingDetail(metric: MachineSummaryMetric, summary: MachineResourceSum
         const pressure = attention?.reasons.find(reason => reason.kind === 'memory_pressure');
         if (pressure?.kind === 'memory_pressure' && pressure.swapUsedBytes !== undefined && pressure.swapTotalBytes !== undefined && pressure.swapTotalBytes > 0) {
             // The unit is said once when both amounts share it ("swap 2.6 of 4 GiB"), so the line fits under its meter.
-            const used = formatHappierDataBytesParts(pressure.swapUsedBytes, { kind: 'memory' });
-            const total = formatHappierDataBytesParts(pressure.swapTotalBytes, { kind: 'memory' });
-            return t('machineSummary.swapOf', { used: used.unit === total.unit ? used.value : formatHappierDataBytes(pressure.swapUsedBytes, { kind: 'memory' }),
-                total: formatHappierDataBytes(pressure.swapTotalBytes, { kind: 'memory' }) });
+            const used = formatAppDataBytesParts(pressure.swapUsedBytes, { kind: 'memory' });
+            const total = formatAppDataBytesParts(pressure.swapTotalBytes, { kind: 'memory' });
+            return t('machineSummary.swapOf', { used: used.unit === total.unit ? used.value : formatAppDataBytes(pressure.swapUsedBytes, { kind: 'memory' }),
+                total: formatAppDataBytes(pressure.swapTotalBytes, { kind: 'memory' }) });
         }
     }
     if (!summary) return null;
@@ -436,7 +437,7 @@ function readingDetail(metric: MachineSummaryMetric, summary: MachineResourceSum
     }
     const available = metric === 'memory' ? summary.memory.availableBytes : metric === 'disk' ? summary.disk.availableBytes : null;
     return available === null ? null
-        : t('machineSummary.memoryFreeFact', { free: formatHappierDataBytes(available, { kind: metric === 'disk' ? 'storage' : 'memory' }) });
+        : t('machineSummary.memoryFreeFact', { free: formatAppDataBytes(available, { kind: metric === 'disk' ? 'storage' : 'memory' }) });
 }
 
 /**
@@ -580,7 +581,7 @@ const SIZE_GLYPHS = { cpu: 'cpu', memory: 'memory', disk: 'hard-drives' } as con
 function sizeFigure(metric: 'cpu' | 'memory' | 'disk', size: MachineSizeFacts | null): string | null {
     if (metric === 'cpu') return size?.cpuCores ? t('machineSummary.sizeCpu', { count: Math.round(size.cpuCores) }) : null;
     const bytes = metric === 'memory' ? size?.memoryBytes : size?.diskBytes;
-    return bytes ? formatHappierDataBytes(bytes, { kind: metric === 'disk' ? 'storage' : 'memory' }) : null;
+    return bytes ? formatAppDataBytes(bytes, { kind: metric === 'disk' ? 'storage' : 'memory' }) : null;
 }
 
 /**

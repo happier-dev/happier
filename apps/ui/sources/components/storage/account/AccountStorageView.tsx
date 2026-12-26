@@ -10,11 +10,11 @@ import {
 } from '@happier-dev/plugin-ui';
 import {
   CompositionStrip,
-  formatHappierDataBytes,
   happierPageTextMetrics,
   useHappierCollection,
   type CompositionSegment,
 } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -137,7 +137,7 @@ const KIND_ICONS: Readonly<Record<AccountStorageKindId, IconName>> = {
 };
 
 const formatBytes = (bytes: number) =>
-  formatHappierDataBytes(bytes, { kind: 'storage' });
+  formatAppDataBytes(bytes, { kind: 'storage' });
 
 const selectFolders = (snapshot: PromptLibraryCatalogValueSnapshot<'folders'>) => snapshot.value;
 

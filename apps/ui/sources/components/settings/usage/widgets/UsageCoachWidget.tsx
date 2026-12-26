@@ -39,7 +39,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
@@ -158,7 +158,7 @@ function formatMeasurementValue(measurement: UsageCoachFinding['measurements'][n
     measurement.unit === 'currency'
       ? formatUsageCost(measurement.value, measurement.currency ?? 'USD')
       : measurement.unit === 'bytes'
-        ? formatHappierDataBytes(measurement.value, { kind: 'storage' })
+        ? formatAppDataBytes(measurement.value, { kind: 'storage' })
         : measurement.unit === 'tokens'
           ? formatTokenCount(measurement.value)
           : measurement.unit === 'milliseconds'
@@ -771,7 +771,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   const estimateValue = estimate
     ? estimate.unit === 'currency'
       ? formatUsageCost(estimate.value, estimate.currency ?? 'USD')
-      : formatHappierDataBytes(estimate.value, { kind: 'storage' })
+      : formatAppDataBytes(estimate.value, { kind: 'storage' })
     : null;
   const withEstimateDetail = (visual: React.ReactNode) => estimate && estimateValue
     && !estimateValue.includes(formatHappierDataExactValue(estimate.value, getAppFormattingLocale()))

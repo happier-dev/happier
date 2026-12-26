@@ -11,7 +11,7 @@ import type {
   MachineVitalsHostFactsV1,
   MachineVitalsSampleV1,
 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
-import { formatHappierDataBytesParts } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytesParts } from '@/utils/datetime/formatAppDataBytes';
 
 import type { MachineResourceTone } from '@/components/machines/summary/machineSummaryStripModel';
 import type { MachineVitalsRange } from '@/sync/domains/machines/resources/machineRpc';
@@ -131,7 +131,7 @@ export function selectMachineVitalsOverviewView(
 
 /** A byte figure split for the tile's big value and its quieter unit ("71" "GiB"). */
 export function machineBytesParts(bytes: number, kind: 'memory' | 'storage') {
-  return formatHappierDataBytesParts(bytes, { kind });
+  return formatAppDataBytesParts(bytes, { kind });
 }
 
 export function formatMachineBytes(

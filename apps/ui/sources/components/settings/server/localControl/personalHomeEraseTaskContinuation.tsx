@@ -8,7 +8,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import type { SystemTaskPromptContinuation, SystemTaskRunner } from '@/components/systemTasks/types';
 import { disconnectThisComputerBeforeForgettingHome } from '@/components/serverProfiles/disconnectThisComputerFromHome';
 import { resolveHomeDisplayNameForRelayUrl } from '@/components/settings/server/homeDisplayName';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { t, tLoose } from '@/text';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
@@ -37,7 +37,7 @@ const PersonalHomeErasePreview = React.memo(function PersonalHomeErasePreview(
         <ItemGroup>
             <Item testID="settings.personalHomeRuntime.erasePreviewHome" title={t('personalHome.settings.eraseHomeTarget')} subtitle={props.canonicalServerUrl} subtitleLines={0} showChevron={false} mode="info" />
             <Item testID="settings.personalHomeRuntime.erasePreviewIdentity" title={t('personalHome.settings.identityTitle')} subtitle={props.homeServerIdentityId ?? t('personalHome.settings.identityUnavailable')} subtitleLines={0} showChevron={false} mode="info" />
-            <Item testID="settings.personalHomeRuntime.erasePreviewSize" title={t('personalHome.settings.estimatedSize')} subtitle={props.estimatedBytes == null ? t('personalHome.settings.unknownSize') : formatHappierDataBytes(props.estimatedBytes, { kind: 'storage' })} showChevron={false} mode="info" />
+            <Item testID="settings.personalHomeRuntime.erasePreviewSize" title={t('personalHome.settings.estimatedSize')} subtitle={props.estimatedBytes == null ? t('personalHome.settings.unknownSize') : formatAppDataBytes(props.estimatedBytes, { kind: 'storage' })} showChevron={false} mode="info" />
         </ItemGroup>
         <ItemGroup title={t('personalHome.settings.eraseDataBody')}>
             {props.paths.map((path, index) => <Item key={path} testID={`settings.personalHomeRuntime.erasePreviewPath.${index}`} title={pathLeaf(path)} subtitle={path} subtitleLines={0} showChevron={false} mode="info" />)}

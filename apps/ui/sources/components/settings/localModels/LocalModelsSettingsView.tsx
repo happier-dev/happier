@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { formatHappierDataBytes, HappierProgress, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { HappierProgress, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import type { ModelPackTask } from '@happier-dev/protocol/modelPacks/manifest';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
@@ -63,7 +64,7 @@ function taskLabel(task: ModelPackTask): string {
     }
 }
 
-const formatSize = (bytes: number) => formatHappierDataBytes(bytes, { kind: 'storage' });
+const formatSize = (bytes: number) => formatAppDataBytes(bytes, { kind: 'storage' });
 
 /** The catalog owner's typed read refusal, said once in this page's words. */
 function presentReadFailure(errorCode: DaemonVoiceModelCatalogErrorCode): Readonly<{ title: string; retryable: boolean }> | null {

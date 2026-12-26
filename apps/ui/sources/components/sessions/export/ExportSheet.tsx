@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -302,7 +302,7 @@ export function ExportSheet(props: ExportSheetProps) {
             </Text>
             {phase.result.byteCount !== undefined ? (
               <Text variant="meta" style={[styles.caption, styles.tabular]}>
-                {formatHappierDataBytes(phase.result.byteCount, {
+                {formatAppDataBytes(phase.result.byteCount, {
                   kind: 'storage',
                 })}
               </Text>

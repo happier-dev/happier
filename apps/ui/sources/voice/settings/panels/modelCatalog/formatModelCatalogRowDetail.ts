@@ -1,4 +1,4 @@
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { getLanguageDisplayNameForCode } from '@/constants/Languages';
 import { t } from '@/text';
 
@@ -49,7 +49,7 @@ export function formatModelCatalogRowDetail(row: ModelCatalogRow): string {
         typeof row.loadedArtifactBytes === 'number'
         && (row.state === 'ready' || row.state === 'warming' || row.state === 'evicted')
     ) {
-        parts.push(t('settingsVoice.local.models.modelFiles', { size: formatHappierDataBytes(row.loadedArtifactBytes, { kind: 'storage' }) }));
+        parts.push(t('settingsVoice.local.models.modelFiles', { size: formatAppDataBytes(row.loadedArtifactBytes, { kind: 'storage' }) }));
     }
     return parts.join(' • ');
 }
@@ -78,11 +78,11 @@ export function formatModelCatalogRowFacts(row: ModelCatalogRow): string {
             : t('settingsVoice.local.models.languageCount', { count: row.languages.length });
     if (LOADED_STATES.has(row.state)) {
         const bytes = row.loadedArtifactBytes ?? row.archiveBytes;
-        const size = typeof bytes === 'number' ? formatHappierDataBytes(bytes, { kind: 'storage' }) : null;
+        const size = typeof bytes === 'number' ? formatAppDataBytes(bytes, { kind: 'storage' }) : null;
         return [languages, size].filter(Boolean).join(' · ');
     }
     const size = typeof row.archiveBytes === 'number'
-        ? t('settingsVoice.local.models.downloadSize', { size: formatHappierDataBytes(row.archiveBytes, { kind: 'storage' }) })
+        ? t('settingsVoice.local.models.downloadSize', { size: formatAppDataBytes(row.archiveBytes, { kind: 'storage' }) })
         : t('settingsVoice.local.models.downloadSizeUnknown');
     return [languages, size].filter(Boolean).join(' · ');
 }

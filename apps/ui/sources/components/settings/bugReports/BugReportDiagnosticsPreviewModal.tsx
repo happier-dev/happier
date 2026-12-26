@@ -1,5 +1,5 @@
 import { Typography } from '@/constants/Typography';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import React from 'react';
 import { ScrollView, View, Pressable } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -85,7 +85,7 @@ export function BugReportDiagnosticsPreviewModal(props: Readonly<{
 
   const chromeTitle = selected ? selected.filename : t('bugReports.composer.diagnostics.preview.title');
   const chromeSubtitle = selected
-    ? `${selected.sourceKind} · ${selected.contentType} · ${formatHappierDataBytes(selected.sizeBytes, { kind: 'storage' })}`
+    ? `${selected.sourceKind} · ${selected.contentType} · ${formatAppDataBytes(selected.sizeBytes, { kind: 'storage' })}`
     : undefined;
   const chrome = React.useMemo(() => ({
     kind: 'card' as const,
@@ -137,7 +137,7 @@ export function BugReportDiagnosticsPreviewModal(props: Readonly<{
                   >
                     <Text style={s.filename}>{artifact.filename}</Text>
                     <Text style={s.meta}>
-                      {artifact.sourceKind} · {artifact.contentType} · {formatHappierDataBytes(artifact.sizeBytes, { kind: 'storage' })}
+                      {artifact.sourceKind} · {artifact.contentType} · {formatAppDataBytes(artifact.sizeBytes, { kind: 'storage' })}
                     </Text>
                   </Pressable>
                 ))

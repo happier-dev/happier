@@ -14,7 +14,7 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { useMachineListForServer } from '@/sync/store/hooks';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
@@ -426,7 +426,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
     const localDescription = !allCards || props.presetOnly ? '' : !compact && localResources?.availableCpuCores !== undefined && localResources.availableMemoryBytes !== undefined
         && localResources.availableDiskBytes !== undefined
         ? t('managedMachines.add.localDescription', { computer: controllerName, cores: String(localResources.availableCpuCores),
-            memory: formatHappierDataBytes(localResources.availableMemoryBytes, { kind: 'memory' }), disk: formatHappierDataBytes(localResources.availableDiskBytes, { kind: 'storage' }) })
+            memory: formatAppDataBytes(localResources.availableMemoryBytes, { kind: 'memory' }), disk: formatAppDataBytes(localResources.availableDiskBytes, { kind: 'storage' }) })
         : t('managedMachines.add.localDescriptionShort', { computer: controllerName });
     const pageSections = useListPresentation() === 'page' && !compact;
     // "Managed from" sits where it applies: on the section of offers a Machine runs (MachineProvisionerSections).

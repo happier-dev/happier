@@ -5,7 +5,8 @@ import type {
   DeploymentReadDemandV1,
 } from '@happier-dev/deployments';
 import type { DeploymentDatabaseSizeV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
-import { formatHappierDataBytesParts, type HappierPageCountPart } from '@happier-dev/plugin-ui/presentation';
+import { type HappierPageCountPart } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytesParts } from '@/utils/datetime/formatAppDataBytes';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -105,7 +106,7 @@ function describeDatabaseGrowth(
   growth: DeploymentDatabaseSizeV1['growth'],
 ): string | null {
   if (growth.status !== 'available' || growth.bytes === 0) return null;
-  const parts = formatHappierDataBytesParts(Math.abs(growth.bytes), {
+  const parts = formatAppDataBytesParts(Math.abs(growth.bytes), {
     kind: 'storage',
   });
   return t('projects.deployments.services.growth', {

@@ -44,7 +44,8 @@ import { createPersistentUiState, usePersistentUiStateValue } from '@/sync/domai
 import { useArtifactInventoryRead } from './useArtifactInventoryRead';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
 import { t } from '@/text';
-import { formatHappierDataBytes, HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -547,7 +548,7 @@ function BrowserHeader(props: Readonly<{
     // Nothing listed in the chosen kinds: the page's line says what belongs here, so no count sits above it.
     // With no limit the count says what the Artifacts hold (owner 11-19); a set limit's meter already says it.
     const artifactsBytes = props.usage !== null && limit === null && props.wholeLibrary && !props.partial
-        ? formatHappierDataBytes(props.usage.byKind.artifacts, { kind: 'storage' }) : null;
+        ? formatAppDataBytes(props.usage.byKind.artifacts, { kind: 'storage' }) : null;
     const count = props.showPresent && props.total > 0 ? [
         props.partial ? t('artifacts.browser.countSoFar', { count: props.total })
             : props.total === 1 ? t('artifacts.countSingular') : t('artifacts.countPlural', { count: props.total }),
@@ -605,7 +606,7 @@ function BrowserHeader(props: Readonly<{
 function StorageTotal(props: Readonly<{ inventory: StorageInventoryV1; onOpenStorage: () => void }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
-    const size = formatHappierDataBytes(props.inventory.totalBytes, { kind: 'storage' });
+    const size = formatAppDataBytes(props.inventory.totalBytes, { kind: 'storage' });
     const atLeast = props.inventory.unmeasuredKinds.length > 0;
     return (
         <StorageOpen onPress={props.onOpenStorage} label={atLeast ? t('artifacts.browser.storage.totalAtLeastA11y', { size }) : t('artifacts.browser.storage.totalA11y', { size })}>
@@ -653,7 +654,7 @@ function ArtifactStoredSize(props: Readonly<{ row: ArtifactBrowserRow; bar: bool
 
 function formatStoredSize(row: ArtifactBrowserRow): string | null {
     const bytes = row.artifact.storedSizeBytes;
-    return bytes === undefined ? null : formatHappierDataBytes(bytes, { kind: 'storage' });
+    return bytes === undefined ? null : formatAppDataBytes(bytes, { kind: 'storage' });
 }
 
 /**
@@ -665,8 +666,8 @@ function StorageMeter(props: Readonly<{ usedBytes: number; limitBytes: number; s
     const styles = stylesheet;
     const ratio = props.limitBytes > 0 ? Math.min(1, props.usedBytes / props.limitBytes) : 1;
     const amber = props.state !== 'neutral';
-    const used = formatHappierDataBytes(props.usedBytes, { kind: 'storage' });
-    const limit = formatHappierDataBytes(props.limitBytes, { kind: 'storage' });
+    const used = formatAppDataBytes(props.usedBytes, { kind: 'storage' });
+    const limit = formatAppDataBytes(props.limitBytes, { kind: 'storage' });
     return (
         <View style={styles.meterLine}>
             <StorageOpen onPress={props.usageAction.onPress} label={t('artifacts.browser.storage.a11y', { used, limit })}>

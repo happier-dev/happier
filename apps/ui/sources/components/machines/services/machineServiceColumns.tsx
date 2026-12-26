@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { CollectionCellText, Status, type CollectionField } from '@happier-dev/plugin-ui';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol';
 
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
@@ -96,7 +96,7 @@ export function machineServiceByline(row: MachineServiceRowV1, runFactsInColumns
   const health = qualifier ? t('machineServices.health.running', { health: t(`machineServices.health.${qualifier}`) }) : null;
   const run = runFactsInColumns ? NO_RUN_FACTS : machineServiceRunFacts(row, Date.now());
   // A wrapping line keeps the figure beside its unit: this formatter joins them with a non-breaking space.
-  const memory = run.memoryBytes === null ? null : formatHappierDataBytes(run.memoryBytes, { kind: 'memory' });
+  const memory = run.memoryBytes === null ? null : formatAppDataBytes(run.memoryBytes, { kind: 'memory' });
   // Up reads like the Machine header's own Up ("Up 1 d 4 h"), from the service's last start.
   const up = run.upMs === null ? null : describeMachineUptime(Date.now() - run.upMs, Date.now());
   const line = [machineServiceIdentityLine(row, railpack), health, memory, up].filter(Boolean).join(' · ');

@@ -34,7 +34,7 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { t } from '@/text';
 
 import type { ProjectManifestEditorModel } from './projectManifestEditorModel';
@@ -152,7 +152,7 @@ function PhoneFormSections(props: ProjectManifestFormProps & Readonly<{ onOpen: 
     describeProjectCommandSource(declaration.source).badge ?? describeProjectCommandSource(declaration.source).reference,
     declaration.execution === 'portable' ? t('projects.scripts.anyWorker') : t('projects.scripts.editor.thisCheckout'),
     'memoryDemand' in declaration && declaration.memoryDemand
-      ? t('projects.scripts.editor.needsAbout', { size: formatHappierDataBytes(declaration.memoryDemand.bytes, { kind: 'memory' }) })
+      ? t('projects.scripts.editor.needsAbout', { size: formatAppDataBytes(declaration.memoryDemand.bytes, { kind: 'memory' }) })
       : null,
   ].filter(Boolean).join(' · ');
   return (
@@ -649,7 +649,7 @@ function DeclarationRow(
             {memory ? (
               <CodeChip
                 text={t('projects.scripts.editor.needsAbout', {
-                  size: formatHappierDataBytes(memory.bytes, { kind: 'memory' }),
+                  size: formatAppDataBytes(memory.bytes, { kind: 'memory' }),
                 })}
                 sans
               />

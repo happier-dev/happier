@@ -6,9 +6,9 @@ import { isUnfinishedInstall, type ModelCatalogRow } from './buildModelCatalogRo
 import { captureDaemonVoiceModelCatalogObservation } from './daemonVoiceModelCatalogObservation';
 import { resolveVoiceExecutionMachineId } from '@/voice/settings/executionMachine';
 import type { VoiceModelPackConfirmationPresentation } from '@/voice/settings/voiceDeviceModelPackOperation';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
-const formatSize = (bytes: number) => formatHappierDataBytes(bytes, { kind: 'storage' });
+const formatSize = (bytes: number) => formatAppDataBytes(bytes, { kind: 'storage' });
 
 function removalFacts(presentation: VoiceModelPackConfirmationPresentation | undefined) {
     if (!presentation) return undefined;

@@ -7,7 +7,7 @@ import {
 } from '@happier-dev/protocol/automations/automationEventTestV1';
 import { evaluateAutomationEventFilterResultV1 } from '@happier-dev/protocol/automations/automationEventV1';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { buildPluginEventAutomationPayloadBrowser } from '@/components/automations/editor/pluginEventAutomationPayloadBrowser';
 
 import { Item } from '@/components/ui/lists/Item';
@@ -95,7 +95,7 @@ export function TriggerEventDiagnostic(props: Readonly<{
                 const fileSummary = isFolderFileArrivedEventRefV1(eventRef)
                     && payload !== null && typeof payload === 'object' && !Array.isArray(payload)
                     && typeof payload.relativePath === 'string' && typeof payload.sizeBytes === 'number'
-                    ? `${payload.relativePath} · ${formatHappierDataBytes(payload.sizeBytes, { kind: 'storage' })}` : undefined;
+                    ? `${payload.relativePath} · ${formatAppDataBytes(payload.sizeBytes, { kind: 'storage' })}` : undefined;
                 setTested({ trigger, observationSource, lifetime, result: match.matched ? 'matched' : 'filterRejected', field, fileSummary });
                 return;
             }

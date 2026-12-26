@@ -11,7 +11,7 @@ import { machineVitalsStepTab } from '@/components/machines/page/machinePageHref
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 import { machineDiskName, readMachineDiskLabel } from '@/components/machines/storage/storageViewModel';
 import { t } from '@/text';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 /**
  * The one owner of every machine sentence (MPG-28): the fleet title and its description, a machine's
@@ -259,7 +259,7 @@ export function describeFleetDescription(input: FleetLookSource & Readonly<{
 /** What the guard did, as one line ("Guard freed 410 MB on edge-1"). */
 export function describeAutomaticAction(action: MachineResourceAutomaticActionV1, machineName: string): string {
     if (action.facts.freedBytes !== undefined) {
-        return t('machineAttention.guard.freed', { machine: machineName, amount: formatHappierDataBytes(action.facts.freedBytes, { kind: 'memory' }) });
+        return t('machineAttention.guard.freed', { machine: machineName, amount: formatAppDataBytes(action.facts.freedBytes, { kind: 'memory' }) });
     }
     switch (action.kind) {
         case 'stopped_session': return t('machineAttention.guard.stoppedSession', { machine: machineName });

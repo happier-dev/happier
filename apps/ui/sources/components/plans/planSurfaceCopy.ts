@@ -1,4 +1,4 @@
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import type { AccountLimitsV1, AccountPlanResponseV1, PlanDefinitionV1, PlanPriceV1 } from '@happier-dev/protocol';
 import { normalizePlanBillingSource, resolveAccountPlanStandingV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { PLAN_FACT_LIMIT_KEY, planCompareFactIds, planPrintFactIds, planFactAllowance, type PlanFactId } from '@happier-dev/protocol/plans/planFactIds';
@@ -397,7 +397,7 @@ export function formatPlanPeriod(
 
 /** Storage in the app's one byte convention (decimal units, as every storage figure in Happier). */
 export function formatStorageBytes(bytes: number, locale?: string): string {
-    return formatHappierDataBytes(bytes, { kind: 'storage', ...(locale ? { locale } : {}) });
+    return formatAppDataBytes(bytes, { kind: 'storage', ...(locale ? { locale } : {}) });
 }
 
 /** "60 days", "1 year", or "No limit" for an unlimited period. */

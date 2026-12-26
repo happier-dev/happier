@@ -22,7 +22,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
@@ -115,7 +115,7 @@ function aggregateState(steps: readonly JobStep[], cancelledStepId: string | und
 
 function bytesDetail(step: JobStep | undefined): string | null {
     return step?.state === 'running' && step.bytesDone !== null && step.bytesTotal
-        ? t('machineAgents.progress', { done: formatHappierDataBytes(step.bytesDone, { kind: 'storage' }), total: formatHappierDataBytes(step.bytesTotal, { kind: 'storage' }) })
+        ? t('machineAgents.progress', { done: formatAppDataBytes(step.bytesDone, { kind: 'storage' }), total: formatAppDataBytes(step.bytesTotal, { kind: 'storage' }) })
         : null;
 }
 
@@ -167,7 +167,7 @@ function installLead(agent: MachineAgent, machine: string): string {
     const also = missing.length > 0
         ? ` ${t('machineAgents.installAlsoDownloads', {
             what: missing.map((dependency) => dependency.title).join(', ')
-                + (agent.install.sizeBytes ? ` (${formatHappierDataBytes(agent.install.sizeBytes, { kind: 'storage' })})` : ''),
+                + (agent.install.sizeBytes ? ` (${formatAppDataBytes(agent.install.sizeBytes, { kind: 'storage' })})` : ''),
         })}`
         : '';
     return `${lead}${also} ${t('machineAgents.installThenSignIn')}`;

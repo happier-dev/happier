@@ -2,7 +2,7 @@ import { readPlatformResourceName, type DeploymentEnvironmentReadDetailV1 } from
 import type { DeploymentBackupSourceV1, DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentDatabaseSizeV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
-import { formatHappierDataBytesParts } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytesParts } from '@/utils/datetime/formatAppDataBytes';
 
 import { t } from '@/text';
 
@@ -62,7 +62,7 @@ export function backupSourceTitle(source: DeploymentBackupSourceV1, targetLinks:
 export function describeDatabaseSize(size: DeploymentDatabaseSizeV1['size'] | null, placement: 'labelled' | 'inline'): string {
   if (size === null) return '—';
   if (size.status === 'available') {
-    const parts = formatHappierDataBytesParts(size.bytes, { kind: 'storage' });
+    const parts = formatAppDataBytesParts(size.bytes, { kind: 'storage' });
     const text = `${parts.value} ${parts.unit}`;
     return size.measurement === 'table_bytes_estimate'
       ? t('projects.deployments.services.sizeAbout', { size: text })

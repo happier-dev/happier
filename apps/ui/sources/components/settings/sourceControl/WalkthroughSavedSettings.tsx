@@ -10,7 +10,7 @@ import { createScmDiffSummarySavedResultOperations } from '@/sync/ops/scmDiffSum
 import { isScmActionNotRun, normalizeUiScmFacadeResult } from '@/sync/ops/scm/scmActionInvocation';
 import { deleteSavedScmDiffSummaryResults } from '@/sync/ops/scmDiffSummary/generate';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -125,7 +125,7 @@ export function WalkthroughSavedSettings(props: Readonly<{
             onPress={() => { if (props.explainEnabled && (props.prepareAfterTurn || props.modelAvailable)) props.onPrepareAfterTurn(!props.prepareAfterTurn); }} />
         <SettingRow setting={SOURCE_CONTROL_SETTINGS.settings.savedWalkthroughs} showChevron={false} subtitleLines={0}
             subtitle={offline ? t('walkthroughSettings.unavailableData') : noMachine ? (props.machineAvailability === 'unselected' || !props.machineName ? t('walkthroughSettings.chooseMachine') : t('walkthroughSettings.waitingMachine', { machine: props.machineName })) : cleanupFailures.length > 0 ? t('walkthroughSettings.clearMarksCleanupFailed') : clearFailed ? t('walkthroughSettings.clearFailed') : available
-                ? t('walkthroughSettings.savedCount', { count: available.count, bytes: formatHappierDataBytes(available.bytes, { kind: 'storage' }) })
+                ? t('walkthroughSettings.savedCount', { count: available.count, bytes: formatAppDataBytes(available.bytes, { kind: 'storage' }) })
                 : loading ? t('common.loading') : t('walkthroughSettings.loadFailed')}
             rightElement={noMachine ? null : cleanupFailures.length > 0 ? <RoundButton title={t('common.retry')} size="small" display="secondary"
                 testID="settings.sourceControl.savedWalkthroughs.retryMarksCleanup" disabled={clearing || offline}

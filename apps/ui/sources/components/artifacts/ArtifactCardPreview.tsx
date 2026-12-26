@@ -8,7 +8,7 @@ import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resol
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { describeBoardSources } from '@/components/boards/model/boardSourcePresentation';
 import { ARTIFACT_KIND_ICONS, artifactKindLabel } from './artifactKindPresentation';
 import { readArtifactPreview, type ArtifactViewKind } from './artifactBrowserModel';
@@ -49,7 +49,7 @@ export const ArtifactCardPreview = React.memo(function ArtifactCardPreview(props
         <HappierArtifactPreviewCard preview={preview} testID={props.testID}
             colors={colors}
             htmlLabel={t('artifacts.browser.kindOne.document')}
-            fileDetail={preview.kind === 'file' ? `${artifactKindLabel(props.kind)} · ${formatHappierDataBytes(preview.sizeBytes, { kind: 'storage' })}` : undefined}
+            fileDetail={preview.kind === 'file' ? `${artifactKindLabel(props.kind)} · ${formatAppDataBytes(preview.sizeBytes, { kind: 'storage' })}` : undefined}
             boardLabels={boardLabels} host={host} />
     </View>;
 });

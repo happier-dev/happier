@@ -1,4 +1,4 @@
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -47,7 +47,7 @@ export function buildAgentInstallChangeConfirm(
   if (change.sizeBytes)
     paragraphs.push(
       t('capabilities.agentAdd.confirm.size', {
-        size: formatHappierDataBytes(change.sizeBytes, { kind: 'storage' }),
+        size: formatAppDataBytes(change.sizeBytes, { kind: 'storage' }),
       }),
     );
   if (change.vendorRecipe)

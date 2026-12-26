@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Collection, type CollectionAnatomy, type CollectionRowActions } from '@happier-dev/plugin-ui';
-import { formatHappierDataBytes, useHappierCollection, type CompositionSegment } from '@happier-dev/plugin-ui/presentation';
+import { useHappierCollection, type CompositionSegment } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { formatStorageDay } from '@/components/machines/storage/storageCategoryText';
@@ -43,7 +44,7 @@ export type DiscussionStorageFile = Readonly<{
     canRemove: boolean;
 }>;
 
-const formatBytes = (bytes: number) => formatHappierDataBytes(bytes, { kind: 'storage' });
+const formatBytes = (bytes: number) => formatAppDataBytes(bytes, { kind: 'storage' });
 
 function fileIcon(name: string): IconName {
     const extension = name.split('.').pop()?.toLowerCase() ?? '';

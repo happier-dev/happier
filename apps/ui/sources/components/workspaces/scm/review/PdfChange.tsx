@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { usePdfPageCount } from '@/components/ui/media/pdf/usePdfPageCount';
 import { previewUnavailableCard } from '@/components/ui/media/previewUnavailable';
@@ -51,7 +51,7 @@ export function PdfChangeRow(props: PdfChangeRowProps) {
       : props.afterPages !== null ? pages(props.afterPages) : null;
   const sizeText = single
     ? sizeOf(single === 'after' ? props.after : props.before) !== null
-      ? formatHappierDataBytes(sizeOf(single === 'after' ? props.after : props.before)!, { kind: 'storage' }) : null
+      ? formatAppDataBytes(sizeOf(single === 'after' ? props.after : props.before)!, { kind: 'storage' }) : null
     : formatBytesDelta(sizeOf(props.before), sizeOf(props.after));
   const facts = ['PDF', pageText, sizeText].filter(Boolean).join(' · ');
   const fileName = props.filePath.split('/').pop() || props.filePath;

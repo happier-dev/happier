@@ -1,5 +1,5 @@
 import { Typography } from '@/constants/Typography';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import * as React from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -81,7 +81,7 @@ export const AttachmentsMessageRow = React.memo(function AttachmentsMessageRow(p
                             <Text numberOfLines={1} style={styles.attachmentText}>{attachment.name}</Text>
                             {attachment.removed ? <Text style={styles.attachmentMeta}>{t('composerReferences.attachmentRemoved')}</Text>
                                 : attachment.sizeBytes !== undefined ? <Text style={styles.attachmentMeta}>
-                                    {formatHappierDataBytes(attachment.sizeBytes, { kind: 'storage' })}
+                                    {formatAppDataBytes(attachment.sizeBytes, { kind: 'storage' })}
                                 </Text> : null}
                         </Chip>
                     );

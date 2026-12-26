@@ -2,7 +2,8 @@ import * as React from 'react';
 import * as z from 'zod/mini';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { formatHappierDataBytes, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { File } from 'expo-file-system';
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { useStore } from 'zustand';
@@ -109,7 +110,7 @@ export function PluginPublishPackageSection({ controller, botTemplate }: Readonl
             mode="info" showChevron={false} />
         <Item title={copy('build')} detail={report?.stages?.build ? copy(report.stages.build === 'passed' ? 'passed' : report.stages.build === 'not_configured' ? 'notConfigured' : 'failed') : report ? undefined : unreported} mode="info" showChevron={false} />
         {/* The archive's size; its file count is View files' own, one row below. */}
-        <Item title={copy('pack')} detail={report ? formatHappierDataBytes(report.archiveSizeBytes, { kind: 'storage' }) : unreported}
+        <Item title={copy('pack')} detail={report ? formatAppDataBytes(report.archiveSizeBytes, { kind: 'storage' }) : unreported}
             subtitle={report?.sdkVersion ? `SDK ${report.sdkVersion}` : undefined} mode="info" showChevron={false} />
         {botTemplate ? <Item testID="plugin-publish.template-check" title={t('botTemplates.templateCheck')}
             subtitle={t('botTemplates.templateCheckDescription')}
@@ -119,7 +120,7 @@ export function PluginPublishPackageSection({ controller, botTemplate }: Readonl
         {report ? <ExpandableItem expanded={filesOpen} onExpandedChange={setFilesOpen} testID="plugin-publish.files"
             header={({ expanded, toggle }) => <Item title={copy('viewFiles')} detail={String(report.files.length)}
                 onPress={toggle} accessibilityExpanded={expanded} /> }>
-            {report.files.map(file => <Item key={file.path} title={file.path} detail={formatHappierDataBytes(file.sizeBytes, { kind: 'storage' })}
+            {report.files.map(file => <Item key={file.path} title={file.path} detail={formatAppDataBytes(file.sizeBytes, { kind: 'storage' })}
                 mode="info" showChevron={false} />)}
         </ExpandableItem> : null}
     </ItemGroup>;

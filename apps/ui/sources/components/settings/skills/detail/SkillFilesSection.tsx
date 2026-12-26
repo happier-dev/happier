@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SkillReadResultV1 } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
@@ -219,7 +219,7 @@ export function SkillFilesSection(
               />
             ) : null}
             <Text variant="meta" style={styles.size}>
-              {formatHappierDataBytes(file.bytes, { kind: 'storage' })}
+              {formatAppDataBytes(file.bytes, { kind: 'storage' })}
             </Text>
             {expandable && !props.readOnly ? (
               <ItemRowActions

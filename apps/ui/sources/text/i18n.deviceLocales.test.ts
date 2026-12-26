@@ -35,6 +35,15 @@ describe('text/i18n device locale resolution', () => {
         }
     });
 
+    it('shows Machine storage sizes in the App locale', async () => {
+        vi.resetModules();
+        const text = await import('./i18n');
+        const { formatMachineBytes } = await import('@/components/machines/vitals/machineVitalsPresentation');
+        await text.preloadTranslationsForSettings('de');
+        text.setPreferredLanguageFromSettings('de');
+        expect(formatMachineBytes(1_500_000, 'storage')).toBe('1,5 MB');
+    });
+
     it('caches the resolved device language instead of reading device locales for every translation', async () => {
         // The shared test setup has loaded the text with the real device locales.
         vi.resetModules();

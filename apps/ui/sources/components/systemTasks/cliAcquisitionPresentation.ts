@@ -2,7 +2,7 @@ import { CLI_ACQUISITION_PROGRESS_EVENT, parseCliAcquisitionProgress, readCliAcq
 import type { SystemTaskEvent } from '@happier-dev/protocol/system/tasks/spec';
 
 import { t, type TranslationKeyNoParams } from '@/text';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import type { SystemTaskRunState } from './types';
 
 const STATUS_KEYS = {
@@ -45,9 +45,9 @@ export function presentCliAcquisitionEvent(event: SystemTaskEvent | undefined): 
     const downloadProgress = progress.phase === 'downloading' && progress.receivedBytes !== undefined
         ? progress.totalBytes !== undefined
             ? t('cliAcquisitionProgress.acquisitionDownloadBytesTotal', {
-                received: formatHappierDataBytes(progress.receivedBytes, { kind: 'storage' }), total: formatHappierDataBytes(progress.totalBytes, { kind: 'storage' }),
+                received: formatAppDataBytes(progress.receivedBytes, { kind: 'storage' }), total: formatAppDataBytes(progress.totalBytes, { kind: 'storage' }),
             })
-            : t('cliAcquisitionProgress.acquisitionDownloadBytes', { received: formatHappierDataBytes(progress.receivedBytes, { kind: 'storage' }) })
+            : t('cliAcquisitionProgress.acquisitionDownloadBytes', { received: formatAppDataBytes(progress.receivedBytes, { kind: 'storage' }) })
         : undefined;
     return { status: t(STATUS_KEYS[progress.phase]), downloadProgress };
 }

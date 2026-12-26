@@ -1,5 +1,5 @@
 import type { SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -12,7 +12,7 @@ import { getModelPackCatalogEntry, isPublishedModelPackCatalogEntry } from '@hap
 import { confirmDiscardPartialDownload, readPartialDownloadBytes } from '@/voice/settings/panels/modelPack/modelPackTransferRows';
 import type { VoiceDeviceModelPackOperationInput } from './voiceDeviceModelPackOperation';
 
-const formatSize = (bytes: number) => formatHappierDataBytes(bytes, { kind: 'storage' });
+const formatSize = (bytes: number) => formatAppDataBytes(bytes, { kind: 'storage' });
 
 /** Uses the incumbent installer and runtime invalidation for the caller's lifetime. */
 export async function invokeVoiceDeviceModelPackOperation(input: VoiceDeviceModelPackOperationInput): Promise<SettingOperationResult> {

@@ -1,5 +1,5 @@
 import { readSessionStopTranscriptRecordV1, type SessionStopRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { formatMachineDuration } from '@/components/machines/durationWords';
 import { t } from '@/text';
@@ -24,7 +24,7 @@ export function describeSessionStopMarker(event: unknown, formatTime: (at: numbe
         : record.rule === 'ceiling' ? t('machineGuard.session.markerCeiling', { time })
             : t('machineGuard.session.markerMemory', { time });
     const text = record.freedBytes !== undefined && record.freedBytes > 0
-        ? `${lead} · ${t('machineGuard.session.markerFreed', { amount: formatHappierDataBytes(record.freedBytes, { kind: 'memory' }) })}`
+        ? `${lead} · ${t('machineGuard.session.markerFreed', { amount: formatAppDataBytes(record.freedBytes, { kind: 'memory' }) })}`
         : lead;
     return { text, at: record.at, status: record.status };
 }

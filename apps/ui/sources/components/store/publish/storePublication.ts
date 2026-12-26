@@ -8,7 +8,7 @@ import {
   type RegistryItemPayloadV1,
   type Wave2CommunityArtifactKindV1,
 } from '@happier-dev/protocol/registries';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import type { CommunityIndexPublisherFailure } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -94,8 +94,8 @@ export function storePublishFailureMessage(failure: CommunityIndexPublisherFailu
     return resolveActionExecutionErrorMessage(failure.failure, t('capabilities.store.community.publish.errors.failed'));
   if (failure.code === 'quota_exceeded')
     return t('capabilities.store.community.publish.errors.quota_exceeded', {
-      used: formatHappierDataBytes(failure.quota.usedBytes, { kind: 'storage' }),
-      limit: formatHappierDataBytes(failure.quota.limitBytes, { kind: 'storage' }),
+      used: formatAppDataBytes(failure.quota.usedBytes, { kind: 'storage' }),
+      limit: formatAppDataBytes(failure.quota.limitBytes, { kind: 'storage' }),
     });
   const code = failure.code === 'community_index_not_found' ? 'not_found' : failure.code;
   return t(`capabilities.store.community.publish.errors.${code}`);

@@ -25,7 +25,7 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -347,7 +347,7 @@ function buildSummaryChips(status: SessionHandoffStatus | undefined): readonly s
         ...(typeof removedCount === 'number' ? [`-${removedCount}`] : []),
     ];
     if (typeof totalBytes === 'number' && totalBytes > 0) {
-        chips.push(formatHappierDataBytes(totalBytes, { kind: 'storage' }));
+        chips.push(formatAppDataBytes(totalBytes, { kind: 'storage' }));
     }
     return chips;
 }
@@ -373,7 +373,7 @@ function formatProgressStatValue(counts: ProgressStatCounts | null | undefined):
         parts.push(`${counts.files} ${t('common.files')}`);
     }
     if (typeof counts?.bytes === 'number') {
-        parts.push(formatHappierDataBytes(counts.bytes, { kind: 'storage' }));
+        parts.push(formatAppDataBytes(counts.bytes, { kind: 'storage' }));
     }
     return parts.length > 0 ? parts.join(' · ') : '—';
 }
@@ -947,7 +947,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
                                     ) : null}
                                     {determinateOperationProgress ? (
                                         <Text testID="session-handoff-operation-byte-progress" style={styles.currentPath}>
-                                            {formatHappierDataBytes(determinateOperationProgress.current, { kind: 'storage' })} / {formatHappierDataBytes(determinateOperationProgress.total, { kind: 'storage' })}
+                                            {formatAppDataBytes(determinateOperationProgress.current, { kind: 'storage' })} / {formatAppDataBytes(determinateOperationProgress.total, { kind: 'storage' })}
                                         </Text>
                                     ) : null}
                                     {operationFailed && operation.error ? (

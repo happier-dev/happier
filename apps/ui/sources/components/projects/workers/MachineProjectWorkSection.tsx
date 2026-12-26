@@ -36,7 +36,7 @@ import { joinList } from '@/utils/text/joinList';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { executeProjectWorkerActionV1 } from '@/sync/ops/actions/projectWorkerActions';
 import { isMachineActivityPlaceholder } from '@/sync/domains/machines/machineActivity';
 import { t } from '@/text';
@@ -172,7 +172,7 @@ export function FreshCopyRow(
       : props.compact
         ? t('projectWorkers.copySynced', { time })
         : t('projectWorkers.copyLastSynced', { time });
-  const size = props.copy.sizeBytes === null ? null : formatHappierDataBytes(props.copy.sizeBytes, { kind: 'storage' });
+  const size = props.copy.sizeBytes === null ? null : formatAppDataBytes(props.copy.sizeBytes, { kind: 'storage' });
   // Phone keeps the row to "Synced … · size"; where it came from moves into the opened sheet.
   const facts = [props.compact ? null : from, synced, size].filter(Boolean).join(' · ');
   const icon = <Icon name="folder" size={18} color={theme.colors.text.secondary} />;

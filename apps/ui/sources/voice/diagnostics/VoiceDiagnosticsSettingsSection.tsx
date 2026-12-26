@@ -4,7 +4,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveVoiceSpeechDiagnosticsHealthPresentation, VoiceSpeechDiagnosticsStatusResponseV1Schema } from '@happier-dev/protocol/voice/diagnostics';
 import { SettingsDeclarationActionOutputSchemasV1, type SettingsDeclarationOperationInputV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -60,7 +60,7 @@ function DiagnosticsExportRows(props: Readonly<{
         title={artifact.direction === 'stt_input'
           ? tLoose('settingsVoice.diagnostics.exportSttArtifact')
           : tLoose('settingsVoice.diagnostics.exportTtsArtifact')}
-        subtitle={`${artifact.format.toUpperCase()} · ${formatHappierDataBytes(artifact.byteLength, { kind: 'storage' })}`}
+        subtitle={`${artifact.format.toUpperCase()} · ${formatAppDataBytes(artifact.byteLength, { kind: 'storage' })}`}
         accessibilityLabel={tLoose('settingsVoice.diagnostics.exportArtifactAccessibility')}
         onPress={() => props.onExport(artifact)}
       />

@@ -27,7 +27,7 @@ import { t } from '@/text';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { useScmTreeBadgeIndex } from '@/components/workspaces/files/repositoryTree/useScmTreeBadgeIndex';
 import { buildScmTreeBadgeSignature } from '@/components/workspaces/files/repositoryTree/scmTreeBadges';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { WebDropTargetView } from '@/components/workspaces/files/repositoryTree/WebDropTargetView';
 import type { RepositoryFileDropTarget } from '@/components/workspaces/files/repositoryTree/repositoryFileDropTarget';
 import type { LazyDirectoryTreeNode } from '@/hooks/ui/filesystem/lazyDirectoryTreeTypes';
@@ -518,7 +518,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         const showDetailsInline = node.type !== 'error' && rowState.detailsMode && Platform.OS === 'web';
         const detailsSize =
             node.type === 'file' && typeof node.sizeBytes === 'number'
-                ? formatHappierDataBytes(node.sizeBytes, { kind: 'storage' })
+                ? formatAppDataBytes(node.sizeBytes, { kind: 'storage' })
                 : '';
         const detailsModified =
             typeof node.modifiedMs === 'number'
@@ -610,7 +610,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
             if (!rowState.detailsMode || Platform.OS === 'web') return undefined;
             const parts: string[] = [];
             if (node.type === 'file' && typeof node.sizeBytes === 'number') {
-                parts.push(formatHappierDataBytes(node.sizeBytes, { kind: 'storage' }));
+                parts.push(formatAppDataBytes(node.sizeBytes, { kind: 'storage' }));
             }
             if (typeof node.modifiedMs === 'number') {
                 parts.push(formatWithCachedDateTimeFormatter(node.modifiedMs, undefined, LOCAL_DATE_TIME_FIELDS));

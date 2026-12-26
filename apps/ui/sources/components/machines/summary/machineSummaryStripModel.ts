@@ -1,7 +1,7 @@
 import type { MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import type { MachineMemoryPressureSourceV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { formatVitalsLoad } from '@/components/machines/vitals/vitalsFormat';
 import { resolveMachineCoreCount } from '@/components/machines/vitals/machineVitalsPresentation';
 import { t } from '@/text';
@@ -17,11 +17,11 @@ export type MachineResourceTone = MachineResourceSummaryV1['cpu']['tone'];
 
 /** One exact disk reading, shared by the warning instrument and selected data-folder fact. */
 export function describeMachineDiskExact(disk: Readonly<Pick<MachineResourceSummaryV1['disk'], 'availableBytes' | 'totalBytes'>>): string | null {
-    const free = disk.availableBytes === null ? null : formatHappierDataBytes(disk.availableBytes, { kind: 'storage' });
+    const free = disk.availableBytes === null ? null : formatAppDataBytes(disk.availableBytes, { kind: 'storage' });
     if (free === null) return null;
     return disk.totalBytes === null
         ? t('machineSummary.exact.diskFree', { free })
-        : t('machineSummary.exact.disk', { free, total: formatHappierDataBytes(disk.totalBytes, { kind: 'storage' }) });
+        : t('machineSummary.exact.disk', { free, total: formatAppDataBytes(disk.totalBytes, { kind: 'storage' }) });
 }
 
 /**
@@ -96,7 +96,7 @@ function withoutLoneSamples(line: (number | null)[]): (number | null)[] {
 }
 
 function formatRate(bps: number): string {
-    return t('machineSummary.rate', { value: formatHappierDataBytes(bps, { kind: 'storage' }) });
+    return t('machineSummary.rate', { value: formatAppDataBytes(bps, { kind: 'storage' }) });
 }
 
 const MEMORY_PRESSURE_SOURCE_KEYS = {
@@ -141,14 +141,14 @@ export function buildMachineSummaryInstruments(summary: MachineResourceSummaryV1
     const pressure = readDisplayedMemoryPressure(memory);
     const pressureWord = pressure === 'critical' ? t('machineVitals.memory.levels.critical')
         : pressure === 'elevated' ? t('machineVitals.memory.levels.elevated') : null;
-    const memoryFree = memory.availableBytes !== null ? formatHappierDataBytes(memory.availableBytes, { kind: 'memory' }) : null;
+    const memoryFree = memory.availableBytes !== null ? formatAppDataBytes(memory.availableBytes, { kind: 'memory' }) : null;
     const memoryExact = memoryFree === null ? null : memory.availableBytes !== null && memory.totalBytes !== null
-        ? t('machineSummary.exact.memory', { free: memoryFree, used: formatHappierDataBytes(Math.max(0, memory.totalBytes - memory.availableBytes), { kind: 'memory' }) })
+        ? t('machineSummary.exact.memory', { free: memoryFree, used: formatAppDataBytes(Math.max(0, memory.totalBytes - memory.availableBytes), { kind: 'memory' }) })
         : t('machineSummary.exact.memoryFree', { free: memoryFree });
     const disk = summary.disk;
     const diskUsed = disk.availableBytes !== null && disk.totalBytes !== null && disk.totalBytes > 0
         ? Math.max(0, Math.min(1, 1 - disk.availableBytes / disk.totalBytes)) : null;
-    const diskFree = disk.availableBytes !== null ? formatHappierDataBytes(disk.availableBytes, { kind: 'storage' }) : null;
+    const diskFree = disk.availableBytes !== null ? formatAppDataBytes(disk.availableBytes, { kind: 'storage' }) : null;
     const rx = summary.network.rxBps;
     const rxPeak = Math.max(1, ...summary.network.rxSeries.map(point => point.y ?? 0));
     return {

@@ -3,9 +3,9 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   CapacityBar,
-  formatHappierDataBytes,
   happierPageTextMetrics,
 } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { readStorageBarInk } from '@/components/storage/storageKindMarks';
@@ -93,7 +93,7 @@ export function StorageSizeCell(
   const size =
     props.bytes === undefined
       ? '—'
-      : formatHappierDataBytes(props.bytes, { kind: 'storage' });
+      : formatAppDataBytes(props.bytes, { kind: 'storage' });
   return (
     <View style={styles.cell}>
       {props.bar && props.bytes !== undefined ? (

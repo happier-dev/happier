@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { parseDownloadProgress } from '@/voice/downloads/downloadProgress';
 import { ModelPackInsufficientDiskSpaceError } from '@/voice/modelPacks/installer/errors';
 
@@ -19,8 +19,8 @@ export type ModelPackRowStatus = 'idle' | 'downloading' | 'ready' | 'error';
 export function describeModelPackInstallError(error: unknown): string {
     if (error instanceof ModelPackInsufficientDiskSpaceError) {
         return t('settingsVoice.local.modelPackDownload.insufficientStorage', {
-            required: formatHappierDataBytes(error.requiredBytes, { kind: 'storage' }),
-            available: formatHappierDataBytes(error.availableBytes, { kind: 'storage' }),
+            required: formatAppDataBytes(error.requiredBytes, { kind: 'storage' }),
+            available: formatAppDataBytes(error.availableBytes, { kind: 'storage' }),
         });
     }
     return error instanceof Error ? error.message : String(error);
@@ -40,7 +40,7 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 function formatStorageBytes(bytes: number): string {
-    return formatHappierDataBytes(bytes, { kind: 'storage' });
+    return formatAppDataBytes(bytes, { kind: 'storage' });
 }
 
 /** Bytes a not-installed pack left on disk (a failed or interrupted download); 0 when installed. */

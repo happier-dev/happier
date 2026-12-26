@@ -1,4 +1,4 @@
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { resolvePreviewUnavailable, type PreviewUnavailable } from '@/components/ui/media/previewUnavailable';
 
 export type ImageComparePreview =
@@ -71,5 +71,5 @@ export function formatBytesDelta(
   if (before === null || after === null) return null;
   const delta = after - before;
   // A file's size is storage: the shared decimal reading, signed by the change's direction.
-  return `${delta < 0 ? '−' : '+'}${formatHappierDataBytes(Math.abs(delta), { kind: 'storage' })}`;
+  return `${delta < 0 ? '−' : '+'}${formatAppDataBytes(Math.abs(delta), { kind: 'storage' })}`;
 }

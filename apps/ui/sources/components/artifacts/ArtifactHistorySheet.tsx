@@ -27,7 +27,7 @@ import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAc
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { createArtifactActionsClient, type ArtifactActionFailure, type ArtifactActionsClient } from './artifactActionsClient';
 import type { ArtifactBodyV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -238,7 +238,7 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
         bodyVersion: revision.bodyVersion,
         title: t('artifacts.browser.history.version', { n: revision.bodyVersion }),
         subtitle: revisionSubtitle(revision.createdAt, revision.provenance, scope?.accountId ?? null, props.acceptedVersions?.has(revision.bodyVersion) === true),
-        detail: formatHappierDataBytes(revision.sizeBytes, { kind: 'storage' }),
+        detail: formatAppDataBytes(revision.sizeBytes, { kind: 'storage' }),
     })), [derivedHistory.earlier, props.acceptedVersions, scope?.accountId]);
     const handleSelectVersion = React.useCallback((bodyVersion: number) => {
         void revisionCommands.invoke(`version:${bodyVersion}`);

@@ -17,7 +17,7 @@ import { Text } from '@/components/ui/text/Text';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { t, tLoose } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { useLocalRelayRuntimeControl } from './useLocalRelayRuntimeControl';
 import { canCancelPersonalHomeOperationProgress } from './personalHomeOperationCancellation';
 import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
@@ -361,7 +361,7 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
                 `${t('personalHome.settings.identityTitle')}: ${verified.homeServerIdentityId ?? t('personalHome.settings.identityUnavailable')}`,
                 `${t('personalHome.settings.restoreBackupDate')}: ${formatTimestamp(verified.createdAt)}`,
                 `${t('personalHome.settings.restoreCompatibility')}: ${verified.format === 'happier-personal-home-backup' && verified.version === 1 ? t('personalHome.settings.restoreCompatible') : t('personalHome.settings.restoreCompatibilityVerified')}`,
-                verified.archiveBytes == null ? null : `${t('personalHome.settings.restoreBackupSize')}: ${formatHappierDataBytes(verified.archiveBytes, { kind: 'storage' })}`,
+                verified.archiveBytes == null ? null : `${t('personalHome.settings.restoreBackupSize')}: ${formatAppDataBytes(verified.archiveBytes, { kind: 'storage' })}`,
                 t('personalHome.settings.restoreReplacementNotice'),
             ].filter((value): value is string => value !== null).join('\n');
             if (!await Modal.confirm(
@@ -626,7 +626,7 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
                     { title: t('personalHome.settings.canonicalAddress'), value: control.status?.relayUrl ?? t('personalHome.settings.notAvailable') },
                 ]}
             /> : null}
-            <Item testID="settings.personalHomeRuntime.storage" title={t('personalHome.settings.storageTitle')} subtitle={control.inspection?.databaseBytes == null ? t('personalHome.settings.unknownSize') : formatHappierDataBytes(control.inspection?.databaseBytes, { kind: 'storage' })} showChevron={false} mode="info" />
+            <Item testID="settings.personalHomeRuntime.storage" title={t('personalHome.settings.storageTitle')} subtitle={control.inspection?.databaseBytes == null ? t('personalHome.settings.unknownSize') : formatAppDataBytes(control.inspection?.databaseBytes, { kind: 'storage' })} showChevron={false} mode="info" />
             <Item testID="settings.personalHomeRuntime.search" title={t('personalHome.settings.searchTitle')} subtitle={searchStatusLabel} showChevron={false} mode="info" />
             {localOnlyIngress ? <Item
                 testID="settings.personalHomeRuntime.localOnlyIngress"
@@ -684,14 +684,14 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
                 onPress={() => void runExternalOperation(() => recoverRelocation(returnRelocationRecovery))}
                 disabled={disabled}
             /> : null}
-            {backupResult ? <Item testID="settings.personalHomeRuntime.backupResult" title={t('personalHome.settings.backupVerified')} subtitle={[formatTimestamp(backupResult.createdAt), backupResult.bytes == null ? t('personalHome.settings.unknownSize') : formatHappierDataBytes(backupResult.bytes, { kind: 'storage' }), backupResult.cleanupRequired ? t('personalHome.settings.backupCleanupRequired') : backupResult.homeNeedsAttention ? t('personalHome.settings.backupNeedsAttention') : t('personalHome.settings.backupHomeReady')].join(' · ')} showChevron={false} mode="info" /> : null}
+            {backupResult ? <Item testID="settings.personalHomeRuntime.backupResult" title={t('personalHome.settings.backupVerified')} subtitle={[formatTimestamp(backupResult.createdAt), backupResult.bytes == null ? t('personalHome.settings.unknownSize') : formatAppDataBytes(backupResult.bytes, { kind: 'storage' }), backupResult.cleanupRequired ? t('personalHome.settings.backupCleanupRequired') : backupResult.homeNeedsAttention ? t('personalHome.settings.backupNeedsAttention') : t('personalHome.settings.backupHomeReady')].join(' · ')} showChevron={false} mode="info" /> : null}
             {backupResult ? <PersonalHomeDetailRows
                 testID="settings.personalHomeRuntime.backupResultDetails"
                 title={`${t('personalHome.settings.backupVerified')} · ${t('common.details')}`}
                 rows={[
                     { testID: 'settings.personalHomeRuntime.backupResultPath', title: t('personalHome.settings.restoreBackupTitle'), value: backupResult.path },
                     { title: t('personalHome.settings.restoreBackupDate'), value: formatTimestamp(backupResult.createdAt) },
-                    { title: t('personalHome.settings.restoreBackupSize'), value: backupResult.bytes == null ? t('personalHome.settings.unknownSize') : formatHappierDataBytes(backupResult.bytes, { kind: 'storage' }) },
+                    { title: t('personalHome.settings.restoreBackupSize'), value: backupResult.bytes == null ? t('personalHome.settings.unknownSize') : formatAppDataBytes(backupResult.bytes, { kind: 'storage' }) },
                     { testID: 'settings.personalHomeRuntime.backupResultIdentity', title: t('personalHome.settings.identityTitle'), value: backupResult.homeServerIdentityId },
                     { title: 'SHA-256', value: backupResult.sha256 },
                     ...(backupResult.cleanupRequired ? [
@@ -701,14 +701,14 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
                 ]}
             /> : null}
             {backupResult && operations?.revealBackupOutput ? <Item testID="settings.personalHomeRuntime.backupReveal" title={t('personalHome.settings.backupRevealAction')} onPress={() => void runExternalOperation(() => operations.revealBackupOutput!(backupResult.path))} /> : null}
-            {control.lastVerification ? <Item testID="settings.personalHomeRuntime.verifyResult" title={t('personalHome.settings.backupVerified')} subtitle={[formatTimestamp(control.lastVerification.createdAt), control.lastVerification.archiveBytes === null ? null : control.lastVerification.archiveBytes == null ? t('personalHome.settings.unknownSize') : formatHappierDataBytes(control.lastVerification.archiveBytes, { kind: 'storage' })].filter((value): value is string => value !== null).join(' · ')} showChevron={false} mode="info" /> : null}
+            {control.lastVerification ? <Item testID="settings.personalHomeRuntime.verifyResult" title={t('personalHome.settings.backupVerified')} subtitle={[formatTimestamp(control.lastVerification.createdAt), control.lastVerification.archiveBytes === null ? null : control.lastVerification.archiveBytes == null ? t('personalHome.settings.unknownSize') : formatAppDataBytes(control.lastVerification.archiveBytes, { kind: 'storage' })].filter((value): value is string => value !== null).join(' · ')} showChevron={false} mode="info" /> : null}
             {control.lastVerification ? <PersonalHomeDetailRows
                 testID="settings.personalHomeRuntime.verifyResultDetails"
                 title={`${t('personalHome.settings.verifyAction')} · ${t('common.details')}`}
                 rows={[
                     { testID: 'settings.personalHomeRuntime.verifyResultPath', title: t('personalHome.settings.restoreBackupTitle'), value: control.lastVerification.archivePath },
                     { title: t('personalHome.settings.restoreBackupDate'), value: formatTimestamp(control.lastVerification.createdAt) },
-                    { title: t('personalHome.settings.restoreBackupSize'), value: control.lastVerification.archiveBytes == null ? t('personalHome.settings.unknownSize') : formatHappierDataBytes(control.lastVerification.archiveBytes, { kind: 'storage' }) },
+                    { title: t('personalHome.settings.restoreBackupSize'), value: control.lastVerification.archiveBytes == null ? t('personalHome.settings.unknownSize') : formatAppDataBytes(control.lastVerification.archiveBytes, { kind: 'storage' }) },
                     { testID: 'settings.personalHomeRuntime.verifyResultIdentity', title: t('personalHome.settings.identityTitle'), value: control.lastVerification.homeServerIdentityId ?? t('personalHome.settings.identityUnavailable') },
                     { title: t('personalHome.settings.restoreCompatibility'), value: `${control.lastVerification.format} v${control.lastVerification.version}` },
                     { testID: 'settings.personalHomeRuntime.verifyResultIdentityComparison', title: t('personalHome.settings.identityComparison'), value: formatIdentityComparison(control.lastVerification.identityMatchesCurrentHome) },
@@ -723,7 +723,7 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
             {restoreRecoveryBackup ? <Item
                 testID="settings.personalHomeRuntime.restoreRecoveryBackup"
                 title={t('personalHome.settings.restorePreviousDataTitle')}
-                subtitle={`${formatTimestamp(restoreRecoveryBackup.createdAt)} · ${restoreRecoveryBackup.bytes == null ? t('personalHome.settings.unknownSize') : formatHappierDataBytes(restoreRecoveryBackup.bytes, { kind: 'storage' })}`}
+                subtitle={`${formatTimestamp(restoreRecoveryBackup.createdAt)} · ${restoreRecoveryBackup.bytes == null ? t('personalHome.settings.unknownSize') : formatAppDataBytes(restoreRecoveryBackup.bytes, { kind: 'storage' })}`}
                 showChevron={false}
                 mode="info"
             /> : null}
@@ -733,7 +733,7 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
                 rows={[
                     { testID: 'settings.personalHomeRuntime.restoreRecoveryBackupPath', title: t('personalHome.settings.restoreBackupTitle'), value: restoreRecoveryBackup.path },
                     { title: t('personalHome.settings.restoreBackupDate'), value: formatTimestamp(restoreRecoveryBackup.createdAt) },
-                    { title: t('personalHome.settings.restoreBackupSize'), value: restoreRecoveryBackup.bytes == null ? t('personalHome.settings.unknownSize') : formatHappierDataBytes(restoreRecoveryBackup.bytes, { kind: 'storage' }) },
+                    { title: t('personalHome.settings.restoreBackupSize'), value: restoreRecoveryBackup.bytes == null ? t('personalHome.settings.unknownSize') : formatAppDataBytes(restoreRecoveryBackup.bytes, { kind: 'storage' }) },
                     { title: t('personalHome.settings.identityTitle'), value: restoreRecoveryBackup.homeServerIdentityId },
                     { testID: 'settings.personalHomeRuntime.restoreRecoveryBackupHash', title: 'SHA-256', value: restoreRecoveryBackup.sha256 },
                 ]}
@@ -770,7 +770,7 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
             {control.operationSnapshot.result ? <Item testID="settings.personalHomeRuntime.dismissResult" title={t('personalHome.settings.dismissResult')} onPress={control.dismissOperationResult} /> : null}
         </View> : null}
         <ItemGroup title={t('personalHome.settings.protectionTitle')}>
-            <Item testID="settings.personalHomeRuntime.lastBackup" title={t('personalHome.settings.lastBackupTitle')} subtitle={latestBackup ? `${formatTimestamp(latestBackup.createdAt)} · ${latestBackup.archiveBytes == null ? t('personalHome.settings.unknownSize') : formatHappierDataBytes(latestBackup.archiveBytes, { kind: 'storage' })}` : t('personalHome.settings.lastBackupUnknown')} showChevron={false} mode="info" />
+            <Item testID="settings.personalHomeRuntime.lastBackup" title={t('personalHome.settings.lastBackupTitle')} subtitle={latestBackup ? `${formatTimestamp(latestBackup.createdAt)} · ${latestBackup.archiveBytes == null ? t('personalHome.settings.unknownSize') : formatAppDataBytes(latestBackup.archiveBytes, { kind: 'storage' })}` : t('personalHome.settings.lastBackupUnknown')} showChevron={false} mode="info" />
             <Item testID="settings.personalHomeRuntime.backupsCount" title={t('personalHome.settings.backupsTitle')} subtitle={`${String(control.inspection?.backupsCount ?? 0)}${backupInventoryComplete ? '' : '+'}`} showChevron={false} mode="info" />
             {control.inspection?.restoreRecovery.status === 'rollback_available' ? <Item testID="settings.personalHomeRuntime.recoverRestore" title={t('personalHome.settings.recoverRestoreAction')} subtitle={t('personalHome.settings.recoverRestoreSubtitle')} onPress={() => void recoverRestore()} disabled={disabled} destructive /> : null}
             {control.inspection?.restoreRecovery.status === 'ambiguous' ? <Item testID="settings.personalHomeRuntime.restoreRecoveryWarning" title={t('personalHome.settings.restoreRecoveryWarningTitle')} subtitle={t('personalHome.settings.restoreRecoveryWarningBody')} showChevron={false} mode="info" /> : null}

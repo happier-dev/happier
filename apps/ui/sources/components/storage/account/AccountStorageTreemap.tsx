@@ -3,12 +3,12 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   CompositionStrip,
-  formatHappierDataBytes,
   happierPageTextMetrics,
   Treemap,
   type CompositionSegment,
   type HappierChartPart,
 } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { STORAGE_TREEMAP_MIN_NODE_PX } from '@happier-dev/protocol/storage/storageV1';
 
@@ -29,7 +29,7 @@ const KIND_LEGEND_ORDER: readonly AccountStorageKindId[] = [
 ];
 const MAP_LEGEND_APPEARANCE = { legend: 'compact', textStyle: happierPageTextMetrics('meta') } as const;
 
-const formatBytes = (bytes: number) => formatHappierDataBytes(bytes, { kind: 'storage' });
+const formatBytes = (bytes: number) => formatAppDataBytes(bytes, { kind: 'storage' });
 
 /** The same page of items as a treemap (Machines' Map): area is stored size; a tile opens its item. */
 export function AccountStorageTreemap(

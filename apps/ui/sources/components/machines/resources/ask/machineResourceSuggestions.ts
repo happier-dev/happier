@@ -1,5 +1,5 @@
 import type { MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { WEEKLY_STORAGE_REVIEW_PROMPT } from '@/components/automations/storage/weeklyStorageReviewTemplate';
 import type { HomeComposerSuggestionPlacement } from '@/components/hub/composer/suggestions/homeComposerSuggestions';
@@ -124,7 +124,7 @@ export function deriveMachineResourceSuggestions(
     }
     if (facts.disk && facts.disk.tone !== 'calm' && facts.disk.availableBytes !== null) {
         suggestions.push(ask('disk',
-            t('machineResources.askSuggestions.reasons.disk', { amount: formatHappierDataBytes(facts.disk.availableBytes, { kind: 'storage' }) })));
+            t('machineResources.askSuggestions.reasons.disk', { amount: formatAppDataBytes(facts.disk.availableBytes, { kind: 'storage' }) })));
     }
     if (facts.leftBehindCount != null && facts.leftBehindCount > 0) {
         suggestions.push(ask('leftBehind', t('machineResources.askSuggestions.reasons.leftBehind', { count: facts.leftBehindCount })));
@@ -134,7 +134,7 @@ export function deriveMachineResourceSuggestions(
     }
     if (facts.happierStorageBytes != null && facts.happierStorageBytes > 0) {
         suggestions.push(ask('storage',
-            t('machineResources.askSuggestions.reasons.storage', { amount: formatHappierDataBytes(facts.happierStorageBytes, { kind: 'storage' }) })));
+            t('machineResources.askSuggestions.reasons.storage', { amount: formatAppDataBytes(facts.happierStorageBytes, { kind: 'storage' }) })));
     }
     if (facts.automationsEnabled) {
         suggestions.push(make('weeklyReview', t('machineResources.askSuggestions.prompts.weeklyReview'),

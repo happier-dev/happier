@@ -17,7 +17,7 @@ import type { MachineReachabilityScope } from '@/sync/domains/machines/reachabil
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { describeMachineLockedReason } from '@/utils/sessions/machineDisplayNames';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import type { ManagedMachineDestinationProjection } from './managedMachineSelection';
 import type { ProjectWorkerNoAcceptanceFailureDetailsV1 } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -185,8 +185,8 @@ export function describeMachineDestinationWorkerFacts(
         case 'memory_unavailable': return t('projectWorkers.memoryUnavailable');
         case 'memory_insufficient':
             return subject?.scriptName && subject.memoryDemandBytes !== undefined
-                ? t('projectWorkers.tooSmall', { script: subject.scriptName, need: formatHappierDataBytes(subject.memoryDemandBytes, { kind: 'memory' }),
-                    ...(worker.observedMemory ? { available: formatHappierDataBytes(worker.observedMemory.totalBytes, { kind: 'memory' }) } : {}) })
+                ? t('projectWorkers.tooSmall', { script: subject.scriptName, need: formatAppDataBytes(subject.memoryDemandBytes, { kind: 'memory' }),
+                    ...(worker.observedMemory ? { available: formatAppDataBytes(worker.observedMemory.totalBytes, { kind: 'memory' }) } : {}) })
                 : t('projectWorkers.tooSmallGeneric');
         case 'unavailable': return t('projectWorkers.statusUnavailable');
     }

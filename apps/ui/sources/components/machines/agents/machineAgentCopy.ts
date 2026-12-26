@@ -1,7 +1,7 @@
 import { presentAgentInstallJobFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { t } from '@/text';
 import type { MachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import type { MachineAgentRowAction, MachineAgentStatus } from './machineAgentPresentation';
 
@@ -32,13 +32,13 @@ export function formatMachineAgentStatus(status: MachineAgentStatus): string {
         case 'notInstalled':
             if (status.manual) return t('machineAgents.installYourself');
             return status.sizeBytes
-                ? `${formatMachineAgentExecutionState(status.kind)} · ${t('machineAgents.downloadSize', { size: formatHappierDataBytes(status.sizeBytes, { kind: 'storage' }) })}`
+                ? `${formatMachineAgentExecutionState(status.kind)} · ${t('machineAgents.downloadSize', { size: formatAppDataBytes(status.sizeBytes, { kind: 'storage' }) })}`
                 : formatMachineAgentExecutionState(status.kind);
         case 'unsupported': return formatMachineAgentExecutionState(status.kind);
         case 'installing': {
             const step = status.stepLabel ?? t('machineAgents.installing');
             if (status.bytesDone !== null && status.bytesTotal) {
-                return `${step} · ${t('machineAgents.progress', { done: formatHappierDataBytes(status.bytesDone, { kind: 'storage' }), total: formatHappierDataBytes(status.bytesTotal, { kind: 'storage' }) })}`;
+                return `${step} · ${t('machineAgents.progress', { done: formatAppDataBytes(status.bytesDone, { kind: 'storage' }), total: formatAppDataBytes(status.bytesTotal, { kind: 'storage' }) })}`;
             }
             return step;
         }

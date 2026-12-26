@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { AttentionBanner, type AttentionBannerAction } from '@/components/ui/lists/AttentionBanner';
@@ -16,8 +16,8 @@ export function describeArtifactQuota(
   quota: ArtifactQuota,
   options?: Readonly<{ editsPreserved?: boolean }>,
 ): Readonly<{ title: string; description: string }> {
-  const used = formatHappierDataBytes(quota.usedBytes, { kind: 'storage' });
-  const limit = formatHappierDataBytes(quota.limitBytes, { kind: 'storage' });
+  const used = formatAppDataBytes(quota.usedBytes, { kind: 'storage' });
+  const limit = formatAppDataBytes(quota.limitBytes, { kind: 'storage' });
   return quota.budget === 'document'
     ? { title: t('artifacts.browser.quota.documentTitle'),
       description: t('artifacts.browser.quota.documentBody', { size: used, limit,
