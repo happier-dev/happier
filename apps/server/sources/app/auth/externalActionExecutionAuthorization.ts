@@ -4076,6 +4076,12 @@ function isWorkspaceExecutionConfigReadHttpPurpose(proof: ExternalActionExecutio
         && WorkspaceExecutionConfigReadRequestV1Schema.safeParse(proof.body).success;
 }
 
+/** One Project's Setup or teardown consent, read by the admitted requester. */
+function isProjectSetupTrustReadHttpPurpose(method: string, path: string, body: unknown): boolean {
+    return method === 'POST' && path === `${PROJECT_TRUST_ROUTE_V1}/read`
+        && ProjectTrustReadRequestV1Schema.safeParse(body).success;
+}
+
 /** Metadata purposes of an original Project root; domain routes retain row/CAS/audience admission. */
 function isProjectAccountMetadataHttpPurpose(verified: VerifiedExternalActionExecutionRequest,
     proof: ExternalActionExecutionRequestProof): boolean {
@@ -4114,8 +4120,7 @@ function isProjectAccountMetadataHttpPurpose(verified: VerifiedExternalActionExe
             return read.success && read.data.key.kind === 'workspace-ref'
                 && read.data.key.serverId === verified.binding.serverIdentityId && read.data.includeAuthoringSession === undefined;
         }
-        return opensShell
-            && url.pathname === `${PROJECT_TRUST_ROUTE_V1}/read` && ProjectTrustReadRequestV1Schema.safeParse(proof.body).success;
+        return opensShell && isProjectSetupTrustReadHttpPurpose(method, url.pathname, proof.body);
     }
     // Preparation, including an unsigned proposal replayed inside its admitted
     // decision, spends the unchanged signed root. Reads confer no mutation authority.
@@ -4133,7 +4138,7 @@ function isProjectAccountMetadataHttpPurpose(verified: VerifiedExternalActionExe
         const readsAccountRows = !Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, actionId) && actionId !== PROJECT_DEFINITION_INSPECT_ACTION_ID;
         if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) return readsAccountRows && ProjectAccountRowReadRequestV1Schema.safeParse(proof.body).success;
         if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return readsAccountRows && ProjectAccountRowListRequestV1Schema.safeParse(proof.body).success;
-        if (url.pathname === `${PROJECT_TRUST_ROUTE_V1}/read`) return ProjectTrustReadRequestV1Schema.safeParse(proof.body).success;
+        if (isProjectSetupTrustReadHttpPurpose(method, url.pathname, proof.body)) return true;
         // Its daemon may resolve the one Project's consent on a shared Machine; the
         // full Trust catalog stays on the requester's own Machine.
         if (url.pathname === `${PROJECT_TRUST_ROUTE_V1}/list`) return isRequesterOwnMachineRequest(verified)
@@ -6797,12 +6802,15 @@ export async function verifyExternalActionDomainExecutionRequest(
             return refuse('workflow_run_purpose');
         }
     } else if (proof.reviewedChild?.role === PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1) {
-        // The requester's installation signs the body. The Trust route validates
-        // its Project and reads the authenticated requester's Account row.
-        if (!isProjectCheckoutRemovalActionIdV1(verified.binding.actionId)
-            || proof.reviewedChild.actionId !== verified.binding.actionId || verified.effectActionId !== verified.binding.actionId
-            || !isRequesterOwnMachineRequest(verified) || proof.method !== 'POST'
-            || proof.path !== `${PROJECT_TRUST_ROUTE_V1}/read`) return refuse('verification_purpose');
+        // The receiving installation signs the same one-Project read used by Setup.
+        // On a shared Machine, the signed root already carries the requester's access class.
+        const { binding, boundMachineSigned, effectActionId } = verified;
+        const readsRequesterTrust = isRequesterOwnMachineRequest(verified)
+            || boundMachineSigned === true && binding.accountEncryptionMode === 'plain' && binding.restrictedTarget !== true;
+        if (!isProjectCheckoutRemovalActionIdV1(binding.actionId)
+            || proof.reviewedChild.actionId !== binding.actionId || effectActionId !== binding.actionId
+            || !readsRequesterTrust
+            || !isProjectSetupTrustReadHttpPurpose(proof.method, proof.path, proof.body)) return refuse('verification_purpose');
     } else if (verified.restrictedMachineSpawn === true && proof.restrictedMachineSessionRoute) {
         // The signed proof carries the root. HTTP route admission binds its installed Session operand.
     } else if (isExternalActionApprovalArtifactPurpose({ binding: verified.binding, effectActionId: verified.effectActionId,

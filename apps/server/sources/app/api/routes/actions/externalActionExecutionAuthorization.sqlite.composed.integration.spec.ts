@@ -8931,11 +8931,17 @@ describe("external Action execution authorization", () => {
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             metadataVersion: 1, installationId: crypto.randomUUID(),
+            active: true, operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
             installationPublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
         } });
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const project = { serverId: await getOrCreateServerIdentityId(), projectId: 'retained-project' };
+        const guestGrant = await db.machineGrant.create({ data: {
+            principalKind: 'account', machineId: machine.id, accountId: other.id,
+            accessLevel: 'view', accessClass: 'full', createdByAccountId: account.id,
+        } });
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse({
             v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: machine.id },
             input: { cwd: '/repo', worktreePath: '/repo/linked', confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN },
@@ -8965,7 +8971,7 @@ describe("external Action execution authorization", () => {
                 return content;
             };
             const requesterContent = await seed(token, 'requester-reviewed-effect');
-            await seed(otherToken, 'other-reviewed-effect');
+            const guestContent = await seed(otherToken, 'guest-reviewed-effect');
             const child = { actionId, role: PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1,
                 inputDigest: authorization.binding.requestEnvelopeDigest };
             const sign = (path: string, payload: unknown,
@@ -9015,6 +9021,41 @@ describe("external Action execution authorization", () => {
                 if (read.statusCode === 200) expect(ProjectTrustReadResponseV1Schema.parse(read.json()))
                     .toMatchObject({ status: 'present', content: requesterContent });
             }
+            const setupInput = { workspace: { serverId: project.serverId,
+                workspaceId: 'accepted', machineId: machine.id, rootPath: '/repo/linked' }, phase: 'setup' };
+            const guestSetup = await mintRoot('projects.prepare', setupInput, otherToken);
+            const guestRemoval = await mintRoot(actionId, envelope.input, otherToken);
+            expect(guestRemoval.binding).toMatchObject({ accountId: other.id, custodianAccountId: account.id,
+                accountEncryptionMode: 'plain', admittedMachineRole: 'use' });
+            expect(guestRemoval.binding.restrictedTarget).not.toBe(true);
+            const signGuest = async (root: typeof guestRemoval, role?: typeof child.role) => {
+                const guestProjection = await projectExternalActionRequesterHttpAuthorization({
+                    authorization: root, serverId: project.serverId, serverIdentityId: project.serverId,
+                    serverHttpBaseUrl: origin, target: root.binding.target,
+                    installationId: machine.installationId!, privateKey: keyPair.secretKey, rootAdmitted: true,
+                });
+                const headers = await guestProjection?.requesterHttpProjection?.createRequestHeaders({
+                    effectActionId: root.binding.actionId, method: 'POST', path: readPath, body,
+                    reviewedChild: role && { actionId: root.binding.actionId, role, inputDigest: root.binding.requestEnvelopeDigest },
+                });
+                if (!headers) throw new Error('Expected installed guest HTTP proof');
+                return headers;
+            };
+            const readGuestTrust = async (headers: Awaited<ReturnType<typeof signGuest>>) => {
+                const response = await send(readPath, body, headers);
+                expect.soft(response.statusCode, response.body).toBe(200);
+                if (response.statusCode === 200) expect(ProjectTrustReadResponseV1Schema.parse(response.json()))
+                    .toMatchObject({ status: 'present', content: guestContent });
+            };
+            await readGuestTrust(await signGuest(guestSetup));
+            await readGuestTrust(await signGuest(guestRemoval, child.role));
+            await db.machineGrant.update({ where: { id: guestGrant.id }, data: { accessClass: 'restricted' } });
+            const restrictedRemoval = await mintRoot(actionId, envelope.input, otherToken);
+            expect(restrictedRemoval.binding.restrictedTarget).toBe(true);
+            const restrictedRead = await send(readPath, body,
+                await signGuest(restrictedRemoval, child.role));
+            expect(restrictedRead.statusCode).toBe(401);
+
             const otherProject = { project: { ...project, projectId: 'different-project' } };
             const otherProjectRead = await send(readPath, otherProject);
             expect.soft(otherProjectRead.statusCode, otherProjectRead.body).toBe(200);
