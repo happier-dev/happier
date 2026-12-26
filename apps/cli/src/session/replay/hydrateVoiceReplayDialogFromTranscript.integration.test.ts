@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import nacl from 'tweetnacl';
-import { deriveAccountMachineKeyFromRecoverySecret, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { deriveAccountMachineKeyFromRecoverySecret, FeaturesResponseSchema, projectSessionAccessCapabilitiesV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { encodeBase64, encrypt } from '@/api/encryption';
 
+import { createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
@@ -134,6 +135,7 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
     systemRecordSynopsis?: string | null;
     onSystemRecordRequest?: () => void;
     encryptionMode?: 'plain' | 'e2ee';
+    teamReader?: boolean;
   }>) {
     const secret = new Uint8Array(32).fill(1);
     const sessionKey = new Uint8Array(32).fill(23);
@@ -159,10 +161,32 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
     server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
 
-      if (req.method === 'GET' && url.pathname === `/v2/sessions/${params.sessionId}`) {
-        res.statusCode = 200;
+      if (params.teamReader && req.method === 'GET' && url.pathname === '/v1/features') {
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ session: sessionRow }));
+        res.end(JSON.stringify(FeaturesResponseSchema.parse({ features: { sharing: { session: { enabled: true } } } })));
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === `/v2/sessions/${params.sessionId}`) {
+        res.setHeader('content-type', 'application/json');
+        if (params.teamReader && url.searchParams.get('accessProjectionVersion') !== '1') {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ error: 'Session not found' }));
+          return;
+        }
+        const session = params.teamReader ? createCurrentSessionProjectionRecordFixture({
+          ...sessionRow,
+          encryptionMode: encrypted ? 'e2ee' : 'plain',
+          effectiveAccess: {
+            v: 1,
+            level: 'view',
+            sources: [{ kind: 'team', teamId: 'team-1', requiredByTeamPolicy: false }],
+            capabilities: projectSessionAccessCapabilitiesV1({
+              owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }],
+            }),
+          },
+        }) : sessionRow;
+        res.end(JSON.stringify({ session }));
         return;
       }
 
@@ -237,6 +261,24 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
       limit: 50,
     });
   }
+
+  it('replays a previous Voice Session visible to the reader through a Team', async () => {
+    const result = await serveAndHydrate({
+      sessionId: 'team-voice-session',
+      teamReader: true,
+      rows: [
+        createVoiceTurnRow({
+          seq: 1,
+          createdAt: 1000,
+          role: 'user',
+          transcriptText: { type: 'text', text: 'Team Voice history' },
+          turnRole: 'user',
+        }),
+      ],
+    });
+
+    expect(result?.dialog).toEqual([{ role: 'User', createdAt: 1000, text: 'Team Voice history' }]);
+  });
 
   it('prefers the latest memory synopsis system record over legacy transcript synopsis artifacts', async () => {
     const result = await serveAndHydrate({

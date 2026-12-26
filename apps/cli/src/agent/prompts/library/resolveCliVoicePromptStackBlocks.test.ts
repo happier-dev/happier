@@ -22,7 +22,9 @@ import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE
   ProfileRecordV1Schema, ProfileRowReadWithTransferV1Schema, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
-import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol';
+import { buildSystemSessionMetadataV1, FeaturesResponseSchema, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { createSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
+import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voice/sessionBinding';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
@@ -382,9 +384,11 @@ describe('resolveCliVoicePromptStackBlocks', () => {
     expect(blocks.join('\n')).not.toContain('voice-profile');
     expect(blocks[layers.length]).not.toContain('lead_session_id');
   });
-  it.each(['shared part only', 'unreadable owner part'] as const)(
+  it.each(['direct share', 'Group share', 'unreadable owner part'] as const)(
   'prepares a hidden Voice Session bound to a Session somebody else shared, without the Project of its own folder (%s)', async part => {
     const serverId = configuration.activeServerId;
+    const serverUrl = 'https://voice-prompt-share.test';
+    const groupShare = part === 'Group share';
     const credentials = { token: 'shared-target-reader', encryption: null };
     const hidden = buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true });
     // The reader's own Project sits at exactly the computer and folder the hidden Session runs in.
@@ -399,27 +403,49 @@ describe('resolveCliVoicePromptStackBlocks', () => {
       ? projectAccountRowReadResponse(projectRows, body)
       : { status: 200, data: { status: 'listed', coverage: 'complete', rows: projectRows } });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
-      const path = new URL(String(url)).pathname;
+      const request = new URL(String(url));
+      const { pathname: path } = request;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 0,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
       const id = path.slice('/v2/sessions/'.length);
       if (id !== 'own-hidden' && id !== 'shared-target') throw new Error(`Unexpected read ${path}`);
-      return { status: 200, data: { session: { id, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, archivedAt: null,
-        encryptionMode: 'plain', metadataVersion: 1, agentState: null, agentStateVersion: 0, pendingCount: 0, pendingVersion: 0,
+      const current = request.searchParams.get('accessProjectionVersion') === '1';
+      if (groupShare && id === 'shared-target' && !current) {
+        return { status: 404, data: { error: 'Session not found' } };
+      }
+      const row = { id, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, archivedAt: null,
+        encryptionMode: 'plain' as const, metadataVersion: 1, agentState: null, agentStateVersion: 0, pendingCount: 0, pendingVersion: 0,
         dataEncryptionKey: null, ...(id === 'own-hidden' ? { share: null, metadata: JSON.stringify({ ...hidden,
           voiceConversationBindingV1: { v: 1, adapterId: 'local', controlSessionId: 'voice-global', transcriptMode: 'synthetic',
             targetSessionId: 'shared-target', updatedAt: 1 } }) } : {
           // What the Home gives somebody the owner let in: the shared part, no computer and no folder.
-          share: { accessLevel: 'edit', canApprovePermissions: false }, ownerAccountId: 'session-owner', metadataLayoutVersion: 1,
+          share: groupShare ? undefined : { accessLevel: 'edit' as const, canApprovePermissions: false }, ownerAccountId: 'session-owner', metadataLayoutVersion: 1,
           projectKey: 'owner-project', workspaceId: 'owner-checkout', metadata: JSON.stringify({ v: 1 }),
-          ...(part === 'unreadable owner part' ? { ownerMetadata: { t: 'encrypted', c: 'not-for-this-reader' } } : {}) }) } } };
+          ...(part === 'unreadable owner part' ? { ownerMetadata: { t: 'encrypted', c: 'not-for-this-reader' } } : {}) }) };
+      const session = current ? {
+        ...(id === 'own-hidden' ? createSessionNotificationContextFixture(id) : createCurrentSessionProjectionRecordFixture({
+          id,
+          effectiveAccess: {
+            v: 1,
+            level: 'edit',
+            sources: [{ kind: 'group', teamId: 'team', groupId: 'group' }],
+            capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'edit', canApprovePermissions: false }] }),
+          },
+        })),
+        ...row,
+      } : row;
+      return { status: 200, data: { session } };
     });
-    const preparation = resolveCliVoicePromptPreparation({ credentials, serverId, sessionId: 'own-hidden', machineId: 'own-machine',
+    const heldFeatures = createSessionHostHomeFeatures();
+    const publish = heldFeatures.hold(serverId, new AbortController().signal);
+    if (groupShare) publish(FeaturesResponseSchema.parse({ features: { sharing: { session: { enabled: true } } } }));
+    const preparation = heldFeatures.run(serverId, serverUrl, () => resolveCliVoicePromptPreparation({
+      credentials, serverId, serverUrl, sessionId: 'own-hidden', machineId: 'own-machine',
       directory: '/own-folder', accountEntries: [entry('OWN_VOICE')], profileEntries: [],
       readArtifactHeader: async () => ({ header: { v: 1, kind: 'prompt_doc.v2', title: 'Instructions' } }),
-      readArtifact: async ref => doc(ref.artifactId, ref.artifactId) });
-    if (part === 'shared part only') expect((await preparation).systemAppendBlocks).toEqual(['OWN_VOICE']);
+      readArtifact: async ref => doc(ref.artifactId, ref.artifactId) }));
+    if (part !== 'unreadable owner part') expect((await preparation).systemAppendBlocks).toEqual(['OWN_VOICE']);
     else await expect(preparation).rejects.toMatchObject({ reason: 'unavailable' });
   });
   it('keeps explicit hidden global Voice free of misleading control Profile Project Session and Role facts', async () => {

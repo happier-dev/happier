@@ -3,6 +3,8 @@ import { SessionSynopsisV1Schema } from '@happier-dev/protocol/messages/structur
 import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
 
 import { isAuthenticationError } from '@/api/client/httpStatusError';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readServerFeaturesSnapshotForRead } from '@/features/serverFeaturesSnapshotStore';
 import type { StoredCredentials } from '@/persistence';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { decryptTranscriptRows } from '@/session/replay/decryptTranscriptRows';
@@ -53,7 +55,15 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
   limit: number;
   maxTextChars?: number;
 }>): Promise<{ dialog: HappierReplayDialogItem[]; sourceCutoffSeqInclusive: number; synopsisText?: string | null; historyIncomplete: boolean } | null> {
-  const session = await fetchSessionById({ reason: 'session-replay', token: params.credentials.token, sessionId: params.previousSessionId }).catch((error) => {
+  const serverUrl = resolveServerHttpBaseUrl();
+  const serverFeaturesSnapshot = await readServerFeaturesSnapshotForRead({ serverUrl });
+  const session = await fetchSessionById({
+    reason: 'session-replay',
+    token: params.credentials.token,
+    sessionId: params.previousSessionId,
+    serverUrl,
+    serverFeaturesSnapshot,
+  }).catch((error) => {
     if (isAuthenticationError(error)) throw error;
     return null;
   });

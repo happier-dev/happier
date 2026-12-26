@@ -31,7 +31,9 @@ import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readSessionPresentationContent, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createRoleSourceReader } from '@/session/roles/roleSources';
@@ -54,6 +56,7 @@ export type CliVoicePromptStackInput = Omit<CliPromptStackSystemAppendInput, 'su
   /** Host-owned control or ordinary attached Session, never an authored prompt override. */
   sessionId?: string | null;
   serverUrl?: string;
+  serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
 }>;
 
 function unavailable(step: PromptPreparationStep, error?: unknown) {
@@ -127,12 +130,14 @@ async function prepareTarget(request?: CliVoicePromptStackInput) {
   const read = async (sessionId: string, args: CliVoicePromptStackInput) => {
     if (!args.credentials) throw unavailable('target.credentials');
     assertAccountCurrent();
+    const serverUrl = args.serverUrl ?? resolveServerHttpBaseUrl();
+    const serverFeaturesSnapshot = args.serverFeaturesSnapshot ?? readSessionHostHomeFeatures(serverUrl);
     let step: PromptPreparationStep = 'target.currentness';
     try {
       const [currentness, rawSession] = await Promise.all([
         observePreparation('target.currentness', () => getCurrentness(args)),
         observePreparation('target.session', () => fetchSessionById({ reason: 'session-content', token: args.credentials!.token, sessionId,
-          serverUrl: args.serverUrl, signal: args.signal })),
+          serverUrl, serverFeaturesSnapshot, signal: args.signal })),
       ]);
       step = 'target.session';
       if (!rawSession || rawSession.id !== sessionId) throw unavailable('target.session');
@@ -177,7 +182,8 @@ async function prepareTarget(request?: CliVoicePromptStackInput) {
         const home = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: binding.targetServerId });
         const targetCredentials = home.profileId ? await readStoredCredentialsForServerId(home.profileId) : null;
         if (!targetCredentials) throw unavailable('target.home');
-        args = { ...args, credentials: targetCredentials, serverId: binding.targetServerId, serverUrl: home.applicationUrl };
+        args = { ...args, credentials: targetCredentials, serverId: binding.targetServerId, serverUrl: home.applicationUrl,
+          serverFeaturesSnapshot: undefined };
       }
       target = await read(targetId, args);
       if (isVoiceConversationSystemSessionMetadata(target.metadata)) throw bindingUnavailable('voice_target_binding_target_is_carrier');

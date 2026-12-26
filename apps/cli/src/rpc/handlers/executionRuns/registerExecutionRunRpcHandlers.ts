@@ -235,7 +235,7 @@ export function registerExecutionRunRpcHandlers(
       const credentials = await ctx.readPromptCredentials?.();
       return await resolveCliVoicePromptPreparation({ credentials, sessionId, signal,
         serverId: ctx.serverId, serverUrl: ctx.serverUrl, machineId: ctx.machineId,
-        directory: workingDirectory ?? ctx.cwd });
+        directory: workingDirectory ?? ctx.cwd, serverFeaturesSnapshot: ctx.getServerFeaturesSnapshot?.() });
     },
     admitStart: admitDaemonExecutionRunStart,
     ...(ctx.runtimeAccountId ? { runtimeAccountId: ctx.runtimeAccountId } : {}),
