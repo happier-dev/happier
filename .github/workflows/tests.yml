@@ -2163,7 +2163,8 @@ jobs:
     name: Shared Package Unit Tests
     # The database suites launch their own PostgreSQL 16 from the runner image.
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # It also runs the tests of the scripts and of every small package, one after the other.
+    timeout-minutes: 150
     permissions:
       contents: read
     steps:
