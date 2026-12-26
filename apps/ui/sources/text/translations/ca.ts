@@ -10282,6 +10282,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             },
 
             pendingMessages: {
+              queueSupportUnknown: 'Happier no ha pogut confirmar la cua de missatges d’aquesta sessió. El missatge encara és al camp de text.',
                 title: 'Missatges pendents',
                 indicator: ({ count }: { count: number }) => `${count} en cua`,
                     badgeLabel: ({ count }: { count: number }) => (count > 0 ? `Pendent (+${count})` : 'Pendent'),

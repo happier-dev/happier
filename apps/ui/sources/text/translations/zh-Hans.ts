@@ -10588,6 +10588,7 @@ export const zhHans: TranslationStructure = {
       },
 
       pendingMessages: {
+        queueSupportUnknown: 'Happier 无法确认此会话的消息队列。你的消息仍在输入框中。',
         title: "待发送消息",
         indicator: ({ count }: { count: number }) => `${count} 条待发送`,
         badgeLabel: ({ count }: { count: number }) =>

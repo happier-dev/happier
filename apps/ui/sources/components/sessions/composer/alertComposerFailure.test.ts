@@ -46,6 +46,20 @@ function openedAlert() {
 }
 
 describe('the composer failure presenter', () => {
+    it('explains why a linked session Send was refused before reaching its Agent', () => {
+        alertComposerActionResultFailure({
+            type: 'rejected',
+            errorCode: 'PENDING_QUEUE_SUPPORT_UNKNOWN',
+            errorMessage: 'The pending queue could not be confirmed for this session. Try again after the session refreshes or send this message immediately.',
+        });
+
+        expect(openedAlert()).toMatchObject({
+            message: t('session.pendingMessages.queueSupportUnknown'),
+            offersTechnicalDetails: true,
+            disclosed: { code: 'PENDING_QUEUE_SUPPORT_UNKNOWN' },
+        });
+    });
+
     it('retries the same Stop after a Machine refusal only while the original Session is current', async () => {
         const requestId = 'stop-session-refusal';
         let current = true;

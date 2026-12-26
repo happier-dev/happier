@@ -10945,6 +10945,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 	        },
 
 	        pendingMessages: {
+	          queueSupportUnknown: 'Happier konnte die Nachrichtenwarteschlange für diese Sitzung nicht bestätigen. Deine Nachricht steht noch im Eingabefeld.',
 	            title: 'Offene Nachrichten',
 	            indicator: ({ count }: { count: number }) => `${count} in Warteschlange`,
 	            badgeLabel: ({ count }: { count: number }) => (count > 0 ? `In Warteschlange (+${count})` : 'In Warteschlange'),

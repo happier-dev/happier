@@ -34,6 +34,7 @@ import type {
 export const SESSION_INPUT_TARGET_UPDATE_REQUIRED_ERROR_CODE =
     'session_input_target_update_required' satisfies SessionInputAdmissionRejectionCodeV1;
 export const SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE = 'session_account_scope_retired';
+export const SESSION_INPUT_PENDING_QUEUE_SUPPORT_UNKNOWN_ERROR_CODE = 'PENDING_QUEUE_SUPPORT_UNKNOWN';
 
 export type SubmitResultType =
     | 'success'

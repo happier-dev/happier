@@ -11679,6 +11679,7 @@ const enSession = {
   },
 
   pendingMessages: {
+    queueSupportUnknown: 'Happier couldn’t confirm the message queue for this session. Your message is still in the composer.',
     title: 'Pending messages',
     indicator: ({ count }: { count: number }) => `${count} queued`,
     badgeLabel: ({ count }: { count: number }) =>

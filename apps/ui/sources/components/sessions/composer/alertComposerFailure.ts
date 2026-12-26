@@ -6,6 +6,7 @@ import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol/session
 import { presentApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { readOpenSessionStopHoldFailure, tryShowSessionStopDaemonUnavailable, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
 import { readRestartResultBodyKey } from '@/components/sessions/sessionRunner/staleSessionRunnerNoticePresentation';
+import { SESSION_INPUT_PENDING_QUEUE_SUPPORT_UNKNOWN_ERROR_CODE } from '@/sync/domains/session/input/types';
 import { describeActionExecutionPrerequisite, isHomeUnreachableFailureCode, isMachineStartRequiredFailureCause, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
@@ -21,6 +22,12 @@ import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 
 /** A refused Send is no approval: missing access keeps the app's shared sentence, not the one about a decided Ask. */
 function presentComposerFailure(error: unknown, message: string, fallback: string): ReturnType<typeof presentApprovalFailure> {
+    if (typeof error === 'object' && error !== null) {
+        const code = 'errorCode' in error ? error.errorCode : 'code' in error ? error.code : null;
+        if (code === SESSION_INPUT_PENDING_QUEUE_SUPPORT_UNKNOWN_ERROR_CODE) {
+            return { reason: t('session.pendingMessages.queueSupportUnknown'), code };
+        }
+    }
     const presented = presentApprovalFailure(error, message, fallback);
     const refusal = describeActionExecutionPrerequisite(presented.code);
     return refusal?.recovery === 'access' ? { ...presented, reason: refusal.message } : presented;

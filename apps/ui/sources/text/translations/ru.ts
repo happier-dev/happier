@@ -11439,6 +11439,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         },
 
         pendingMessages: {
+          queueSupportUnknown: 'Happier не удалось проверить очередь сообщений этого сеанса. Ваше сообщение осталось в поле ввода.',
           title: "Отложенные сообщения",
           indicator: ({ count }: { count: number }) => `${count} в очереди`,
           badgeLabel: ({ count }: { count: number }) =>

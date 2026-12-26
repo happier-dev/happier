@@ -11000,6 +11000,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       },
 
       pendingMessages: {
+        queueSupportUnknown: 'O Happier não conseguiu confirmar a fila de mensagens desta sessão. A sua mensagem continua no campo de texto.',
         title: "Mensagens pendentes",
         indicator: ({ count }: { count: number }) => `${count} na fila`,
         badgeLabel: ({ count }: { count: number }) =>

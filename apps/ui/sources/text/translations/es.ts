@@ -10901,6 +10901,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         },
 
         pendingMessages: {
+          queueSupportUnknown: 'Happier no pudo confirmar la cola de mensajes de esta sesión. Tu mensaje sigue en el campo de texto.',
           title: "Mensajes pendientes",
           indicator: ({ count }: { count: number }) => `${count} en cola`,
           badgeLabel: ({ count }: { count: number }) => (count > 0 ? `Pendiente (+${count})` : "Pendiente"),

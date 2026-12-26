@@ -30,7 +30,7 @@ import type {
     SubmitSessionUserMessageOptions,
     SubmitSessionUserMessageResult,
 } from './types';
-import { SESSION_INPUT_TARGET_UPDATE_REQUIRED_ERROR_CODE } from './types';
+import { SESSION_INPUT_PENDING_QUEUE_SUPPORT_UNKNOWN_ERROR_CODE, SESSION_INPUT_TARGET_UPDATE_REQUIRED_ERROR_CODE } from './types';
 import { SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE } from './types';
 import { recordSessionMessageDeliveryDecision } from './sessionMessageDeliveryTelemetry';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
@@ -302,7 +302,7 @@ function rejectUnknownPendingQueueSupport(errorMessage?: string): SubmitSessionU
         type: 'rejected',
         persistence: 'none',
         wake: { attempted: false, state: 'not_needed' },
-        errorCode: 'PENDING_QUEUE_SUPPORT_UNKNOWN',
+        errorCode: SESSION_INPUT_PENDING_QUEUE_SUPPORT_UNKNOWN_ERROR_CODE,
         errorMessage: errorMessage
             ? `The pending queue could not be confirmed for this session: ${errorMessage}`
             : 'The pending queue could not be confirmed for this session. Try again after the session refreshes or send this message immediately.',

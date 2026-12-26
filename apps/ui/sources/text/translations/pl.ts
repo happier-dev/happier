@@ -10738,6 +10738,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       },
 
       pendingMessages: {
+        queueSupportUnknown: 'Happier nie mógł potwierdzić kolejki wiadomości dla tej sesji. Twoja wiadomość nadal jest w polu tekstowym.',
         title: "Wiadomości oczekujące",
         indicator: ({ count }: { count: number }) => `${count} w kolejce`,
         badgeLabel: ({ count }: { count: number }) =>

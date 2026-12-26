@@ -11211,6 +11211,7 @@ localTailscale: {
       },
 
       pendingMessages: {
+        queueSupportUnknown: 'このセッションのメッセージキューを確認できませんでした。メッセージは入力欄に残っています。',
         title: "保留中メッセージ",
         indicator: ({ count }: { count: number }) => `${count}件待機中`,
         badgeLabel: ({ count }: { count: number }) =>

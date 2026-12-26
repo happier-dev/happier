@@ -10744,6 +10744,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         },
 
         pendingMessages: {
+          queueSupportUnknown: 'Happier n’a pas pu vérifier la file de messages de cette session. Votre message est toujours dans le champ de saisie.',
           title: "Messages en attente",
           indicator: ({ count }: { count: number }) => `${count} en file d’attente`,
           badgeLabel: ({ count }: { count: number }) => (count > 0 ? `En attente (+${count})` : "En attente"),

@@ -9251,6 +9251,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             },
 
             pendingMessages: {
+              queueSupportUnknown: 'Happier 無法確認此工作階段的訊息佇列。你的訊息仍在輸入框中。',
                 title: '待傳送訊息',
                 indicator: ({ count }: { count: number }) => `${count} 則待傳送`,
                 badgeLabel: ({ count }: { count: number }) => (count > 0 ? `待傳送 (+${count})` : '待傳送'),

@@ -11132,6 +11132,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         },
 
         pendingMessages: {
+          queueSupportUnknown: 'Happier non ha potuto verificare la coda dei messaggi di questa sessione. Il messaggio è ancora nel campo di testo.',
           title: "Messaggi in sospeso",
           indicator: ({ count }: { count: number }) => `${count} in coda`,
           badgeLabel: ({ count }: { count: number }) =>
