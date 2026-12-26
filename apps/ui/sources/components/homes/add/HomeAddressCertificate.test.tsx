@@ -2,6 +2,7 @@ import * as React from 'react';
 import { expect, it } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { resolveHomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
 import type { HomeClientCertificateControl } from '@/hooks/home/useHomeClientCertificate';
 
 import { HomeAddressCertificatePanel } from './HomeAddressCertificate';
@@ -33,6 +34,21 @@ it('says that the file just chosen has expired while the saved certificate stays
     expect(text).toContain('The certificate you chose has expired');
     expect(text).toContain('Your current certificate stays in use.');
     expect(text).not.toContain('Your certificate has expired');
+});
+
+it.each(['http_bad_request', 'server_certificate_untrusted'] as const)('shows the saved identity and the right recovery after %s', async (code) => {
+    const failure = { code };
+    const screen = await renderScreen(<HomeAddressCertificatePanel
+        certificate={{ ...afterChoosingExpiredFile('available'), failure, remedy: resolveHomeCertificateRemedy(failure, 'native') }}
+        onChoose={() => {}} onRemove={() => {}} testID="certificate" />);
+    expect(screen.getTextContent()).toContain('Work phone');
+    expect(screen.findHostByTestId('certificate.failure')).not.toBeNull();
+    if (code === 'http_bad_request') {
+        expect(screen.getTextContent()).toContain('Your current certificate stays in use.');
+        expect(screen.findHostByTestId('certificate.choose-another')).not.toBeNull();
+    } else {
+        expect(screen.findHostByTestId('certificate.choose-another')).toBeNull();
+    }
 });
 
 it('promises no certificate in use when the saved one has expired too', async () => {

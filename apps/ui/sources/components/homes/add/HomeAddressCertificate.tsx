@@ -74,10 +74,16 @@ export function HomeAddressCertificatePanel(props: Readonly<{
     // Under a saved certificate that is still valid, "expired" can only mean the one just chosen to replace it.
     const copy = failure?.code === 'client_certificate_expired' && onRemove && certificate.binding?.status === 'available'
         ? { title: t('homesJourneys.certificate.chosenExpiredTitle'), body: t('homesJourneys.certificate.chosenExpiredBody') }
-        : failure ? describeHomeCertificateFailure(failure.code, certificate.locked) : null;
+        : failure?.code === 'http_bad_request' && onRemove
+            ? {
+                title: t('welcome.serverUnavailableTitle'),
+                body: certificate.binding ? t('homesJourneys.certificate.chosenExpiredBody') : t('homesJourneys.homeUnreachable'),
+            }
+            : failure ? describeHomeCertificateFailure(failure.code, certificate.locked) : null;
+    const offerChoice = certificate.remedy?.action === 'choose_certificate' || certificate.remedy?.action === 'replace_certificate';
     const notice = copy ? (
         <HomeCertificateNotice {...copy} testID={`${testID}.failure`}
-            action={certificate.availability === 'native' && !certificate.locked
+            action={offerChoice
                 ? { testID: `${testID}.choose-another`, label: t(Platform.OS === 'ios' ? 'homesJourneys.certificate.chooseAnother' : 'homesJourneys.certificate.chooseOtherCertificate'), onPress: onChoose } : undefined} />
     ) : null;
     // A chosen certificate on the address step stands alone; a saved one keeps its card above why a change failed.
