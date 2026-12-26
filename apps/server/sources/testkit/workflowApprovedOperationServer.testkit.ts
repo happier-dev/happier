@@ -102,6 +102,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
     installedMachine?: Readonly<{ machineId: string; installation: MachineInstallationIdentityV1; happyHomeDir: string }>;
     deploymentTeamOwned?: boolean;
     requireE2ee?: boolean;
+    readInstallationXWingPublicKey?(keys: tweetnacl.SignKeyPair): Promise<Uint8Array>;
     /** The owning client supplies codecs; Home stores only opaque Machine content. */
     e2ee?: Readonly<({ contentPublicKey: Uint8Array; accountScopedWriteV2At?: Date; settingsCiphertext?: string }
         | { readInstallationXWingPublicKey(keys: tweetnacl.SignKeyPair): Promise<Uint8Array> }) & {
@@ -355,8 +356,9 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
             const machineId = installed?.machineId ?? randomUUID();
             const installationId = installed?.installation.installationId ?? randomUUID();
             const installationPublicKey = Uint8Array.from(keys.publicKey);
-            const installationXWingPublicKey = e2ee && 'readInstallationXWingPublicKey' in e2ee
-                ? await e2ee.readInstallationXWingPublicKey(keys) : null;
+            const readInstallationXWingPublicKey = e2ee && 'readInstallationXWingPublicKey' in e2ee
+                ? e2ee.readInstallationXWingPublicKey : input.readInstallationXWingPublicKey;
+            const installationXWingPublicKey = await readInstallationXWingPublicKey?.(keys);
             const machine = await db.machine.create({ data: { id: machineId, accountId,
                 metadata: contentKey && e2ee ? e2ee.encodeMachine(contentKey, metadata) : encodePlainMachineStoredContent(metadata),
                 dataEncryptionKey: contentKey && contentPublicKey ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({
@@ -424,6 +426,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
         return {
             accountId: account.id, tokenEpoch: account.tokenEpoch, token, installedToken, homeId, baseUrl, currentness, machines,
             cliEncryption: enrolled?.cliEncryption ?? null,
+            sealSavedSecretRecipient: (dataKey: Uint8Array) => sealResourceRecipientEnvelopeFixture(account.id, 'saved-secret', dataKey),
             createTerminalCredential: () => auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }),
             setCostPhase: (phase: string) => { costPhase = phase; },
             readRequestCosts: () => requestCosts.map(cost => ({ ...cost })),

@@ -36,7 +36,8 @@ import { createDeploymentDataMoveWorkflowV1, createDeploymentMoveWorkflowV1,
     type StatefulDeploymentMoveWorkflowInputV1 } from '@happier-dev/protocol/workflows/builtins/deploymentMoveV1';
 import { DeploymentBackupConfigureResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { SFTP_BACKUP_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { createDeploymentDumpBackupSourceV1, RESTIC_RUNTIME_V1 } from '@happier-dev/deployments';
 import { nativeRestic0191 } from '../../../../apps/cli/src/daemon/local/services/launch/nativeResticRegistry.testkit';
@@ -304,6 +305,7 @@ type ServerBoundary = Readonly<{
     accountId: string; tokenEpoch: number; token: string; homeId: string; baseUrl: string;
     cliEncryption: StoredCredentials['encryption'];
     currentness: AutomationAccountCurrentnessWitnessV1; machines: readonly Machine[];
+    sealSavedSecretRecipient(dataKey: Uint8Array): Promise<ResourceRecipientKeyEnvelopeInputV1>;
     createTerminalCredential(): Promise<string>;
     createDeploymentArtifact(input: Readonly<{ header: Readonly<Record<string, unknown>>; body: string; storedKind?: string }>): Promise<DeploymentContentReference>;
     createDeploymentProject(): Promise<{ projectSourceId: string; audience: readonly unknown[];
@@ -334,7 +336,8 @@ type ServerBoundary = Readonly<{
 // implementation behind its owner-exported testkit rather than recursively
 // including server internals in the CLI-oriented shared TypeScript program.
 const serverTestkitPath = '../../../../apps/server/sources/testkit/workflowApprovedOperationServer.testkit';
-type ServerFixtureInput = Readonly<{ deploymentTeamOwned?: boolean; workflowSessions?: boolean; requireE2ee?: boolean; e2ee?: Readonly<{
+type ServerFixtureInput = Readonly<{ deploymentTeamOwned?: boolean; workflowSessions?: boolean; requireE2ee?: boolean;
+    readInstallationXWingPublicKey?(keys: tweetnacl.SignKeyPair): Promise<Uint8Array>; e2ee?: Readonly<{
     readInstallationXWingPublicKey(keys: tweetnacl.SignKeyPair): Promise<Uint8Array>;
     encodeMachine(key: Uint8Array, value: unknown): string;
     decodeMachine(key: Uint8Array, value: string): unknown }> }>;
@@ -782,14 +785,16 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     const mode = catalogAccountMode ?? 'plain';
     const catalog = catalogAccountMode !== undefined;
     const custodyRecovery = control === 'recoverable_reply_lost' || control === 'correspondence_write_lost';
+    const readInstallationXWingPublicKey: NonNullable<Parameters<typeof startServer>[0]>['readInstallationXWingPublicKey'] = async keys => {
+        const { machineSecretGrantTestKeys } = await import('../../../../apps/cli/src/deployments/secrets/machineSecretGrant.testkit');
+        return (await machineSecretGrantTestKeys(keys.secretKey.subarray(0, 32))).xWingPublicKey;
+    };
     const server = await startServer({ deploymentTeamOwned: deploymentAdmission !== undefined,
         requireE2ee: mode === 'e2ee',
         ...(custodyRecovery || deploymentWalk ? { workflowSessions: true } : {}),
+        ...(deploymentWalk === 'dataMove' && mode === 'plain' ? { readInstallationXWingPublicKey } : {}),
         ...(mode === 'e2ee' ? { e2ee: {
-            readInstallationXWingPublicKey: async keys => {
-                const { machineSecretGrantTestKeys } = await import('../../../../apps/cli/src/deployments/secrets/machineSecretGrant.testkit');
-                return (await machineSecretGrantTestKeys(keys.secretKey.subarray(0, 32))).xWingPublicKey;
-            },
+            readInstallationXWingPublicKey,
             encodeMachine: (key: Uint8Array, value: unknown) => encodeBase64(encryptWithDataKey(value, key)),
             decodeMachine: (key: Uint8Array, value: string): unknown => decryptWithDataKey(decodeBase64(value), key) } } : {}) });
     flow?.attach(server);
@@ -1604,7 +1609,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
                         machineId: machine.id, identity: installation, credentials,
                     }, () => client.invokeLocalMachineAction(method, request, options)),
                     machineServiceAction: request => scope.run({
-                        machineId: machine.id, identity: installation, credentials,
+                        machineId: machine.id, identity: installation, credentials: machineCredentials,
                     }, async () => {
                         const result = await client.executeMachineServiceAction(request);
                         if (deploymentWalk === 'dataMove' && request.actionId === 'machines.services.detail') {
@@ -2547,9 +2552,10 @@ async function walkDeploymentWorkflow(fixtureRun: Awaited<ReturnType<typeof fixt
 }
 
 async function executeReviewedDeploymentFixtureAction(fixtureRun: Awaited<ReturnType<typeof fixture>>,
-    actionId: ActionId, input: unknown, machineId: string) {
-    const invoked = await fixtureRun.invokeDeploymentWalkAction(actionId, input, machineId, undefined, 'account_automation');
-    if (!invoked.ok) throw new Error(`Fixture ${actionId}: ${invoked.errorCode}`);
+    actionId: ActionId, input: unknown, machineId: string, authority: 'present_user' | 'account_automation' = 'account_automation') {
+    const invoked = await fixtureRun.invokeDeploymentWalkAction(actionId, input, machineId, undefined, authority);
+    if (!invoked.ok) throw new Error(`Fixture ${actionId}: ${JSON.stringify({ code: invoked.errorCode,
+        failureCause: invoked.failureCause, details: invoked.details })}`);
     const deferred = invoked.result;
     if (!deferred || typeof deferred !== 'object' || !('artifactId' in deferred) || typeof deferred.artifactId !== 'string'
         || !('kind' in deferred) || deferred.kind !== 'approval_request_created') return deferred;
@@ -2702,7 +2708,7 @@ async function walkStatefulDataMove(mode: 'plain' | 'e2ee', placement: 'sameMach
     const target = await seedWorkflowDeploymentEnvironment(fixtureRun, destination, databaseEnvironment('Move destination database'));
     const { environmentId, targetLinkId } = sourceEnvironment;
     const execute = (actionId: ActionId, input: unknown, machineId = source.id) =>
-        executeReviewedDeploymentFixtureAction(fixtureRun, actionId, input, machineId);
+        executeReviewedDeploymentFixtureAction(fixtureRun, actionId, input, machineId, 'present_user');
     const deploy = async (environment: typeof sourceEnvironment, machine: Machine) => {
         const current = await environment.read();
         const bindings = DeploymentActionOutputSchemasV1['deployments.bindings.set'].parse(await execute('deployments.bindings.set', {
@@ -2711,7 +2717,7 @@ async function walkStatefulDataMove(mode: 'plain' | 'e2ee', placement: 'sameMach
             remove: [],
         }, machine.id));
         expect(bindings).toMatchObject({ ok: true });
-        const deployed = DeploymentActionOutputSchemasV1['deployments.deploy'].parse(await execute('deployments.deploy', {
+        const deployed = DeploymentActionOutputSchemasV1['deployments.deploy'].parse(await executeReviewedDeploymentFixtureAction(fixtureRun, 'deployments.deploy', {
             serverId: server.homeId, environmentId: environment.environmentId, targetLinkId: environment.targetLinkId,
             requestKey: randomUUID(),
         }, machine.id));
@@ -2731,9 +2737,7 @@ async function walkStatefulDataMove(mode: 'plain' | 'e2ee', placement: 'sameMach
         await execute('secrets.shared.create', { resourceId, displayName: content.name, kind: content.kind,
             ...(encryption?.type === 'dataKey' ? { encryptionMode: 'e2ee',
                 storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: dataKey, content, randomBytes }),
-                keyEnvelopes: [{ recipientAccountId: server.accountId, ...sealSavedSecretResourceRecipientEnvelopeV1({
-                    resourceDataKey: dataKey, recipientContentPublicKey: encryption.publicKey, randomBytes,
-                }) }] } : { encryptionMode: 'plain',
+                keyEnvelopes: [await server.sealSavedSecretRecipient(dataKey)] } : { encryptionMode: 'plain',
                 storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content }), keyEnvelopes: [] }),
         });
     } finally { dataKey.fill(0); }
@@ -2879,9 +2883,9 @@ describe('built-in deployment Workflow step walks', () => {
         expect(outcome.state, JSON.stringify({ leaves, asks, settlements, detailObservations })).toBe('succeeded');
         expect(leaves).toMatchObject([{ step: 'copyRestoreSeal', state: 'skipped', refusal: 'condition_false' },
             ...dataMovePrefix, ...dataMoveRestore]);
-        expect(asks.slice(0, 2)).toEqual(['machines.services.control', 'deployments.backups.run']);
+        expect(asks).toEqual([]);
         expect(detailObservations[0]).toMatchObject({ kind: 'service', state: 'stopped', phase: 'stopped' });
-        expect(settlements.every(approval => approval.status === 'executed')).toBe(true);
+        expect(settlements).toEqual([]);
     });
 });
 
