@@ -1,3 +1,14 @@
+import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
+import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import {
+    sealWorkflowCheckpointStoredEnvelopeV1,
+    serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
+import { AutomationOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../cli/scripts/testkit/workflowCoordinator';
+import { withoutWorkflowStepRole } from '../../../../cli/src/daemon/workflows/workflowCoordinator.testkit';
+import { reserveWorkflowRunObservation, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
 import { createDeferred } from '@/testkit/createDeferred';
 import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { createHash, createHmac, randomUUID } from "node:crypto";
@@ -444,6 +455,7 @@ function createSignedPublisherHeader(params: Readonly<{
 }
 
 function releaseFacts(params: Readonly<{
+    eventRef?: Readonly<{ pluginId: string; localId: string }>;
     archiveDigestSha256?: string;
     healthObservation?: boolean;
     pluginSubject?: boolean;
@@ -459,7 +471,7 @@ function releaseFacts(params: Readonly<{
     const supportsDurablePush = supportedObservationTransports.includes("durablePush");
     const eventRef = params.healthObservation
         ? HEALTH_CHECK_EVENT_REFS_V1.failed
-        : { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID };
+        : (params.eventRef ?? { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID });
     const sourceConfigSchema = params.healthObservation
         ? HealthCheckSourceConfigV1ProtocolSchema.jsonSchema
         : { type: "object", additionalProperties: false } as const;
@@ -793,6 +805,7 @@ function frozenE2eeRunExecutionInput(params: Readonly<{
 }
 
 function triggerDefinitionEnvelope(params: Readonly<{
+    eventRef?: Readonly<{ pluginId: string; localId: string }>;
     automationId?: string;
     triggerId?: string;
     triggerRevision?: number;
@@ -811,7 +824,7 @@ function triggerDefinitionEnvelope(params: Readonly<{
             triggerId: AutomationTriggerIdSchema.parse(params.triggerId ?? TRIGGER_ID),
             triggerRevision: params.triggerRevision ?? 1,
             triggerKind: "pluginEvent",
-            eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID },
+            eventRef: params.eventRef ?? { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID },
             sourceSelectorId: params.sourceSelectorId ?? SOURCE_SELECTOR_ID,
         },
         definition: {
@@ -1134,6 +1147,7 @@ describe("Automation Event admission", () => {
     });
 
     async function seed(params: Readonly<{
+        eventRef?: Readonly<{ pluginId: string; localId: string }>;
         filter?: PluginJsonValueV2;
         healthObservation?: boolean;
         pluginSubject?: boolean;
@@ -1143,13 +1157,14 @@ describe("Automation Event admission", () => {
     }> = {}): Promise<void> {
         const release = releaseFacts({
             healthObservation: params.healthObservation,
+            eventRef: params.eventRef,
             pluginSubject: params.pluginSubject,
             payloadSchema: params.payloadSchema,
             supportedObservationTransports: params.supportedObservationTransports,
         });
         const eventRef = params.healthObservation
             ? HEALTH_CHECK_EVENT_REFS_V1.failed
-            : { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID };
+            : (params.eventRef ?? { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID });
         await db.account.create({
             data: { id: ACCOUNT_ID, publicKey: null, encryptionMode: "plain" },
         });
@@ -2351,6 +2366,96 @@ describe("Automation Event admission", () => {
             }],
         });
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(1);
+    });
+
+    it("starts Sentry investigations once for each open transition across a resolved issue", async () => {
+        const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === "check-first-sentry-regression");
+        if (!starter?.eventSeed) throw new Error("Missing Sentry starter");
+        const eventRef = starter.eventSeed.eventRef;
+        const definition = withoutWorkflowStepRole({
+            ...starter.definition,
+            defaults: { ...starter.definition.defaults,
+                agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.test", localId: "test" } } },
+        }, "investigate-sentry");
+        await seed({ eventRef, payloadSchema: GITHUB_EVENT_PAYLOAD_SCHEMA });
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(
+            createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: process.cwd(), prompt: "Investigate the issue" }));
+        if (recipe.kind !== "available") throw new Error("Invalid Workflow recipe fixture");
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+            templateCiphertext: recipe.serialized, targetType: null,
+        } });
+        const starts: number[] = [];
+        const states: string[] = [];
+        let reopenedRunId: string | undefined;
+        for (const [phase, ordinal] of [["open", 1], ["resolved", 2], ["open", 3], ["open", 3]] as const) {
+            const event = { ...input({
+                occurrenceId: `sentry-transition-${ordinal}`,
+                payload: { phase, issueRef: "sentry-issue-42", providerUpdatedAt: 123 },
+            }), eventRef };
+            const response = await admitAutomationEventV1({ accountId: ACCOUNT_ID,
+                caller: { ...caller, pluginId: eventRef.pluginId }, input: event });
+            const admission = response.results[0];
+            if (admission?.kind === "rejoined") {
+                expect(admission.runId).toBe(reopenedRunId);
+                states.push("rejoined");
+                await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID, state: "queued" } })).resolves.toBe(0);
+                starts.push(0);
+                continue;
+            }
+            if (admission?.kind !== "admitted") throw new Error(`Expected admitted transition, got ${JSON.stringify(admission)}`);
+            const { run, accountCurrentness } = await claimAutomationRun({
+                accountId: ACCOUNT_ID, machineId: MACHINE_ID, leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent",
+                claimRequest: { machineInstallationId: MACHINE_INSTALLATION_ID, nonce: randomUUID(),
+                    expiresAt: new Date(Date.now() + 300_000) },
+            });
+            if (!run || !accountCurrentness) throw new Error("Expected claimed Event Run");
+            expect(run.id).toBe(admission.runId);
+            const stored = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+            if (!stored.triggerEvidenceEnvelope) throw new Error("Missing admitted Event evidence");
+            const envelope = AutomationStoredContentEnvelopeV1Schema.parse(JSON.parse(stored.triggerEvidenceEnvelope));
+            if (envelope.t !== "plain") throw new Error("Expected plain Event evidence");
+            const evidence = AutomationOccurrenceEvidenceV1Schema.parse(envelope.v);
+            if (evidence.kind !== "pluginEvent") throw new Error("Expected plugin Event evidence");
+            let agentStarts = 0;
+            const result = await createTestWorkflowCoordinator({
+                store: createInMemoryWorkflowCoordinatorStore(),
+                resolveWorkspace: async () => ({ ok: true, workspace: { machineId: MACHINE_ID,
+                    directory: process.cwd(), checkoutRootPath: process.cwd() } }),
+                executeStep: async ({ beforeInputAdmission }) => {
+                    await beforeInputAdmission();
+                    agentStarts += 1;
+                    return { kind: "completed", result: "investigated" };
+                },
+            }).run({
+                runId: run.id, definition, inputs: {}, executionTarget: { kind: "session" },
+                automationCause: decodeAutomationRunCause(run),
+                authorization: { principal: { kind: "host" } },
+                triggerEventValues: sealWorkflowTriggerEventValuesV1([definition], { event: evidence.eventRef, payload: evidence.payload }),
+                reserveObservation: async reading => (await reserveWorkflowRunObservation({
+                    accountId: ACCOUNT_ID, runId: run.id, machineId: MACHINE_ID, parentAttempt: run.attempt,
+                    accountCurrentness, key: createHash("sha256").update(reading).digest("base64url"),
+                })).reserved,
+            });
+            if (result.state !== "succeeded" && result.state !== "skipped") throw new Error(`Unexpected Run outcome ${result.state}`);
+            const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                mode: "plain", binding: { v: 1, purpose: "checkpoint", accountId: ACCOUNT_ID, runId: run.id },
+                checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: "root", nextSequence: "1",
+                    frontier: { nextBlockOrdinal: 1, paused: false },
+                    ...(result.state === "succeeded" && result.observationFingerprint !== undefined
+                        ? { observationFingerprint: result.observationFingerprint } : {}) },
+            }));
+            await transitionWorkflowRun({
+                accountId: ACCOUNT_ID, runId: run.id, machineId: MACHINE_ID, parentAttempt: run.attempt,
+                expectedRevision: run.revision, accountCurrentness, checkpointEnvelope,
+                state: result.state, custodyState: "settled",
+                ...(result.state === "skipped" ? { errorCode: result.skippedReason } : {}),
+            });
+            if (ordinal === 3) reopenedRunId = run.id;
+            states.push(result.state === "skipped" ? result.skippedReason ?? result.state : result.state);
+            starts.push(agentStarts);
+        }
+        expect(states).toEqual(["succeeded", "no_work", "succeeded", "rejoined"]);
+        expect(starts).toEqual([1, 0, 1, 0]);
     });
 
     it("only projects a new Event occurrence once its Run has settled", async () => {

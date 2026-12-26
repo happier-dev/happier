@@ -374,6 +374,7 @@ const dailySelfRepair: WorkflowDefinitionV1 = {
 
 function createCheckFirstStarterWorkflowV1(params: Readonly<{
   inputs?: WorkflowDefinitionV1['inputs'];
+  dedupeByEventOccurrence?: true;
   checkName: string;
   checkCode: string;
   checkInput?: WorkflowDefinitionV1['blocks'][number] extends infer B
@@ -388,7 +389,7 @@ function createCheckFirstStarterWorkflowV1(params: Readonly<{
     version: 1,
     defaults: { conversation: { kind: 'fresh' } },
     inputs: params.inputs ?? [],
-    observationFingerprint: result('check', ['fingerprint']),
+    ...(params.dedupeByEventOccurrence ? {} : { observationFingerprint: result('check', ['fingerprint']) }),
     blocks: [
       {
         kind: 'code',
@@ -473,6 +474,8 @@ return { outcome: 'continue', fingerprint, summary: 'Failing CI checks',
 });
 
 const checkFirstSentryRegression = createCheckFirstStarterWorkflowV1({
+  // Event admission rejoins repeated deliveries; another open transition for the same issue is new work.
+  dedupeByEventOccurrence: true,
   checkName: 'Check Sentry regressions',
   checkInput: [
     { kind: 'trigger_event', event: sentryIssueTransition.eventRef, path: ['phase'] },
