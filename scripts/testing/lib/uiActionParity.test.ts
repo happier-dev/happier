@@ -1075,6 +1075,18 @@ test('finite record keys and immutable indexed maps keep all possible Actions vi
   assert.deepEqual(report.findings.map(site => site.code), ['unregistered_action', 'unregistered_action', 'dynamic_action']);
 });
 
+test('template operands retain every finite Action and leave open inputs unresolved', () => {
+  const report = collectUiActionParity([{ filePath: 'apps/ui/sources/components/Example.tsx', content: `
+    const kind = mayEdit() ? 'edit' : 'missing';
+    executor.execute(\`demo.\${kind}\`, {});
+    function open(kind: string) { executor.execute(\`demo.\${kind}\`, {}); }
+  ` }], specs, []);
+  assert.deepEqual(report.actions.map(site => site.actionId), ['demo.edit', 'demo.missing']);
+  assert.deepEqual(report.findings.map(site => [site.code, site.operation]), [
+    ['unregistered_action', 'demo.missing'], ['dynamic_action', 'TemplateExpression: `demo.${kind}`'],
+  ]);
+});
+
 test('readonly for-of rows and entries resolve their actual Action operands', () => {
   const report = collectUiActionParity([{ filePath: 'apps/ui/sources/components/Example.tsx', content: `
     const controls: ReadonlyArray<Readonly<{ id: string }>> = [{ id: 'demo.edit' }, { id: 'demo.missing' }];

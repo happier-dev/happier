@@ -651,6 +651,15 @@ export function collectUiActionParity(files: readonly UiParitySource[], specs: r
       if (seen.has(node)) return undefined;
       seen.add(node);
       if (ts.isStringLiteralLike(node)) return [node.text];
+      if (ts.isTemplateExpression(node)) {
+        let prefixes = [node.head.text];
+        for (const span of node.templateSpans) {
+          const values = finiteStrings(span.expression, new Set(seen), typed);
+          if (!values) return undefined;
+          prefixes = prefixes.flatMap(prefix => values.map(value => prefix + value + span.literal.text));
+        }
+        return [...new Set(prefixes)];
+      }
       if (ts.isConditionalExpression(node)) return complete([
         finiteStrings(node.whenTrue, new Set(seen), typed), finiteStrings(node.whenFalse, new Set(seen), typed),
       ]);

@@ -30,7 +30,7 @@ export function readCurrentActionDispatchParity(specs = listActionSpecs()) {
       import { withSetupRpcRegistrations, SETUP_RPC_REGISTRATION_ACTION_IDS } from './apps/cli/src/testkit/setupRpcRegistrations.ts';
       import { listActionSpecs, hasDeclaredActionDaemonIngress } from './packages/protocol/src/actions/actionSpecs.ts';
       import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from './packages/protocol/src/rpc/methods.ts';
-      import { isUiMachineOwnedAdmissionAction } from './apps/ui/sources/sync/ops/actions/executeMachineActionAtDaemon.ts';
+      import { registerHooks } from 'node:module';
       import { createCliActionHost } from './apps/cli/src/session/actions/createCliActionExecutor.ts';
       import { createAccountServerActionDeps } from './apps/cli/src/api/accountServerActionDeps.ts';
       import { createActionSettingsProvider } from './apps/cli/src/settings/actionsSettingsProvider.ts';
@@ -39,6 +39,13 @@ export function readCurrentActionDispatchParity(specs = listActionSpecs()) {
       import { AuthTokenProvenanceSchema } from './packages/protocol/src/auth/authToken.ts';
       import { formatQualifiedPluginActionId } from './packages/protocol/src/plugins/actions/qualifiedActionId.ts';
       import { resolveBuiltInContributions } from './apps/cli/src/plugins/projection/registry/resolveBuiltInContributions.ts';
+      // This subprocess runs the UI admission owner on Node, like UI Vitest.
+      const uuidAdapter = new URL('./apps/ui/sources/platform/randomUUID.node.ts', import.meta.url).href;
+      const uiAliases = registerHooks({ resolve(specifier, context, nextResolve) {
+        return nextResolve(specifier === '@/platform/randomUUID' ? uuidAdapter : specifier, context);
+      } });
+      const { isUiMachineOwnedAdmissionAction } = await import('./apps/ui/sources/sync/ops/actions/executeMachineActionAtDaemon.ts');
+      uiAliases.deregister();
       const provenance = AuthTokenProvenanceSchema.parse({ v: 1, kind: 'terminal', authority: 'account_automation' });
       const token = 'header.' + Buffer.from(JSON.stringify({ sub: 'dispatch-account', tokenEpoch: 0, provenance })).toString('base64url') + '.fixture-signature';
       const origin = 'http://127.0.0.1:1';
