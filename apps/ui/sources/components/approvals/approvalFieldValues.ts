@@ -36,6 +36,7 @@ import { formatTriggerSummary } from '@/components/workflows/triggers/formatTrig
 import { deploymentBackupCredentialLabel } from '@/components/projects/deployments/deploymentPresentation';
 import { getTranslationValue, t } from '@/text';
 import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
+import { resolveApprovalPhrase } from '@/text/actionTitles';
 import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { describePermissionChoice, type PermissionChoiceDescription } from '@/sync/domains/permissions/permissionModeOptions';
@@ -242,6 +243,7 @@ function localizeAnsweringApp(presentation: ApprovalActionFieldsPresentation): A
 export function describeApprovalActionFields(input: Parameters<typeof describeProtocolApprovalActionFields>[0]) {
     const presentation = describeProtocolApprovalActionFields({ ...input, context: { ...input.context,
         formatFieldChoice,
+        phrase: resolveApprovalPhrase,
         readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels() } });
     return localizeHostApprovalFieldTitles(input.actionId, presentation);
@@ -253,6 +255,7 @@ export function describeApprovalRequestFields(input: Parameters<typeof describeP
     targetActionFieldPresentation?: ApprovalPresentationContext['targetActionFieldPresentation']) {
     const presentation = describeProtocolApprovalRequestFields(input, {
         formatFieldChoice,
+        phrase: resolveApprovalPhrase,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels(environmentName),
@@ -272,6 +275,7 @@ export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest 
     targetActionFieldPresentation?: ApprovalPresentationContext['targetActionFieldPresentation']) {
     const admission = resolveProtocolApprovalRequestApproveAdmission(request, {
         formatFieldChoice,
+        phrase: resolveApprovalPhrase,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration, workflowTriggerLabels: workflowTriggerLabels() });
     if (!('actionId' in request)) return { ...admission, presentation: localizeAnsweringApp(admission.presentation) };

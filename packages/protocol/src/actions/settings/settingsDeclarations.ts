@@ -234,11 +234,12 @@ export function describeSettingsDeclarationValueV1(declaration: PortableSettingD
 
 /** The review shows a described value in place of its raw members; other inputs pass through unchanged. */
 export function projectSettingsDeclarationApprovalInputV1(actionId: SettingsDeclarationActionIdV1, input: unknown,
-  readDeclaration: (anchor: string) => PortableSettingDeclarationV1 | null = readBuiltInSettingDeclarationV1): unknown {
+  readDeclaration: (anchor: string) => PortableSettingDeclarationV1 | null = readBuiltInSettingDeclarationV1,
+  context?: ApprovalPresentationContext): unknown {
   const parsed = SettingsDeclarationActionInputSchemasV1[actionId].safeParse(input);
   if (!parsed.success || actionId !== 'settings.set' || !('anchor' in parsed.data) || !('value' in parsed.data)) return input;
   const declaration = readDeclaration(parsed.data.anchor);
-  const described = declaration ? describeSettingsDeclarationValueV1(declaration, parsed.data.value) : null;
+  const described = declaration ? describeSettingsDeclarationValueV1(declaration, parsed.data.value, context) : null;
   return described === null ? input : { ...parsed.data, value: described };
 }
 

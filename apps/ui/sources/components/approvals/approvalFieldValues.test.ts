@@ -56,6 +56,25 @@ it('uses the App’s German path labels in filesystem and terminal approvals', a
     }
 });
 
+it('uses the localized described value in settings approval details', async () => {
+    await preloadTranslations('de');
+    const language = getPreferredLanguage();
+    setPreferredLanguageFromSettings('de');
+    try {
+        const presentation = describeApprovalRequestFields({
+            actionId: 'settings.set',
+            actionArgs: { anchor: 'appearance.themeMode', value: 'dark' },
+            status: 'open',
+        });
+        expect(presentation.rows.find(row => row.path === 'value')).toMatchObject({
+            kind: 'value',
+            value: 'In den dunklen Modus wechseln',
+        });
+    } finally {
+        setPreferredLanguageFromSettings(language);
+    }
+});
+
 it('names each backup credential and its saved secret, not the way they are stored', () => {
     const binding = (role: string, ref: string) => ({ purpose: 'backupDestination', configKey: 'destination', role,
         source: { kind: 'secret', ref, resourceRevision: 1 } });
