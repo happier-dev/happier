@@ -1,14 +1,13 @@
 import { execFile } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { build } from 'esbuild';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
-  bundleCliSourceSidecars,
   createWorkspaceSourceResolver,
   readWorkspacePackages,
   SOURCE_CONDITION,
@@ -55,12 +54,29 @@ describe('compiled Memory process placement', () => {
         ...SOURCE_RUNTIME_OUTPUT_OPTIONS,
         conditions: [SOURCE_CONDITION], metafile: true, logLevel: 'silent',
         tsconfig: join(cliDir, 'tsconfig.json'),
-        plugins: [createWorkspaceSourceResolver({ workspacePackages, requireFromProject })],
+        plugins: [{
+          // Compile the actual Memory and background-service worker branches and their
+          // static dependencies. Expanding unrelated lazy branches pulled the entire
+          // daemon into this fixture, even though its child runs only the worker role.
+          name: 'memory-placement-branches',
+          setup(builder) {
+            builder.onResolve({ filter: /.*/ }, ({ kind, importer, path }) => {
+              if (kind !== 'dynamic-import') return;
+              const owner = relative(cliDir, importer).replaceAll('\\', '/');
+              if (owner.startsWith('src/daemon/memory/')
+                || owner.startsWith('src/plugins/runtime/lifecycle/contributions/backgroundServiceProcess')) return;
+              if (importer === sources.command && (
+                path === '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessWorkerEntry'
+                || path === '@/daemon/memory/memoryIndexerServiceEntry'
+              )) return;
+              return { path, external: true };
+            });
+          },
+        }, createWorkspaceSourceResolver({ workspacePackages, requireFromProject })],
         banner: { js: SOURCE_RUNTIME_COMMONJS_BANNER },
         define: SOURCE_RUNTIME_COMMONJS_DEFINE,
       });
-      await bundleCliSourceSidecars({ repoDir, outputDir: join(outputDir, 'scripts'), build,
-        workspacePackages, requireFromProject });
+      // The fixture starts the emitted worker directly, so it needs no CLI sidecars.
       await writeFile(join(outputDir, 'package.json'), '{"type":"module"}');
       const outputFor = (source: string) => {
         const output = Object.entries(result.metafile.outputs).find(([, metadata]) =>
@@ -143,7 +159,8 @@ describe('compiled Memory process placement', () => {
             });
             if (crashNext) { crashNext = false; child.once('spawn', () => child.kill()); }
             return { pid: child.pid, send: frame => child.stdin.write(frame),
-              onData: listener => child.stdout.on('data', listener), waitForTermination: () => termination,
+              onData: listener => child.stdout.on('data', listener),
+              waitForExit: () => termination, waitForTermination: () => termination,
               close: async () => { child.stdin.end(); await termination; },
               terminate: async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await termination; } };
           },
