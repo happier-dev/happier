@@ -147,6 +147,11 @@ describe('native email/password failure copy', () => {
         expect(describeEmailPasswordFailure(new TypeError('Failed to fetch')).messageKey).toBe('settingsAccount.nativePassword.offline');
     });
 
+    it('reports the local credential save failure after password sign-in', () => {
+        expect(describeEmailPasswordFailure(new Error('Failed to save credentials')))
+            .toEqual({ field: 'form', messageKey: 'accountServiceOAuth.errors.storage.title' });
+    });
+
     it('keeps Action approval and credential-race failures typed for recovery', () => {
         expect(describeEmailPasswordFailure(new HappyError('declined', false, { code: 'approval_rejected' })).messageKey)
             .toBe('settingsAccount.nativePassword.cancelled');
