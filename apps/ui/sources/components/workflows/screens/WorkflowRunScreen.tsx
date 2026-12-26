@@ -120,6 +120,7 @@ import {
     isWorkflowAttentionInvocation,
     summarizeWorkflowInvocationCoverage,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { WorkflowPendingRunStopButton } from '../run/WorkflowStartingLine';
 import { useWorkflowRunNowController } from '../run/useWorkflowRunNowController';
 import { useSaveRunAsWorkflow } from '../run/useSaveRunAsWorkflow';
 import {
@@ -1722,15 +1723,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         if (runId === null) return;
         await issueRunOperation(kind, async (current, owns) => {
             if (kind === 'cancel') {
-                try { return await workflowRunDetailActions.cancelRun({ runId, expectedRevision: current.revision }); }
-                catch (error) {
-                    if (!(error instanceof WorkflowActionError) || error.code !== 'currentness_conflict' || !owns()) throw error;
-                    const latest = await workflowRunDetailActions.getRun(runId, undefined, { includeUsage: false });
-                    if (!owns() || !latest.callerAccess.canEdit) throw error;
-                    // A concurrent state transition is reread once; another conflict
-                    // remains a typed recoverable problem, never a blind retry loop.
-                    return await workflowRunDetailActions.cancelRun({ runId, expectedRevision: latest.run.revision });
-                }
+                return await workflowRunDetailActions.cancelCurrentRun({ runId, expectedRevision: current.revision }, owns);
             }
             return kind === 'pause'
             ? workflowRunDetailActions.pauseRun({ runId, expectedRevision: current.revision })
@@ -2551,14 +2544,16 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const anotherRoundPending = anotherRoundState === 'submitting' || anotherRoundState === 'reconciling';
     // Another round has no review of its own, so its progress and refusal speak on the page; Run again's
     // speak in its open composer and on the page once that closes.
-    const pageStart = anotherRoundPending || anotherRoundStart.refusal !== null
-        ? { state: anotherRoundState, pending: anotherRoundPending, refusal: anotherRoundStart.refusal }
-        : runAgainInputOpen ? null : { state: runAgainState, pending: runAgainPending, refusal: runAgainRefusal };
-    const runAgainStatus = pageStart === null ? null : pageStart.pending
-        ? <SurfaceStateCard testID="workflow-run-again-pending" size="line" kind="loading"
+    const pageStart = anotherRoundPending || anotherRoundStart.refusal !== null || anotherRoundStart.pendingStop
+        ? { state: anotherRoundState, pending: anotherRoundPending, refusal: anotherRoundStart.refusal, stop: anotherRoundStart.pendingStop }
+        : runAgainInputOpen ? null : { state: runAgainState, pending: runAgainPending, refusal: runAgainRefusal, stop: runNow.pendingStop };
+    const runAgainStatus = pageStart === null ? null : <>
+        {pageStart.pending ? <SurfaceStateCard testID="workflow-run-again-pending" size="line" kind="loading"
             title={t(pageStart.state === 'reconciling' ? 'workflows.start.stillStarting' : 'workflows.start.starting')}
             accessibilitySemantics="status" />
-        : pageStart.refusal ? <WorkflowStartRefusal refusal={pageStart.refusal} testID="workflow-run-again-refused" /> : null;
+            : pageStart.refusal ? <WorkflowStartRefusal refusal={pageStart.refusal} testID="workflow-run-again-refused" /> : null}
+        {pageStart.stop ? <WorkflowPendingRunStopButton {...pageStart.stop} /> : null}
+    </>;
     // While Run again is unsettled its review is the request it re-sends, including any Agent swap.
     const runAgainRetained = runNow.retainedRequest;
     const retainedReplay = runAgainRetained?.input.source.kind === 'inline' ? runAgainRetained.input.source.replay : undefined;
@@ -2611,11 +2606,12 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             onRun: (inputs) => { void admitRunAgain(inputs); },
             onCancel: () => setRunAgainInputOpen(false),
             pending: runAgainPending,
+            pendingStop: runNow.pendingStop,
             pendingComputer: runNow.pendingComputer,
             reconciling: runAgainState === 'reconciling',
             startProblem: runAgainRefusal,
         }),
-        [activeAccountScope?.serverId, admitRunAgain, runAgainOverrideShown, runAgainPending, runAgainRawTextValues, runAgainRefusal, runAgainRetained, runAgainState, runAgainTarget, runAgainValues, runMachineId, runMachineName, runMachineHomeDir, runNow.pendingComputer, sourceRef, visibleAcceptedContext, visibleDefinition],
+        [activeAccountScope?.serverId, admitRunAgain, runAgainOverrideShown, runAgainPending, runAgainRawTextValues, runAgainRefusal, runAgainRetained, runAgainState, runAgainTarget, runAgainValues, runMachineId, runMachineName, runMachineHomeDir, runNow.pendingComputer, runNow.pendingStop, sourceRef, visibleAcceptedContext, visibleDefinition],
     );
 
     // One host, one presentation for one composer: Run again anchors to its button on wide layouts and

@@ -49,18 +49,23 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
         });
     }
 
+    const cancelRun = (input: Readonly<{ runId: string; expectedRevision: number }>, signal?: AbortSignal) =>
+        call('workflow.run.cancel', input, (value) => WorkflowRunControlResultV1Schema.parse(value), signal);
+
+    const getRun = (
+        runId: string,
+        signal?: AbortSignal,
+        options?: Readonly<{ includeUsage?: boolean }>,
+        context?: Omit<ActionExecutorContext, 'surface' | 'signal'>,
+    ) =>
+        call('workflow.run.get', WorkflowRunGetRequestV1Schema.parse({ runId, ...options, includeTriggerEventValues: true }),
+            (value) => dependencies.execute === undefined
+                ? value as WorkflowRunGetResultV1
+                : WorkflowRunGetResultV1Schema.parse(value),
+            signal, context);
+
     return {
-        getRun: (
-            runId: string,
-            signal?: AbortSignal,
-            options?: Readonly<{ includeUsage?: boolean }>,
-            context?: Omit<ActionExecutorContext, 'surface' | 'signal'>,
-        ) =>
-            call('workflow.run.get', WorkflowRunGetRequestV1Schema.parse({ runId, ...options, includeTriggerEventValues: true }),
-                (value) => dependencies.execute === undefined
-                    ? value as WorkflowRunGetResultV1
-                    : WorkflowRunGetResultV1Schema.parse(value),
-                signal, context),
+        getRun,
         markFailureSeen: (input: Readonly<{ runId: string; revision: number; failedAt: string }>, signal?: AbortSignal) =>
             call('workflow.run.read_state.set', WorkflowRunReadStateSetRequestV1Schema.parse(input),
                 value => WorkflowRunReadStateSetResultV1Schema.parse(value), signal),
@@ -136,8 +141,16 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
                 signal,
                 { externalActionTarget: { kind: 'machine', machineId } },
             ),
-        cancelRun: (input: Readonly<{ runId: string; expectedRevision: number }>, signal?: AbortSignal) =>
-            call('workflow.run.cancel', input, (value) => WorkflowRunControlResultV1Schema.parse(value), signal),
+        cancelRun,
+        cancelCurrentRun: async (input: Readonly<{ runId: string; expectedRevision: number }>, isCurrent: () => boolean) => {
+            try { return await cancelRun(input); }
+            catch (error) {
+                if (!(error instanceof WorkflowActionError) || error.code !== 'currentness_conflict' || !isCurrent()) throw error;
+                const latest = await getRun(input.runId, undefined, { includeUsage: false });
+                if (!isCurrent() || !latest.callerAccess.canEdit) throw error;
+                return await cancelRun({ runId: input.runId, expectedRevision: latest.run.revision });
+            }
+        },
         retryInvocation: (input: WorkflowInvocationRetryInputV1, signal?: AbortSignal) =>
             call('workflow.run.invocations.retry', input, (value) => WorkflowInvocationRetryResultV1Schema.parse(value), signal),
         completeReview: (input: WorkflowInvocationCompleteReviewRequestV1, signal?: AbortSignal) =>

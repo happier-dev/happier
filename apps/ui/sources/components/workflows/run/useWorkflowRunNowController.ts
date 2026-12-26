@@ -8,10 +8,13 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import {
+    formatWorkflowProblemMessage,
     nameMissingAgentProblem,
     resolveWorkflowProblemPresentation,
     type WorkflowProblemPresentation,
 } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { randomUUID } from '@/platform/randomUUID';
@@ -107,7 +110,15 @@ export type WorkflowRunNowPreparationRequest = Pick<WorkflowRunNowRequest, 'runI
     prepareRequest: (runId: string) => Promise<Omit<WorkflowRunNowRequest, 'runId' | 'isInvocationCurrent' | 'refusal'>>;
 }>;
 
+export type WorkflowPendingRunStop = Readonly<{
+    runId: string;
+    cancelling: boolean;
+    requested?: boolean;
+    cancel: () => void;
+}>;
+
 export type WorkflowRunNowController = Readonly<{
+    pendingStop: WorkflowPendingRunStop | null;
     /** This start surface's pending admission, not an admitted Run's lifecycle. */
     pendingRunId: string | null;
     /** The creation request of the cloud computer that this admission waits for. */
@@ -227,6 +238,12 @@ type PendingAdmission = {
     request: PreparedWorkflowRunNowRequest | null;
     unresolved: boolean;
     computer?: WorkflowRunPendingComputer;
+    stop?: {
+        abort: AbortController;
+        issued: boolean;
+        requested: boolean;
+        retrying: boolean;
+    };
 };
 
 /** Data authored in Start; origin adapters and presentation lifetimes are acquired anew on mount. */
@@ -322,6 +339,21 @@ function createAdmissionState(accountKey: string | null, serverId: string) {
         },
         snapshot: (key: string) => versions.get(key) ?? 0,
         publish,
+        releaseAdmission: (admission: PendingAdmission, accepted: boolean) => {
+            byRunId.delete(admission.runId);
+            for (const [intentKey, intent] of byIntent) {
+                if (intent.admission !== admission) continue;
+                delete intent.admission;
+                if (accepted) {
+                    delete intent.reviewedSetup;
+                    delete intent.computers;
+                    refusals.delete(intentKey);
+                }
+                if (!intent.reviewedSetup && !intent.computers?.size) byIntent.delete(intentKey);
+                publish(intentKey);
+            }
+            state.pruneIfIdle();
+        },
         clear: () => {
             byIntent.clear(); byRunId.clear(); refusals.clear();
             for (const versionKey of [...versions.keys()]) {
@@ -395,7 +427,11 @@ async function readAdmittedWorkflowRun(
     }
 }
 
-async function startWorkflowRun(request: PreparedWorkflowRunNowRequest, accountLifetime: ActiveServerAccountScopeLifetime): Promise<WorkflowRunStartResultV1> {
+async function startWorkflowRun(
+    request: PreparedWorkflowRunNowRequest,
+    accountLifetime: ActiveServerAccountScopeLifetime,
+    stop?: PendingAdmission['stop'],
+): Promise<WorkflowRunStartResultV1> {
     // Dispatch and failure mapping stay at the one shared workflow Action seam.
     try {
         const result = await callWorkflowAction({
@@ -405,7 +441,10 @@ async function startWorkflowRun(request: PreparedWorkflowRunNowRequest, accountL
             fallbackMessage: 'Workflow run request failed',
             accountLifetime,
             ...(request.confirmed === true ? { confirmed: true } : {}),
-            ...(request.context === undefined ? {} : { context: request.context }),
+            ...(stop ? { signal: stop.abort.signal, context: {
+                ...request.context,
+                onTransportIssued: () => { stop.issued = true; },
+            } } : request.context ? { context: request.context } : {}),
         });
         return result;
     } catch (error) {
@@ -427,6 +466,7 @@ function unresolvedAdmission(): WorkflowActionError {
 async function reconcileWorkflowRunStart(
     request: PreparedWorkflowRunNowRequest,
     lifetime: ActiveServerAccountScopeLifetime,
+    stop?: PendingAdmission['stop'],
 ): Promise<WorkflowRunStartResultV1> {
     try {
         const detail = await callWorkflowAction({
@@ -443,8 +483,27 @@ async function reconcileWorkflowRunStart(
     // The admission owner compares that request and deduplicates the effect.
     // If this exchange is also unconfirmed, return control with the retained
     // identity rather than waiting forever for a feed event that may never exist.
-    try { return await startWorkflowRun(request, lifetime); }
+    if (stop?.requested) throw unresolvedAdmission();
+    try { return await startWorkflowRun(request, lifetime, stop); }
     catch { throw unresolvedAdmission(); }
+}
+
+async function cancelAdmittedWorkflowRun(
+    admitted: WorkflowRunStartResultV1,
+    lifetime: ActiveServerAccountScopeLifetime,
+): Promise<void> {
+    await createWorkflowRunDetailActions({ accountLifetime: lifetime }).cancelCurrentRun(
+        { runId: admitted.run.id, expectedRevision: admitted.run.revision },
+        () => lifetime.isCurrent(),
+    );
+}
+
+function reportWorkflowStopFailure(runId: string, error: unknown): void {
+    publishPresentationNotice({
+        key: `workflow-run-cancel:${runId}`,
+        severity: 'error',
+        message: formatWorkflowProblemMessage(error),
+    });
 }
 
 /**
@@ -471,7 +530,7 @@ export function useWorkflowRunNowController(
     const pendingAdmission = state.byIntent.get(key)?.admission;
     const pendingRunId = pendingAdmission?.runId ?? null;
     const pendingComputer = pendingAdmission?.computer ?? null;
-    const command = useTransientCommandAcknowledgement<WorkflowRunStartResultV1>('workflow.runNow', lifetime, pendingRunId);
+    const command = useTransientCommandAcknowledgement<WorkflowRunStartResultV1 | null>('workflow.runNow', lifetime, pendingRunId);
     const clearRefusal = React.useCallback(() => {
         if (state.refusals.delete(key)) state.publish(key);
     }, [key, state]);
@@ -498,8 +557,48 @@ export function useWorkflowRunNowController(
         ?? (showRetainedUncertainty ? resolveWorkflowProblemPresentation(unresolvedAdmission()) : null),
     [recordedRefusal, showRetainedUncertainty]);
 
+    const stop = pendingAdmission?.stop;
+    const stopPending = stop?.requested === true && (stop.retrying
+        || command.stateFor(pendingRunId ?? '') === 'submitting'
+        || command.stateFor(pendingRunId ?? '') === 'reconciling');
+    const cancelStart = React.useCallback(async () => {
+        if (!lifetime?.isCurrent() || !pendingAdmission || !stop || state.byIntent.get(key)?.admission !== pendingAdmission) return;
+        const id = pendingAdmission.runId;
+        if (stop.retrying) return;
+        const current = command.stateFor(id);
+        if (current === 'submitting' || current === 'reconciling') {
+            if (stop.requested) return;
+            stop.requested = true;
+            // Keep the receipt after issuance. Aborting that request would lose
+            // the evidence the App needs to tell if the Run reached admission.
+            if (!stop.issued) stop.abort.abort();
+            state.publish(key);
+            return;
+        }
+        if (!pendingAdmission.unresolved) return;
+        stop.requested = true;
+        stop.retrying = true;
+        state.publish(key);
+        try {
+            const admitted = await readAdmittedWorkflowRun(id, lifetime);
+            if (!admitted) throw unresolvedAdmission();
+            await cancelAdmittedWorkflowRun(admitted, lifetime);
+            state.refusals.delete(key);
+            state.releaseAdmission(pendingAdmission, false);
+        } catch (error) {
+            if (lifetime.isCurrent()) reportWorkflowStopFailure(id, error);
+        } finally {
+            stop.retrying = false;
+            state.publish(key);
+        }
+    }, [command, key, lifetime, pendingAdmission, state, stop]);
+    const pendingStop = React.useMemo(() => pendingRunId && stop ? {
+        runId: pendingRunId, cancelling: stopPending, requested: stop.requested, cancel: () => { void cancelStart(); },
+    } : null, [cancelStart, pendingRunId, stop, stop?.requested, stopPending]);
+
     return React.useMemo(() => ({
         pendingRunId,
+        pendingStop,
         pendingComputer,
         retainedRequest,
         reviewedSetup: () => state.byIntent.get(key)?.reviewedSetup ?? null,
@@ -532,6 +631,7 @@ export function useWorkflowRunNowController(
             const admission = (intentKey !== undefined || request.runId === undefined ? intent.admission : undefined)
                 ?? (request.runId === undefined ? undefined : requestState.byRunId.get(request.runId))
                 ?? { runId: request.runId ?? randomUUID(), request: null, unresolved: false };
+            if (admission.stop?.requested) return null;
             intent.admission = admission;
             const computers = intent.computers ??= new Map();
             requestState.byIntent.set(key, intent);
@@ -546,6 +646,13 @@ export function useWorkflowRunNowController(
             let submitted: PreparedWorkflowRunNowRequest | null = null;
             let namedMachineId: string | undefined;
             let discussionQuestionPosted = false;
+            const settleStart = async (result: WorkflowRunStartResultV1): Promise<WorkflowRunStartResultV1 | null> => {
+                if (!admission.stop?.requested) return result;
+                admission.unresolved = true;
+                await cancelAdmittedWorkflowRun(result, requestLifetime);
+                admission.unresolved = false;
+                return null;
+            };
             const result = await command.run({
                 commandId: runId,
                 submit: async () => {
@@ -564,30 +671,47 @@ export function useWorkflowRunNowController(
                             requestState.publish(key);
                         } }, requestLifetime);
                     }
+                    if (!admission.computer && submitted.context?.externalActionTarget?.machineId) {
+                        admission.stop ??= { abort: new AbortController(), issued: false, requested: false, retrying: false };
+                    }
                     if (admission.request !== submitted) {
                         admission.request = submitted;
                         requestState.publish(key);
                     }
                     syncReliabilityTelemetry.record('ui.workflowRun.dispatch', { runId: submitted.input.runId });
-                    try { return await startWorkflowRun(submitted, requestLifetime); }
+                    let result: WorkflowRunStartResultV1;
+                    try { result = await startWorkflowRun(submitted, requestLifetime, admission.stop); }
                     catch (error) {
-                        if (isUnknownWorkflowStartError(error)) {
+                        if (admission.stop?.requested && !admission.stop.issued && !admission.unresolved) return null;
+                        if (isUnknownWorkflowStartError(error) || (admission.stop?.requested && isUnparsedStartResponseError(error))) {
                             admission.unresolved = true;
                         } else {
                             // The next press asks for a Run of its own.
                             for (const [place, { run, ...computer }] of computers) if (run) computers.set(place, computer);
                         }
+                        if (admission.stop?.requested) {
+                            if (!admission.unresolved) return null;
+                            // Malformed receipts already took this read in startWorkflowRun.
+                            if (!isUnparsedStartResponseError(error)) {
+                                const admitted = await readAdmittedWorkflowRun(runId, requestLifetime);
+                                if (admitted) return await settleStart(admitted);
+                            }
+                        }
                         throw error;
                     }
+                    return await settleStart(result);
                 },
                 recoverUnknownOutcome: {
-                    isUnknown: isUnknownWorkflowStartError,
+                    isUnknown: (error) => !admission.stop?.requested && isUnknownWorkflowStartError(error),
                     reconcile: async (lifetime) => {
                         admission.unresolved = true;
                         if (submitted === null) throw unresolvedAdmission();
-                        try { return await reconcileWorkflowRunStart(submitted, lifetime); }
+                        try {
+                            const result = await reconcileWorkflowRunStart(submitted, lifetime, admission.stop);
+                            return await settleStart(result);
+                        }
                         catch (error) {
-                            if (canPresentRefusal() && requestState.byRunId.get(runId) === admission) {
+                            if (!admission.stop?.requested && canPresentRefusal() && requestState.byRunId.get(runId) === admission) {
                                 requestState.refusals.set(key, resolveWorkflowProblemPresentation(unresolvedAdmission()));
                                 requestState.publish(key);
                             }
@@ -599,6 +723,7 @@ export function useWorkflowRunNowController(
                 // the pressing Account is still active, so the exact route can open
                 // the settled Run immediately.
                 onAccepted: (result) => {
+                    if (!result) return;
                     accepted = true;
                     admission.unresolved = false;
                     storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
@@ -611,6 +736,10 @@ export function useWorkflowRunNowController(
                     : {}),
                 onError: async (error) => {
                     if (!canPresentRefusal()) return;
+                    if (admission.stop?.requested) {
+                        reportWorkflowStopFailure(runId, error);
+                        return;
+                    }
                     // The Automation formatter knows no workflow code, so every
                     // admission refusal — no access, a conflicting rejoin, a
                     // definition that needs repair — read as one generic sentence.
@@ -640,7 +769,7 @@ export function useWorkflowRunNowController(
                 },
             });
             const state = command.stateFor(runId);
-            if (canPresentRefusal() && admission.unresolved && state === 'idle' && requestState.byRunId.get(runId) === admission
+            if (!admission.stop?.requested && canPresentRefusal() && admission.unresolved && state === 'idle' && requestState.byRunId.get(runId) === admission
                 && requestState.refusals.get(key)?.code !== 'workflow_outcome_unresolved') {
                 requestState.refusals.set(key, resolveWorkflowProblemPresentation(unresolvedAdmission()));
                 requestState.publish(key);
@@ -648,21 +777,11 @@ export function useWorkflowRunNowController(
             // A duplicate press returns null while the first is still pending;
             // only acceptance, a definitive refusal or retired scope releases its id.
             if (didSubmit && !admission.unresolved && state !== 'submitting' && state !== 'reconciling') {
-                requestState.byRunId.delete(runId);
-                for (const [intent, pending] of requestState.byIntent) {
-                    if (pending.admission === admission) {
-                        delete pending.admission;
-                        if (accepted) {
-                            delete pending.reviewedSetup;
-                            delete pending.computers;
-                            requestState.refusals.delete(intent);
-                        }
-                        if (!pending.reviewedSetup && !pending.computers?.size) requestState.byIntent.delete(intent);
-                        requestState.publish(intent);
-                    }
-                }
+                requestState.releaseAdmission(admission, accepted);
+            } else if (admission.stop?.requested) {
+                requestState.publish(key);
             }
             return result;
         },
-    }), [accountLifetime, clearRefusal, command, intentKey, key, lifetime, pendingComputer, pendingRunId, refusal, retainedRequest, state]);
+    }), [accountLifetime, clearRefusal, command, intentKey, key, lifetime, pendingComputer, pendingRunId, pendingStop, refusal, retainedRequest, state]);
 }

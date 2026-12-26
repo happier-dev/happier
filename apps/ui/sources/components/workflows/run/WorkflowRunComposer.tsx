@@ -113,7 +113,8 @@ import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout
 import { WorkflowRefusalMachineLink } from './WorkflowRefusalMachineLink';
 import { WorkflowStartDetailsLead } from './WorkflowStartDetailsLead';
 import type { WorkflowRunPendingComputer } from './resolveWorkflowRunPresetMachine';
-import { WorkflowStartingLine } from './WorkflowStartingLine';
+import { WorkflowPendingRunStopButton, WorkflowStartingLine } from './WorkflowStartingLine';
+import type { WorkflowPendingRunStop } from './useWorkflowRunNowController';
 import { isReviewerChoiceInput, useReviewerInputOptions } from './reviewerInputOptions';
 import { readWorkflowReviewCompositionInputs, WorkflowReviewCompositionControl } from './WorkflowReviewCompositionControl';
 import {
@@ -250,6 +251,7 @@ export type WorkflowRunComposerProps = Readonly<{
   pending?: boolean;
   /** The cloud computer a pending start waits for (`WorkflowRunNowController.pendingComputer`). */
   pendingComputer?: WorkflowRunPendingComputer | null;
+  pendingStop?: WorkflowPendingRunStop | null;
   /** Admission is unresolved after a lost reply, rather than refused. */
   reconciling?: boolean;
   /**
@@ -580,7 +582,7 @@ export function WorkflowRunComposer(
   const blocked = fields.find((field) => field.blocking) ?? null;
   // A retained request was reviewed when it was first sent; the canonical admission owner re-checks it.
   const disabled =
-    props.pending === true ||
+    props.pending === true || props.pendingStop?.requested === true ||
     (retained === null &&
       (props.startDisabled === true ||
         props.startNeedsFolder === true ||
@@ -1297,8 +1299,9 @@ export function WorkflowRunComposer(
                 serverId={props.serverId ?? null}
                 computer={props.pendingComputer ?? null}
                 machineId={retained?.project?.machineId ?? null}
+                stop={props.pendingStop}
               />
-            ) : null}
+            ) : props.pendingStop ? <WorkflowPendingRunStopButton {...props.pendingStop} /> : null}
             {props.includesUnsavedEdits ? (
               <Text testID={`${prefix}-unsaved`} style={styles.secondary}>
                 {t('workflows.start.unsaved')}

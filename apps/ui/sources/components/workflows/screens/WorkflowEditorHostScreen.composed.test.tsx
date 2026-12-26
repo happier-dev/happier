@@ -7846,6 +7846,39 @@ it.each([
     await screen.unmount();
 });
 
+it('offers a Run Stop before the Home answers a start on a sleeping computer', async () => {
+    const serverIdentityId = 'srv_workflow-editor-sleeping';
+    const machine = createMachineFixture({
+        id: 'machine-a', active: false, activeAt: Date.now() - 3_600_000,
+        managedInputRuntime: { nativeReady: false, wakeState: 'asleep', state: 'asleep' },
+    });
+    const admission = createDeferred<void>();
+    const boundary = await serveMountedDraftActionHome(undefined, true, serverIdentityId);
+    runActionBoundary = await createExternalActionAccountHttpBoundary({
+        serverUrl: boundary.homes.home!.serverUrl, serverIdentityId, accountId: 'account-a',
+        machineId: machine.id, machine, actionId: 'workflow.run.start', tokenEpoch: 0,
+        execute: async (raw, context) => {
+            await admission.promise;
+            return await runStartSpy(WorkflowRunStartRequestV1Schema.parse(raw), { externalActionTarget: context.target });
+        },
+    });
+    setEditorMachines([machine]);
+    const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+    try {
+        await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+        await act(async () => readBodyProps()!.onChangeProjectTarget!({ machineId: machine.id, directory: '/repo' }));
+        await act(async () => { readBodyProps()!.onRunNow!(); });
+        if (!screen.findByTestId('workflow-run-inputs-starting')) await pressRunStart(screen);
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflow-run-inputs-starting')).not.toBeNull());
+        expect(runStartSpy).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(screen.findAllByProps({ accessibilityLabel: t('workflows.run.stop') }).some(node =>
+            typeof node.props.onPress === 'function' && !node.props.disabled)).toBe(true));
+    } finally {
+        admission.resolve();
+        await screen.unmount();
+    }
+});
+
 it('takes an authored Group and Always step through Run admission into Debug', async () => {
     const serverIdentityId = 'srv_workflow-editor-journey';
     const boundary = await serveMountedDraftActionHome(undefined, true, serverIdentityId);

@@ -1,8 +1,10 @@
 import * as React from 'react';
-import type { StyleProp, TextStyle } from 'react-native';
+import { View, type StyleProp, type TextStyle } from 'react-native';
 
 import { Text } from '@/components/ui/text/Text';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { t } from '@/text';
+import type { WorkflowPendingRunStop } from './useWorkflowRunNowController';
 import type { WorkflowRunPendingComputer } from './resolveWorkflowRunPresetMachine';
 import { useWorkflowRunComputerStart } from '../presentation/useWorkflowRunComputerStart';
 
@@ -18,13 +20,31 @@ export function WorkflowStartingLine(props: Readonly<{
     machineId: string | null;
     testID: string;
     style: StyleProp<TextStyle>;
+    stop?: WorkflowPendingRunStop | null;
 }>): React.ReactElement {
     const computerStart = useWorkflowRunComputerStart(props.serverId,
         props.computer === null && props.machineId === null ? null : { id: props.computer?.requestId ?? '', state: 'queued', machineId: props.machineId }, true);
     const keepOpen = props.computer?.keepOpenFor === undefined ? null : t('managedMachines.creation.keepOpen', { name: props.computer.keepOpenFor });
-    return (
+    const line = (
         <Text testID={props.testID} accessibilityLiveRegion="polite" style={props.style}>
             {[computerStart ?? t('workflows.start.starting'), keepOpen].filter(Boolean).join('\n')}
         </Text>
     );
+    return props.stop ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+            {line}
+            <WorkflowPendingRunStopButton {...props.stop} />
+        </View>
+    ) : line;
+}
+
+export function WorkflowPendingRunStopButton(props: WorkflowPendingRunStop): React.ReactElement {
+    const title = t('workflows.run.stop');
+    return <SectionActionButton
+        testID={`workflow-runs:now:starting-computer:${props.runId}:stop`}
+        title={title}
+        accessibilityLabel={title}
+        loading={props.cancelling}
+        onPress={props.cancel}
+    />;
 }

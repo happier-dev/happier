@@ -18,6 +18,7 @@ import {
 import {
     prepareWorkflowRunStartV1} from '@happier-dev/protocol/workflows';
 import { createDeferred, renderScreen } from '@/dev/testkit';
+import { readPresentationNotices } from '@/components/sessions/presentation/presentationNotices';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -63,7 +64,7 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false, inlineReplay = false) {
+async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted' | 'stop-before-issue' | 'stop-after-issue' | 'stop-unreachable', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false, inlineReplay = false) {
     vi.stubGlobal('React', React);
     installShippedNativeFrameScheduler();
     await loadSyncSingletonForTests();
@@ -74,6 +75,9 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed' 
     let currentOutcome = outcome;
     const firstMissingRead = createDeferred<void>();
     const releaseOriginal = createDeferred<void>();
+    const startHeld = createDeferred<string>();
+    const stopInputs: string[] = [];
+    let cancelledRunId: string | null = null;
     let original: Promise<unknown> | undefined;
     const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
     const storageBoundary = async (operation: Readonly<Record<string, unknown>>) => {
@@ -92,6 +96,16 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed' 
             const run = createWorkflowRunSummaryFixture({ id, ownerAccountId: accountId, machineId: 'machine-a', state: 'queued', origin: { kind: 'direct' } });
             entries.set(id, { run, acceptedEnvelope: String(operation.acceptedEnvelope) });
             return { kind: 'created', run };
+        }
+        if (operation.operation === 'cancel') {
+            stopInputs.push(id);
+            if (currentOutcome === 'stop-unreachable') throw new TypeError('Failed to fetch');
+            const entry = entries.get(id);
+            if (!entry || entry.run.revision !== operation.expectedRevision) throw new Error('Cancel missed the admitted Run');
+            cancelledRunId = id;
+            const run = { ...entry.run, state: 'cancelled' as const };
+            entries.set(id, { ...entry, run });
+            return { run, intent: 'cancelled' };
         }
         if (operation.operation === 'invocations.list') return { invocations: [] };
         throw new Error(`unexpected_storage_operation:${operation.operation}`);
@@ -116,6 +130,12 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed' 
             }
             if (currentOutcome === 'not-admitted' && path === '/v1/actions/workflow.run.start') {
                 return json(ExternalActionHttpErrorSchema.parse({ error: 'invalid_request', code: 'action_not_admitted' }), 500);
+            }
+            if (currentOutcome === 'stop-before-issue'
+                && path === bindExternalActionExecutionAuthorizationHttpPathV1('workflow.run.start')) {
+                const request = JSON.parse(String(init?.body));
+                startHeld.resolve(request.envelope.requestId);
+                await releaseOriginal.promise;
             }
             const handled = await external.handle(new URL(String(url)), init);
             if (handled) return handled;
@@ -180,6 +200,11 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed' 
         const actual = WorkflowRunStartRequestV1Schema.parse(request);
         dispatchedInput = actual;
         if (inlineRound || inlineReplay) admittedRunId = actual.runId;
+        if (currentOutcome === 'stop-after-issue' || currentOutcome === 'stop-unreachable') {
+            startHeld.resolve(actual.runId);
+            await releaseOriginal.promise;
+            return owner.execute({ actionId: 'workflow.run.start', input: actual, context });
+        }
         if (currentOutcome === 'refused') return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable',
             details: { reason: 'account_role_overrides_unavailable' } };
         if (currentOutcome === 'not-sent') return { ok: false, errorCode: 'target_unavailable', error: 'offline before dispatch' };
@@ -198,7 +223,10 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed' 
     const opened = vi.fn<(result: WorkflowRunStartResultV1) => void>();
     let pending: Promise<unknown> | undefined;
     let state = 'idle';
+    let pendingRunId: string | null = null;
     let modals: ReturnType<typeof useModal>['state']['modals'] = [];
+    const { runId: _fixtureRunId, ...freshInput } = input;
+    const startInput = outcome.startsWith('stop-') ? freshInput : input;
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('missing_workflow_account_scope');
     const Host = () => {
@@ -208,13 +236,15 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed' 
             definition: null, acceptedContext: null, supportsAnotherRound: inlineRound, accountLifetime: lifetime, canEdit: true,
             onStarted: result => { opened(result); } });
         const start = inlineReplay ? inline.replayStart : inlineRound ? inline.start : controller;
+        pendingRunId = start.pendingRunId;
         state = start.stateFor(start.pendingRunId ?? admittedRunId);
         return <WorkflowRunComposer inputs={[]} definition={definition} values={{}} onChangeValues={() => {}} onCancel={() => {}}
             pending={state === 'submitting' || state === 'reconciling'}
             reconciling={state === 'reconciling'}
             startProblem={start.refusal}
+            pendingStop={start.pendingStop}
             onRun={() => { pending = inlineReplay ? inline.runAgain?.() : inlineRound ? inline.anotherRound?.()
-                : controller.runNow({ ...input, project: context.externalActionTarget.project, refusal: 'inline' }).then(result => { if (result) opened(result); }); }} />;
+                : controller.runNow({ ...startInput, project: context.externalActionTarget.project, refusal: 'inline' }).then(result => { if (result) opened(result); }); }} />;
     };
     const panelProps = {
         popoverBoundaryRef: React.createRef() as NewSessionSimplePanelProps['popoverBoundaryRef'], headerHeight: 0, safeAreaTop: 0, safeAreaBottom: 0,
@@ -241,6 +271,9 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed' 
     disposals.push(screen.unmount);
     return { screen, opened, owner, input, context, account, readState: () => state, readModals: () => modals,
         counts: () => ({ admissions, reads, dispatches }), pending: () => pending, admittedRunId: () => admittedRunId,
+        heldStart: startHeld.promise, pendingRunId: () => pendingRunId, stopInputs, cancelledRunId: () => cancelledRunId,
+        getNotice: (id: string) => readPresentationNotices().find(notice => notice.key === `workflow-run-cancel:${id}`),
+        recoverHomeForNewStart: () => { currentOutcome = 'stop-after-issue'; },
         dispatchedInput: () => dispatchedInput,
         remount: async () => { mount++; await screen.update(renderHost()); },
         recoverTransport: () => { currentOutcome = 'admitted'; },
@@ -256,6 +289,68 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed' 
             await picker.pressByTestIdAsync('workflow-choice:builtin:plan-with-a-panel');
         } };
 }
+
+describe('Stop while Run now waits for admission', () => {
+    const stopTestId = (id: string) => `workflow-runs:now:starting-computer:${id}:stop`;
+    const pressStart = async (h: Awaited<ReturnType<typeof harness>>) => {
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await h.heldStart;
+    };
+
+    it('withdraws a Start held before effect issuance and permits a fresh Run', async () => {
+        const h = await harness('stop-before-issue');
+        await pressStart(h);
+        expect(h.pendingRunId()).toBeTruthy();
+        await h.screen.pressByTestIdAsync(stopTestId(h.pendingRunId()!));
+        await act(async () => { await h.finishOriginal(); await h.pending(); });
+        expect(h.counts()).toMatchObject({ dispatches: 0, admissions: 0 });
+        expect(h.stopInputs).toEqual([]);
+        expect(h.opened).not.toHaveBeenCalled();
+        h.recoverHomeForNewStart();
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await act(async () => { await h.pending(); });
+        expect(h.counts()).toMatchObject({ dispatches: 1, admissions: 1 });
+        expect(h.opened).toHaveBeenCalledOnce();
+    });
+
+    it('cancels the exact Run when admission wins and coalesces repeated Stop presses', async () => {
+        const h = await harness('stop-after-issue');
+        await pressStart(h);
+        const id = await h.heldStart;
+        const stop = h.screen.findByTestId(stopTestId(id));
+        expect(stop).toBeDefined();
+        await act(async () => {
+            stop!.props.onPress();
+            stop!.props.onPress();
+            expect(h.stopInputs).toEqual([]);
+            await h.finishOriginal();
+            await h.pending();
+        });
+        expect(h.stopInputs).toEqual([id]);
+        expect(h.cancelledRunId()).toBe(id);
+        expect(h.opened).not.toHaveBeenCalled();
+        expect(h.counts()).toMatchObject({ dispatches: 1, admissions: 1 });
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await act(async () => { await h.pending(); });
+        expect(h.opened.mock.calls[0]?.[0].run.id).not.toBe(id);
+        expect(h.counts()).toMatchObject({ dispatches: 2, admissions: 2 });
+    });
+
+    it('surfaces an unreachable Home during Stop and retries Stop without starting again', async () => {
+        const h = await harness('stop-unreachable');
+        await pressStart(h);
+        const id = await h.heldStart;
+        await h.screen.pressByTestIdAsync(stopTestId(id));
+        await act(async () => { await h.finishOriginal(); await h.pending(); });
+        expect(h.cancelledRunId()).toBeNull();
+        expect(h.getNotice(id)).toMatchObject({ severity: 'error' });
+        expect(h.opened).not.toHaveBeenCalled();
+        h.recoverHomeForNewStart();
+        await h.screen.pressByTestIdAsync(stopTestId(id));
+        await vi.waitFor(() => expect(h.cancelledRunId()).toBe(id));
+        expect(h.counts()).toMatchObject({ dispatches: 1, admissions: 1 });
+    });
+});
 
 describe('Run start response-loss through the real composer, authenticated HTTP and Account owner', () => {
     it('retains typed Start diagnostics through the New Session workflow entry', async () => {

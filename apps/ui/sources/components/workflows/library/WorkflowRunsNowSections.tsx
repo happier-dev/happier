@@ -17,6 +17,7 @@ import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 
+import { WorkflowPendingRunStopButton } from '../run/WorkflowStartingLine';
 import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
 import { useWorkflowRunsStartingComputer } from '../presentation/useWorkflowRunsStartingComputer';
 import type { WorkflowRunCollection, WorkflowRunCollectionRow } from './useWorkflowRunCollection';
@@ -187,12 +188,7 @@ function WorkflowRunsStartingComputerSection(props: Readonly<{ serverId: string 
           {...(run.cancel ? {
             showChevron: false,
             rightElement: (
-              <SectionActionButton
-                testID={`workflow-runs:now:starting-computer:${run.runId}:stop`}
-                title={t('workflows.run.stop')}
-                loading={run.cancelling}
-                onPress={run.cancel}
-              />
+              <WorkflowPendingRunStopButton runId={run.runId} cancelling={run.cancelling} cancel={run.cancel} />
             ),
           } : run.state === 'asks' ? {
             showChevron: false,
