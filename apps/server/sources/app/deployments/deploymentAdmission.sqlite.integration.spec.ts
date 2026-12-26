@@ -1294,7 +1294,7 @@ describe('current Source deployment authority', () => {
         const flip = () => inTx(tx => updateProjectSourceInTx(tx, creator.id, { serverId, sourceId: source.source.id,
             expectedRevision: source.source.revision, patch: { owner } }), { isolationLevel: 'Serializable' });
         if (phase === 'runtime') {
-            expect(await flip()).toMatchObject({ ok: false, error: 'source_conflict' });
+            expect(await flip()).toMatchObject({ ok: false, error: 'source_move_secrets_unavailable' });
             expect(await db.projectSource.findUniqueOrThrow({ where: { id: source.source.id } }))
                 .toMatchObject({ revision: source.source.revision, owner: { kind: 'account', accountId: creator.id } });
             const prepared = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, creator.id, {
@@ -1388,7 +1388,7 @@ describe('current Source deployment authority', () => {
         const refusedWithoutEffect = async () => {
             const before = await db.projectSource.findUniqueOrThrow({ where: { id: source.source.id } });
             const changes = await db.accountChange.findMany({ where: { entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 }, orderBy: { accountId: 'asc' } });
-            expect(await flip()).toMatchObject({ ok: false, error: 'source_conflict' });
+            expect(await flip()).toMatchObject({ ok: false, error: 'source_move_documents_unavailable' });
             expect(await db.projectSource.findUniqueOrThrow({ where: { id: source.source.id } })).toEqual(before);
             expect(await db.accountChange.findMany({ where: { entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 }, orderBy: { accountId: 'asc' } })).toEqual(changes);
         };
@@ -1563,12 +1563,12 @@ describe('current Source deployment authority', () => {
         const owner = { kind: 'team' as const, teamId: team.id };
         const flip = () => inTx(tx => updateProjectSourceInTx(tx, creator.id, { serverId, sourceId: source.source.id,
             expectedRevision: source.source.revision, patch: { owner } }));
-        const unchanged = async () => {
-            expect(await flip()).toMatchObject({ ok: false, error: 'source_conflict' });
+        const unchanged = async (missing: 'computers' | 'documents' | 'secrets') => {
+            expect(await flip()).toMatchObject({ ok: false, error: `source_move_${missing}_unavailable` });
             expect(await db.projectSource.findUniqueOrThrow({ where: { id: source.source.id } }))
                 .toMatchObject({ revision: source.source.revision, owner: { kind: 'account', accountId: creator.id } });
         };
-        await unchanged();
+        await unchanged('secrets');
         // Prepare through the existing resource grant tables before testing each missing fact independently.
         for (const machine of [controller!, builder!, edge!, first!, acceptedController!, acceptedBuilder!]) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), accessLevel: 'view', machineId: machine.id } });
         await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), accessLevel: 'view', machineId: second!.id } });
@@ -1579,7 +1579,7 @@ describe('current Source deployment authority', () => {
         }
         await db.savedSecretTeamGrant.create({ data: { resourceId, teamId: team.id, createdByAccountId: creator.id } });
         // Even complete delivered grants cannot prove a retained resource-only capture's purpose.
-        await unchanged();
+        await unchanged('secrets');
         await db.deploymentEnvironment.update({ where: { id: environment.id }, data: {
             referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(['runtime', 'build'].map(phase => ({
                 purpose: 'variable' as const, phase: phase === 'runtime' ? 'runtime' as const : 'build' as const,
@@ -1592,23 +1592,24 @@ describe('current Source deployment authority', () => {
         await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), accessLevel: 'view', machineId: detached!.id } });
         for (const machine of [controller!, builder!, edge!, first!, second!, retiring!, detached!, acceptedController!, acceptedBuilder!]) {
             await db.machineGrant.deleteMany({ where: { principalKind: 'team', machineId: machine.id, teamId: team.id } });
-            await unchanged();
+            await unchanged('computers');
             await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: creator.id }), accessLevel: 'view', machineId: machine.id } });
         }
         for (const content of contents) {
             await db.artifactGrant.deleteMany({ where: { principalKind: 'team', artifactId: content.contentArtifactId, teamId: team.id } });
-            await unchanged();
+            await unchanged('documents');
             await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: creator.id }), artifactId: content.contentArtifactId } });
         }
         await db.savedSecretTeamGrant.deleteMany({ where: { resourceId, teamId: team.id } });
-        await unchanged();
+        await unchanged('secrets');
         await db.savedSecretTeamGrant.create({ data: { resourceId, teamId: team.id, createdByAccountId: creator.id } });
         await db.machine.update({ where: { id: second!.id }, data: { installationId: crypto.randomUUID() } });
-        await unchanged();
+        // The secret was delivered to the earlier installation of this computer.
+        await unchanged('secrets');
         await db.machine.update({ where: { id: second!.id }, data: { installationId: second!.installationId } });
         await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: environment.id,
             issuer: { homeId: serverId, accountId: creator.id }, grants: grants.filter(grant => grant.resourceId !== resourceId) }));
-        await unchanged();
+        await unchanged('secrets');
         await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: environment.id,
             issuer: { homeId: serverId, accountId: creator.id }, grants }));
         const moved = await flip();

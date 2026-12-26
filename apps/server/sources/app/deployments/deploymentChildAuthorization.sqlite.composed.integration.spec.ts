@@ -7380,7 +7380,7 @@ describe('deployment children retain their controller Action authority', () => {
                     expectedRevision: source.revision, patch: { owner: teamOwner } } });
             const denied = await transfer();
             expect(denied.statusCode, denied.body).toBe(409);
-            expect(denied.json()).toMatchObject({ error: 'source_conflict',
+            expect(denied.json()).toMatchObject({ error: 'source_move_secrets_unavailable',
                 current: { owner: { kind: 'account', accountId: f.account.id }, revision: source.revision } });
             await db.savedSecretTeamGrant.create({ data: { resourceId, teamId: team.id, createdByAccountId: f.account.id } });
             const admitted = await transfer();
