@@ -221,10 +221,20 @@ export async function readInstalledAssetPackHeaders(lifetime: ServerAccountScope
 }
 
 /** The foreground inventory is a held projection only of its own Account; another Home has no rows here. */
-export function readLoadedInstalledAssetPacks(lifetime: ServerAccountScopeLifetime): readonly InstalledAssetPackEntry[] {
+export function readLoadedInstalledAssetPacks(
+    lifetime: ServerAccountScopeLifetime,
+    publishedPackIds?: ReadonlySet<string>,
+): readonly InstalledAssetPackEntry[] {
     const state = getStorage().getState();
-    return lifetime.isCurrent() && areAccountSettingsScopesEqual(lifetime.scope, state.settingsScope)
-        ? readInstalledAssetPacksFromArtifacts(state.artifacts) : EMPTY_PACKS;
+    if (!lifetime.isCurrent() || !areAccountSettingsScopesEqual(lifetime.scope, state.settingsScope)) return EMPTY_PACKS;
+    if (publishedPackIds === undefined) return readInstalledAssetPacksFromArtifacts(state.artifacts);
+    if (publishedPackIds.size === 0) return EMPTY_PACKS;
+    return selectAssetPackArtifacts(state.artifacts).flatMap(artifact => {
+        const publication = projectInstalledAssetPackHeader(artifact).publication;
+        if (!publication || !publishedPackIds.has(publication.packId)) return [];
+        const entry = parseInstalledAssetPackArtifact(artifact);
+        return entry ? [entry] : [];
+    });
 }
 
 function selectsInstalledPack(packId: string, publishedPackId: string | null | undefined, ids?: ReadonlySet<string>) {
@@ -315,8 +325,9 @@ export async function readInstalledAssetPacks(
 }
 
 /** The selected Account's installed asset rows while `enabled` is presented. */
-function usePresentedInstalledAssetRows(enabled: boolean, includePackBodies: boolean) {
-    const scope = useAccountSettingsScope();
+function usePresentedInstalledAssetRows(enabled: boolean, includePackBodies: boolean, suppliedScope?: ServerAccountScope | null) {
+    const activeScope = useAccountSettingsScope();
+    const scope = suppliedScope === undefined ? activeScope : suppliedScope;
     const input = React.useMemo<StoreInstalledInput>(() => ({ scope, machine: null, projectKey: null }), [scope]);
     const admitted = useInstalledScope(input);
     const presented = useLayoutPresentationActive() && enabled;
@@ -329,8 +340,8 @@ function usePresentedInstalledAssetRows(enabled: boolean, includePackBodies: boo
  * A copy someone shared with the Account, even with Admin access, stays in its inventory but is not one it installed
  * or can remove: only an Artifact's owner can delete it.
  */
-export function useInstalledAssetCopies(presented: boolean): readonly InstalledAssetRow[] {
-    const { installed } = usePresentedInstalledAssetRows(presented, false);
+export function useInstalledAssetCopies(presented: boolean, scope?: ServerAccountScope | null): readonly InstalledAssetRow[] {
+    const { installed } = usePresentedInstalledAssetRows(presented, false, scope);
     return React.useMemo(() => installed.rows.filter(row => row.publication !== null
         && readArtifactAccessCapabilities(row.artifact).isOwner), [installed.rows]);
 }
@@ -352,8 +363,8 @@ export function matchInstalledAssetCopy(
     return { copy, exact: false };
 }
 
-export function useInstalledAssetCopy(publishedPackId: string | null, version?: string): InstalledAssetCopyMatch {
-    const copies = useInstalledAssetCopies(publishedPackId !== null);
+export function useInstalledAssetCopy(publishedPackId: string | null, version?: string, scope?: ServerAccountScope | null): InstalledAssetCopyMatch {
+    const copies = useInstalledAssetCopies(publishedPackId !== null, scope);
     return React.useMemo(() => matchInstalledAssetCopy(copies, publishedPackId, version), [copies, publishedPackId, version]);
 }
 

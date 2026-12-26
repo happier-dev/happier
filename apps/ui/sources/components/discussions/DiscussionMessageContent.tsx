@@ -96,7 +96,7 @@ export function DiscussionMessageContent(props: Readonly<{
     const body = packAssets.length > 0 ? <View ref={bodyRef} collapsable={false}>
         {markdown}
         {packListing ? <PackListingCallout testID={`${testID}-pack`} listing={packListing} anchorRef={bodyRef}
-            onClose={closePackListing} /> : null}
+            onClose={closePackListing} accountLifetime={lifetime} /> : null}
     </View> : markdown;
     if (!expressions.length) return body;
     // A posted sticker or GIF stands under the words it came with.

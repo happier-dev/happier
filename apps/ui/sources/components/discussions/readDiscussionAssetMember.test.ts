@@ -1,6 +1,6 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { COMMUNITY_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/registries';
+import { COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID, hashRegistryCopyContentV1, makeRegistryPublishedAssetPackIdV1 } from '@happier-dev/protocol/registries';
 
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -81,6 +81,58 @@ it.each(['private', 'public'] as const)('shares the exact %s pack read across se
     const reopened = await readDiscussionAssetMembers(scope, [references[0]!]);
     expect(reopened).toEqual([null]);
     expect(exactReads()).toBe(2);
+});
+
+it('renders an installed exact public sticker without a Home read, scoped to the Account with the copy', async () => {
+    const accountId = 'installed-pack-reader';
+    const otherAccountId = 'without-installed-pack';
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    const pack = { kind: 'asset', version: '1', itemType: 'sticker',
+        items: [{ id: 'shared', label: 'Shared', mediaType: 'image/png', contentBase64: pngPrefix }] };
+    const header = { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Installed stickers', storeCopy: { lineage: {
+        source: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId: publicPackId, version: pack.version },
+        baseContentHash: hashRegistryCopyContentV1(pack),
+    } } };
+    artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: privatePackId, title: header.title,
+        isDecrypted: true, header, rawHeader: header, body: JSON.stringify(pack), headerVersion: 1, bodyVersion: 1,
+        seq: 1, createdAt: 1, updatedAt: 1, access: 'owner', storageMode: 'plain' }, accountId));
+    const homes = await serveAccountHomes({
+        homes: [
+            { key: 'other', serverUrl: 'https://posted-pack-other.test', accountId: otherAccountId, accountMode: 'plain', currentAccount: true },
+            { key: 'installed', serverUrl: 'https://posted-pack-installed.test', accountId, accountMode: 'plain', currentAccount: true },
+        ],
+        route: async request => request.home === 'installed' && request.path === `/v1/artifacts/${privatePackId}`
+            ? await artifacts.handle(request.path, { method: request.method, headers: request.headers, signal: request.signal }) ?? undefined
+            : new Response(null, { status: 404 }),
+    });
+    onTestFinished(homes.dispose);
+    const scope = { serverId: homes.homes.installed!.id, accountId };
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { getStorage } = await import('@/sync/domains/state/storageStore');
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    try {
+        const held = await account.fetchArtifact(privatePackId);
+        if (!held?.isDecrypted) throw new Error('Expected the installed pack');
+        const state = getStorage().getState();
+        expect(state.settingsScope).toEqual(scope);
+        state.applyArtifacts([held], state.artifacts, 'browserListed');
+    } finally { account.dispose(); }
+    const packId = makeRegistryPublishedAssetPackIdV1(header.storeCopy.lineage.source)!;
+    const { APP_HAPPIER_COMMUNITY_SOURCE } = await import('@/registries/appRegistrySources');
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    const publicReads: string[] = [];
+    setRuntimeFetch((input, init) => {
+        const url = new URL(String(input));
+        if (url.origin !== new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin) return homes.fetch(input, init);
+        publicReads.push(url.pathname);
+        return Promise.resolve(new Response(null, { status: 404 }));
+    });
+    const sticker = { kind: 'pack_asset' as const, packId, assetId: 'shared', version: '1', label: 'Shared' };
+    const [opened, wrongVersion] = await readDiscussionAssetMembers(scope, [sticker, { ...sticker, version: '2' }]);
+    const [other] = await readDiscussionAssetMembers({ serverId: homes.homes.other!.id, accountId: otherAccountId }, [sticker]);
+    expect(Buffer.from(opened?.bytes ?? []).toString('base64')).toBe(pngPrefix);
+    expect([wrongVersion, other]).toEqual([null, null]);
+    expect(publicReads).toEqual([publicMemberPath.replace('/versions/1/', '/versions/2/'), publicMemberPath]);
 });
 
 // Design saves pack bodies inline. The exact read already opened that body at the

@@ -80,7 +80,7 @@ export function PostedExpressionList(props: Readonly<{
         );
         if (!listing) return <React.Fragment key={key}>{content}</React.Fragment>;
         return (
-          <PublicPackAssetLink key={key} testID={testID} label={expression.label} listing={listing}>
+          <PublicPackAssetLink key={key} testID={testID} label={expression.label} listing={listing} accountLifetime={props.accountLifetime}>
             {content}
           </PublicPackAssetLink>
         );
@@ -94,6 +94,7 @@ function PublicPackAssetLink(props: Readonly<{
   testID: string;
   label: string;
   listing: PublicPackListing;
+  accountLifetime: ServerAccountScopeLifetime | null | undefined;
   children: React.ReactNode;
 }>) {
   const anchorRef = React.useRef<View>(null);
@@ -112,7 +113,7 @@ function PublicPackAssetLink(props: Readonly<{
         {props.children}
       </HappierPressable>
       {open ? (
-        <PackListingCallout testID={`${props.testID}:pack`} listing={props.listing} anchorRef={anchorRef} onClose={close} />
+        <PackListingCallout testID={`${props.testID}:pack`} listing={props.listing} anchorRef={anchorRef} onClose={close} accountLifetime={props.accountLifetime} />
       ) : null}
     </View>
   );

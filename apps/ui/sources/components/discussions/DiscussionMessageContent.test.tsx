@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
@@ -115,6 +115,37 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
                 version: '2',
             }),
         );
+    });
+
+
+    it('opens the Store on the Account that owns the posted sticker', async () => {
+        const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const home = await serveAccountHomes({
+            homes: [
+                { key: 'posted', serverUrl: 'https://sticker-posted.test', accountId: 'sticker-author', accountMode: 'plain', currentAccount: true },
+                { key: 'focused', serverUrl: 'https://sticker-focused.test', accountId: 'other-person', accountMode: 'plain', currentAccount: true },
+            ],
+            route: () => new Response(null, { status: 404 }),
+        });
+        onTestFinished(home.dispose);
+        const binding = await resolveServerCredentialAccountScope(home.homes.posted!.id);
+        if (binding.kind !== 'bound') throw new Error('Expected posted Account binding');
+        const lifetime = captureServerCredentialAccountScopeLifetime(binding);
+        const sticker = { kind: 'pack_asset' as const, packId: 'party-pack', assetId: 'ship', version: '2', label: 'Ship it' };
+        const screen = await renderScreen(<DiscussionMessageContent serverId={home.homes.posted!.id}
+            accountLifetime={lifetime} message={{ id: 'other-home', content: { v: 1, parts: [{ t: 'expression', attachment: {
+                v: 1, instanceId: 'expr-posted', attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1,
+                key: 'pack:party-pack:2:ship', value: sticker, presentation: { label: 'Ship it', typeLabel: 'Sticker' },
+            } }] } }} />);
+        const activeAtNavigation: string[] = [];
+        routerPushSpy.mockImplementation(() => activeAtNavigation.push(getActiveServerSnapshot().serverId));
+        expect(getActiveServerSnapshot().serverId).toBe(home.homes.focused!.id);
+        await act(async () => { capturedInlineReferences?.onPress?.('expression:0'); });
+        await screen.pressByTestIdAsync('session-discussion-message-content-other-home-pack:get');
+        await vi.waitFor(() => expect(activeAtNavigation).toEqual([home.homes.posted!.id]));
     });
 
     it('does not route a private Artifact pack sticker to a public Store listing', async () => {

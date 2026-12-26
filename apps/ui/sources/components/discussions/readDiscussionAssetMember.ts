@@ -8,6 +8,7 @@ import {
     type HappierCatalogV1, type RegistryAssetMemberBytesV1, type RegistryAssetMessageReferenceV1,
 } from '@happier-dev/protocol/registries';
 
+import { readLoadedInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureServerCredentialAccountScopeLifetime, readCurrentServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -115,12 +116,21 @@ export async function readDiscussionAssetMembers(scope: ServerAccountScope, refe
     const cancellation = mergeAbortSignals([signal, retired.signal]);
     const options = { scope: lifetime, signal: cancellation.signal };
     try {
+        const publishedPackIds = new Set(references.map(reference => reference.packId)
+            .filter(packId => !ArtifactCreateIdV1Schema.safeParse(packId).success));
+        const installed = readLoadedInstalledAssetPacks(lifetime, publishedPackIds);
         return await Promise.all(references.map(async reference => {
             try {
                 if (ArtifactCreateIdV1Schema.safeParse(reference.packId).success) {
                     const pack = await privatePacks.run(JSON.stringify([reference.packId, reference.version]),
                         shared => readPrivatePack(scope, reference.packId, reference.version, shared), options);
                     return readRegistryAssetMemberBytesV1(pack, reference);
+                }
+                // An installed copy is part of this Account's inventory and remains readable without the listing.
+                for (const entry of installed) {
+                    if (entry.publishedPackId !== reference.packId) continue;
+                    const member = readRegistryAssetMemberBytesV1(entry.pack, reference);
+                    if (member) return member;
                 }
                 const key = JSON.stringify([reference.packId, reference.version, reference.assetId]);
                 return await publicMembers.run(key, shared => readPublicMember(scope, reference,
