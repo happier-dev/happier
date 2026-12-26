@@ -149,7 +149,7 @@ describe('Session pages sharing a lazy recovery history', () => {
         expect(healthy.result.rows).toEqual(expect.arrayContaining([
           expect.objectContaining({ id: 'current', title: 'current', vendorResume: { eligible: true, vendorResumeId: 'native-current' } }),
           expect.objectContaining({ id: 'a-retained', title: 'a-retained',
-            vendorResume: { eligible: false, reasonCode: 'session_key_retired' } }),
+            vendorResume: { eligible: true, vendorResumeId: 'native-a-retained' } }),
           expect.objectContaining({ id: 'z-retained', title: 'z-retained' }),
         ]));
         expect.soft(attemptsFor(String(current.dataEncryptionKey))).toBe(1);

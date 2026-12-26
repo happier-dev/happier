@@ -13,7 +13,6 @@ import { readSessionAttachFromFile } from '@/agent/runtime/sessionAttach';
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 import * as herdrRuntimeBinary from '@/integrations/herdr/runtimeBinary';
 import type { CommandHandler } from '@/cli/commandRegistry';
-import { RETIRED_SESSION_KEY_REASON } from '@/session/transport/encryption/sessionEncryptionContext';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { listSessions } from '@/session/services/listSessions';
 import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
@@ -23,12 +22,13 @@ import type { TerminalAttachmentInfo } from '@/terminal/attachment/terminalAttac
 import { withTempDir } from '@/testkit/fs/tempDir';
 import type { SessionActionSelectorRow } from '@/ui/ink/SessionActionSelector';
 
-// The interactive selector is the terminal boundary: it records the rows it would draw and cancels.
-const selector = vi.hoisted(() => ({ rows: [] as SessionActionSelectorRow[] }));
+const selector = vi.hoisted(() => ({ rows: [] as SessionActionSelectorRow[], selection: null as string | null }));
 vi.mock('@/ui/ink/runSessionActionSelector', () => ({
   canUseInkSelector: () => true,
   runSessionActionSelector: async (params: { rows: readonly SessionActionSelectorRow[] }) => {
     selector.rows = [...params.rows];
+    const row = params.rows.find(row => row.sessionId === selector.selection && !row.disabled);
+    if (row) return { type: 'selected' as const, sessionId: row.sessionId };
     return { type: 'cancelled' as const };
   },
 }));
@@ -37,7 +37,7 @@ import { handleAttachCommand } from './attach';
 import { handleResumeCommand, type ResumeCommandDeps } from './resume';
 
 const env = createEnvKeyScope(['HAPPIER_HOME_DIR', ...CLI_HOME_SELECTION_ENV_KEYS]);
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); env.restore(); reloadConfiguration(); selector.rows = []; });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); env.restore(); reloadConfiguration(); selector.rows = []; selector.selection = null; });
 
 const homeId = 'srv_12345678901234567890123456789016';
 const accountId = 'rotated-resume-owner';
@@ -146,26 +146,31 @@ async function signedInTerminal(dir: string) {
 }
 
 describe('Sessions written before two recovery-key replacements, listed, picked and resumed through the CLI', () => {
-  it('shows retained titles but never continues them, and reads the history once per command', async () => {
+  it('continues earlier conversations by ID and from the picker', async () => {
     await withTempDir('rotated-resume-', async dir => {
       const t = await signedInTerminal(dir);
       await t.storeMixedPage();
       const titles = [['current', 'Current'], ['retained-v0', 'Retained layout zero'], ['retained-v1', 'Retained layout one']];
 
-      // `session list` shows every title for one lazy read; `--resumable` leaves out what only the history opens.
+      // Listing and inspecting the picker does not write.
       expect(await t.list(false)).toEqual({ value: titles, historyReads: 1 });
-      expect(await t.list(true)).toEqual({ value: [['current', 'Current']], historyReads: 1 });
+      expect.soft(await t.list(true)).toEqual({ value: titles, historyReads: 1 });
 
-      // The `resume` picker names the retained rows but offers only the one whose key is current.
-      expect(await t.pick()).toEqual({ value: [['current', 'Current', false], ['retained-v0', 'Retained layout zero', true],
-        ['retained-v1', 'Retained layout one', true]], historyReads: 1 });
+      expect.soft(await t.pick()).toEqual({ value: [['current', 'Current', false], ['retained-v0', 'Retained layout zero', false],
+        ['retained-v1', 'Retained layout one', false]], historyReads: 1 });
+      expect(t.home.state.sessionKeyRefreshes).toHaveLength(0);
 
-      // The Agent writes with the key it is handed, so `resume <retained id>` launches nothing and points at forking.
       for (const id of ['retained-v1', 'retained-v0']) {
-        expect(await t.resume(id)).toEqual({ error: new Error(RETIRED_SESSION_KEY_REASON), historyReads: 1 });
-        expect(await t.resume(id, undefined, ['--background'])).toEqual({ error: new Error(RETIRED_SESSION_KEY_REASON), historyReads: 1 });
+        const interactive = id === 'retained-v0';
+        selector.selection = interactive ? id : null;
+        const resumed = await t.resume(interactive ? '' : id);
+        expect.soft(resumed).toMatchObject({ historyReads: 1, value: [
+          { args: expect.arrayContaining(['--existing-session', id, '--resume', `native-${id}`]),
+            attach: { encryptionMode: 'e2ee', encryptionKey: t.dataKeys.get(id) } },
+        ] });
       }
-      expect(t.launches).toEqual([]);
+      expect.soft(t.home.state.sessionKeyRefreshes.map(row => [row.sessionId, row.entries.map(entry => entry.recipientAccountId)]))
+        .toEqual([['retained-v1', [accountId]], ['retained-v0', [accountId]]]);
 
       // A Session whose key is current still launches, with that key, beside them.
       const resumed = await t.resume('current');
@@ -175,7 +180,7 @@ describe('Sessions written before two recovery-key replacements, listed, picked 
     });
   });
 
-  it('refuses to reopen a stopped retired Session through its saved Herdr pane and attaches a running Session', async () => {
+  it('reopens a stopped Session through its saved Herdr pane and attaches a running Session', async () => {
     await withTempDir('rotated-resume-attach-', async dir => {
       const t = await signedInTerminal(dir);
       const terminal = (paneId: string): TerminalAttachmentInfo['terminal'] => ({ mode: 'herdr', herdr: {
@@ -195,26 +200,15 @@ describe('Sessions written before two recovery-key replacements, listed, picked 
 
       expect(await t.resume('current-stopped', undefined, [], attachDeps)).toEqual({ value: [], historyReads: 0 });
       expect(await t.resume('retired-running', undefined, [], attachDeps)).toEqual({ value: [], historyReads: 1 });
-      expect.soft(await t.resume('retired-stopped', undefined, [], attachDeps)).toEqual({
-        error: new Error(RETIRED_SESSION_KEY_REASON), historyReads: 1,
-      });
-      const exited = new Error('attach exited');
-      const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw exited; });
-      const errorOutput = vi.spyOn(console, 'error').mockImplementation(() => {});
-      for (const id of ['retired-stopped', 'retired-stale']) {
-        exit.mockClear();
-        errorOutput.mockClear();
-        await expect.soft(handleAttachCommand([id], { ...attachDeps, readCredentialsFn: async () => t.credentials,
-          isTmuxAvailableFn: async () => true })).rejects.toBe(exited);
-        expect.soft(exit).toHaveBeenCalledWith(1);
-        expect.soft(errorOutput).toHaveBeenCalledWith(expect.stringContaining(RETIRED_SESSION_KEY_REASON));
-      }
-      expect(attached).toEqual(['current-stopped', 'retired-running']);
+      expect.soft(await t.resume('retired-stopped', undefined, [], attachDeps)).toEqual({ value: [], historyReads: 1 });
+      await expect.soft(handleAttachCommand(['retired-stale'], { ...attachDeps, readCredentialsFn: async () => t.credentials,
+        isTmuxAvailableFn: async () => true })).resolves.toBeUndefined();
+      expect(attached).toEqual(['current-stopped', 'retired-running', 'retired-stopped', 'retired-stale']);
       expect(t.launches).toEqual([]);
     });
   });
 
-  it('only attaches a live Herdr terminal when the Home still reports a retired Session active', async () => {
+  it('opens a preserved Herdr pane after applying the current Session key copy', async () => {
     await withTempDir('rotated-herdr-live-', async dir => {
       const t = await signedInTerminal(dir);
       await withHerdrApi(async api => {
@@ -235,8 +229,10 @@ describe('Sessions written before two recovery-key replacements, listed, picked 
         await expect(attach('live')).resolves.toBeUndefined();
         expect(api.requests.filter(({ method }) => method === 'pane.focus')).toHaveLength(1);
         api.requests.length = 0;
-        await expect(attach('stale')).rejects.toMatchObject({ code: 'session_key_retired' });
-        expect(api.requests.filter(({ method }) => method === 'pane.get' || method === 'pane.focus')).toEqual([]);
+        await expect.soft(attach('stale')).resolves.toBeUndefined();
+        expect.soft(api.requests.filter(({ method }) => method === 'pane.get' || method === 'pane.focus').map(({ method }) => method))
+          .toEqual(['pane.get', 'pane.focus']);
+        expect(t.home.state.sessionKeyRefreshes.map(row => row.sessionId)).toContain('stale');
       });
     });
   });
@@ -247,8 +243,23 @@ describe('Sessions written before two recovery-key replacements, listed, picked 
       const { id, recoveryHolder } = await t.readReleasedLegacyRow();
       expect.soft(await t.list(false, recoveryHolder)).toEqual({ value: [[id, 'Released legacy Session']], historyReads: 1 });
       expect(await t.list(true, recoveryHolder)).toEqual({ value: [], historyReads: 1 });
-      expect(await t.resume(id, recoveryHolder)).toEqual({ error: new Error(RETIRED_SESSION_KEY_REASON), historyReads: 1 });
+      expect(await t.resume(id, recoveryHolder)).toEqual({ error: new Error('Session encryption material is unavailable.'), historyReads: 1 });
       expect(t.launches).toEqual([]);
+    });
+  });
+
+  it('refuses to open a Session when the Home supplies no history', async () => {
+    await withTempDir('resume-no-history-', async dir => {
+      const t = await signedInTerminal(dir);
+      await t.store({ id: 'older', writer: t.original, title: 'Older' });
+      t.home.state.historyStatus = 404;
+
+      expect(await t.resume('older')).toEqual({
+        error: new Error('Failed to decrypt session metadata. Reconnect your terminal and try again.'),
+        historyReads: 1,
+      });
+      expect(t.launches).toEqual([]);
+      expect(t.home.state.sessionKeyRefreshes).toEqual([]);
     });
   });
 

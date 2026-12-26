@@ -15,6 +15,7 @@ import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import type { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
 import type { fetchSessionById, RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadataView, resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openEncryptedSessionForWrite } from '@/session/services/resolveSessionTransportContext';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -22,7 +23,7 @@ import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/me
 import type { SessionProviderCliAttachPrepareRequestV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveInheritedHerdrRuntime } from '@/terminal/runtime/inheritedHerdrRuntime';
-import { buildAttachSessionMetadata, readTerminalRestorationCustodyRefusal } from '@/session/attach/evaluateCliSessionAttachEligibility';
+import { buildAttachSessionMetadata } from '@/session/attach/evaluateCliSessionAttachEligibility';
 import { resolveCliSessionAttachBackendId } from '@/session/attach/resolveCliSessionAttachBackendId';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
@@ -305,23 +306,30 @@ async function resolveAttachContext(
   const accountEncryptionCurrentness = await getAccountEncryptionCurrentnessFn(credentials);
   const session = rawSession;
   const read = { credentials, rawSession: session, accountEncryptionMode: accountEncryptionCurrentness.mode };
-  const openMetadata = async (lease: ResourceDataKeyHistory) => {
-    const metadata = tryDecryptSessionOwnerMetadataViewFn(read);
-    // An injected opener is the caller's answer (resume hands over what its own lease opened).
-    if (metadata || deps.tryDecryptSessionOwnerMetadataViewFn) return metadata;
-    // A Session written before a recovery-key replacement reads the command's history once.
-    const predecessorHistory = await readSessionRowsPredecessorHistory({ ...read, rows: [session], history: lease });
-    return predecessorHistory ? tryDecryptSessionOwnerMetadataViewFn({ ...read, predecessorHistory }) : null;
+  const openForAttach = async (lease: ResourceDataKeyHistory) => {
+    let metadata = tryDecryptSessionOwnerMetadataViewFn(read);
+    // Resume hands over the row and owner view already opened with its lease.
+    if (deps.tryDecryptSessionOwnerMetadataViewFn) return { metadata, rawSession: session };
+    if (!metadata) {
+      const predecessorHistory = await readSessionRowsPredecessorHistory({ ...read, rows: [session], history: lease });
+      if (predecessorHistory) metadata = tryDecryptSessionOwnerMetadataViewFn({ ...read, predecessorHistory });
+    }
+    if (!metadata || resolveSessionStoredContentEncryptionMode(session) === 'plain') return { metadata, rawSession: session };
+    const prepared = await openEncryptedSessionForWrite({
+      credentials, rawSession: session, accountEncryptionCurrentness, history: lease,
+    });
+    return { metadata, rawSession: prepared.rawSession };
   };
-  const metadata = history ? await openMetadata(history)
-    : await withCliReadRecoveryHistory({ credentials, admittedCurrentness: accountEncryptionCurrentness }, openMetadata);
+  const opened = history ? await openForAttach(history)
+    : await withCliReadRecoveryHistory({ credentials, admittedCurrentness: accountEncryptionCurrentness }, openForAttach);
+  const { metadata } = opened;
   const agentId = metadata ? resolveAgentIdFromSessionMetadata(metadata) : null;
   return {
     sessionId: rawSession.id,
     metadata,
     agentId,
     credentials,
-    rawSession,
+    rawSession: opened.rawSession,
     accountEncryptionCurrentness,
   };
 }
@@ -543,17 +551,16 @@ export async function handleAttachCommand(
       return;
     }
 
-    // Eligibility already admitted inactive Herdr candidates for restoration.
-    const activeSession = context.rawSession.active === true;
-    const runSessionHerdrAttach: typeof runHerdrAttach = activeSession
-      ? attach => runHerdrAttachFn({
-        ...attach,
-        assertRestorationAllowed: () => {
-          const refusal = readTerminalRestorationCustodyRefusal(context.credentials, context.rawSession);
-          if (refusal) throw Object.assign(new Error(refusal.reason), { code: refusal.reasonCode });
-        },
-      })
-      : runHerdrAttachFn;
+    const getRestorationEncryption = () => {
+      if (resolveSessionStoredContentEncryptionMode(context.rawSession) === 'plain') return { mode: 'plain' as const, ctx: null };
+      const ctx = resolveSessionEncryptionContextFromCredentials(context.credentials, context.rawSession);
+      if (!ctx) throw new Error('Session encryption context is unavailable for terminal restoration.');
+      return { mode: 'e2ee' as const, ctx };
+    };
+    const runSessionHerdrAttach: typeof runHerdrAttach = attach => {
+      if (context.rawSession.active !== true) getRestorationEncryption();
+      return runHerdrAttachFn({ ...attach, assertRestorationAllowed: getRestorationEncryption });
+    };
     const currentOwnerMetadata = createSessionOwnerMetadataV1({ metadata: context.metadata }, 'stored');
     const currentLocalControl = currentOwnerMetadata.ok
       ? currentOwnerMetadata.ownerMetadata.runtime?.agentRuntimeCapabilitiesV1?.localControl : null;
@@ -567,13 +574,7 @@ export async function handleAttachCommand(
     // A positively absent controller cannot service the managed Switch below.
     if (recordedTerminal.success && recordedTerminal.data.mode === 'herdr'
       && recorded?.paneId?.trim() && runnerPresence?.state === 'runner_absent') {
-      if (activeSession) {
-        const refusal = readTerminalRestorationCustodyRefusal(context.credentials, context.rawSession);
-        if (refusal) {
-          console.error(fail(refusal.reason));
-          process.exit(1);
-        }
-      }
+      getRestorationEncryption();
       const exitCode = await runTerminalHostAttach({ sessionId: resolvedSessionId, terminal: recordedTerminal.data,
         refreshRemoteControl: shouldRefreshRemoteControlOnAttach(context.metadata) },
       { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn, runPtyAttachFn });
@@ -598,16 +599,14 @@ export async function handleAttachCommand(
         const identity = agentId ? resolveAgentNativeResumeIdentityFromSessionMetadata(agentId, context.metadata) : null;
         const backendId = eligibility.attachStrategy === 'provider_attach' ? eligibility.backendId : resolveCliSessionAttachBackendId(context.metadata);
         if (!identity || !agentId || !backendId) throw new Error('The current native conversation is unavailable for managed attachment.');
-        const mode = resolveSessionStoredContentEncryptionMode(context.rawSession);
-        const ctx = resolveSessionEncryptionContextFromCredentials(context.credentials, context.rawSession);
-        if (mode === 'e2ee' && !ctx) throw new Error('Session encryption context is unavailable for terminal restoration.');
+        const encryption = getRestorationEncryption();
         if (!context.metadata) throw new Error('The current Session metadata is unavailable for managed attachment.');
         const code = await runProviderAttachFn({ agentId, backendId, sessionId: resolvedSessionId,
           metadata: buildAttachSessionMetadata(context.metadata), managedObservation: { providerSessionId: identity.vendorResumeId,
             herdr: { ...recorded, paneId: recorded.paneId, terminalId: inherited.herdrTerminalId },
             observe: async request => (await import('@/session/transport/rpc/sessionRpc')).callSessionRpc({ token: context.credentials.token, sessionId: resolvedSessionId,
               method: SESSION_RPC_METHODS.SESSION_PROVIDER_CLI_ATTACH_PREPARE, request,
-              ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx: ctx! }),
+              ...encryption,
             }),
           } });
         if (!isAttachSuccess(code)) process.exit(typeof code === 'number' ? code : 1);
@@ -628,13 +627,11 @@ export async function handleAttachCommand(
     }
 
     const restoreManagedTerminal = async (expectedTerminal?: NonNullable<TerminalAttachmentInfo['terminal']>) => {
-      const mode = resolveSessionStoredContentEncryptionMode(context.rawSession);
-      const ctx = resolveSessionEncryptionContextFromCredentials(context.credentials, context.rawSession);
-      if (mode === 'e2ee' && !ctx) throw new Error('Session encryption context is unavailable for terminal restoration.');
+      const encryption = getRestorationEncryption();
       const { callSessionRpc } = await import('@/session/transport/rpc/sessionRpc');
       const restored = await callSessionRpc({ token: context.credentials.token, sessionId: resolvedSessionId,
         method: 'switch', request: { to: 'local' },
-        ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx: ctx! }),
+        ...encryption,
       });
       if (restored !== true) throw new Error('The managed terminal could not be restored.');
       const current = await readTerminalHostAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId: resolvedSessionId });

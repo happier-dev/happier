@@ -10,7 +10,7 @@ import {
 import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
-import { readSessionRowsPredecessorHistory, RETIRED_SESSION_KEY_REASON } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionRowsPredecessorHistory } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { fetchSessionsPage, RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import { compactHomePath } from '@/ui/format/styles';
 import type { SessionActionSelectorRow } from '@/ui/ink/SessionActionSelector';
@@ -89,7 +89,6 @@ type ResumeIneligibilityCategory =
   | 'vendor_resume_not_supported'
   | 'vendor_resume_id_missing'
   | 'experimental_disabled'
-  | 'session_key_retired'
   | 'path_unknown'
   | 'unknown';
 
@@ -104,8 +103,6 @@ function classifyResumeIneligibility(rowModel: CliSessionRowModel): ResumeInelig
     case 'experimental_disabled':
     case 'backend_disabled_by_account_settings':
       return 'experimental_disabled';
-    case 'session_key_retired':
-      return 'session_key_retired';
     default:
       return 'unknown';
   }
@@ -121,8 +118,6 @@ function shortReasonForResume(category: ResumeIneligibilityCategory): string {
       return 'resume disabled in settings';
     case 'path_unknown':
       return 'working directory missing';
-    case 'session_key_retired':
-      return 'read-only; fork it to continue';
     default:
       return 'cannot be resumed';
   }
@@ -138,8 +133,6 @@ function fullReasonForResume(category: ResumeIneligibilityCategory): string {
       return 'Resume is disabled by your account settings.';
     case 'path_unknown':
       return 'This session has no working directory recorded; CLI resume needs one.';
-    case 'session_key_retired':
-      return RETIRED_SESSION_KEY_REASON;
     default:
       return 'This session cannot be resumed from this CLI.';
   }

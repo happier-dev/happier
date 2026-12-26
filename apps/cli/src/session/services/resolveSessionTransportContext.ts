@@ -15,7 +15,7 @@ import {
     isAccountEncryptionCurrentnessRouteAbsent,
     readPlainBearerToken,
 } from '@/api/client/accountEncryptionCurrentness';
-import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
+import { assertAccountContentKeysAvailable, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readCliAccountPredecessorHistory } from '@/api/client/accountKvJsonTransport';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -396,26 +396,12 @@ export async function resolveSessionTransportContext(
     let servedSession = rawSession;
     let ownerMetadata: Record<string, unknown> | null = null;
     try {
-        ctx = await openSessionEncryptionContextFromCredentials(params.credentials, rawSession, undefined, readOnly ? history : undefined);
-        if (!ctx && !readOnly && history && isOwnServedSession(rawSession) && typeof rawSession.dataEncryptionKey === 'string') {
-            const dataEncryptionKey = await refreshOwnSessionDataKey({ credentials: params.credentials, sessionId: resolved.sessionId,
-                session: rawSession, history, ...(params.signal ? { signal: params.signal } : {}) });
-            if (dataEncryptionKey) {
-                servedSession = { ...rawSession, dataEncryptionKey };
-                ctx = await openSessionEncryptionContextFromCredentials(params.credentials, servedSession);
-            }
-        }
-        if (ctx && !readOnly && history && accountEncryptionCurrentness && isOwnServedSession(servedSession)) {
-            try {
-                const ownerFields = await refreshOwnSessionOwnerMetadata({ credentials: params.credentials, sessionId: resolved.sessionId,
-                    accountEncryptionCurrentness, rawSession: servedSession, ctx, history, ...(params.signal ? { signal: params.signal } : {}) });
-                if (ownerFields) servedSession = { ...servedSession, ...ownerFields };
-            } catch (error) {
-                params.signal?.throwIfAborted();
-                // Many writes need only the Session key; one that needs the owner's metadata still refuses.
-                logger.infoFile('[SessionTransport] owner_metadata_refresh_failed', { sessionId: resolved.sessionId,
-                    code: error instanceof Error && 'code' in error ? error.code : undefined });
-            }
+        if (readOnly) {
+            ctx = await openSessionEncryptionContextFromCredentials(params.credentials, rawSession, undefined, history);
+        } else {
+            ({ ctx, rawSession: servedSession } = await openEncryptedSessionForWrite({
+                credentials: params.credentials, rawSession, accountEncryptionCurrentness, history, signal: params.signal,
+            }));
         }
         if (ctx && readHistoryView) {
             ownerMetadata = await readSessionOwnerMetadataViewFromOpenedContent({
@@ -444,6 +430,42 @@ export async function resolveSessionTransportContext(
         ctx,
         mode,
     };
+}
+
+/** Open current write custody, applying the owner's recovery copies when the command has a history lease. */
+export async function openEncryptedSessionForWrite(params: Readonly<{
+    credentials: StoredCredentials;
+    rawSession: RawSessionRecord;
+    accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse | null;
+    history?: ResourceDataKeyHistory;
+    signal?: AbortSignal;
+}>): Promise<Readonly<{ rawSession: RawSessionRecord; ctx: SessionEncryptionContext | null }>> {
+    const { credentials, accountEncryptionCurrentness, history, signal } = params;
+    let { rawSession } = params;
+    let ctx = await openSessionEncryptionContextFromCredentials(credentials, rawSession);
+    if (!history || !isOwnServedSession(rawSession)) return { rawSession, ctx };
+
+    if (!ctx && typeof rawSession.dataEncryptionKey === 'string') {
+        const dataEncryptionKey = await refreshOwnSessionDataKey({ credentials, sessionId: rawSession.id, session: rawSession, history, signal });
+        if (dataEncryptionKey) {
+            rawSession = { ...rawSession, dataEncryptionKey };
+            ctx = await openSessionEncryptionContextFromCredentials(credentials, rawSession);
+        }
+    }
+    if (ctx && accountEncryptionCurrentness) {
+        try {
+            const ownerFields = await refreshOwnSessionOwnerMetadata({
+                credentials, sessionId: rawSession.id, accountEncryptionCurrentness, rawSession, ctx, history, signal,
+            });
+            if (ownerFields) rawSession = { ...rawSession, ...ownerFields };
+        } catch (error) {
+            signal?.throwIfAborted();
+            // Many writes need only the Session key; one that needs the owner's metadata still refuses.
+            logger.infoFile('[SessionTransport] owner_metadata_refresh_failed', { sessionId: rawSession.id,
+                code: error instanceof Error && 'code' in error ? error.code : undefined });
+        }
+    }
+    return { rawSession, ctx };
 }
 
 /**

@@ -16,10 +16,10 @@ import { fetchSessionById, fetchSessionsPage, type RawSessionRecord } from '@/se
 import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
 import {
   readSessionRowsPredecessorHistory,
-  RETIRED_SESSION_KEY_REASON,
-  resolveSessionEncryptionContextFromCredentials,
+  resolveSessionStoredContentEncryptionMode,
   tryDecryptSessionOwnerMetadataView,
 } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openEncryptedSessionForWrite } from '@/session/services/resolveSessionTransportContext';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { encodeBase64 } from '@/api/encryption';
@@ -277,10 +277,15 @@ export async function handleResumeCommand(
       contributionRegistry,
       ...(predecessorHistory ? { predecessorHistory } : {}),
     });
-    const retiredKey = !rowModel.vendorResume.eligible && rowModel.vendorResume.reasonCode === 'session_key_retired';
+    const prepareWrite = () => resolveSessionStoredContentEncryptionMode(rawSession) === 'plain'
+      ? Promise.resolve({ rawSession, ctx: null })
+      : openEncryptedSessionForWrite({ credentials, rawSession, accountEncryptionCurrentness, history });
+    const prepareHandoff = async () => {
+      if (!sessionMetadata) return rawSession;
+      return (await prepareWrite()).rawSession;
+    };
     if (background) {
-      if (retiredKey) throw new Error(RETIRED_SESSION_KEY_REASON);
-      return { kind: 'background' as const, rawSession, rowModel };
+      return { kind: 'background' as const, rawSession: await prepareHandoff(), rowModel };
     }
 
     const savedTerminal = SessionTerminalMetadataSchema.safeParse(sessionMetadata?.terminal);
@@ -297,7 +302,7 @@ export async function handleResumeCommand(
       && (await probeSessionRunnerPresence({ sessionId: rawSession.id, trackedSessions: [] })).state === 'runner_absent';
     const currentMachine = { currentMachineId: await (deps?.attachDeps?.readActiveMachineIdFn ?? readActiveMachineId)(), currentMachineHost: hostname() };
     let openRestorationCandidate = false;
-    if (!retiredKey && rowModel.active !== true && !resumeInInheritedHerdrPane) {
+    if (rowModel.active !== true && !resumeInInheritedHerdrPane) {
       const eligibility = await getSessionHostBridge().evaluateAttachEligibility({
         credentials, rawSession, accountEncryptionMode,
         ...currentMachine,
@@ -311,16 +316,14 @@ export async function handleResumeCommand(
       openRestorationCandidate = eligibility.eligible && eligibility.attachStrategy === 'terminal_host';
     }
     if ((rowModel.active === true || openRestorationCandidate) && !resumeInInheritedHerdrPane) {
-      return { kind: 'attach' as const, rawSession, metadata: sessionMetadata };
+      return { kind: 'attach' as const, rawSession: await prepareHandoff(), metadata: sessionMetadata };
     }
-
-    if (retiredKey) throw new Error(RETIRED_SESSION_KEY_REASON);
 
     // The Agent of a Session in a managed target runs there, never in this terminal.
     const recipe = readSessionCreationCorrespondence(sessionMetadata)?.recipe;
-    if (recipe && readRetainedSessionPlacement(recipe, rowModel.path ?? '')) return { kind: 'background' as const, rawSession, rowModel };
+    if (recipe && readRetainedSessionPlacement(recipe, rowModel.path ?? '')) return { kind: 'background' as const, rawSession: await prepareHandoff(), rowModel };
     // Nor does one that runs on another computer, the person's own or somebody else's.
-    if (runsOnAnotherComputer(rowModel, currentMachine)) return { kind: 'background' as const, rawSession, rowModel };
+    if (runsOnAnotherComputer(rowModel, currentMachine)) return { kind: 'background' as const, rawSession: await prepareHandoff(), rowModel };
 
     const directory = rowModel.path;
     if (!directory) {
@@ -343,11 +346,18 @@ export async function handleResumeCommand(
 
     const vendorResume = rowModel.vendorResume;
     if (!vendorResume.eligible) {
+      if (vendorResume.reasonCode === 'encryption_material_unavailable') throw new Error('Session encryption material is unavailable.');
       throw new Error(`Session is not vendor-resumable (${vendorResume.reasonCode}).`);
     }
 
-    return { kind: 'launch' as const, rawSession, metadataRecord, providerResume, configuredAcpBackendId, directory,
-      inferredAgentId, vendorResumeId: vendorResume.vendorResumeId, encryptionMode: rowModel.encryptionMode };
+    const prepared = await prepareWrite();
+    const ctx = prepared.ctx;
+    if (rowModel.encryptionMode === 'e2ee' && !ctx) throw new Error('Session encryption material is unavailable.');
+    const payload = ctx ? { v: 2 as const, encryptionMode: 'e2ee' as const,
+      encryptionKeyBase64: encodeBase64(ctx.encryptionKey, 'base64'), encryptionVariant: ctx.encryptionVariant }
+      : { v: 2 as const, encryptionMode: 'plain' as const };
+    return { kind: 'launch' as const, rawSession: prepared.rawSession, metadataRecord, providerResume,
+      configuredAcpBackendId, directory, inferredAgentId, vendorResumeId: vendorResume.vendorResumeId, payload };
   });
   if (!plan) return;
   const { rawSession } = plan;
@@ -385,21 +395,7 @@ export async function handleResumeCommand(
   } = plan.providerResume;
   const attach = await createSessionAttachFile({
     happySessionId: rawSession.id,
-    payload: plan.encryptionMode === 'plain'
-      ? { v: 2, encryptionMode: 'plain' }
-      : (() => {
-        // The Agent writes with this key, so only current custody may open it.
-        const ctx = resolveSessionEncryptionContextFromCredentials(credentials, rawSession);
-        if (!ctx) {
-          throw new Error('Session encryption material is unavailable.');
-        }
-        return {
-          v: 2 as const,
-          encryptionMode: 'e2ee' as const,
-          encryptionKeyBase64: encodeBase64(ctx.encryptionKey, 'base64'),
-          encryptionVariant: ctx.encryptionVariant,
-        };
-      })(),
+    payload: plan.payload,
   });
 
   try {

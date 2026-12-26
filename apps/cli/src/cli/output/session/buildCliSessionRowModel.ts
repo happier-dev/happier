@@ -11,6 +11,7 @@ import type { AccountSettings, AccountEncryptionCurrentnessResponse } from '@hap
 
 import { compareMachineHosts } from '@happier-dev/protocol/machines/host/normalizeMachineHost';
 
+import { isOwnServedSession } from '@/api/session/refreshOwnSessionDataKey';
 import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { currentCustodyOpensSessionKey, tryDecryptSessionPresentationMetadataView, type openSessionForRead } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -24,7 +25,7 @@ import { resolveEngineRuntimeContribution } from '@/agent/runtime/registry/engin
  */
 export const UNKNOWN_CLI_SESSION_AGENT_LABEL = 'unknown';
 
-type CliSessionResumeEligibility = VendorResumeEligibility | Readonly<{ eligible: false; reasonCode: 'session_key_retired' }>;
+type CliSessionResumeEligibility = VendorResumeEligibility | Readonly<{ eligible: false; reasonCode: 'encryption_material_unavailable' }>;
 
 export type CliSessionRowModel = Readonly<{
   id: string;
@@ -258,13 +259,13 @@ export function buildCliSessionRowModel(params: Readonly<{
     : { eligible: false, reasonCode: 'agent_unsupported' };
   const encryptionMode: 'plain' | 'e2ee' = raw.encryptionMode === 'plain' ? 'plain' : 'e2ee';
   const nativeResume = pluginVendorResume ?? builtInVendorResume;
-  // Continuing writes with the Session's key, and a key only the recovery history opens must never write again.
-  const usesRetiredKey = params.opened
+  // A legacy null-DEK has no separate key to refresh. Only the owner can refresh a wrapped Session key.
+  const needsPredecessorKey = nativeResume.eligible && (params.opened
     ? params.opened.keyCustody === 'predecessor'
-    : nativeResume.eligible && !!params.predecessorHistory && encryptionMode === 'e2ee'
-      && !currentCustodyOpensSessionKey(params.credentials, raw);
-  const vendorResume: CliSessionResumeEligibility = nativeResume.eligible && usesRetiredKey
-    ? { eligible: false, reasonCode: 'session_key_retired' } : nativeResume;
+    : !!params.predecessorHistory && encryptionMode === 'e2ee' && !currentCustodyOpensSessionKey(params.credentials, raw));
+  const vendorResume: CliSessionResumeEligibility = needsPredecessorKey
+    && (typeof raw.dataEncryptionKey !== 'string' || !isOwnServedSession(raw))
+    ? { eligible: false, reasonCode: 'encryption_material_unavailable' } : nativeResume;
 
   return {
     id,

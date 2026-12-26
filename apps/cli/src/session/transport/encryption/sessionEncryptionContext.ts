@@ -649,10 +649,7 @@ export async function readSessionRowsPredecessorHistory(params: Readonly<{
   return await history.read() ?? undefined;
 }
 
-export const RETIRED_SESSION_KEY_REASON =
-  'This session was written before your recovery key was replaced, so it can only be read. Fork it to continue in a new session.';
-
-/** Whether this sign-in's current keys open a Session's own key. One only the recovery history opens is read, never written. */
+/** Whether this sign-in's current keys open a Session's own key. */
 export function currentCustodyOpensSessionKey(credentials: StoredCredentials, rawSession: SessionEncryptionContextSource): boolean {
   try {
     return resolveSessionEncryptionContext(credentials, rawSession).ctx !== null;
