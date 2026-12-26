@@ -137,6 +137,13 @@ export function captureWorkflowTriggerSnapshot(
         ...(maxActiveRuns === undefined ? {} : { maxActiveRuns }) };
 }
 
+/** The saved set runs on a computer, but the last one it had is gone. */
+export function hasNoAssignedComputer(set: WorkflowTriggerSetV1 | null): boolean {
+    const workspace = set?.context?.workspace;
+    return set?.executionPlacement === 'machine' && set.placements?.length === 0
+        && workspace !== undefined && workspace.sessionPlacement === undefined && set.context?.presetTarget === undefined;
+}
+
 function readTriggerPlace(project: WorkflowRunsOnTargetV1) {
     const { machineId = null, directory, sessionPlacement } = resolveWorkflowProjectTargetMachineV1(project);
     // A plain Machine choice says no more than the Machine id beside it.

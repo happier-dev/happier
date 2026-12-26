@@ -6,6 +6,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 
 import { useAccountWorkflowEditor } from './useAccountWorkflowEditor';
+import { hasNoAssignedComputer } from './workflowTriggerDraft';
 
 /** The Workflow is switched off as a whole, so none of its triggers starts it. */
 export function TriggerSetOffCard(props: Readonly<{
@@ -18,10 +19,7 @@ export function TriggerSetOffCard(props: Readonly<{
     const read = React.useMemo(() => ({ sets: [set], retry: onRetry, attachedPage: undefined }), [set, onRetry]);
     const editor = useAccountWorkflowEditor({ read, titlesEnabled: false,
         ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }) });
-    const workspace = set.context?.workspace;
-    const missingAssignedComputer = set.executionPlacement === 'machine' && set.placements?.length === 0
-        && workspace !== undefined && workspace.sessionPlacement === undefined && set.context?.presetTarget === undefined
-        && set.triggers.some(trigger => trigger.kind === 'schedule');
+    const missingAssignedComputer = hasNoAssignedComputer(set) && set.triggers.some(trigger => trigger.kind === 'schedule');
     return <SurfaceStateCard testID={props.testID} size="line" lineLayout="cause" kind="unavailable"
         title={t('workflows.destination.off')}
         reason={t(missingAssignedComputer ? 'workflows.problem.automationAssignmentRequired' : 'automations.list.noNextRun')}

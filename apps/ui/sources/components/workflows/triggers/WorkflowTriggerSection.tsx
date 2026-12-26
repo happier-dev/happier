@@ -74,6 +74,7 @@ import type { WorkflowEditorReadable } from '../editor/workflowEditorDraftStore'
 import { useWorkflowRunVisibility } from '../run/useWorkflowRunVisibility';
 import {
     editWorkflowTriggerDraft,
+    hasNoAssignedComputer,
     isSameWorkflowTriggerPlace,
     isWorkflowTriggerDraftDirty,
     projectWorkflowTriggerRows,
@@ -331,10 +332,12 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const lifetimeSessionId = sessionContext?.subject.sessionId ?? props.set?.scopeSessionId ?? undefined;
     // One Runs on per trigger set: a pending change, the set's, or the editor's Where for a new set.
     const deploymentEnvironment = props.set?.deploymentEnvironment;
+    // The editor's Where never reaches a saved set by itself, so a set without a computer asks for one.
+    const needsComputer = props.draft.context?.project === undefined && hasNoAssignedComputer(props.set);
     const runsOn = deploymentEnvironment
         ? props.set?.project ?? null
-        : props.draft.context?.project ?? props.set?.project ?? props.whereTarget;
-    const runsOnDiffers = props.set?.executionPlacement === 'cloud' || (runsOn !== null
+        : props.draft.context?.project ?? props.set?.project ?? (needsComputer ? null : props.whereTarget);
+    const runsOnDiffers = props.set?.executionPlacement === 'cloud' || needsComputer || (runsOn !== null
         && (props.whereTarget === null || !isSameWorkflowTriggerPlace(runsOn, props.whereTarget)));
     const custody = useTriggerPresetCustody({
         accountLifetime: props.accountLifetime,

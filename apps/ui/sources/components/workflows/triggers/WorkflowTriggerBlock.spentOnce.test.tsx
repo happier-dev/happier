@@ -74,6 +74,28 @@ it.each([
   }
 });
 
+it('offers a computer for a schedule whose only computer was removed, though the Workflow has a new default', async () => {
+  const next = { machineId: 'next', directory: '/workspace' };
+  const saved = WorkflowTriggerSetV1Schema.parse({
+    automationId: 'schedule', revision: 1, enabled: false, health: 'available',
+    executionPlacement: 'machine', placements: [],
+    context: { workspace: { directory: '/workspace' }, executionTarget: { kind: 'session' } },
+    triggers: [{ ...daily, id: 'daily', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+      nextRunAt: null, remainingOccurrences: null, triggerDefinitionEnvelope: null }],
+  });
+  const onChangeDraft = vi.fn();
+  const screen = await renderScreen(<WorkflowTriggerSection
+    testIDPrefix="moved-schedule" presentation="card" set={saved}
+    status="ready" draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={onChangeDraft} onRetry={vi.fn()}
+    stepsUnsaved={false} whereTarget={next} whereSummary={null} inputs={[]} />);
+  try {
+    await screen.pressByTestIdAsync('moved-schedule-trigger-runs-on-use-same');
+    expect(onChangeDraft).toHaveBeenLastCalledWith(expect.objectContaining({ context: { project: next } }));
+  } finally {
+    await screen.unmount();
+  }
+});
+
 // The saved trigger as the set read returns it; the block reads only the presenter's result.
 function block(
   trigger: Parameters<typeof presentSpentOnceSchedule>[0],
