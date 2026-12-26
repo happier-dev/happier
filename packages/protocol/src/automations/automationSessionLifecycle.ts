@@ -186,6 +186,28 @@ export const AutomationSessionLifecycleFactsSchema = lazyZodSchema(() => z.stric
 }));
 export type AutomationSessionLifecycleFacts = z.infer<typeof AutomationSessionLifecycleFactsSchema>;
 
+type LifecycleFactPointer = `/${keyof AutomationSessionLifecycleFacts}`;
+const terminalFactFields = ['/changedFiles', '/contextUsagePercent', '/prAction', '/testsFailed'] as const;
+
+export const AUTOMATION_SESSION_LIFECYCLE_EVENT_FACT_FIELDS_V1: Readonly<
+  Record<AutomationSessionLifecycleEvent, readonly LifecycleFactPointer[]>
+> = {
+  parentTurnStarted: [],
+  parentTurnCompleted: terminalFactFields,
+  parentTurnFailed: terminalFactFields,
+  parentTurnCancelled: terminalFactFields,
+  userActionRequired: ['/attentionKind'],
+  sessionStarted: [],
+  sessionArchived: [],
+  contextNearLimit: terminalFactFields,
+  usageLimitOrAuthFailed: terminalFactFields,
+  sessionIdle: ['/idleMinutes'],
+  costThresholdReached: ['/costUsd'],
+  sessionPrUpdated: terminalFactFields,
+  turnTestsFailed: terminalFactFields,
+  planProposed: ['/attentionKind'],
+};
+
 export const AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1: PluginJsonSchemaV2 = lazyDefinition(() =>
   normalizePluginJsonSchema(zodSchemaToJsonSchemaObject(AutomationSessionLifecycleFactsSchema, { target: 'draft-7' })));
 

@@ -8,6 +8,8 @@ import { useAutomationEventFilterDraft } from '@/components/automations/editor/u
 import { readPluginEventAutomationFilterClauses } from '@/components/automations/editor/pluginEventAutomationFilterBuilder';
 import { Text } from '@/components/ui/text/Text';
 import {
+    isSessionLifecycleFilterComplete,
+    readSessionLifecycleFilterOptions,
     readSessionAttentionFilterOptions,
     readSessionAttentionKindFilter,
     readSessionNumericThresholdFilter,
@@ -75,7 +77,10 @@ export function SessionLifecycleFilterFields(props: Readonly<{
 }>) {
     const edited = React.useRef(false);
     const onEdit = React.useCallback(() => { edited.current = true; }, []);
+    const selectableFieldPointers = React.useMemo(() => readSessionLifecycleFilterOptions(props.when),
+        [props.when.kind, props.when.events]);
     const model = useAutomationEventFilterDraft({
+        selectableFieldPointers,
         payloadSchema: AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1,
         initialFilter: props.when.filter,
         reservedField: props.when.kind === 'needsYou' ? SESSION_ATTENTION_KIND_FILTER_POINTER
@@ -196,7 +201,8 @@ export function SessionLifecycleFilterFields(props: Readonly<{
                     })}
                 </View>
             ) : null}
-            <AutomationEventFilterFields model={{ ...model, filterClauses }} labelledBy="host" />
+            <AutomationEventFilterFields model={{ ...model, filterClauses, filterValid: model.filterValid
+                && isSessionLifecycleFilterComplete({ ...props.when, filter: model.filter.value ?? undefined }) }} labelledBy="host" />
         </>
     );
 }

@@ -137,7 +137,7 @@ it('retains a restored multi-kind operand and clears only attention when Any is 
 it('preserves the chip-owned clause when a different filter is changed, and reserves Attention kind for the chips', async () => {
     const attention = { field: '/attentionKind', op: 'eq', value: 'decision' } as const;
     let current: SessionLifecycleWhen = { kind: 'needsYou', filter: { v: 1, all: [
-        attention, { field: '/contextUsagePercent', op: 'gte', value: 80 },
+        attention, { field: '/launchProfileId', op: 'eq', value: 'primary-profile' },
     ] } };
     function Habit() {
         const [when, setWhen] = React.useState<SessionLifecycleWhen>(current);
@@ -147,8 +147,9 @@ it('preserves the chip-owned clause when a different filter is changed, and rese
     const screen = await renderScreen(<Habit />);
     await screen.pressByTestIdAsync('automation-event-filter-clause-persisted-1-field-picker');
     expect(screen.findByTestId('automation-event-filter-clause-persisted-1-field-option-/attentionKind')).toBeNull();
-    await act(async () => screen.findByTestId('automation-event-filter-clause-persisted-1-value')?.props.onChangeText('90'));
-    expect(current.filter).toEqual({ v: 1, all: [attention, { field: '/contextUsagePercent', op: 'gte', value: 90 }] });
+    expect(screen.findByTestId('automation-event-filter-clause-persisted-1-field-option-/contextUsagePercent')).toBeNull();
+    await act(async () => screen.findByTestId('automation-event-filter-clause-persisted-1-value')?.props.onChangeText('secondary-profile'));
+    expect(current.filter).toEqual({ v: 1, all: [attention, { field: '/launchProfileId', op: 'eq', value: 'secondary-profile' }] });
     await act(async () => screen.findByTestId('automation-event-filter-clause-persisted-1-value')?.props.onChangeText(''));
     expect(current).toMatchObject({ filterInvalid: true });
     expect(screen.findHostByTestId('session-lifecycle-attention-kind-decision')?.props['aria-pressed']).toBe(true);
@@ -158,9 +159,9 @@ it('preserves the chip-owned clause when a different filter is changed, and rese
     await screen.pressByTestIdAsync('automation-event-filter-add-clause');
     await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-picker');
     expect(screen.findByTestId('automation-event-filter-clause-draft-0-field-option-/attentionKind')).toBeNull();
-    await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-option-/contextUsagePercent');
-    await act(async () => screen.findByTestId('automation-event-filter-clause-draft-0-value')?.props.onChangeText('90'));
-    expect(current.filter).toEqual({ v: 1, all: [attention, { field: '/contextUsagePercent', op: 'eq', value: 90 }] });
+    expect(screen.findByTestId('automation-event-filter-clause-draft-0-field-option-/launchProfileId')).not.toBeNull();
+    await act(async () => screen.findByTestId('automation-event-filter-clause-draft-0-value')?.props.onChangeText('secondary-profile'));
+    expect(current.filter).toEqual({ v: 1, all: [attention, { field: '/launchProfileId', op: 'eq', value: 'secondary-profile' }] });
 });
 
 it('does not present a custom attention constraint as Any or a single-kind shortcut', async () => {
@@ -181,6 +182,7 @@ it('does not offer a waiting time for a stopped Session, whose event fires once 
     await screen.pressByTestIdAsync('automation-event-filter-add-clause');
     await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-picker');
     const option = (field: string) => screen.findByTestId(`automation-event-filter-clause-draft-0-field-option-${field}`);
-    expect(option('/changedFiles')).not.toBeNull();
+    expect(option('/launchProfileId')).not.toBeNull();
+    expect(option('/changedFiles')).toBeNull();
     expect(option('/idleMinutes')).toBeNull();
 });

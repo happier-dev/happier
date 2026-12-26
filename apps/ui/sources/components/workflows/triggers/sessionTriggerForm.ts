@@ -6,6 +6,7 @@ import { SessionInitialTriggerDefinitionV1Schema, type WorkflowTriggerSetV1, typ
 import {
     AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1,
     AUTOMATION_SESSION_LIFECYCLE_ATTENTION_KINDS_V1,
+    AUTOMATION_SESSION_LIFECYCLE_EVENT_FACT_FIELDS_V1,
     type AutomationSessionLifecycleAttentionKind,
     type AutomationSessionLifecycleEvent,
     type AutomationSessionLifecyclePolicy,
@@ -207,6 +208,27 @@ export function buildSessionTriggerWorkflowInputs(params: Readonly<{
 
 const LIFECYCLE_EVENTS = AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1;
 
+export function readSessionLifecycleFilterOptions(when: SessionLifecycleWhen): ReadonlySet<string> {
+    const events = when.events ?? LIFECYCLE_EVENTS[when.kind];
+    return new Set(['/launchProfileId', ...events.flatMap(event => AUTOMATION_SESSION_LIFECYCLE_EVENT_FACT_FIELDS_V1[event])]);
+}
+
+export function isSessionLifecycleFilterComplete(when: SessionLifecycleWhen): boolean {
+    const events = when.events ?? LIFECYCLE_EVENTS[when.kind];
+    const clauses = when.filter?.all ?? [];
+    if (!events.some(event => clauses.every(({ field }) =>
+        field === '/launchProfileId' || AUTOMATION_SESSION_LIFECYCLE_EVENT_FACT_FIELDS_V1[event].some(pointer => pointer === field)))) return false;
+    return events.every(event => {
+        if (event !== 'costThresholdReached' && event !== 'contextNearLimit') return true;
+        return clauses.some(clause => {
+            if (clause.field !== SESSION_LEVEL_FIELDS[event] || (clause.op !== 'gt' && clause.op !== 'gte')) return false;
+            const amount = Number(clause.value);
+            return Number.isFinite(amount) && amount > 0
+                && (event !== 'contextNearLimit' || (clause.op === 'gt' ? amount < 100 : amount <= 100));
+        });
+    });
+}
+
 /** Exact event identity for a When, independent of persisted event ordering. */
 export function matchesSessionLifecycleEvents(
     events: readonly AutomationSessionLifecycleEvent[],
@@ -297,7 +319,7 @@ export function buildTriggerDefinition(params: Readonly<{
             ...(when.deadline === undefined ? {} : { deadline: when.deadline }),
             ...(when.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: when.defaultApprovalProfileId }) };
     }
-    if (when.filterInvalid || when.policyCountDraft !== undefined) return null;
+    if (when.filterInvalid || when.policyCountDraft !== undefined || (enabled && !isSessionLifecycleFilterComplete(when))) return null;
     if (when.kind === 'turnEnds' && when.sourceTurnId !== undefined && when.subject?.kind !== 'session') return null;
     return {
         kind: 'sessionLifecycle',
@@ -327,7 +349,7 @@ export function buildInitialTriggerDefinition(params: Readonly<{
             ...(when.deadline === undefined ? {} : { deadline: when.deadline }),
             ...(when.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: when.defaultApprovalProfileId }) };
     }
-    if (when.filterInvalid || when.policyCountDraft !== undefined) return null;
+    if (when.filterInvalid || when.policyCountDraft !== undefined || (enabled && !isSessionLifecycleFilterComplete(when))) return null;
     if (when.kind === 'turnEnds' && when.sourceTurnId !== undefined) return null;
     return SessionInitialTriggerDefinitionV1Schema.parse({
         kind: 'sessionLifecycle', enabled, events: [...(when.events ?? LIFECYCLE_EVENTS[when.kind])],

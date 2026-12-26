@@ -16,13 +16,16 @@ export function useAutomationEventFilterDraft(params: Readonly<{
     onEdit?: () => void;
     /** A field authored by a host's dedicated control. Existing clauses still validate in the full schema. */
     reservedField?: string;
+    selectableFieldPointers?: ReadonlySet<string>;
 }>) {
     const [filterClauses, setFilterClauses] = React.useState(() => readPluginEventAutomationFilterClauses(params.initialFilter ?? null));
     const nextId = React.useRef(0);
     const payloadBrowser = React.useMemo(() => buildPluginEventAutomationPayloadBrowser(params.payloadSchema), [params.payloadSchema]);
-    const selectableFields = React.useMemo(() => params.reservedField === undefined ? payloadBrowser.fields
-        : payloadBrowser.fields.filter(field => field.pointer !== params.reservedField),
-    [params.reservedField, payloadBrowser.fields]);
+    const { reservedField, selectableFieldPointers } = params;
+    const selectableFields = React.useMemo(() => reservedField === undefined && !selectableFieldPointers ? payloadBrowser.fields
+        : payloadBrowser.fields.filter(field => field.pointer !== reservedField
+            && (selectableFieldPointers?.has(field.pointer) ?? true)),
+    [reservedField, selectableFieldPointers, payloadBrowser.fields]);
     const filter = React.useMemo(() => {
         const drafted = readPluginEventAutomationFilterDraft(filterClauses,
             pointer => payloadBrowser.fields.find(field => field.pointer === pointer)?.scalarKind);

@@ -603,6 +603,19 @@ describe('session trigger form', () => {
         });
     });
 
+    it('requires an enabled level trigger to have an amount, including at Session creation', () => {
+        for (const kind of ['contextNearLimit', 'costThresholdReached'] as const) {
+            for (const build of [buildTriggerDefinition, buildInitialTriggerDefinition]) {
+                expect(build({ when: { kind }, enabled: true, sessionId: 'session' })).toBeNull();
+                expect(build({ when: createDefaultWhen(kind), enabled: true, sessionId: 'session' })).not.toBeNull();
+            }
+        }
+        const when = readTriggerWhen({ kind: 'sessionLifecycle', events: ['userActionRequired'], policy: { kind: 'everyMatch' },
+            filter: { v: 1, all: [{ field: '/contextUsagePercent', op: 'gte', value: 80 }] } });
+        expect(when).toMatchObject({ filter: { all: [{ field: '/contextUsagePercent' }] } });
+        expect(buildTriggerDefinition({ when, enabled: true, sessionId: 'session' })).toBeNull();
+    });
+
     it('starts a level trigger with a level and names it in the row', () => {
         expect(createDefaultWhen('contextNearLimit')).toEqual({ kind: 'contextNearLimit',
             filter: { v: 1, all: [{ field: '/contextUsagePercent', op: 'gte', value: 80 }] } });
@@ -632,15 +645,17 @@ describe('session trigger form', () => {
 
         for (const kind of u2Kinds) {
             const built = buildTriggerDefinition({
-                when: { kind },
+                when: createDefaultWhen(kind),
                 enabled: true,
                 sessionId: null,
             });
+            const defaultWhen = createDefaultWhen(kind);
             expect(built).toEqual({
                 kind: 'sessionLifecycle',
                 enabled: true,
                 events: [kind],
                 policy: { kind: 'everyMatch' },
+                ...('filter' in defaultWhen ? { filter: defaultWhen.filter } : {}),
             });
             const readBack = readTriggerWhen({
                 kind: 'sessionLifecycle',
