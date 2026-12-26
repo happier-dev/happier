@@ -541,13 +541,21 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         const { projectFiles, projectFilesSource } = pool?.sessionPlacement ?? presetPlacement ?? {};
         const preset = { ...(projectFiles ? { projectFiles } : {}), ...(projectFilesSource ? { projectFilesSource } : {}),
             kind: 'preset' as const, homeId: chosen.homeId, presetId: chosen.id };
+        const canUsePresetWithoutMachine = purpose === 'trigger' || purpose === 'workflow';
         const controllerId = chosen.controller?.machineId;
         let projectTarget = target;
         if (controllerId) {
+            if (!serverId || serverId !== chosen.homeId) {
+                Modal.alert(t('common.error'), t('newSession.noMachineSelected'));
+                return;
+            }
             const controller = machines?.find(candidate => candidate.id === controllerId)
                 ?? resolveServerScopedMachine(storage.getState(), serverId, controllerId);
-            if (!controller || !serverId || serverId !== chosen.homeId) {
-                Modal.alert(t('common.error'), t('newSession.noMachineSelected'));
+            if (!controller) {
+                // A delegated preset can place the Run without sharing the controller's folders.
+                if (canUsePresetWithoutMachine && chosen.owner.kind === 'team' && chosen.teamAcquireDelegated === true) {
+                    onChange(workflowCloudProject(preset));
+                } else Modal.alert(t('common.error'), t('newSession.noMachineSelected'));
                 return;
             }
             const ownStatus = controller.isShared || hasUnresolvedRequesterDirectories({ machine: controller })
@@ -559,7 +567,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         }
         if (projectTarget !== null) onChange(setWorkflowProjectSessionPlacement(projectTarget, preset, serverId));
         // The computer is found or made for the Run, so a Workflow needs none of the person's own.
-        else if (purpose === 'trigger' || purpose === 'workflow') onChange(workflowCloudProject(preset));
+        else if (canUsePresetWithoutMachine) onChange(workflowCloudProject(preset));
         else Modal.alert(t('common.error'), t('newSession.noMachineSelected'));
     }, [machines, onChange, pool, presetPlacement, purpose, readOwnStatus, resolveRecentPathsForMachine, serverId, target, workspaceRefs]);
     // The folder this work uses: the one copied to a cloud computer, else the target's own.

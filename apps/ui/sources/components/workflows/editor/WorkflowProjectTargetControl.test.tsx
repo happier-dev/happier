@@ -706,8 +706,16 @@ describe('workflow project target control', () => {
         await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith(target));
     });
 
-    it.each(['trigger', 'workflow'] as const)('keeps a saved cloud preset the moment it is chosen for a %s, without a computer and without a second dialog', async (purpose) => {
-        presetRows.push(cloudPreset());
+    it.each([
+        ['trigger', false], ['workflow', false], ['workflow', true],
+    ] as const)('selects a preset for a %s without a visible computer (Team controller: %s)', async (purpose, teamController) => {
+        presetRows.push(teamController ? createPlainManagedMachinePresetFixture({
+            id: 'cloud', homeId: HOME_ID, revision: 1, name: 'Team container',
+            owner: { kind: 'team', teamId: 'team-a' }, teamAcquireDelegated: true,
+            controller: { machineId: 'team-controller', installationId: 'team-installation' },
+            launch: { provider: { pluginId: 'happier.devcontainer', localId: 'devcontainer' },
+                schemaVersion: 1, name: 'Team container', choices: {} },
+        }) : cloudPreset());
         await act(async () => { storage.getState().applyMachines([], true, { sourceServerId: account!.home.id }); });
         const { Modal } = await import('@/modal');
         const show = vi.spyOn(Modal, 'show');
