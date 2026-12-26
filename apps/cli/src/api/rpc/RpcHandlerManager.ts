@@ -1521,6 +1521,7 @@ export class RpcHandlerManager {
                 ? request.actingAccountId : undefined;
             const handlerContext: RpcHandlerContext = Object.freeze({
                 ...(actingAccountId ? { actingAccountId } : {}),
+                ...(source === 'local_session_channel' ? { verifiedLocalPeer: true as const } : {}),
                 ...(source === 'authenticated_home_socket' && isRawSessionSpawnRpcMethodV1(targetMethod)
                     ? { authenticatedHomeSocket: true as const } : {}),
                 ...(localActionContext ? { localActionContext } : {}),

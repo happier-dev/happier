@@ -190,16 +190,17 @@ evidence requires reconnect; policy refusals and inconclusive refresh outcomes
 retain their provenance without declaring the grant invalid.
 
 `KIMI_CONNECTED_ACCOUNT_LAUNCH` feeds the existing native-home engine for Session
-and finite execution. Its private config references the selected current access
-token through `HAPPIER_KIMI_ACCESS_TOKEN`, omits OAuth references and preserves
-shared session state. The selected credential's model response supplies the
+and finite execution. The prepared launch uses the selected access token and
+preserves the configured native session state. The selected credential's model response supplies the
 native catalog. The host retains its context-window sizes for matching models
 reported by the native probe, using the same response that configures the
 native home. An unavailable selected default returns
 `model_selection_required`. Resume checks use the declared session-file catalog.
-Static access expires normally, so a running child can need reconnect/relaunch.
-Actual installed-Node subscription routing remains a release-validation check;
-the fake-process composition does not prove vendor acceptance.
+For dated OAuth sign-ins in a runner-owned home, the runner installs and renews
+the native access-only credential used by models, Moonshot Search, and Moonshot
+Fetch. The Session keeps running after the writer acknowledges the update.
+Older runners, separate OS identities and failed writes use the existing
+between-turn restart. Real vendor acceptance remains a release-validation check.
 
 Native consumers can request Code-key material and its regional Chat/Responses
 or Anthropic base URL from this same service materializer. An OAuth grant or

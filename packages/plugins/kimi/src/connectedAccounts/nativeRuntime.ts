@@ -43,7 +43,7 @@ export function createKimiNativeConnectedAccountRuntime(): ConnectedAccountRunti
     async materializeNative(request, context, options) {
       const native = await readNative(options?.signal ?? context.signal);
       native.credentials.deviceId = await resolveKimiInstallId(context);
-      return materializeKimiCredentials(request, { ...context, credentials: native.reader }, native.credentials.apiBase, options);
+      return materializeKimiCredentials(request, { ...context, credentials: native.reader }, native.credentials.apiBase, options, false);
     },
   };
 }

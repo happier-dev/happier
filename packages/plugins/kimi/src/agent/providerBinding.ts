@@ -1,10 +1,12 @@
 import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isOpenAIResponsesBearerDestinationV1, readAnthropicNativeCredentialOptionV1 } from '@happier-dev/plugin-sdk/providers';
+import { KIMI_ACCESS_TOKEN_ENV, KIMI_ACCESS_TOKEN_EXPIRY_ENV } from '../connectedAccounts/service.js';
 
 export const KIMI_PROVIDER_SECRET_ENV = 'HAPPIER_KIMI_PROVIDER_API_KEY';
 export const KIMI_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
   KIMI_PROVIDER_SECRET_ENV,
-  'HAPPIER_KIMI_ACCESS_TOKEN',
+  KIMI_ACCESS_TOKEN_ENV,
+  KIMI_ACCESS_TOKEN_EXPIRY_ENV,
   'KIMI_API_KEY',
   'MOONSHOT_API_KEY',
   'KIMI_CODE_BASE_URL',

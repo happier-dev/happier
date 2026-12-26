@@ -51,8 +51,8 @@ export async function applyConnectedServiceCredentialUpdate(input: Readonly<{
     activeProfileId: string;
     generation: number | null;
   }>): Promise<Readonly<{ ok: true; action?: string }> | Readonly<{ ok: false; errorCode: string; diagnostics?: unknown }>>;
-  /** The Agent declared that its live runtime refreshes this account's credential itself. */
-  runtimeOwnsRefreshedCredential?(tracked: TrackedSession): Promise<boolean>;
+  runtimeOwnsRefreshedCredential?(tracked: TrackedSession, serviceId: ConnectedAccountServiceKey):
+    Promise<'self_managed' | 'hot_applied' | 'restart'>;
 }>): Promise<CredentialUpdateResult> {
   input.signal?.throwIfAborted();
   const sessionId = input.sessionId.trim();
@@ -72,9 +72,9 @@ export async function applyConnectedServiceCredentialUpdate(input: Readonly<{
         : selection?.profileId ?? state.binding.profileId) !== input.profileId) {
       return { status: 'unchanged' };
     }
-    // The runner already uses this account and keeps its own credential current;
-    // restarting it for the host's copy would only interrupt its work.
-    if (await input.runtimeOwnsRefreshedCredential?.(tracked)) return { status: 'unchanged' };
+    const runtime = await input.runtimeOwnsRefreshedCredential?.(tracked, state.serviceId);
+    if (runtime === 'self_managed') return { status: 'unchanged' };
+    if (runtime === 'hot_applied') return { status: 'hot_applied' };
     const result = await input.applyGeneration({ sessionId, serviceId: state.serviceId,
       groupId: selection?.kind === 'group' ? selection.groupId : null,
       activeProfileId: input.profileId,

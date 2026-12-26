@@ -1,3 +1,4 @@
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { join } from 'node:path';
 import type { AgentAcpRuntimeOptions, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -8,6 +9,8 @@ import { createKimiWireSource } from '../acp/wireSource.js';
 import { projectKimiTerminalEvidence } from '../acp/failures.js';
 import { projectKimiChildTasks, resolveKimiAgentToolName } from '../acp/childTasks.js';
 import { KIMI_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
+import { KIMI_RENEWAL_SERVICE_ID, openKimiRenewedSignIn } from './renewedSignIn.js';
+import { KIMI_ACCESS_TOKEN_ENV, KIMI_ACCESS_TOKEN_EXPIRY_ENV } from '../../connectedAccounts/service.js';
 export { kimiExternalSessionsContribution } from '../externalSessions/contribution.js';
 
 const options: AgentAcpRuntimeOptions = {
@@ -78,7 +81,21 @@ function limitKimiTools({ configuration, launchEnvironment }: Pick<AgentSessionO
 
 export const createKimiAgentRuntime: AgentRuntimeFactory = () => ({
   surfaces: { terminal: KIMI_TERMINAL_CONTRIBUTION },
-  sessions: { open: createAcpConversationOpener(request => ({
-    options: kimiAcpOptions(request), request: { launchEnvironment: limitKimiTools(request) },
-  })) },
+  sessions: { open: createAcpConversationOpener(async (request, context) => {
+    const launchEnvironment = limitKimiTools(request);
+    // Exec projects the selected home into the Agent's OS identity after the factory opens.
+    if (context.session?.services.nativeLaunch?.separateNativeIdentity) {
+      return { options: kimiAcpOptions(request), request: { launchEnvironment } };
+    }
+    const profileId = 'runId' in request ? undefined : request.connectedAccounts?.find(selection =>
+      buildQualifiedPluginContributionKey(selection.account.service) === KIMI_RENEWAL_SERVICE_ID)?.account.accountId;
+    const runtimeAuth = await openKimiRenewedSignIn(launchEnvironment?.values, profileId, context.signal);
+    if (!runtimeAuth) return { options: kimiAcpOptions(request), request: { launchEnvironment } };
+    const { [KIMI_ACCESS_TOKEN_ENV]: _token, [KIMI_ACCESS_TOKEN_EXPIRY_ENV]: _expiry, ...values } = launchEnvironment?.values;
+    return {
+      options: kimiAcpOptions(request),
+      request: { launchEnvironment: { values, unset: [...(launchEnvironment?.unset ?? []), KIMI_ACCESS_TOKEN_ENV, KIMI_ACCESS_TOKEN_EXPIRY_ENV] } },
+      ...('runId' in request ? {} : { overrides: () => ({ runtimeAuth }) }),
+    };
+  }) },
 });

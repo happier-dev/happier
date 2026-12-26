@@ -15,6 +15,8 @@ import { isPermanentRequestStatus } from '@happier-dev/plugin-sdk/http';
 import { fetchKimiQuota } from './quota.js';
 import { requestKimiModels } from './models.js';
 import { KIMI_CODE_API_KEY_ENV, KIMI_CODE_API_BASE_ENV, KIMI_CODE_ANTHROPIC_BASE_ENV, KIMI_SELECTED_CODE_API_KEY_ENV } from './service.js';
+import { KIMI_ACCESS_TOKEN_ENV, KIMI_ACCESS_TOKEN_EXPIRY_ENV, readKimiRenewableAccessToken } from './service.js';
+export { KIMI_ACCESS_TOKEN_ENV } from './service.js';
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -70,7 +72,6 @@ function parseRefreshTokenResponse(value: unknown) {
   return { access_token, refresh_token, expires_in, scope, token_type };
 }
 export const KIMI_OAUTH_CLIENT_ID = '17e5f671-d194-4dfb-9706-5516cb48c098';
-export const KIMI_ACCESS_TOKEN_ENV = 'HAPPIER_KIMI_ACCESS_TOKEN';
 type ReadContext = Parameters<ConnectedAccountRuntime['status']>[0];
 type MaterializationContext = Pick<ReadContext, 'credentials' | 'signal' | 'invokedAtMs'> & { services: Pick<ReadContext['services'], 'http'> };
 const regions = {
@@ -106,19 +107,20 @@ const manualMode = { kind: 'manual', async complete(input, context, options) {
 } } satisfies ConnectedAccountPortableRuntime['authentication']['modes'][string];
 
 export async function materializeKimiCredentials(request: ConnectedAccountMaterializationRequest, context: MaterializationContext, apiBase: string,
-  options?: { signal?: AbortSignal; existingFiles?: Readonly<Record<string, Uint8Array>> }): Promise<ConnectedAccountMaterialization> {
-  const [token, kind, apiKind, deviceId, extraValue] = await Promise.all([
+  options?: { signal?: AbortSignal; existingFiles?: Readonly<Record<string, Uint8Array>> }, selectedAccount = true): Promise<ConnectedAccountMaterialization> {
+  const [token, kind, apiKind, deviceId, expiry, selectedConfig] = await Promise.all([
     context.credentials.get('accessToken', options),
     context.credentials.get('credentialKind', options),
     context.credentials.get('apiKind', options),
     request.kind === 'environment' ? Promise.resolve(null) : context.credentials.get('deviceId', options),
-    request.kind === 'httpHeaders'
+    request.kind === 'httpHeaders' || (request.kind === 'environment' && request.keys.includes(KIMI_ACCESS_TOKEN_EXPIRY_ENV))
       ? context.credentials.get('expiresAtMs', options)
-      : request.kind === 'files' && request.fileIds.includes('config.toml')
-        ? context.credentials.get('nativeConfig', options)
-        : Promise.resolve(null),
+      : Promise.resolve(null),
+    request.kind === 'files' && request.fileIds.includes('config.toml')
+      ? context.credentials.get('nativeConfig', options) : Promise.resolve(null),
   ]);
   if (!token) throw Object.assign(new Error('Kimi credentials are unavailable'), { code: 'kimi_credentials_unavailable' });
+  const renewable = selectedAccount && kind === 'oauth' ? readKimiRenewableAccessToken(token, expiry) : null;
   if (request.kind === 'environment') {
     const codeCredentialRequested = request.keys.some(key => key === KIMI_CODE_API_KEY_ENV || key === KIMI_SELECTED_CODE_API_KEY_ENV);
     const codeEndpointRequested = request.keys.some(key => key === KIMI_CODE_API_BASE_ENV || key === KIMI_CODE_ANTHROPIC_BASE_ENV);
@@ -127,6 +129,7 @@ export async function materializeKimiCredentials(request: ConnectedAccountMateri
     }
     const available: Readonly<Record<string, string>> = {
       [KIMI_ACCESS_TOKEN_ENV]: token,
+      ...(renewable ? { [KIMI_ACCESS_TOKEN_EXPIRY_ENV]: String(renewable.expiresAtMs) } : {}),
       ...(apiKind !== 'platform' ? {
         [KIMI_CODE_API_BASE_ENV]: apiBase,
         [KIMI_CODE_ANTHROPIC_BASE_ENV]: new URL('../', `${apiBase.replace(/\/$/u, '')}/`).href,
@@ -152,7 +155,7 @@ export async function materializeKimiCredentials(request: ConnectedAccountMateri
     const { materializeKimiConfig } = await import('./nativeConfig.js');
     return materializeKimiConfig({
       modelResponse: JSON.parse(new TextDecoder().decode(response.body)), apiBase, accessToken: token,
-      selectedConfig: extraValue, existingConfig: options?.existingFiles?.['config.toml'],
+      selectedConfig, existingConfig: options?.existingFiles?.['config.toml'],
     });
   }
   // The gateway declares the CN origin for both regions; selected facts retain the actual regional base.
@@ -165,7 +168,6 @@ export async function materializeKimiCredentials(request: ConnectedAccountMateri
     else if (name.toLowerCase() === 'x-msh-device-id') { if (deviceId) headers['X-Msh-Device-Id'] = deviceId; }
     else throw new Error('Unsupported Kimi request header');
   }
-  const expiry = extraValue;
   return { kind: 'httpHeaders', headers, facts: { domain: new URL(apiBase).hostname.replace(/^api\./u, ''), apiBase,
     ...(kind ? { credentialKind: kind } : {}), ...(apiKind ? { apiKind } : {}), ...(deviceId ? { deviceId } : {}) }, ...(expiry ? { expiresAt: Number(expiry) } : {}) };
 }

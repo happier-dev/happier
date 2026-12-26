@@ -239,7 +239,9 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         health: { status: 'connected', reconnectRequired: false } });
       expect(harness.mutateCredential).toHaveBeenCalledOnce();
       expect(harness.mutateCredentialHealth).toHaveBeenCalledOnce();
-      expect(onCredentialUpdated).toHaveBeenCalledOnce();
+      expect(onCredentialUpdated.mock.calls).toEqual(entryPoint === 'configuration'
+        ? [[harness.account]]
+        : [[harness.account, { renewal: { credentialRevision: harness.secondRevision, configurationRevision: null } }]]);
       expect(fetch).toHaveBeenCalledOnce();
     },
   );
@@ -1654,7 +1656,8 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         metadata: expect.objectContaining({ kind: 'oauth' }),
       }),
     }));
-    expect(onCredentialUpdated).toHaveBeenCalledWith(novelAccount);
+    expect(onCredentialUpdated).toHaveBeenCalledWith(novelAccount,
+      { renewal: { credentialRevision: revision, configurationRevision: null } });
 
     const persistence: ConnectedAccountDaemonPersistence = {
       profiles: {

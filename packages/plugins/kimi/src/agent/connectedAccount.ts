@@ -1,6 +1,7 @@
 import type { AgentConnectedAccountLaunchContributionV1, AgentConnectedAccountResumeReachabilityInputV1, AgentConnectedAccountSharedStateFileMergeV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { join } from 'node:path';
+import { KIMI_ACCESS_TOKEN_ENV, KIMI_ACCESS_TOKEN_EXPIRY_ENV } from '../connectedAccounts/service.js';
 
 export function resolveKimiConfiguredHome(env: NodeJS.ProcessEnv, cwd?: string): string {
   const { environmentKey, defaultRelativePath } = KIMI_CONNECTED_ACCOUNT_LAUNCH.stateSharingDescriptor.nativeHome;
@@ -28,8 +29,9 @@ const mergeKimiSessionIndex: AgentConnectedAccountSharedStateFileMergeV1 = ({ en
 };
 
 export const KIMI_CONNECTED_ACCOUNT_LAUNCH = {
-  environmentUses: [{ purpose: 'primary', environmentKey: 'HAPPIER_KIMI_ACCESS_TOKEN' }],
-  environmentUnsetUses: ['KIMI_CODE_BASE_URL', 'KIMI_CODE_OAUTH_HOST', 'KIMI_OAUTH_HOST', 'KIMI_API_KEY', 'MOONSHOT_API_KEY']
+  environmentUses: [KIMI_ACCESS_TOKEN_ENV, KIMI_ACCESS_TOKEN_EXPIRY_ENV].map(environmentKey => ({ purpose: 'primary' as const, environmentKey })),
+  environmentUnsetUses: ['KIMI_CODE_BASE_URL', 'KIMI_CODE_OAUTH_HOST', 'KIMI_OAUTH_HOST', 'KIMI_API_KEY', 'MOONSHOT_API_KEY',
+    'KIMI_WEB_SEARCH_BASE_URL', 'KIMI_WEB_SEARCH_API_KEY', 'KIMI_WEB_FETCH_BASE_URL', 'KIMI_WEB_FETCH_API_KEY']
     .map(environmentKey => ({ purpose: 'primary' as const, environmentKey })),
   switchContinuity: { continuityMode: 'restart_shared_state_required',
     supportedTransitions: ['native_to_connected', 'connected_to_native', 'connected_to_connected', 'same_connected_group'] },
@@ -40,7 +42,7 @@ export const KIMI_CONNECTED_ACCOUNT_LAUNCH = {
     state: { supported: true, modes: ['isolated', 'shared'],
       entries: [{ path: 'sessions', mode: 'linked', createIfMissing: 'directory' }, { path: 'session_index.jsonl', mode: 'linked', createIfMissing: 'file' }],
       sharedStatePrivacyRiskAcknowledgementRequired: true, symlinkUnavailableDegradePolicy: 'block_continuity' },
-    authIsolation: { mode: 'materialized_home', secretEntries: ['config.toml'] },
+    authIsolation: { mode: 'materialized_home', secretEntries: ['config.toml', 'credentials'] },
   },
   continuity: { generationApplicationScope: 'per_session_runtime', mergeSharedStateFile: mergeKimiSessionIndex, verifyResumeReachable: verifyResumeReachableKimi },
 } as const satisfies AgentConnectedAccountLaunchContributionV1;

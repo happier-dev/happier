@@ -1,5 +1,8 @@
 import type { ConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildKimiSelectedModelConfig } from './models.js';
+import { KIMI_ACCESS_TOKEN_ENV, KIMI_NATIVE_OAUTH } from './service.js';
+
+const KIMI_NATIVE_TOOLS = { moonshot_search: 'search', moonshot_fetch: 'fetch' } as const;
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -17,10 +20,10 @@ export async function materializeKimiConfig(input: Readonly<{
   const defaultModel = typeof defaultAlias.model === 'string' ? `kimi-code/${defaultAlias.model}` : undefined;
   const catalog = buildKimiSelectedModelConfig(input.modelResponse, input.apiBase, defaultModel);
   const services = record({ ...record(existing.services), ...record(selected.services) });
-  for (const name of ['moonshot_search', 'moonshot_fetch']) {
+  for (const [name, endpoint] of Object.entries(KIMI_NATIVE_TOOLS)) {
     if (!Object.hasOwn(services, name)) continue;
     const { oauth: _oauth, api_key: _apiKey, api_key_env: _env, ...service } = record(services[name]);
-    services[name] = { ...service, base_url: `${input.apiBase}/${name === 'moonshot_search' ? 'search' : 'fetch'}`, api_key: input.accessToken };
+    services[name] = { ...service, base_url: `${input.apiBase}/${endpoint}`, api_key: input.accessToken };
   }
   const config = { ...existing, ...selected, ...catalog, services };
   return {
@@ -29,4 +32,23 @@ export async function materializeKimiConfig(input: Readonly<{
     modelContextWindows: Object.fromEntries(Object.entries(catalog.models)
       .map(([id, model]) => [id, model.max_context_size])),
   };
+}
+
+/** Enable native per-request credential reads without changing model or tool headers. */
+export function configureKimiNativeSignIn(config: Record<string, unknown>, launchToken?: string): Record<string, unknown> | null {
+  const providers = record(config.providers);
+  const model = record(providers['happier:kimi-code']);
+  const oauth = record(model.oauth);
+  const usesOAuth = oauth.storage === KIMI_NATIVE_OAUTH.storage && oauth.key === KIMI_NATIVE_OAUTH.key;
+  if (usesOAuth === (launchToken === undefined) || (!usesOAuth && model.api_key_env !== KIMI_ACCESS_TOKEN_ENV)) return null;
+  const { api_key_env: _modelEnv, api_key: _modelKey, oauth: _modelOAuth, ...modelSettings } = model;
+  const services = { ...record(config.services) };
+  for (const name of Object.keys(KIMI_NATIVE_TOOLS)) {
+    if (!Object.hasOwn(services, name)) continue;
+    const { api_key: _apiKey, api_key_env: _env, oauth: _oauth, ...settings } = record(services[name]);
+    services[name] = launchToken === undefined
+      ? { ...settings, api_key: '', oauth: KIMI_NATIVE_OAUTH } : { ...settings, api_key: launchToken };
+  }
+  const signIn = launchToken === undefined ? { oauth: KIMI_NATIVE_OAUTH } : { api_key_env: KIMI_ACCESS_TOKEN_ENV };
+  return { ...config, providers: { ...providers, 'happier:kimi-code': { ...modelSettings, ...signIn } }, services };
 }

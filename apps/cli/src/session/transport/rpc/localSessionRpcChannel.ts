@@ -1,3 +1,4 @@
+import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
 import { ProtectedSessionLiveSettingsSchema, type SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import type { FeaturesResponse } from '@happier-dev/protocol';
 import { isReviewNewRoundRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -458,6 +459,16 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     authority: minAuthority(packet.callerAuthority === 'present_user' ? 'present_user' : 'account_automation',
       (admittedContext as LocalSessionRpcActionContext).authority === 'present_user' ? 'present_user' : 'account_automation'),
   };
+  if (unscopedPacketMethod === SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_APPLY_GENERATION) {
+    const generation = (packet.params as { authGeneration?: Record<string, unknown> } | undefined)?.authGeneration;
+    if (generation?.kind === RENEWED_ACCESS_TOKEN_AUTH_GENERATION) {
+      if (typeof generation.accessToken !== 'string' || !generation.accessToken || !registered.target.registerTranscriptSecrets) {
+        reply(response, 403, { error: 'Unable to protect the renewed credential', errorCode: 'RPC_FORBIDDEN' });
+        return;
+      }
+      registered.target.registerTranscriptSecrets([generation.accessToken]);
+    }
+  }
   // A caller that disconnects before the reply has the same meaning as a Socket.IO caller cancel.
   const onClose = () => {
     if (!response.writableEnded && typeof packet.requestId === 'string') registered.target.cancelRequest(packet.requestId);

@@ -1,3 +1,4 @@
+import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { z } from 'zod/mini';
@@ -548,9 +549,12 @@ export function registerSessionControlHandlers(
     return { ok: true };
   });
 
-  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_APPLY_GENERATION, async (raw: unknown) => {
+  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_APPLY_GENERATION, async (raw: unknown, context) => {
     const parsed = SessionConnectedServiceAuthApplyGenerationRequestV1Schema.safeParse(raw);
     if (!parsed.success) return invalidInput();
+    if (parsed.data.authGeneration.kind === RENEWED_ACCESS_TOKEN_AUTH_GENERATION && context?.verifiedLocalPeer !== true) {
+      return unsupported(SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_APPLY_GENERATION);
+    }
     if (typeof opts.sessionRuntimeControls?.applyConnectedServiceAuthGeneration !== 'function') {
       return unsupported(SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_APPLY_GENERATION);
     }

@@ -18,10 +18,14 @@ export function writeKimiNativeProcessFixture(directory: string, route: string, 
     let currentModelId = parsed.default_model;
     const configOptions = () => [{ id: 'model', name: 'Model', category: 'model', type: 'select',
       currentValue: currentModelId, options: modelIds.map(value => ({ value, name: value })) }];
+    const modelProvider = () => parsed.providers?.[parsed.models?.[currentModelId]?.provider];
+    const tokenFor = config => config?.oauth
+      ? JSON.parse(readFileSync(join(home, 'credentials', config.oauth.key.split('/').at(-1) + '.json'), 'utf8')).access_token
+      : config?.api_key ?? process.env[config?.api_key_env];
     const captured = {
       home, accessToken: process.env.HAPPIER_KIMI_ACCESS_TOKEN,
       inheritedKey: process.env.KIMI_API_KEY, config,
-      credentialsExist: home ? existsSync(join(home, 'credentials')) : false, requests: [],
+      pid: process.pid, credentialsExist: home ? existsSync(join(home, 'credentials')) : false, requests: [], prompts: [],
     };
     const save = () => writeFileSync(${JSON.stringify(capture)}, JSON.stringify(captured));
     save();
@@ -36,7 +40,7 @@ export function writeKimiNativeProcessFixture(directory: string, route: string, 
         sessionCapabilities: { list: {}, resume: {}, close: {}, delete: {}, fork: {} },
       } };
       if (['session/new', 'session/load', 'session/resume'].includes(request.method)) {
-        if (!process.env.HAPPIER_KIMI_ACCESS_TOKEN) {
+        if (!tokenFor(modelProvider())) {
           process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id,
             error: { code: -32000, message: 'Authentication required' } }) + '\\n');
           continue;
@@ -58,6 +62,11 @@ export function writeKimiNativeProcessFixture(directory: string, route: string, 
         result = { configOptions: configOptions() };
       }
       if (request.method === 'session/prompt') {
+        captured.prompts.push({ sessionId, text: request.params.prompt.find(block => block.type === 'text')?.text, tokens: [
+          tokenFor(modelProvider()),
+          tokenFor(parsed.services?.moonshot_search), tokenFor(parsed.services?.moonshot_fetch),
+        ], headers: [modelProvider(), parsed.services?.moonshot_search, parsed.services?.moonshot_fetch]
+          .map(config => config?.custom_headers) }); save();
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {
           sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'NATIVE_SELECTED_COMPLETE' } },
         } }) + '\\n');

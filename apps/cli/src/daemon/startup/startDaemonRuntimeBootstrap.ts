@@ -546,6 +546,7 @@ export async function startDaemonConnectedServiceRuntime(
             serviceId: event.binding.serviceId,
             profileId: event.binding.profileId,
             reason: 'account_changed',
+            ...(event.renewal ? { renewal: event.renewal } : {}),
             executionAuthority: event.executionAuthority,
             signal: event.signal,
           });
@@ -641,7 +642,7 @@ export async function startDaemonConnectedServiceRuntime(
                       params.listScheduledQualifiedConnectedAccounts,
                   }
                 : {}),
-              onCredentialUpdated: async (account: QualifiedConnectedAccountRef, options?: Readonly<{ reason?: 'provider_context'; signal?: AbortSignal }>) => {
+              onCredentialUpdated: async (account, options) => {
                 await params.onQualifiedConnectedAccountCredentialUpdated?.(account, options);
                 if (options?.reason === 'provider_context') return;
                 const serviceId = buildQualifiedPluginContributionKey(account.service);
@@ -652,6 +653,7 @@ export async function startDaemonConnectedServiceRuntime(
                   binding: { serviceId, profileId: account.accountId },
                   affectedTargets,
                   trigger: 'refresh_triggered_restart',
+                  ...(options?.renewal ? { renewal: options.renewal } : {}),
                   executionAuthority: 'runtime_recovery',
                   signal: options?.signal,
                 });

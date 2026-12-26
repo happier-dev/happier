@@ -37,7 +37,7 @@ describe('connected-service credential update application', () => {
       const applyGeneration = vi.fn(async () => ({ ok: true as const, action: 'restart_requested' }));
       await expect(applyConnectedServiceCredentialUpdate({ sessionId: 'sess_1', serviceId, profileId: 'work',
         core: createConnectedServiceSessionAuthSwitchCore(), getTrackedSession: () => tracked, applyGeneration,
-        runtimeOwnsRefreshedCredential: async () => runtimeOwnsRefresh,
+        runtimeOwnsRefreshedCredential: async () => runtimeOwnsRefresh ? 'self_managed' : 'restart',
       })).resolves.toEqual({ status });
       expect(applyGeneration).toHaveBeenCalledTimes(applications);
     });

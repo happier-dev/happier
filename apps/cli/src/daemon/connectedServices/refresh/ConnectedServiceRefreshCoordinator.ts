@@ -125,6 +125,8 @@ export type ScheduledQualifiedAccountHealth = Readonly<{
   settle(outcome: PromiseSettledResult<QualifiedConnectedAccountScheduledReceipt<'status'>>, signal?: AbortSignal): Promise<void>;
 }>;
 
+export type ConnectedServiceSettledRenewal = Readonly<{ credentialRevision: string; configurationRevision: string | null }>;
+
 export type QualifiedConnectedAccountRefreshRuntime = Readonly<{
   resolvePeerClass(): QualifiedConnectedAccountPeerClass;
   resolveOperationTransport?(input: Readonly<{
@@ -173,7 +175,7 @@ export type QualifiedConnectedAccountRefreshRuntime = Readonly<{
   >;
   onCredentialUpdated?(
     account: QualifiedConnectedAccountRef,
-    options?: Readonly<{ reason?: 'provider_context'; signal?: AbortSignal }>,
+    options?: Readonly<{ reason?: 'provider_context'; renewal?: ConnectedServiceSettledRenewal; signal?: AbortSignal }>,
   ): void | Promise<void>;
   onReauthRequired?(event: ConnectedAccountReauthEvent): Promise<void>;
   onCredentialHealthChanged?(event: import('./qualifiedHealthSettlement').ConnectedServiceCredentialHealthTransition): void;
@@ -715,6 +717,7 @@ export class ConnectedServiceRefreshCoordinator {
       binding: Readonly<{ serviceId: ConnectedAccountServiceKey; profileId: string }>;
       affectedTargets: ReadonlyArray<SpawnTarget>;
       trigger: 'refresh_triggered_restart' | 'reconnect_propagation';
+      renewal?: ConnectedServiceSettledRenewal;
       credentialPresence?: ConnectedServiceProjectedCredentialPresence;
       executionAuthority: ConnectedServiceExecutionAuthorityV1;
     }>) => void | Promise<void | ReadonlyMap<string, unknown>>;
@@ -1395,7 +1398,10 @@ export class ConnectedServiceRefreshCoordinator {
           health: buildCredentialHealthFromPluginRefresh(settlement, this.params.now()),
         });
         this.credentialHealthReprobeState.delete(key);
-        const handOut = this.notifyQualifiedConnectedAccountCredentialUpdated(profile.ref);
+        const handOut = this.notifyQualifiedConnectedAccountCredentialUpdated(profile.ref, { renewal: {
+          credentialRevision: settlement.credentialRevision,
+          configurationRevision: settlement.basis.credentialConfigurationRevision,
+        } });
         if (signal?.aborted) await handOut;
         return 'expiresAt' in settlement.result ? settlement.result.expiresAt : expiresAt;
       }
@@ -2029,7 +2035,10 @@ export class ConnectedServiceRefreshCoordinator {
         this.resetQualifiedConnectedAccountHealthBackoff(input.account);
         // The sign-in is stored, so the caller goes on with it. Other Sessions take it over under their own
         // switch locks, which can take minutes; two callers holding such locks would wait for each other.
-        void runOutsideConnectedServiceAuthSwitch(() => this.notifyQualifiedConnectedAccountCredentialUpdated(input.account));
+        void runOutsideConnectedServiceAuthSwitch(() => this.notifyQualifiedConnectedAccountCredentialUpdated(input.account, { renewal: {
+          credentialRevision: settlement.credentialRevision,
+          configurationRevision: settlement.basis.credentialConfigurationRevision,
+        } }));
         return { status: 'refreshed', credentialRevision: settlement.credentialRevision, metadata: settlement.metadata,
           ...('expiresAt' in settlement.result ? { expiresAt: settlement.result.expiresAt } : {}) };
       }

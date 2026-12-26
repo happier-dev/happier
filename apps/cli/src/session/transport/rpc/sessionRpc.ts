@@ -41,6 +41,8 @@ type CallSessionRpcParams = Readonly<{
   sessionId: string;
   authorityCeiling?: 'account_automation';
   localActionContext?: LocalSessionRpcActionContext;
+  /** Credential material intended only for the daemon's local runner. */
+  localOnly?: boolean;
   method: string;
   request: unknown;
   /** Null delegates acknowledgement lifetime to the caller signal/server lifecycle. */
@@ -136,6 +138,7 @@ export async function callSessionRpc(call: CallSessionRpcParams): Promise<unknow
       token: params.token, ...(params.authorityCeiling ? { authorityCeiling: params.authorityCeiling } : {}),
       ...(params.localActionContext ? { localActionContext: params.localActionContext } : {}) });
     if (params.localActionContext && !local) throw unavailable();
+    if (params.localOnly && !local) throw new LocalSessionRpcUnavailableError('Local Session host unavailable');
     if (local) {
       try {
         return await issue(local.socket, params.signal, null);
@@ -143,6 +146,7 @@ export async function callSessionRpc(call: CallSessionRpcParams): Promise<unknow
         // Not dispatched (no live host for this descriptor): the Session is served elsewhere.
         if (!(error instanceof LocalSessionRpcUnavailableError)) throw error;
         if (params.localActionContext) throw unavailable();
+        if (params.localOnly) throw error;
         logger.warnLocalFile('[SESSION RPC] Local Session host unavailable; routing through the server', { method });
       }
     }

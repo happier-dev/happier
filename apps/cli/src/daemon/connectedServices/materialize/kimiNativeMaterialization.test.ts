@@ -1,9 +1,9 @@
 import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { openFiniteConversationFixture } from '../../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { parse } from 'smol-toml';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -26,6 +26,7 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { loadEnabledBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { projectBuiltInContributionInputs } from '@/plugins/projection/registry/builtIn/project';
+import { issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
@@ -36,6 +37,21 @@ import { resolveConnectedServiceMaterializedRootDir } from './resolveConnectedSe
 import { KIMI_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../../packages/plugins/kimi/src/agent/connectedAccount';
 import { materializeConnectedServicesForSpawn } from './materializeConnectedServicesForSpawn';
 import { writeKimiNativeProcessFixture } from './kimiNativeProcess.testkit';
+import { adaptAgentSessionRuntimeAuthControl } from '@/agent/runtime/session/loop/runtimeAuthControlAdapter';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { captureProcessBirthWitness } from '@/daemon/processIdentity';
+import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
+import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
+import * as processCustody from '@/subprocess/supervision/processCustody';
+import { applyLocalSessionAccessTokenRenewal } from '@/session/runtime/control/transport';
+import { requestConnectedServiceSessionRestartSignal } from '../sessionAuthSwitch/requestConnectedServiceSessionRestartSignal';
+import { applyConnectedServiceRefreshToSessions } from '@/daemon/startup/connectedServiceRefreshSessionNotifications';
+import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { applyConnectedServiceCredentialUpdate } from '../sessionAuthSwitch/credentialApplicationState';
+import { createConnectedServiceSessionAuthSwitchCore } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
+import type { TrackedSession } from '@/daemon/types';
 
 type Materialized = NonNullable<Awaited<ReturnType<typeof materializeConnectedServicesForSpawn>>>;
 type AccountContext = Parameters<ConnectedAccountRuntime['materialize']>[1];
@@ -68,7 +84,10 @@ afterAll(async () => {
   if (fixtureHome) await rm(fixtureHome, { recursive: true, force: true });
 });
 
-async function completeThroughNativeFactory(result: Materialized, directory: string, route: 'session' | 'finite') {
+async function completeThroughNativeFactory(result: Materialized, directory: string, route: 'session' | 'finite',
+  renewal: boolean | 'separate_identity' = false) {
+  const isolated = renewal === 'separate_identity' ? result.agentLaunchMaterials : undefined;
+  if (renewal === 'separate_identity' && !isolated) throw new Error('Missing isolated native launch material');
   const capture = join(directory, `${route}-launch.json`);
   // This subprocess is the external native CLI boundary. The real ACP parser,
   // process launch, Kimi journal source and both public lifecycle owners run.
@@ -77,7 +96,7 @@ async function completeThroughNativeFactory(result: Materialized, directory: str
   const [initialModel, nextModel] = expectedModels;
   if (!initialModel || !nextModel) throw new Error('Selected Kimi fixture requires two account models');
   const toolDirectory = join(directory, `${route}-bin`);
-  await mkdir(toolDirectory);
+  await mkdir(toolDirectory, { recursive: true });
   const executable = await writeExecutableShim({ dir: toolDirectory, fileName: process.platform === 'win32' ? 'kimi.cmd' : 'kimi',
     contents: process.platform === 'win32' ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\nexit /b %errorlevel%\r\n`
       : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`,
@@ -124,16 +143,141 @@ async function completeThroughNativeFactory(result: Materialized, directory: str
       const context = createAcpSessionRuntimeContextFixture({ agent, pluginId: PLUGIN_MANIFEST.id,
         sessionId: 'selected-session', directory, signal: lifetime.signal, protocols, publications });
       try {
+        const sessionContext = context.context;
+        const hostUid = process.getuid?.();
+        const nativeLaunch = isolated && hostUid !== undefined ? issueAgentNativeLaunchQualifierForHost(
+          sessionContext.services.exec, undefined, () => ({
+            ...isolated, nativeIdentity: { agentUid: hostUid + 1, agentGid: 1, home: isolated.runtimeHome },
+          }),
+        ) : undefined;
+        if (isolated) expect(isolated.environment.KIMI_CODE_HOME).not.toBe(result.env.KIMI_CODE_HOME);
         const runtime = await factory.sessions.open({ kind: 'resume', providerSessionId: 'native-session',
-          sessionId: 'selected-session', cwd: directory, launchEnvironment }, context.context);
+          sessionId: 'selected-session', cwd: directory, launchEnvironment, connectedAccounts: result.sessionConnectedAccounts },
+        nativeLaunch ? { ...sessionContext, session: { ...sessionContext.session,
+          services: { ...sessionContext.session.services, nativeLaunch } } } : sessionContext);
         const events: AgentSessionRuntimeEvent[] = [];
         const subscription = runtime.watch(event => { events.push(event); });
         try {
+          if (isolated) {
+            await expect(lstat(join(result.env.KIMI_CODE_HOME!, 'credentials'))).rejects.toMatchObject({ code: 'ENOENT' });
+            expect(runtime.runtimeAuth).toBeUndefined();
+          }
           expect(await runtime.send({ inputIds: ['selected-input'], input: { text: 'Complete the selected native turn.' }, delivery: { kind: 'newTurn', turnId: 'selected-turn' } })).toEqual({ status: 'admitted' });
           await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'selected-turn')).toBe(true);
           expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'NATIVE_SELECTED_COMPLETE' }));
           expect(events).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId: 'native-session' }));
           expect(publications.modelsSource.read().currentModelId).toBe(initialModel);
+          if (renewal === true) {
+            const readCapture = async () => JSON.parse(await readFile(capture, 'utf8'));
+            const before = await readCapture();
+            const serviceId = buildQualifiedPluginContributionKey({ pluginId: PLUGIN_MANIFEST.id, localId: 'kimi-code' });
+            const sessionId = 'selected-session';
+            const siblingId = 'sibling-session';
+            const accounts = result.sessionConnectedAccounts;
+            const connectedServices = { v: 2, bindingsByServiceId: {
+              [serviceId]: { source: 'connected', selection: 'profile', profileId: 'B' },
+            } };
+            const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'fixture-account', extras: { provenance: {
+              v: 1, kind: 'terminal', authority: 'account_automation',
+            } } })).toString('base64url')}.fixture`;
+            const peerExecutable = vi.spyOn(processCustody, 'resolveProcessCustodyPeerIdentityExecutable').mockReturnValue('fixture-peer-identity');
+            const peer = vi.spyOn(processCustody, 'observeLocalIpcPeerIdentity').mockResolvedValue({ pid: process.pid, uid: process.getuid?.() ?? null });
+            const registry = new ConnectedServiceRuntimeRegistry();
+            const core = createConnectedServiceSessionAuthSwitchCore();
+            const birth = await captureProcessBirthWitness(process.pid);
+            const registered = new Map<string, string[]>();
+            const credentialFile = join(launchEnvironment.values.KIMI_CODE_HOME!, 'credentials', 'kimi-code.json');
+            const siblingPublications = createNativeAgentSessionPublications({ agentId: 'kimi', session: null,
+              signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted, supportsInFlightSteer: false });
+            const siblingContext = createAcpSessionRuntimeContextFixture({ agent, pluginId: PLUGIN_MANIFEST.id,
+              sessionId: siblingId, directory, signal: lifetime.signal, publications: siblingPublications,
+              protocols: { acp: { ...protocols.acp, open: (request, options) => createPublicAcpSession(request, options, {
+                ...dependencies, models: siblingPublications.services.models, modes: siblingPublications.services.modes,
+              }) } } });
+            const sibling = await factory.sessions.open({ kind: 'create', sessionId: siblingId, cwd: directory,
+              launchEnvironment, connectedAccounts: accounts }, siblingContext.context);
+            const retire: Array<() => Promise<void>> = [];
+            enableLocalSessionRpcCalls();
+            const apply = (target: string) => applyConnectedServiceCredentialUpdate({ sessionId: target, serviceId, profileId: 'B', core,
+              getTrackedSession: () => ({ pid: process.pid, happySessionId: target, spawnOptions: { connectedServices } } as TrackedSession),
+              async applyGeneration() {
+                const stopped = await requestConnectedServiceSessionRestartSignal({ pid: before.pid, delayMs: 0,
+                  onSignalFailure: error => { throw error; } });
+                return { ok: true, action: stopped.status === 'requested' ? 'restart_requested' : 'unchanged' };
+              },
+              runtimeOwnsRefreshedCredential: () => applyLocalSessionAccessTokenRenewal({ sessionId: target, token,
+                serviceId, profileId: 'B', accessToken: 'fake-renewed-access-B', expiresAtMs: '1800000900000' }),
+            });
+            async function sendTurn(to: typeof runtime, text: string, observed: AgentSessionRuntimeEvent[] = []) {
+              const watched = to === runtime ? undefined : to.watch(event => { observed.push(event); });
+              try {
+                await expect(to.send({ inputIds: [text], input: { text },
+                  delivery: { kind: 'newTurn', turnId: text } })).resolves.toMatchObject({ status: 'admitted' });
+                await expect.poll(() => observed.some(event => event.kind === 'turn-complete' && event.turnId === text)).toBe(true);
+                return await readCapture();
+              } finally { watched?.dispose(); }
+            }
+            try {
+              for (const [target, recipient] of [[sessionId, runtime], [siblingId, sibling]] as const) {
+                registry.registerTarget({ pid: process.pid, sessionId: target, agentId: 'kimi', materializationKey: credentialFile, connectedServicesBindingsRaw: connectedServices });
+                const rpc = new RpcHandlerManager({ scopeKind: 'session', scopePrefix: target, localMachineId: 'fixture-machine', encryptionMode: 'plain' });
+                registerSessionControlHandlers(rpc, { sessionId: target,
+                  sessionRuntimeControls: recipient.runtimeAuth && adaptAgentSessionRuntimeAuthControl(recipient.runtimeAuth) });
+                retire.push(await registerLocalSessionRpcTarget({ sessionId: target, credentialToken: token,
+                  handleRequest(request, localActionContext) {
+                    expect(registered.get(target)).toEqual(['fake-renewed-access-B']);
+                    return rpc.handleRequest(request, undefined, 'local_session_channel', localActionContext);
+                  },
+                  cancelRequest: requestId => rpc.cancelTransportRequest(requestId), readTrustedCaller: async () => birth,
+                  registerTranscriptSecrets: values => { registered.set(target, [...values]); } }));
+              }
+              await expect(applyConnectedServiceRefreshToSessions({ affectedTargets: registry.listRefreshTargets(), registry, trackedSessions: new Map(),
+                async apply(target) { await expect(apply(target)).resolves.toEqual({ status: 'hot_applied' }); },
+              })).resolves.toEqual(new Map());
+              expect([...registered.keys()].sort()).toEqual([sessionId, siblingId]);
+              expect(before).not.toHaveProperty('accessToken');
+              expect(before.prompts.at(-1)).toMatchObject({ sessionId: 'native-session', tokens: Array(3).fill('fake-access-B') });
+              expect(await sendTurn(runtime, 'Use renewed sign-in', events)).toMatchObject({ pid: before.pid, prompts: expect.arrayContaining([
+                expect.objectContaining({ sessionId: 'native-session', tokens: Array(3).fill('fake-renewed-access-B'),
+                  headers: [null, { 'X-Fixture': 'Search' }, { 'X-Fixture': 'Fetch' }] }),
+              ]) });
+              expect((await sendTurn(sibling, 'Sibling after renewal')).prompts.at(-1).tokens).toEqual(Array(3).fill('fake-renewed-access-B'));
+              expect(JSON.parse(await readFile(credentialFile, 'utf8'))).toEqual({ access_token: 'fake-renewed-access-B', expires_at: 1_800_000_900 });
+              if (process.platform !== 'win32') expect((await lstat(credentialFile)).mode & 0o777).toBe(0o600);
+
+              const credentials = join(launchEnvironment.values.KIMI_CODE_HOME!, 'credentials');
+              await rename(credentials, `${credentials}-saved`);
+              await writeFile(credentials, '');
+              const queue = new MessageQueue2<string>(() => 'turn');
+              const waiting = 'Message waiting during restart';
+              queue.pushImmediate(waiting, 'turn');
+              const consumer = createSessionProviderInputConsumer({ messageQueue: queue,
+                session: { waitForMetadataUpdate: async () => false } });
+              await expect(apply(sessionId)).resolves.toEqual({ status: 'restart_requested' });
+              await runtime.dispose();
+              const replacement = await factory.sessions.open({ kind: 'resume', sessionId, providerSessionId: 'native-session',
+                cwd: directory, launchEnvironment: { ...launchEnvironment, values: { ...launchEnvironment.values,
+                  HAPPIER_KIMI_ACCESS_TOKEN: 'fake-replacement-access-B' } }, connectedAccounts: accounts }, context.context);
+              try {
+                const batch = await consumer.waitForNextInput({ abortSignal: lifetime.signal });
+                expect(batch?.message).toBe(waiting);
+                const after = await sendTurn(replacement, batch!.message);
+                expect(after.pid).not.toBe(before.pid);
+                expect(after.prompts).toEqual([expect.objectContaining({ sessionId: 'native-session', text: waiting,
+                  tokens: Array(3).fill('fake-replacement-access-B') })]);
+                expect(queue.queue).toHaveLength(0);
+                expect((await lstat(credentials)).isFile()).toBe(true);
+              } finally { await replacement.dispose(); }
+              return;
+            } finally {
+              await Promise.all(retire.map(end => end()));
+              await sibling.dispose();
+              await siblingContext.dispose();
+              siblingPublications.dispose();
+              peer.mockRestore();
+              peerExecutable.mockRestore();
+            }
+          }
           const changedModel = await runtime.updateConfiguration?.({ model: { value: nextModel, updatedAtMs: 1, selectionSource: 'explicit' },
             mode: { value: null, updatedAtMs: 0 }, permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
           });
@@ -161,6 +305,7 @@ async function completeThroughNativeFactory(result: Materialized, directory: str
         } finally { subscription.dispose(); await runtime.dispose(); }
       } finally { await context.dispose(); }
     }
+    if (renewal === true) return;
     const observed: unknown = JSON.parse(await readFile(capture, 'utf8'));
     expect(observed).toMatchObject({ home: result.env.KIMI_CODE_HOME,
       accessToken: result.env.HAPPIER_KIMI_ACCESS_TOKEN, credentialsExist: false,
@@ -227,11 +372,17 @@ describe('selected Kimi native Account through the spawn materializer', () => {
       if (!service) throw new Error('Kimi service missing');
       const runtime = createKimiNativeConnectedAccountRuntime();
       const launch = async (accountId: string, modelStatus = 200, selectedDefaultModel?: string,
-        stateMode: 'shared' | 'isolated' = 'shared') => {
+        stateMode: 'shared' | 'isolated' = 'shared', renewal: boolean | 'separate_identity' = false) => {
         const account = { service, accountId };
         const credentials: Record<string, string> = {
           accessToken: `fake-access-${accountId}`, refreshToken: `fake-root-${accountId}`,
           credentialKind: 'oauth', apiBase: 'https://api.kimi.ai/coding/v1', deviceId: `fake-device-${accountId}`,
+          ...(renewal ? { expiresAtMs: '1800000000000',
+            nativeConfig: JSON.stringify({ services: {
+              moonshot_search: { base_url: 'https://local.invalid/search', custom_headers: { 'X-Fixture': 'Search' } },
+              moonshot_fetch: { base_url: 'https://local.invalid/fetch', custom_headers: { 'X-Fixture': 'Fetch' } },
+            } }),
+          } : {}),
           ...(selectedDefaultModel ? { nativeConfig: JSON.stringify({ default_model: 'selected',
             models: { selected: { model: selectedDefaultModel } },
           }) } : {}),
@@ -275,7 +426,7 @@ describe('selected Kimi native Account through the spawn materializer', () => {
             defaults: { configMode: 'copied', stateMode }, byAgentId: {},
             acknowledgedRisksByAgentId: { kimi: { sharedStatePrivacy: true } },
           } },
-          agentLaunchTarget: { runtimeHome: join(root, 'isolated-agent', sessionId) },
+          ...(renewal === true ? {} : { agentLaunchTarget: { runtimeHome: join(root, 'isolated-agent', sessionId) } }),
         });
         if (!result) throw new Error('Selected Kimi home was not materialized');
         results.push(result);
@@ -315,6 +466,13 @@ describe('selected Kimi native Account through the spawn materializer', () => {
       expect(credentialReads).not.toContain('refreshToken');
       await completeThroughNativeFactory(first, root, 'session');
       await completeThroughNativeFactory(second, root, 'finite');
+      await completeThroughNativeFactory(await launch('B', 200, undefined, 'shared', true), root, 'session', true);
+
+      const beforeFailures = networkRequests.length + (process.getuid ? 1 : 0);
+      if (process.getuid) {
+        const isolated = await launch('separate-user', 200, undefined, 'shared', 'separate_identity');
+        await completeThroughNativeFactory(isolated, root, 'session', 'separate_identity');
+      }
 
       await expect(launch('failed', 503)).rejects.toMatchObject({ code: 'provider_unavailable', retryable: true,
         response: { status: 503 }, details: { httpStatus: 503, limitCategory: 'capacity' } });
@@ -323,7 +481,7 @@ describe('selected Kimi native Account through the spawn materializer', () => {
       await expect(launch('throttled', 429)).rejects.toMatchObject({ code: 'provider_unavailable', retryable: true,
         response: { status: 429 }, details: { httpStatus: 429, limitCategory: 'rate_limit' } });
       await expect(launch('invalid-default', 200, 'not-in-selected-catalog')).rejects.toMatchObject({ code: 'model_selection_required' });
-      expect(networkRequests.slice(2)).toEqual(['failed', 'auth-failed', 'throttled', 'invalid-default'].map(accountId => ({
+      expect(networkRequests.slice(beforeFailures)).toEqual(['failed', 'auth-failed', 'throttled', 'invalid-default'].map(accountId => ({
         url: 'https://api.kimi.ai/coding/v1/models', authorization: `Bearer fake-access-${accountId}`,
       })));
       for (const accountId of ['failed', 'auth-failed', 'throttled', 'invalid-default']) {

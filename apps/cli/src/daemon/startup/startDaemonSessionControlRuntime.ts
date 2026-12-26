@@ -312,7 +312,7 @@ import { createConnectedServiceRuntimeAuthNativeHome } from '@/daemon/connectedS
 import type {
   CatalogAgentId,
 } from '@/agent/catalog/types';
-import { createSessionConnectedServiceAuthTransport } from '@/session/runtime/control/transport';
+import { applyLocalSessionAccessTokenRenewal, createSessionConnectedServiceAuthTransport } from '@/session/runtime/control/transport';
 import {
   DEFAULT_SESSION_TRANSCRIPT_FOLLOW_LEASE_IDLE_TTL_MS,
   createSessionTranscriptFollowLeaseRegistry,
@@ -665,7 +665,7 @@ import {
   type SessionRunnerRespawnManager,
   type SessionRunnerRespawnTerminalReason,
 } from '../processSupervision/sessionRunnerRespawn';
-import type { ConnectedServiceRefreshCoordinator } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator';
+import type { ConnectedServiceRefreshCoordinator, ConnectedServiceSettledRenewal } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator';
 import type { ConnectedServiceQuotaRecoveryCreditConsumeResult, ConnectedServiceQuotasCoordinator } from '../connectedServices/quotas/ConnectedServiceQuotasCoordinator';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { ConnectedServiceAuthGroupGenerationConsumer } from '../connectedServices/accountGroups/generation/ConnectedServiceAuthGroupGenerationConsumer';
@@ -1650,6 +1650,7 @@ export async function startDaemonSessionControlRuntime(
           serviceId: Parameters<typeof readConnectedServiceCredentialApplicationState>[0]['serviceId'];
           profileId: string;
           reason: 'account_changed' | 'auth_expired';
+          renewal?: ConnectedServiceSettledRenewal;
           executionAuthority: ConnectedServiceExecutionAuthorityV1;
         }>,
       ) => Promise<
@@ -7516,12 +7517,38 @@ export async function startDaemonSessionControlRuntime(
         serviceId: Parameters<typeof readConnectedServiceCredentialApplicationState>[0]['serviceId'];
         profileId: string;
         reason: 'account_changed' | 'auth_expired';
+        renewal?: ConnectedServiceSettledRenewal;
         executionAuthority: ConnectedServiceExecutionAuthorityV1;
       }>,
     ) => {
+      const renewal = input.renewal;
       return await applyConnectedServiceCredentialUpdate({ ...input,
         core: connectedServiceSessionAuthSwitchCore,
         getTrackedSession: sessionId => findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId),
+        runtimeOwnsRefreshedCredential: renewal && input.executionAuthority !== 'passive_projection' ? async (_, serviceId) => {
+          const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(serviceId);
+          if (!service) return 'restart';
+          try {
+            return await withSessionAccountContext(input.sessionId, accountContext =>
+              withSessionAccountHome(accountContext, async () => {
+                const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
+                const material = await readQualifiedConnectedAccountCredentialMaterial({ credentials,
+                  account: { service, accountId: input.profileId },
+                  getAccountEncryptionMode: signal => resolveConnectedServiceAccountMode(accountContext?.api ?? params.api, { signal }),
+                  signal: input.signal });
+                if (material?.snapshot.credentialRevision !== renewal.credentialRevision
+                  || material.snapshot.configurationRevision !== renewal.configurationRevision) return 'restart' as const;
+                const { credentialKind, accessToken, expiresAtMs } = material.credential.values;
+                if (credentialKind !== 'oauth' || !accessToken || !expiresAtMs) return 'restart' as const;
+                await assertSessionAccountCurrent(input.sessionId, accountContext);
+                return await applyLocalSessionAccessTokenRenewal({ sessionId: input.sessionId, token: credentials.token,
+                  signal: input.signal, serviceId, profileId: input.profileId, accessToken, expiresAtMs });
+              }), undefined, input.signal);
+          } catch {
+            input.signal?.throwIfAborted();
+            return 'restart';
+          }
+        } : undefined,
         applyGeneration: request => buildConnectedServiceAuthApplicationSession({
           sessionId: request.sessionId, restartReason: input.reason, commitAccountSwitchEvents: false,
           allowRestart: input.executionAuthority !== 'passive_projection', executionAuthority: input.executionAuthority,

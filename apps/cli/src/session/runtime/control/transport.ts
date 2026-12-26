@@ -11,6 +11,7 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { SessionEncryptionContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
+import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from './credentialRenewal';
 
 type ResolvedTransport = Awaited<ReturnType<typeof resolveSessionTransportContext>>;
 
@@ -69,6 +70,26 @@ type ResponseSchema<T> = Readonly<{
 }>;
 
 const CONNECTED_SERVICE_AUTH_APPLY_RPC_TIMEOUT_MS = 60_000;
+
+export async function applyLocalSessionAccessTokenRenewal(input: Readonly<{
+  token: string;
+  sessionId: string;
+  serviceId: SessionConnectedServiceAuthApplyGenerationRequestV1['serviceId'];
+  profileId: string;
+  accessToken: string;
+  expiresAtMs: string;
+  signal?: AbortSignal;
+}>): Promise<'hot_applied' | 'restart'> {
+  const response = await callSessionRpc({
+    token: input.token, sessionId: input.sessionId, signal: input.signal, localOnly: true, mode: 'plain',
+    method: SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_APPLY_GENERATION,
+    request: { serviceId: input.serviceId, reason: 'manual', expected: { profileId: input.profileId },
+      authGeneration: { kind: RENEWED_ACCESS_TOKEN_AUTH_GENERATION, accessToken: input.accessToken, expiresAtMs: input.expiresAtMs } },
+    timeoutMs: CONNECTED_SERVICE_AUTH_APPLY_RPC_TIMEOUT_MS,
+  });
+  const result = SessionConnectedServiceAuthApplyGenerationResponseV1Schema.parse(response);
+  return result.ok && result.appliedVia === 'direct_live_hot_auth' && result.durability?.persisted === true ? 'hot_applied' : 'restart';
+}
 
 function success<T>(value: T): SessionConnectedServiceAuthTransportResult<T> {
   return { ok: true, value };
