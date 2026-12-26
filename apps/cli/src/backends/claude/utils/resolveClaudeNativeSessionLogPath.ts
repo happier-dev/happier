@@ -3,9 +3,12 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { readJsonlFileForward } from '@/api/directSessions/filePaging/jsonlForwardReader';
 import {
+  listClaudeDirectSessionFiles,
+  readProjectlessClaudeDirectSessionSource,
   readRecordedClaudeDirectSessionSource,
   resolveClaudeDirectSessionFile,
 } from '../directSessions/resolveClaudeDirectSessionFile';
+import { resolveClaudeConfigDir } from '../directSessions/resolveClaudeConfigDir';
 import { resolveClaudeSessionTranscriptPath } from './claudeCheckSession';
 import { resolveConfiguredClaudeConfigDir } from './resolveConfiguredClaudeConfigDir';
 import { readClaudeTranscriptRecordSessionId } from './readClaudeTranscriptRecordSessionId';
@@ -85,6 +88,30 @@ export async function resolveProvenClaudeNativeTranscriptFile(input: Readonly<{
   return path && await hasClaudeTranscriptSessionProof({ ...input, path }) ? path : null;
 }
 
+/**
+ * Browse links record no project, and a session's first `cwd` need not match the project holding its transcript.
+ * Search the linked config directory by session ID, accepting only a file proven to be this conversation.
+ * Undefined means the metadata has no such link. Null means the search found no proven transcript.
+ */
+export async function findProjectlessLinkedClaudeTranscript(input: Readonly<{
+  sessionId: string;
+  metadata: Record<string, unknown>;
+  configDir?: string;
+  env?: NodeJS.ProcessEnv;
+}>): Promise<string | null | undefined> {
+  const { sessionId, metadata, env = process.env } = input;
+  const source = readProjectlessClaudeDirectSessionSource(metadata, sessionId);
+  if (!source) return undefined;
+  const configDir = input.configDir ?? resolve(resolveClaudeConfigDir({ source, env }));
+  for (const file of await listClaudeDirectSessionFiles({ source, env, remoteSessionId: sessionId })) {
+    const proven = await resolveProvenClaudeNativeTranscriptFile({
+      sessionId, candidate: resolve(file.filePath), configDir, allowIncompleteTail: true,
+    });
+    if (proven) return proven;
+  }
+  return null;
+}
+
 /** Undefined means there is no recorded transcript for this identity. Null means its file is unavailable. */
 export async function resolveRecordedClaudeResumeTranscript(input: Readonly<{
   sessionId: string;
@@ -108,10 +135,12 @@ export async function resolveRecordedClaudeResumeTranscript(input: Readonly<{
       sessionId, candidate: resolve(file.filePath), configDir, allowIncompleteTail: true,
     });
   }
-  if (!recordedPath) return undefined;
-  return await resolveProvenClaudeNativeTranscriptFile({
+  const reported = recordedPath ? await resolveProvenClaudeNativeTranscriptFile({
     sessionId, candidate: recordedPath, configDir, allowIncompleteTail: true,
-  });
+  }) : undefined;
+  if (reported) return reported;
+  const found = await findProjectlessLinkedClaudeTranscript({ sessionId, metadata, configDir });
+  return found === undefined ? reported : found;
 }
 
 export async function resolveClaudeNativeSessionLogPath(input: Readonly<{

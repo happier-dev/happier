@@ -1,6 +1,7 @@
 import { access, stat } from 'node:fs/promises';
 import { readRecordedClaudeDirectSessionSource, resolveClaudeDirectSessionFile } from '../directSessions/resolveClaudeDirectSessionFile';
 import { resolveClaudeSessionTranscriptPath } from '../utils/claudeCheckSession';
+import { findProjectlessLinkedClaudeTranscript } from '../utils/resolveClaudeNativeSessionLogPath';
 import { resolveConfiguredClaudeConfigDir } from '../utils/resolveConfiguredClaudeConfigDir';
 import type { ClaudeSessionBundle } from '../../../session/handoff/types';
 
@@ -36,6 +37,8 @@ async function resolveReadableTranscriptPath(params: Readonly<{
   }
 
   if (source) throw new Error('Missing linked Claude transcript for handoff export');
+  const found = await findProjectlessLinkedClaudeTranscript({ sessionId: remoteSessionId, metadata, env });
+  if (found) return found;
   if (explicit) return explicit;
   const workingDirectory = typeof metadata.path === 'string' ? metadata.path.trim() : '';
   if (!workingDirectory) throw new Error('Missing Claude working directory for handoff export');
