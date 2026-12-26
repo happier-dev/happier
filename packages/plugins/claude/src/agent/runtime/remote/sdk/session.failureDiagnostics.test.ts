@@ -116,6 +116,39 @@ describe('Claude SDK turn failure diagnostics', () => {
         } finally { await native.dispose(); }
     });
 
+    it('preserves the machine sign-in diagnostic when a bounded Run cannot submit its first prompt', async () => {
+        const sdk = createSdkExecFixture({ acknowledgePrompts: false });
+        const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
+        const exec = createDetachedClaudeExec(sdk);
+        const context = {
+            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+            signal: new AbortController().signal,
+            executionRun: { id: 'signed-out-run', services: {} },
+        } as unknown as AgentExecutionRunRuntimeContextV1;
+        const runtime = await createClaudeAgentRuntime({
+            plugin: { id: 'happier.agent.claude', version: '0.0.0' }, agent: { id: 'claude' }, signal: context.signal,
+        });
+        const opening = openFiniteAgentConversation(runtime.sessions.open, {
+            kind: 'create', runId: 'signed-out-run', cwd: '/tmp/claude-diagnostics',
+            profile: { pluginId: 'happier.agent.claude', localId: 'default' }, input: { text: 'prompt' }, localInputId: 'input-run',
+            launchEnvironment: { values: {}, unset: [] },
+        }, context);
+        await vi.waitFor(() => expect(sdk.spawnClient).toHaveBeenCalledOnce());
+        await sdk.emit({ type: 'assistant', error: 'authentication_failed', session_id: 'signed-out-native',
+            message: { role: 'assistant', content: [{ type: 'text', text: 'Not logged in' }] } });
+        const execution = await opening;
+        const events: AgentExecutionRunEvent[] = [];
+        execution.watch(event => events.push(event));
+        try {
+            expect(events.find(event => event.kind === 'run-failed')).toMatchObject({
+                diagnostic: { code: 'provider_endpoint_auth_required', details: {
+                    source: 'auth_error',
+                    failureCause: { phase: 'authentication', failureReason: 'authentication_required' },
+                } },
+            });
+        } finally { await execution.dispose(); }
+    });
+
     it('publishes the Claude organization refusal on a native SDK Session turn', async () => {
         const exec = createSdkExecFixture();
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });

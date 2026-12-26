@@ -460,11 +460,12 @@ function sendFailure(
   retryable = status === 'unavailable',
   code?: string,
   error?: unknown,
+  providerDiagnostic?: PluginDiagnosticData,
 ): Exclude<Awaited<ReturnType<AgentSessionRuntime['send']>>, { status: 'admitted' }> {
   return {
     status,
     retryable,
-    diagnostic: diagnostic(code ?? `claude_send_${status}`, message ?? `Claude input was ${status}.`, error),
+    diagnostic: providerDiagnostic ?? diagnostic(code ?? `claude_send_${status}`, message ?? `Claude input was ${status}.`, error),
   };
 }
 
@@ -473,6 +474,7 @@ function finishClaudeProviderInput(
   outcome: ClaudeRuntimePromptSubmissionOutcome,
   emit: (event: NativeSessionEventInput) => void,
   replay: () => void,
+  failureEvent: NativeSessionEventInput | undefined,
 ): Awaited<ReturnType<AgentSessionRuntime['send']>> {
   if (outcome.kind === 'accepted') {
     publishAgentSessionInputCustody(request, { kind: 'accepted' }, emit, replay);
@@ -482,10 +484,12 @@ function finishClaudeProviderInput(
     replay();
     return { status: 'admitted' };
   }
+  // The transport can close before acknowledging the prompt, after Claude gave the turn's failure.
+  const providerDiagnostic = !outcome.code && failureEvent?.kind === 'turn-failed' ? failureEvent.diagnostic : undefined;
   if (outcome.kind === 'rejected_before_effect') {
     const failure = sendFailure(
       outcome.code === 'claude_image_input_unsupported' ? 'unsupported' : 'rejected',
-      outcome.reason, outcome.retryable ?? true, outcome.code, outcome,
+      outcome.reason, outcome.retryable ?? true, outcome.code, outcome, providerDiagnostic,
     );
     // The host lets this message wait for its own turn, so nothing about it is refused.
     if (outcome.code === 'native_steer_requires_turn_admission') {
@@ -495,7 +499,7 @@ function finishClaudeProviderInput(
     publishAgentSessionInputCustody(request, { kind: 'rejected', ...failure }, emit, replay);
     return failure;
   }
-  const failure = sendFailure('unavailable', outcome.reason, undefined, undefined, outcome);
+  const failure = sendFailure('unavailable', outcome.reason, undefined, undefined, outcome, providerDiagnostic);
   publishAgentSessionInputCustody(request, { kind: 'unknown', diagnostic: failure.diagnostic }, emit, replay);
   return failure;
 }
@@ -1080,6 +1084,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         publishWithheldActivity();
         return failure;
       }
+      const failureEvent = submissionOutcome.kind === 'accepted' ? undefined : sendEvents.readTurnFailure();
       const replay = releaseBufferedEvents(sendEvents);
       if (terminalPromptDelivery?.decision) {
         if (terminalPromptDelivery.replayAllowed) replay();
@@ -1088,7 +1093,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           : terminalPromptDelivery.decision.failure;
       }
       if (terminalPromptDelivery && submissionOutcome.kind !== 'custody_observed') clearTerminalPromptDelivery(terminalPromptDelivery);
-      const result = finishClaudeProviderInput(nativeRequest, submissionOutcome, emit, replay);
+      const result = finishClaudeProviderInput(nativeRequest, submissionOutcome, emit, replay, failureEvent);
       publishWithheldActivity();
       return result;
     },
@@ -1410,7 +1415,8 @@ function createClaudeExecutionRunConversationFromOperations(
         publishAgentSessionInputCustody(request, { kind: 'unknown', diagnostic: failure.diagnostic }, emit, replay);
         return failure;
       }
-      return finishClaudeProviderInput(request, outcome, emit, releaseBufferedEvents());
+      const failureEvent = outcome.kind === 'accepted' ? undefined : bufferedEvents?.readTurnFailure();
+      return finishClaudeProviderInput(request, outcome, emit, releaseBufferedEvents(), failureEvent);
     },
     async cancel(request) {
       try {

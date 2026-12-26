@@ -81,6 +81,7 @@ export type AgentSessionPreAdmissionBuffer<T> = Readonly<{
   admit(value: T): AgentSessionPreAdmissionBufferResult;
   readFailure(): Exclude<AgentSessionPreAdmissionBufferResult, { status: 'accepted' }> | null;
   readIncompleteOutputTurnId(): string | null;
+  readTurnFailure(): T | undefined;
   drain(): readonly T[];
   dispose(): Readonly<{ discardedItems: number; discardedJsonBytes: number }>;
 }>;
@@ -149,6 +150,16 @@ export function createAgentSessionPreAdmissionBuffer<T>(terminalFor?: Readonly<{
     },
     readFailure: () => failure,
     readIncompleteOutputTurnId: () => incompleteOutputTurnId,
+    readTurnFailure(): T | undefined {
+      if (!terminalFor) return undefined;
+      const matches = ({ value }: { value: T }): boolean => {
+        const event = terminalFor.readEvent(value);
+        return event.kind === 'turn-failed' && event.turnId === terminalFor.turnId;
+      };
+      return retainedTerminal && matches(retainedTerminal)
+        ? retainedTerminal.value
+        : entries.find(matches)?.value;
+    },
     drain(): readonly T[] {
       if (disposed) return [];
       const values = entries.map((entry) => entry.value);
