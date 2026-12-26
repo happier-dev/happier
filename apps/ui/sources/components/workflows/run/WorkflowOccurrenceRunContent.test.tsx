@@ -2247,6 +2247,47 @@ describe('canonical Run page occurrence target', () => {
         expect(screen.getTextContent()).not.toContain('errors.operationFailed');
     });
 
+    it('opens the visible Session from a skipped attention Run and withdraws the link when the Session is removed', async () => {
+        const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/run-cause');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { buildScopedSessionRouteHref } = await import('@/hooks/session/sessionRouteServerScope');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const triggerId = AutomationTriggerIdSchema.parse('attention-trigger-skipped');
+        const sourceSessionId = 'opaque-attention-session';
+        const sourceTurnId = 'opaque-attention-turn';
+        const occurredAt = 10;
+        const requestEvidence = { event: 'userActionRequired' as const, sourceSessionId, sourceTurnId,
+            requestId: 'attention-request-skipped', requestKind: 'user_action' as const };
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1,
+            triggerKind: 'sessionLifecycle', occurredAt,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'sessionLifecycle', occurredAt, ...requestEvidence } }),
+            evidence: { ...requestEvidence, attentionKind: 'decision', policy: { kind: 'everyMatch' } } });
+        const row = { ...run({ state: 'cancelled', cause, triggerId }), workflowRunState: 'skipped' as const };
+        await seedWorkflowSummary(row);
+        const source = createSessionFixture({ id: sourceSessionId, serverId: RUN_HOME_IDENTITY, ownerAccountId: 'account-a',
+            encryptionMode: 'plain', metadata: { ...createSessionFixture().metadata!, name: 'Checkout review' } });
+        const otherHome = createSessionFixture({ ...source, serverId: 'other-home',
+            metadata: { ...source.metadata!, name: 'Unrelated review' } });
+        await act(async () => storage.setState(state => ({ sessions: { ...state.sessions, [sourceSessionId]: source } })));
+        harness.answer(serverId, DETAIL_PATH, { body: detail(row) });
+        const screen = await open(row);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Checkout review'));
+        const sourceRow = screen.findByProps({ title: 'Source session', subtitle: 'Checkout review' });
+        await act(async () => sourceRow.props.onPress());
+        expect(routerPushSpy).toHaveBeenCalledWith(buildScopedSessionRouteHref({ sessionId: sourceSessionId, serverId: RUN_HOME_IDENTITY }));
+        expect(screen.getTextContent()).not.toContain(sourceSessionId);
+        expect(screen.getTextContent()).not.toContain(sourceTurnId);
+        await screen.pressByTestIdAsync('automation-run-cause-technical');
+        expect(screen.getTextContent()).toContain(sourceSessionId);
+        expect(screen.getTextContent()).toContain(sourceTurnId);
+        await act(async () => {
+            storage.getState().deleteSession(sourceSessionId, RUN_HOME_IDENTITY);
+            storage.setState(state => ({ sessions: { ...state.sessions, [sourceSessionId]: otherHome } }));
+        });
+        expect(screen.getTextContent()).not.toContain('Unrelated review');
+        expect(screen.findByProps({ title: 'Source session', subtitle: 'message.sessionReferenceUnavailable' }).props.onPress).toBeUndefined();
+    });
+
     it.each(['occurrence', 'managed'] as const)('offers conditional attention-source recovery from the canonical interrupted Run (%s)', async target => {
         const state = 'interrupted' as const;
         const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/run-cause');

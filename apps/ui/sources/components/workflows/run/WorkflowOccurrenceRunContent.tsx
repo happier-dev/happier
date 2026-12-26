@@ -49,6 +49,8 @@ import type {
 } from '@/sync/domains/automations/automationRunDetailInspection';
 import type { AutomationDefinitionRun } from '@/sync/domains/automations/automationTypes';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { Icon } from '@/components/ui/icons/Icon';
 import { TriggerFromActivityEvent } from '@/components/workflows/triggers/TriggerFromActivityEvent';
 import { useHeldWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSetsById';
@@ -124,6 +126,7 @@ export function formatRunTarget(target: AutomationRunDetailTarget): string {
 
 export function AutomationRunLifecycleCauseItems(props: Readonly<{
     cause: Extract<AutomationRunCause, Readonly<{ kind: 'trigger'; triggerKind: 'sessionLifecycle' }>>;
+    source?: React.ReactElement;
 }>): React.ReactElement {
     const { cause } = props;
     return (
@@ -136,6 +139,7 @@ export function AutomationRunLifecycleCauseItems(props: Readonly<{
                 showChevron={false}
                 mode="info"
             />
+            {props.source ?? <>
             <Item
                 title={t('automations.detail.trigger.sourceSession')}
                 subtitle={cause.evidence.sourceSessionId}
@@ -152,6 +156,7 @@ export function AutomationRunLifecycleCauseItems(props: Readonly<{
                     showChevron={false}
                 />
             ) : null}
+            </>}
         </>
     );
 }
@@ -893,7 +898,22 @@ function RunPresetItem({ placement, serverId }: Readonly<{
         onPress={() => router.push(machinePresetCollectionHref({ serverId, presetId: preset.id }) as never)} /> : null;
 }
 
-function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger, showsPreset = false }: Readonly<{
+function SkippedAttentionSourceItem({ sessionId, serverId }: Readonly<{ sessionId: string; serverId: string | null }>) {
+    const router = useRouter();
+    const address = React.useMemo(() => serverId ? { sessionId, serverId } : null, [sessionId, serverId]);
+    const visible = useSessionRecordingVisibility(address !== null);
+    const openableAddress = address && visible(address) ? address : null;
+    const addresses = React.useMemo(() => openableAddress ? [openableAddress] : [], [openableAddress]);
+    const [title] = useSessionDisplayTitles(addresses);
+    const open = openableAddress && title
+        ? () => navigateWithBlurOnWeb(() => router.push(buildScopedSessionRouteHref(openableAddress) as never))
+        : undefined;
+    return <Item title={t('automations.detail.trigger.sourceSession')}
+        subtitle={title ?? t('message.sessionReferenceUnavailable')} showChevron={Boolean(open)} onPress={open} />;
+}
+
+function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger, showsPreset = false,
+    managedRunState }: Readonly<{
     run: NonNullable<OccurrenceDetail['run']>;
     conversationTrigger: OccurrenceDetail['conversationTrigger'];
     events: AutomationV3RunDetail['events'];
@@ -901,6 +921,7 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
     accountLifetime: ServerAccountScopeLifetime | null;
     active: boolean;
     showsPreset?: boolean;
+    managedRunState?: WorkflowRunSummaryV1['state'];
 }>): React.ReactElement {
     const triggerSets = useHeldWorkflowTriggerSets(showsPreset ? [run.automationId] : [], accountLifetime, active);
     const triggerSet = triggerSets.get(run.automationId);
@@ -923,6 +944,8 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
         ? run.cause.evidence.eventRef
         : null;
     const triggerCause = run?.cause.kind === 'trigger' ? run.cause : null;
+    const skippedAttention = managedRunState === 'skipped' && triggerCause?.triggerKind === 'sessionLifecycle'
+        && triggerCause.evidence.event === 'userActionRequired' ? triggerCause.evidence : null;
     const triggerRetired = run?.triggerRetired === true;
     const causeTime = formatRunCauseTime(run.cause, unknownDate);
     const technicalLines = [
@@ -942,6 +965,10 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
         ...(triggerCause ? [{ key: 'trigger', label: t('automations.detail.runMeta.triggerIdentityTitle'),
             value: t('automations.detail.runMeta.triggerIdentity', { id: triggerCause.triggerId, revision: triggerCause.triggerRevision }) }] : []),
         ...(occurrenceKey ? [{ key: 'occurrence', label: t('automations.detail.runMeta.occurrenceTitle'), value: occurrenceKey }] : []),
+        ...(skippedAttention ? [
+            { key: 'sourceSession', label: t('automations.detail.trigger.sourceSession'), value: skippedAttention.sourceSessionId },
+            { key: 'sourceTurn', label: t('automations.detail.trigger.sourceTurn'), value: skippedAttention.sourceTurnId },
+        ] : []),
         ...(sourceSelectorId ? [{ key: 'source', label: t('automations.detail.runMeta.sourceTitle'), value: sourceSelectorId }] : []),
         ...(eventRef ? [{ key: 'event', label: t('automations.detail.runMeta.eventReferenceTitle'),
             value: `${eventRef.pluginId}/${eventRef.localId}` }] : []),
@@ -984,7 +1011,10 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
                                 />
                             ) : null}
                             {triggerCause?.triggerKind === 'sessionLifecycle' ? (
-                                <AutomationRunLifecycleCauseItems cause={triggerCause} />
+                                <AutomationRunLifecycleCauseItems cause={triggerCause} source={skippedAttention
+                                    ? <SkippedAttentionSourceItem sessionId={skippedAttention.sourceSessionId}
+                                        serverId={active && accountLifetime?.isCurrent() ? accountLifetime.scope.serverId : null} />
+                                    : undefined} />
                             ) : null}
                             {/* The exact trigger, occurrence and source are for someone tracing the Run: one tap away. */}
                             {technicalLines.length === 0 ? null : (
@@ -1060,7 +1090,7 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, showsPres
                 <WorkflowOccurrenceDeliveryItems detail={detail} />
             </ItemGroup>}
             <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active}
-                conversationTrigger={detail.conversationTrigger} showsPreset={showsPreset} />
+                conversationTrigger={detail.conversationTrigger} showsPreset={showsPreset} managedRunState={managedRunState} />
             {detail.privateContent?.event ? (
                 <ItemGroup title={t('automations.detail.runDetail.event')}>
                     <WorkflowOccurrenceEventPayload event={detail.privateContent.event} />
