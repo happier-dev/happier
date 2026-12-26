@@ -110,7 +110,7 @@ export function projectDesignMaskLayers(
                 children.push(key);
                 if (clipText) textFill = `url(#${gradientId})`;
                 else addRect(`url(#${gradientId})`);
-            } else if (gradient?.kind === 'conic' && !clipText) {
+            } else if (gradient?.kind === 'conic') {
                 if (styles['background-color']) addRect(styles['background-color']);
                 const key = uniqueId('mask-conic');
                 const wedges = conicWedges(gradient, width, height).map(({ points, color }) => {
@@ -129,9 +129,17 @@ export function projectDesignMaskLayers(
             } else if (background && !background.includes('gradient(') && !clipText) addRect(background);
             if (glyphs.length) {
                 const key = uniqueId('mask-text');
-                nodes[key] = { ...asSvg, tag: 'text', styles: { fill: textFill },
+                const clipConic = clipText && gradient?.kind === 'conic';
+                nodes[key] = { ...asSvg, tag: 'text', styles: clipConic ? {} : { fill: textFill },
                     attributes: { ...cleanAttrs, 'dominant-baseline': 'hanging' }, children: glyphs };
-                children.push(key);
+                if (clipConic) {
+                    const clip = uniqueId('mask-glyphs');
+                    const clipId = `mask-clip-${clip.replace(/[^\w-]/gu, '_')}`;
+                    nodes[clip] = { ...asSvg, tag: 'clipPath', attributes: { id: clipId }, styles: {}, children: [key] };
+                    const clipped = uniqueId('mask-clipped-paint');
+                    nodes[clipped] = { ...asSvg, tag: 'g', attributes: { 'clip-path': `url(#${clipId})` }, styles: {}, children: [...children] };
+                    children.splice(0, children.length, clip, clipped);
+                } else children.push(key);
             }
             nodes[id] = { ...asSvg, tag: 'g', attributes: source.attributes, children };
         }

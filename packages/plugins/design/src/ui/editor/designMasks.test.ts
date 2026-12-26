@@ -286,13 +286,13 @@ describe('Use as mask / Release mask (one atomic layers/edit each)', () => {
 
 
 describe('HTML mask paint survives export', () => {
-  function maskFromHtml(html: string) {
+  function maskFromHtml(html: string, mode: 'alpha' | 'luminance' = 'luminance') {
     const work = heroArt();
     const frame = work.frames.card!;
     frame.layerTree = importDesignHtml(`${html}<div style="width:200px;height:100px;background:red"></div>`);
     const sourceId = frame.layerTree.roots[0]!;
     const original = structuredClone(frame.layerTree);
-    const operations = useDesignLayerAsMask(frame.layerTree, sourceId, 'luminance', () => 'paint-mask')!;
+    const operations = useDesignLayerAsMask(frame.layerTree, sourceId, mode, () => 'paint-mask')!;
     expect(operations).toBeDefined();
     const masked = editDesignWorkLayers(work, 'card', operations, 2);
     return { frame: masked.work.frames.card!, original, sourceId };
@@ -343,6 +343,19 @@ describe('HTML mask paint survives export', () => {
       expect(mask.match(/<polygon\b[^>]*points="50,50 [^"]*"[^>]*fill:white/gu)).toHaveLength(2);
       expect(mask.match(/<polygon\b[^>]*points="50,50 [^"]*"[^>]*fill:color-mix/gu)).toHaveLength(60);
       expect(mask).not.toContain('fill:transparent');
+    }
+  });
+
+  it.each(['alpha', 'luminance'] as const)('clips conic mask paint to its glyphs in %s mode', mode => {
+    const { frame } = maskFromHtml('<h1 style="width:200px;height:100px;background-image:conic-gradient(white 0%, white 50%, transparent 50%, transparent 100%);background-clip:text;color:transparent">Hello <span>nested</span></h1>', mode);
+    const input = { frame, viewport: { width: 200, height: 100 }, tokens: {} };
+    for (const code of [compileDesignRenderDocument(input), compileDesignRenderSvg(input), serializeDesignMarkup(frame.layerTree, { referenceScope: 'card' })]) {
+      const mask = /<mask\b[^>]*>([\s\S]*?)<\/mask>/u.exec(code)?.[1] ?? '';
+      const clip = /<clipPath\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/clipPath>/u.exec(mask);
+      expect(clip?.[2]).toMatch(/<text[^>]*>Hello <tspan[^>]*>nested<\/tspan><\/text>/u);
+      expect(mask).toContain(`clip-path="url(#${clip?.[1]})"`);
+      expect(mask).toMatch(/<polygon\b[^>]*fill:white/u);
+      expect(mask).toMatch(/<polygon\b[^>]*fill:transparent/u);
     }
   });
 
