@@ -24,6 +24,10 @@ import { ACCEPTED_PENDING_SETTLEMENT_EVENT_V1, AcceptedPendingSettlementRequestV
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { inTx } from '@/storage/inTx';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 }
+    from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -372,6 +376,26 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
             if (!result.ok) throw new Error(result.error);
             return result.source;
         };
+        const createDeploymentArtifact = async (artifact: Readonly<{ header: Readonly<Record<string, unknown>>; body: string; storedKind?: string }>) => {
+            const encryption = input.requireE2ee ? input.e2ee : undefined;
+            const dataKey = encryption ? tweetnacl.randomBytes(32) : undefined;
+            const encode = (value: unknown) => decodeBase64(encryption && dataKey
+                ? encryption.encodeMachine(dataKey, value) : encodePlainArtifactStoredContent(value));
+            const created = await createArtifact({ actorUserId: account.id, artifactId: randomUUID(), kind: artifact.storedKind,
+                header: encode(artifact.header),
+                body: encode({ body: artifact.body }),
+                dataEncryptionKey: encryption && dataKey ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'workflow-run',
+                    suite: 'legacy',
+                    dataKey, recipientPublicKey: encryption.contentPublicKey, randomBytes: tweetnacl.randomBytes,
+                })) : decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!created.ok) throw new Error(created.error);
+            if (deploymentTeam) await db.artifactGrant.create({ data: { principalKind: 'team',
+                artifactId: created.artifact.id, teamId: deploymentTeam.id, accessLevel: 'admin', createdByAccountId: account.id,
+            } });
+            return { contentArtifactId: created.artifact.id, contentHeaderVersion: created.artifact.headerVersion,
+                contentBodyVersion: created.artifact.bodyVersion };
+        };
         return {
             accountId: account.id, tokenEpoch: account.tokenEpoch, token, installedToken, homeId, baseUrl, currentness, machines,
             createTerminalCredential: () => auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }),
@@ -491,43 +515,24 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 return { projectSourceId: source.source.id, sourceRevision: source.source.revision,
                     repository, baseCommit: input.baseCommit, workspace: key };
             },
-            createDeploymentArtifact: async (artifact: Readonly<{ header: Readonly<Record<string, unknown>>; body: string; storedKind?: string }>) => {
-                const encryption = input.requireE2ee ? input.e2ee : undefined;
-                const dataKey = encryption ? tweetnacl.randomBytes(32) : undefined;
-                const encode = (value: unknown) => decodeBase64(encryption && dataKey
-                    ? encryption.encodeMachine(dataKey, value) : encodePlainArtifactStoredContent(value));
-                const created = await createArtifact({ actorUserId: account.id, artifactId: randomUUID(), kind: artifact.storedKind,
-                    header: encode(artifact.header),
-                    body: encode({ body: artifact.body }),
-                    dataEncryptionKey: encryption && dataKey ? Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({
-                        purpose: 'workflow-run',
-                        suite: 'legacy',
-                        dataKey, recipientPublicKey: encryption.contentPublicKey, randomBytes: tweetnacl.randomBytes,
-                    })) : decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
-                if (!created.ok) throw new Error(created.error);
-                if (deploymentTeam) await db.artifactGrant.create({ data: { principalKind: 'team',
-                    artifactId: created.artifact.id, teamId: deploymentTeam.id, accessLevel: 'admin', createdByAccountId: account.id,
-                } });
-                return { contentArtifactId: created.artifact.id, contentHeaderVersion: created.artifact.headerVersion,
-                    contentBodyVersion: created.artifact.bodyVersion };
-            },
+            createDeploymentArtifact,
             createDeploymentProject: async () => {
                 const source = await createDeploymentProjectSource();
-                const content = async (kind: string) => {
-                    const created = await createArtifact({ actorUserId: account.id, artifactId: randomUUID(),
-                        header: decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Publish host fixture' })),
-                        body: decodeBase64(encodePlainArtifactStoredContent({ name: 'Staging' })),
-                        dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
-                    if (!created.ok) throw new Error(created.error);
-                    if (deploymentTeam) await db.artifactGrant.create({ data: { principalKind: 'team',
-                        artifactId: created.artifact.id, teamId: deploymentTeam.id, accessLevel: 'admin', createdByAccountId: account.id,
-                    } });
-                    return { contentArtifactId: created.artifact.id, contentHeaderVersion: created.artifact.headerVersion,
-                        contentBodyVersion: created.artifact.bodyVersion };
-                };
+                const environmentContent = DeploymentEnvironmentContentV1Schema.parse({
+                    name: 'Staging', retainPreviousDeployments: 1, bindings: [],
+                    definition: { kind: 'repository', ref: 'main' },
+                });
                 return { projectSourceId: source.id, audience: source.audience,
-                    environmentContent: await content('deployment-environment.v1'),
-                    runtimeContent: await content('deployment-target-link.v1') };
+                    environmentContent: await createDeploymentArtifact({
+                        storedKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+                        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environmentContent.name },
+                        body: JSON.stringify(environmentContent),
+                    }),
+                    runtimeContent: await createDeploymentArtifact({
+                        storedKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+                        header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Runtime' },
+                        body: '{}',
+                    }) };
             },
             createDeploymentProjectSource: async () => {
                 const source = await createDeploymentProjectSource();
