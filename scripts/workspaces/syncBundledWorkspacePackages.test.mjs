@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cpSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -999,19 +999,32 @@ test('syncBundledWorkspacePackages publishes cli-common package-root helpers con
     const manifest = JSON.parse(readFileSync(resolve(commonSource, 'package.json'), 'utf8'));
     mkdirSync(hostPackageDir, { recursive: true });
     mkdirSync(resolve(commonFixture, 'dist/componentArtifacts'), { recursive: true });
-    for (const entry of readdirSync(commonSource, { withFileTypes: true })) {
-      if (entry.isFile() && /\.(?:mjs|cjs|d\.mts)$/.test(entry.name)) {
-        cpSync(resolve(commonSource, entry.name), resolve(commonFixture, entry.name));
-      }
+    for (const entry of manifest.files.filter(entry => entry !== 'dist')) {
+      cpSync(resolve(commonSource, entry), resolve(commonFixture, entry), { recursive: true });
     }
     cpSync(resolve(commonSource, 'src'), resolve(commonFixture, 'src'), {
       recursive: true, filter: path => !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path),
     });
-    const semverSource = dirname(createRequire(import.meta.url).resolve('semver/package.json'));
+    const semverSource = dirname(realpathSync(createRequire(import.meta.url).resolve('semver/package.json')));
     cpSync(semverSource, resolve(fixtureRepoRoot, 'node_modules/semver'), { recursive: true });
+    for (const [packageName, subpath] of [
+      ['release-runtime', 'releaseRings'],
+      ['protocol', 'workspaces/readWorkspacePathSpellingV1'],
+    ]) {
+      const sourcePackage = resolve(sourceRepoRoot, 'packages', packageName);
+      const dependencyManifest = JSON.parse(readFileSync(resolve(sourcePackage, 'package.json'), 'utf8'));
+      const dependencyFixture = resolve(fixtureRepoRoot, 'node_modules', dependencyManifest.name);
+      const exportKey = `./${subpath}`;
+      const sourceEntry = dependencyManifest.exports[exportKey]?.['happier-source']
+        ?? dependencyManifest.exports['./*']['happier-source'].replace('*', subpath);
+      cpSync(resolve(sourcePackage, sourceEntry), resolve(dependencyFixture, sourceEntry));
+      writeFileSync(resolve(dependencyFixture, 'package.json'), JSON.stringify({
+        name: dependencyManifest.name, type: dependencyManifest.type, exports: { [exportKey]: sourceEntry },
+      }));
+    }
     writeFileSync(resolve(commonFixture, 'package.json'), JSON.stringify({
       name: manifest.name, version: manifest.version, type: manifest.type, exports: manifest.exports,
-      files: ['dist', 'src'], dependencies: { semver: manifest.dependencies.semver },
+      files: [...manifest.files, 'src'], dependencies: { semver: manifest.dependencies.semver },
     }));
     // Keep the actual consumer and its private imports fixture-local. The
     // source loader supplies transpilation without building unrelated workspaces.
@@ -1408,7 +1421,7 @@ test('no-dist bootstrap automatically delegates canonical vendoring with rollbac
       canonicalRuntimeModulePath,
     );
     cpSync(
-      resolve(sourceRepoRoot, 'node_modules', 'semver'),
+      dirname(realpathSync(createRequire(import.meta.url).resolve('semver/package.json'))),
       resolve(repoRoot, 'node_modules', 'semver'),
       { recursive: true },
     );
@@ -1524,7 +1537,7 @@ test('explicit fresh workspaces helpers override a stale top-level helper during
       resolve(cliCommonDir, 'workspaceRuntimeDependencies.mjs'),
     );
     cpSync(
-      resolve(sourceRepoRoot, 'node_modules', 'semver'),
+      dirname(createRequire(import.meta.url).resolve('semver/package.json')),
       resolve(repoRoot, 'node_modules', 'semver'),
       { recursive: true },
     );

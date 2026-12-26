@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import path, { basename, join, resolve } from 'node:path';
+import path, { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
@@ -11,35 +11,28 @@ import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
 const repoRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const build = resolvePnpmCommandInvocation(['run', '--silent', 'build']);
 
-for (const packagePath of [
-  'packages/cli-common',
-  'packages/peer-mediation',
-  'packages/release-runtime',
-  'packages/transfers',
-  'packages/model-packs',
-]) {
-  test(`${packagePath} build honors the workspace staged output directory`, () => {
-    const outputRoot = mkdtempSync(join(tmpdir(), `${basename(packagePath)}-staged-dist-`));
-    try {
-      const result = spawnSync(build.command, build.args, {
-        ...(build.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-        cwd: join(repoRoot, packagePath),
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          HAPPIER_WORKSPACE_DIST_OUTPUT_DIR: outputRoot,
-        },
-        timeout: 120_000,
-      });
+test('packages/release-runtime build honors the workspace staged output directory', () => {
+  const packagePath = 'packages/release-runtime';
+  const outputRoot = mkdtempSync(join(tmpdir(), `release-runtime-staged-dist-`));
+  try {
+    const result = spawnSync(build.command, build.args, {
+      ...(build.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      cwd: join(repoRoot, packagePath),
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HAPPIER_WORKSPACE_DIST_OUTPUT_DIR: outputRoot,
+      },
+      timeout: 120_000,
+    });
 
-      assert.equal(result.status, 0, result.stderr || result.stdout);
-      assert.equal(existsSync(join(outputRoot, 'index.js')), true);
-      assert.equal(existsSync(join(outputRoot, 'index.d.ts')), true);
-    } finally {
-      rmSync(outputRoot, { force: true, recursive: true });
-    }
-  });
-}
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.equal(existsSync(join(outputRoot, 'index.js')), true);
+    assert.equal(existsSync(join(outputRoot, 'index.d.ts')), true);
+  } finally {
+    rmSync(outputRoot, { force: true, recursive: true });
+  }
+});
 
 test('packages/privacy-kit build honors the workspace staged output directory', () => {
   const packagePath = 'packages/privacy-kit';

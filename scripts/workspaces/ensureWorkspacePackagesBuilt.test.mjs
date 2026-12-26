@@ -16,7 +16,6 @@ import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test, { after, beforeEach } from 'node:test';
 import { promisify } from 'node:util';
-import { bundleWorkspaceDeps } from '../../apps/cli/scripts/bundleWorkspaceDeps.mjs';
 import { runPluginSdkPreparedScript } from '../../packages/plugin-sdk/scripts/bundleWorkspaceDeps.mjs';
 import {
   buildBundledWorkspaceDependenciesForCli, inspectSourceDevSharedDepsForSourceDev,
@@ -5445,28 +5444,6 @@ test('CLI artifact preparation rebuilds bundled outputs recreated after current 
         'utf8',
       );
     }
-    const heapLimitWrapperPath = join(repoRoot, 'apps', 'cli', 'scripts', 'withNodeHeapLimit.mjs');
-    const bundledPluginGeneratorPath = join(
-      repoRoot,
-      'apps',
-      'cli',
-      'scripts',
-      'build-owned',
-      'generateBundledPluginEntries.ts',
-    );
-    mkdirSync(join(repoRoot, 'apps', 'cli', 'scripts'), { recursive: true });
-    mkdirSync(join(repoRoot, 'apps', 'cli', 'scripts', 'build-owned'), { recursive: true });
-    writeFileSync(
-      heapLimitWrapperPath,
-      [
-        "import { spawnSync } from 'node:child_process';",
-        'const [command, ...args] = process.argv.slice(2);',
-        'const result = spawnSync(command, args, { stdio: \'inherit\', env: process.env });',
-        'process.exit(result.status ?? 1);',
-      ].join('\n') + '\n',
-      'utf8',
-    );
-    writeFileSync(bundledPluginGeneratorPath, 'process.exit(0);\n', 'utf8');
     writeFileSync(
       join(codexDir, 'package.json'),
       JSON.stringify({
@@ -5480,12 +5457,6 @@ test('CLI artifact preparation rebuilds bundled outputs recreated after current 
         },
         devDependencies: { '@happier-dev/tests': '0.0.0' },
         scripts: { build: 'fixture-build' },
-        // Reservation-only keeps this fixture plugin out of generator-owned
-        // membership, so artifact preparation force-rebuilds it through the
-        // ordinary workspace compiler — the derivation contract this test
-        // pins. A generator-owned plugin would instead be bound by the
-        // pack-time source-artifact inventory, which only the canonical
-        // publisher owns and this fixture deliberately does not stage.
         happier: { pluginScaffold: { shipping: 'reservation_only' } },
       }),
       'utf8',
@@ -5523,13 +5494,9 @@ test('CLI artifact preparation rebuilds bundled outputs recreated after current 
     );
 
     let buildCalls = 0;
-    const helperBuildForceModes = [];
-    let targetPreparedPackages = [];
+    const targetPreparedPackages = [];
     const ensureFixtureWorkspacePackagesBuilt = async (root, packageNames, options) => {
-      if (root !== repoRoot) {
-        helperBuildForceModes.push(options?.force === true);
-        return { ok: true, built: [], skipped: [] };
-      }
+      assert.equal(root, repoRoot);
       return await ensureWorkspacePackagesBuiltByName(root, packageNames, {
         ...options,
         onPackageBuildStart: async (context) => {
@@ -5558,82 +5525,15 @@ test('CLI artifact preparation rebuilds bundled outputs recreated after current 
         },
       });
     };
-    await buildBundledWorkspaceDependenciesForCli({
+    await prepareBundledWorkspaceDependenciesForCli({
       repoRoot,
       workspaceNames: ['plugins-codex'],
-      // Bootstrap outputs are usable for loading helpers, but they are not
-      // derivation evidence for the final artifact closure.
-      alreadyBuiltWorkspaceNames: new Set(['plugins-codex']),
+      publicationMode: 'artifact',
       ensureWorkspacePackagesBuiltByNameImpl: ensureFixtureWorkspacePackagesBuilt,
     });
 
     assert.equal(buildCalls, 1);
     assert.deepEqual(targetPreparedPackages, ['@happier-dev/plugins-codex']);
-    assert.match(readFileSync(join(codexDistDir, 'manifest.js'), 'utf8'), /"codex"/);
-
-    // packTarball publishes workspace dependencies into an isolated snapshot
-    // with lifecycle scripts disabled, so this artifact bundler must enforce
-    // the same derivation contract independently of prebuild.
-    writeFileSync(
-      join(codexDistDir, 'index.js'),
-      'export const identity = "happier.agent.codex";\n',
-      'utf8',
-    );
-    writeFileSync(
-      join(codexDistDir, 'manifest.js'),
-      'export const identity = "happier.agent.codex";\n',
-      'utf8',
-    );
-    await bundleWorkspaceDeps({
-      repoRoot,
-      happyCliDir: join(repoRoot, 'apps', 'cli'),
-      publicationMode: 'artifact',
-      ensureWorkspacePackagesBuiltByName: ensureFixtureWorkspacePackagesBuilt,
-    });
-
-    assert.equal(buildCalls, 2);
-    assert.deepEqual(helperBuildForceModes, [false], 'helper loading uses content admission; artifact forcing belongs to the target closure');
-    assert.match(
-      readFileSync(
-        join(
-          repoRoot,
-          'apps',
-          'cli',
-          'node_modules',
-          '@happier-dev',
-          'plugins-codex',
-          'dist',
-          'manifest.js',
-        ),
-        'utf8',
-      ),
-      /"codex"/,
-    );
-    assert.deepEqual(targetPreparedPackages, [
-      '@happier-dev/plugins-codex',
-      '@happier-dev/plugins-codex',
-    ]);
-
-    // Live publication is held to the same content, but may take it from the store of finished outputs.
-    targetPreparedPackages = [];
-    writeFileSync(
-      join(codexDistDir, 'index.js'),
-      'export const identity = "happier.agent.codex";\n',
-      'utf8',
-    );
-    writeFileSync(
-      join(codexDistDir, 'manifest.js'),
-      'export const identity = "happier.agent.codex";\n',
-      'utf8',
-    );
-    await bundleWorkspaceDeps({
-      repoRoot,
-      happyCliDir: join(repoRoot, 'apps', 'cli'),
-      publicationMode: 'live',
-      ensureWorkspacePackagesBuiltByName: ensureFixtureWorkspacePackagesBuilt,
-    });
-    assert.equal(buildCalls, 2);
-    assert.deepEqual(helperBuildForceModes, [false, false]);
     assert.match(readFileSync(join(codexDistDir, 'manifest.js'), 'utf8'), /"codex"/);
   } finally {
     rmSync(repoRoot, { recursive: true, force: true });

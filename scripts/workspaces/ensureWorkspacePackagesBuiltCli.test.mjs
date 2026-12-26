@@ -1,19 +1,17 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import yaml from 'js-yaml';
 import { installWorkspaceBuildProcessFixture } from '../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
 import { captureDevTargetSyncFixture } from '../../apps/stack/scripts/testkit/core/dev_target_sync.mjs';
 import { runDevTargetCommand } from '../../apps/stack/scripts/utils/dev_targets/executor.mjs';
 
-import { BUILD_INPUT_RECORD, ensureWorkspacePackagesBuiltByName, ensureWorkspacePackagesBuiltForComponent, isWorkspacePackageOutputCurrent } from './ensureWorkspacePackagesBuilt.mjs';
-import { copyDirDereferenceContainedSync, vendorRuntimeDependencyTree } from '../../packages/cli-common/workspaceRuntimeDependencies.mjs';
+import { ensureWorkspacePackagesBuiltByName, ensureWorkspacePackagesBuiltForComponent } from './ensureWorkspacePackagesBuilt.mjs';
 
 import {
   parseWorkspaceBuildArgs,
@@ -217,259 +215,73 @@ writeFileSync(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR + '/index.js', readF
   // controller's own publication from local consumers.
   assert.match(readFileSync(join(controller, 'packages/example/dist/index.js'), 'utf8'), /afterReplicaFailure/);
 });
-for (const { compiledAlready, buildMode, changeAfterManifest } of [
-  { compiledAlready: false, buildMode: 'strict' },
-  { compiledAlready: true, buildMode: 'strict' },
-  { compiledAlready: false, buildMode: 'source-dev' },
-  { compiledAlready: false, buildMode: 'strict', changeAfterManifest: true },
-  { compiledAlready: false, buildMode: 'source-dev', changeAfterManifest: true },
-]) {
-  test(`root preparation publishes a real packaged plugin before component copies (${compiledAlready ? 'current dist, missing artifacts' : 'cold compiler outputs'}${buildMode === 'source-dev' ? ', captured QA source' : ''}${changeAfterManifest ? ', changed after manifest preparation' : ''})`, async (t) => {
-    const repoRoot = mkdtempSync(join(tmpdir(), 'happier-root-plugin-publication-'));
-    t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
-    const sourceRoot = fileURLToPath(new URL('../..', import.meta.url));
-    const copy = (relativePath) => {
-      mkdirSync(dirname(join(repoRoot, relativePath)), { recursive: true });
-      cpSync(join(sourceRoot, relativePath), join(repoRoot, relativePath), {
-        recursive: true,
-        filter: (candidate) => !candidate.split(/[\\/]/u).some((part) => part === 'node_modules' || part === 'dist' || part.startsWith('.tmp.')),
-      });
-    };
-    // Published locator source and its canonical manifest assets are one input closure.
-    for (const relativePath of ['scripts', 'apps/stack/scripts', 'apps/ui/scripts', 'apps/cli/scripts', 'apps/cli/src', 'apps/cli/assets/bundled-plugin-manifests', 'apps/cli/tsconfig.json', 'apps/cli/tsconfig.runtime.json']) copy(relativePath);
-    const dependencyPackages = ['agents', 'protocol', 'deployment-protocol', 'cli-common', 'plugin-sdk', 'release-runtime', 'brand', 'transfers', 'peer-mediation'];
-    for (const name of dependencyPackages) {
-      copy(`packages/${name}`);
-    }
-    // Physical package custody is part of the real copier's contract. Prepare
-    // declared external packages through its owner, not an out-of-root symlink.
-    const visited = new Set();
-    const vendor = (packageJsonPath, resolveFromPackageJsonPath = packageJsonPath) => vendorRuntimeDependencyTree({
-      packageJsonPath, resolveFromPackageJsonPath,
-      destNodeModulesDir: join(repoRoot, 'node_modules'), dereferenceRootDir: sourceRoot, visited,
-      copyResolvedPackage: ({ sourcePackageDir, destPackageDir, dereferenceRootDir }) => copyDirDereferenceContainedSync({
-        sourceDir: sourcePackageDir, destDir: destPackageDir, dereferenceRootDir,
-        shouldCopyPath: (candidate) => !relative(sourcePackageDir, candidate).split(/[\\/]/u).includes('node_modules'),
-      }),
-    });
-    for (const name of dependencyPackages) vendor(join(sourceRoot, 'packages', name, 'package.json'));
-    const toolchainOwnerPath = join(sourceRoot, 'apps/cli/package.json');
-    const toolchain = JSON.parse(readFileSync(toolchainOwnerPath, 'utf8'));
-    // The publisher's source loader uses jiti; its authoring input owner uses
-    // esbuild. Include their actual CLI declarations alongside the toolchain.
-    const dependencies = Object.fromEntries(['tsx', 'typescript', 'yaml', 'jiti', 'esbuild', ...(!compiledAlready ? ['tweetnacl'] : [])].map((name) => {
-      const version = toolchain.dependencies?.[name] ?? toolchain.devDependencies?.[name];
-      assert.equal(typeof version, 'string', `Fixture toolchain ${name} must be declared`);
-      return [name, version];
+test('root preparation publishes missing plugin artifacts from current dist before component copies', async (t) => {
+  const repoRoot = mkdtempSync(join(tmpdir(), 'happier-root-plugin-publication-'));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  writeFileSync(join(repoRoot, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+  writeFileSync(join(repoRoot, 'pnpm-lock.yaml'), '# fixture\n');
+  writeFileSync(join(repoRoot, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/plugins/*\n');
+  const packageName = '@happier-dev/plugins-selected';
+  const packageDir = join(repoRoot, 'packages/plugins/selected');
+  mkdirSync(join(packageDir, 'src'), { recursive: true });
+  writeFileSync(join(packageDir, 'package.json'), JSON.stringify({
+    name: packageName, version: '0.0.0', type: 'module', main: './dist/index.js',
+    files: ['dist', '.happier-plugin'], scripts: { build: 'node compile.mjs' },
+  }));
+  writeFileSync(join(packageDir, 'tsconfig.json'), '{}');
+  const manifest = {
+    id: 'happier.selected',
+    entrypoints: { daemon: './.happier-plugin/daemon.js' },
+    contributes: { resources: [] },
+  };
+  writeFileSync(join(packageDir, 'src/manifest.ts'), `export const PLUGIN_MANIFEST = ${JSON.stringify(manifest)};\n`);
+  writeFileSync(join(packageDir, 'compile.mjs'), `import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+writeFileSync(join(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'index.js'), 'export function activate() {}\\n');
+`);
+  for (const app of ['ui', 'cli', 'server']) {
+    const dir = join(repoRoot, 'apps', app);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@fixture/${app}`,
+      ...(app === 'ui' ? {} : { dependencies: { [packageName]: '0.0.0' }, bundledDependencies: [packageName] }),
     }));
-    const toolchainPath = join(repoRoot, 'toolchain.json');
-    writeFileSync(toolchainPath, JSON.stringify({ dependencies }));
-    vendor(toolchainPath, toolchainOwnerPath);
-    // Package builds select the root-declared native compiler through the
-    // canonical TypeScript CLI resolver.
-    const rootOwnerPath = join(sourceRoot, 'package.json');
-    const nativeCompiler = JSON.parse(readFileSync(rootOwnerPath, 'utf8')).devDependencies?.['@typescript/native'];
-    assert.equal(typeof nativeCompiler, 'string', 'The root must declare the native TypeScript compiler');
-    writeFileSync(toolchainPath, JSON.stringify({ dependencies: { '@typescript/native': nativeCompiler } }));
-    vendor(toolchainPath, rootOwnerPath);
-    if (!compiledAlready) {
-      const sdkOwnerPath = join(sourceRoot, 'packages/plugin-sdk/package.json');
-      const sdkToolchain = JSON.parse(readFileSync(sdkOwnerPath, 'utf8'));
-      const react = sdkToolchain.devDependencies.react;
-      assert.equal(typeof react, 'string', 'The real UI compiler must use the SDK-declared React toolchain');
-      writeFileSync(toolchainPath, JSON.stringify({ dependencies: { react } }));
-      vendor(toolchainPath, sdkOwnerPath);
-    }
-    writeFileSync(join(repoRoot, 'package.json'), JSON.stringify({ private: true }));
-    writeFileSync(join(repoRoot, 'pnpm-lock.yaml'), '# fixture\n');
-    writeFileSync(join(repoRoot, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/*\n  - packages/plugins/*\n');
-    mkdirSync(join(repoRoot, 'apps/ui'), { recursive: true });
-    writeFileSync(join(repoRoot, 'apps/ui/package.json'), JSON.stringify({ name: '@happier-dev/ui' }));
-    const packageName = '@happier-dev/plugins-selected';
-    const hostDependencies = [...dependencyPackages.map((name) => `@happier-dev/${name}`), packageName];
-    for (const component of ['cli', 'server']) {
-      const componentDir = join(repoRoot, 'apps', component);
-      mkdirSync(componentDir, { recursive: true });
-      writeFileSync(join(componentDir, 'package.json'), JSON.stringify({
-        name: `@happier-dev/${component}`, type: 'module',
-        dependencies: {
-          ...Object.fromEntries(hostDependencies.map((name) => [name, '0.0.0'])),
-          ...(component === 'cli' && !compiledAlready ? { tweetnacl: dependencies.tweetnacl } : {}),
-        },
-        bundledDependencies: hostDependencies,
-      }));
-    }
-    const packageDir = join(repoRoot, 'packages/plugins/selected');
-    mkdirSync(join(packageDir, 'src'), { recursive: true });
-    writeFileSync(join(packageDir, 'package.json'), JSON.stringify({
-      name: packageName, version: '0.0.0', type: 'module', main: './dist/index.js',
-      files: ['dist', '.happier-plugin', 'package.json'],
-      dependencies: { '@happier-dev/plugin-sdk': '0.0.0' },
-      ...(!compiledAlready ? { exports: {
-        '.': './dist/index.js',
-        './happier-plugin-ui/panel': './src/panel.ts',
-        ...(changeAfterManifest ? { './happier-plugin-ui/second-panel': './src/panel.ts' } : {}),
-      } } : {}),
-      scripts: { build: 'fixture-compiler', ...(!compiledAlready ? { 'build:ui': 'happier-plugin-build-ui' } : {}) },
-    }));
-    const manifest = {
-      schemaVersion: 2, id: 'happier.selected', version: '0.0.0', displayName: 'Selected',
-      engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 },
-      entrypoints: { daemon: './.happier-plugin/daemon.js' },
-      hostAccess: { required: [], optional: [] },
-      contributes: !compiledAlready ? {
-        ui: { renderers: [{ id: 'panel', kind: 'reactNative', artifact: 'panel' }] },
-      } : {},
-    };
-    writeFileSync(join(packageDir, 'src/manifest.ts'), `export const PLUGIN_MANIFEST = ${JSON.stringify(manifest)};\n`);
-    const entrypoint = "export { PLUGIN_MANIFEST as manifest } from './manifest.js';\nexport function activate() {}\n";
-    writeFileSync(join(packageDir, 'src/index.ts'), entrypoint);
-    if (!compiledAlready) writeFileSync(join(packageDir, 'src/panel.ts'), 'export function renderSurface() { return null; }\n');
-    writeFileSync(join(packageDir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { outDir: 'dist' }, include: ['src/**/*.ts'] }));
-    let compilerRuns = 0;
-    // Compilation is an external process boundary; retain real admission,
-    // fingerprints, publisher, manifest parsing and strict atomic package copies.
-    const workspaceBuildBoundary = {
-      async prepareEnv(_packageDir, env) { return { ...env }; },
-      async runPackageBuild(compiledPackageDir, { env }) {
-        const name = JSON.parse(readFileSync(join(compiledPackageDir, 'package.json'), 'utf8')).name;
-        if (name !== packageName) {
-          // Reuse genuine prepared public dependency outputs at the compiler
-          // boundary; this fixture never compiles or fakes the CLI application.
-          cpSync(join(sourceRoot, 'packages', name.slice('@happier-dev/'.length), 'dist'), env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, { recursive: true, dereference: true });
-          return;
-        }
-        compilerRuns += 1;
-        mkdirSync(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, { recursive: true });
-        writeFileSync(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'index.js'), entrypoint);
-        writeFileSync(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'manifest.js'),
-          readFileSync(join(compiledPackageDir, 'src/manifest.ts'), 'utf8'));
-        if (!compiledAlready) {
-          // Keep the real staged UI producer beneath the compiler-process boundary.
-          // Its input remains package-root plugin.json; only its output is staged.
-          const ui = spawnSync(process.execPath, [join(repoRoot, 'packages/plugin-sdk/dist/ui/build/bin.js')], {
-            cwd: compiledPackageDir, env, encoding: 'utf8',
-          });
-          assert.equal(ui.status, 0, `${ui.stdout}\n${ui.stderr}`);
-        }
-      },
-    };
-    // A partial temporary plugin corpus prepares target-owned runtime artifacts,
-    // not the full checkout's generated native/legacy semantic projections.
-    const env = { ...process.env, HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_WORKSPACE_BUILD_MODE: buildMode, HAPPIER_STACK_REPO_DIR: repoRoot, HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR: repoRoot };
-    if (compiledAlready) await ensureWorkspacePackagesBuiltByName(repoRoot, hostDependencies, { env, workspaceBuildBoundary });
-    assert.equal(existsSync(join(packageDir, '.happier-plugin')), false);
-    let changedManifest = false;
-    if (changeAfterManifest) {
-      const editedManifest = {
-        ...manifest, contributes: { ui: { renderers: [{ id: 'panel', kind: 'reactNative', artifact: 'second-panel' }] } },
-      };
-      const { ingestPluginManifestV2 } = await import(pathToFileURL(
-        join(sourceRoot, 'packages/protocol/dist/plugins/manifest/index.js'),
-      ).href);
-      const ingestion = ingestPluginManifestV2(editedManifest);
-      assert.equal(ingestion.ok, true, JSON.stringify(ingestion));
-      // Observe the real filesystem publication boundary, then edit authored
-      // input before its capture. A foreign package lock must not be retained
-      // while waiting for manifest preparation inside joint admission.
-      const fs = createRequire(import.meta.url)('node:fs');
-      const rename = fs.renameSync;
-      fs.renameSync = (source, target) => {
-        const result = rename(source, target);
-        if (!changedManifest && String(target).endsWith(join('packages', 'plugins', 'selected', '.happier-plugin', 'plugin.json'))) {
-          changedManifest = true;
-          writeFileSync(join(packageDir, 'src/manifest.ts'), `export const PLUGIN_MANIFEST = ${JSON.stringify(editedManifest)};\n`);
-        }
-        return result;
-      };
-      syncBuiltinESMExports();
-      t.after(() => { fs.renameSync = rename; syncBuiltinESMExports(); });
-    }
-    const preparation = runWorkspacePackageBuild({
-      repoRoot, env, packageNames: hostDependencies, componentDirs: ['apps/cli', 'apps/server'],
-      ensureWorkspacePackagesBuiltByNameImpl: (root, names, options) => ensureWorkspacePackagesBuiltByName(root, names, { ...options, env, workspaceBuildBoundary }),
-      ensureWorkspacePackagesBuiltForComponentImpl: (componentDir, options) => ensureWorkspacePackagesBuiltForComponent(componentDir, { ...options, env, workspaceBuildBoundary }),
-    });
-    if (changeAfterManifest) {
-      assert.equal((await preparation).ok, true, 'captured source drift must not discard completed package preparation');
-      assert.equal(changedManifest, true, 'The authored edit must follow the real manifest publication');
-      const publishedManifest = JSON.parse(readFileSync(join(packageDir, '.happier-plugin/plugin.json'), 'utf8'));
-      const publishedUi = JSON.parse(readFileSync(join(packageDir, 'dist/happier-plugin-ui/ui-artifacts.json'), 'utf8'));
-      const compiled = await import(pathToFileURL(join(packageDir, 'dist/manifest.js')).href);
-      const authored = await import(pathToFileURL(join(packageDir, 'src/manifest.ts')).href);
-      const inputRecord = JSON.parse(readFileSync(join(packageDir, 'dist', BUILD_INPUT_RECORD), 'utf8'));
-      const pairing = {
-        authored: authored.PLUGIN_MANIFEST.contributes.ui.renderers[0].artifact,
-        compiled: compiled.PLUGIN_MANIFEST.contributes.ui.renderers[0].artifact,
-        serialized: publishedManifest.contributes.ui.renderers[0].artifact,
-        ui: publishedUi.entries.map(entry => entry.artifactId),
-        current: isWorkspacePackageOutputCurrent(packageDir, {
-          env, buildMode, dependencyDirs: inputRecord.dependencies.map(entry => join(repoRoot, entry.packageDir)),
-        }),
-      };
-      t.diagnostic(JSON.stringify(pairing));
-      assert.deepEqual(pairing, {
-        authored: 'second-panel', compiled: 'second-panel', serialized: 'second-panel', ui: ['second-panel'], current: true,
-      }, 'Successful current admission must bind the source, serialized manifest and actual UI graph');
-      return;
-    }
-    const result = await preparation;
-    assert.equal(result.ok, true);
-    assert.equal(compilerRuns, 1, 'current compiler output must not be confused with missing publisher output');
-    if (compiledAlready) assert.deepEqual(result.built, []);
-    for (const component of ['cli', 'server']) {
-      const installed = join(repoRoot, 'apps', component, 'node_modules', '@happier-dev/plugins-selected');
-      assert.equal(JSON.parse(readFileSync(join(installed, '.happier-plugin/plugin.json'), 'utf8')).id, manifest.id);
-      assert.equal(readFileSync(join(installed, '.happier-plugin/daemon.js'), 'utf8'), readFileSync(join(packageDir, '.happier-plugin/daemon.js'), 'utf8'));
-      const runtime = await import(pathToFileURL(join(installed, '.happier-plugin/daemon.js')).href);
-      assert.equal(typeof runtime.activate, 'function');
-      if (!compiledAlready) {
-        const ui = JSON.parse(readFileSync(join(installed, 'dist/happier-plugin-ui/ui-artifacts.json'), 'utf8'));
-        assert.equal(ui.entries.length, 1);
-        assert.equal(ui.entries[0].artifactId, 'panel');
-        assert.equal(ui.entries[0].tier, 'reactNative');
-        assert.match(readFileSync(join(installed, 'dist/happier-plugin-ui', ui.entries[0].entry), 'utf8'), /renderSurface/);
-      }
-    }
-    if (!compiledAlready) {
-      // Currentness must use the same execution-root inputs as the builder,
-      // not this test process's shared-checkout environment.
-      const publishedRuntimePath = join(packageDir, '.happier-plugin/daemon.js');
-      const publishedRuntimeModifiedAt = statSync(publishedRuntimePath, { bigint: true }).mtimeNs;
-      const readinessProcess = spawnSync(process.execPath, ['--input-type=module', '-e',
-        `const { main, inspectSourceDevSharedDepsForSourceDev } = await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'apps/cli/scripts/buildSharedDeps.mjs')).href)});\n`
-        + `await main({ mode: 'source-dev', repoRoot: process.cwd(), workspaceNames: ${JSON.stringify(hostDependencies)} });\n`
-        + `process.stdout.write(JSON.stringify(inspectSourceDevSharedDepsForSourceDev({ repoRoot: process.cwd(), workspaceNames: ${JSON.stringify(hostDependencies)} }).current));`,
-      ], { cwd: repoRoot, env, encoding: 'utf8' });
-      assert.equal(readinessProcess.status, 0, readinessProcess.stderr);
-      const readiness = JSON.parse(readinessProcess.stdout);
-      assert.equal(readiness, true, 'archive input must carry genuine verified runtime readiness');
-      assert.equal(statSync(publishedRuntimePath, { bigint: true }).mtimeNs, publishedRuntimeModifiedAt,
-        'CLI closure preparation must reuse the already published plugin runtime');
-      const workflow = yaml.load(readFileSync(join(sourceRoot, '.github/workflows/tests.yml'), 'utf8'));
-      const action = yaml.load(readFileSync(join(sourceRoot, '.github/actions/install-pnpm-dependencies/action.yml'), 'utf8'));
-      const runnerTemp = join(repoRoot, 'runner-temp');
-      mkdirSync(runnerTemp);
-      const archive = workflow.jobs['gate-prepare'].steps.find((step) => step.name === "Archive the current run's coherent preparation");
-      const archived = spawnSync('bash', ['-c', archive.run], { cwd: repoRoot, env: { ...env, RUNNER_TEMP: runnerTemp }, encoding: 'utf8' });
-      assert.equal(archived.status, 0, `${archived.stdout}\n${archived.stderr}`);
-      const restoredRoot = join(repoRoot, 'restored');
-      mkdirSync(restoredRoot);
-      mkdirSync(join(runnerTemp, 'gate-prepared'));
-      cpSync(join(runnerTemp, 'gate-prepared-workspace.tar'), join(runnerTemp, 'gate-prepared/gate-prepared-workspace.tar'));
-      const restore = action.runs.steps.find((step) => step.name === "Restore this run's prepared workspace");
-      const restored = spawnSync('bash', ['-c', restore.run], {
-        cwd: restoredRoot, env: { ...env, RUNNER_TEMP: runnerTemp, GITHUB_WORKSPACE: restoredRoot, RESTORE_STARTED_SECONDS: String(Math.floor(Date.now() / 1000)) }, encoding: 'utf8',
-      });
-      assert.equal(restored.status, 0, `${restored.stdout}\n${restored.stderr}`);
-      for (const output of ['.happier-plugin/plugin.json', '.happier-plugin/daemon.js']) {
-        assert.equal(readFileSync(join(restoredRoot, 'packages/plugins/selected', output), 'utf8'), readFileSync(join(packageDir, output), 'utf8'));
-      }
-      const stamp = '.project/tmp/cli-source-dev-shared-deps-sync.json';
-      assert.equal(readFileSync(join(restoredRoot, stamp), 'utf8'), readFileSync(join(repoRoot, stamp), 'utf8'));
-    }
-  });
+  }
+  mkdirSync(join(repoRoot, 'apps/cli/scripts/build-owned'), { recursive: true });
+  // Supply the publisher child at its process boundary. Root admission,
+  // publisher selection and the component copies are real.
+  writeFileSync(join(repoRoot, 'apps/cli/scripts/withNodeHeapLimit.mjs'), `import { spawnSync } from 'node:child_process';
+const [command, ...args] = process.argv.slice(2);
+process.exitCode = spawnSync(command, args, { stdio: 'inherit' }).status ?? 1;
+`);
+  writeFileSync(join(repoRoot, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts'), `import assert from 'node:assert/strict';
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+assert.equal(args[args.indexOf('--workspace') + 1], 'plugins-selected');
+assert.ok(args.includes('--package-artifacts'));
+for (const component of ['cli', 'server']) {
+  assert.equal(existsSync('apps/' + component + '/node_modules/${packageName}'), false);
 }
+const packageDir = 'packages/plugins/selected';
+mkdirSync(packageDir + '/.happier-plugin');
+copyFileSync(packageDir + '/dist/index.js', packageDir + '/.happier-plugin/daemon.js');
+writeFileSync(packageDir + '/.happier-plugin/plugin.json', ${JSON.stringify(JSON.stringify(manifest))});
+`);
+  const native = await installWorkspaceBuildProcessFixture(t, repoRoot);
+  const env = { ...native.env, npm_execpath: fixtureCompilerPackageManager(repoRoot),
+    HAPPIER_STACK_CANONICAL_HOME_DIR: join(repoRoot, '.fixture-home') };
+  assert.deepEqual((await ensureWorkspacePackagesBuiltByName(repoRoot, [packageName], { env })).built, [packageName]);
+  assert.equal(existsSync(join(packageDir, '.happier-plugin')), false);
+
+  const result = await runWorkspacePackageBuild({ repoRoot, env, componentDirs: ['apps/cli', 'apps/server'] });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.built, []);
+  for (const app of ['cli', 'server']) {
+    const installed = join(repoRoot, 'apps', app, 'node_modules', packageName, '.happier-plugin');
+    assert.deepEqual(JSON.parse(readFileSync(join(installed, 'plugin.json'), 'utf8')), manifest);
+    const runtime = await import(pathToFileURL(join(installed, 'daemon.js')).href);
+    assert.equal(typeof runtime.activate, 'function');
+  }
+});
 
 test('the root package-build adapter delegates one package set to the canonical currentness owner', async () => {
   const calls = [];

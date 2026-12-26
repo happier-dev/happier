@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -29,25 +29,61 @@ test('the daemon host and its workspace schema owners share one installed Zod ru
 test('the CLI declaration project names schemas from published workspace copies through its direct Zod dependency', async (t) => {
   const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
   const cliDir = join(repoRoot, 'apps/cli');
-  const consumerDir = await mkdtemp(join(tmpdir(), 'happier-cli-published-schema-declarations-'));
-  t.after(() => rm(consumerDir, { recursive: true, force: true }));
-  const require = createRequire(new URL('../../apps/cli/package.json', import.meta.url));
-  const zodPackagePath = require.resolve('zod/package.json');
+  const fixture = await mkdtemp(join(tmpdir(), 'happier-cli-published-schema-declarations-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const consumerDir = join(fixture, 'consumer');
+  const protocolSource = join(repoRoot, 'packages/protocol');
+  const protocolDir = join(fixture, 'packages/protocol');
+  const manifest = JSON.parse(await readFile(join(protocolSource, 'package.json'), 'utf8'));
+  const require = createRequire(join(cliDir, 'package.json'));
+  const zodPackagePath = realpathSync(require.resolve('zod/package.json'));
   const zodPackage = JSON.parse(await readFile(zodPackagePath, 'utf8'));
+
+  const schemaExports = [
+    './machines/machinePublishedContentV1', './rpc/providers', './providers/ids',
+    './providers/selection/v1', './changes', './updates',
+  ];
+  const entries = schemaExports.map(key => [
+    key, manifest.exports[key] ?? Object.fromEntries(Object.entries(manifest.exports['./*'])
+      .map(([condition, target]) => [condition, target.replace('*', key.slice(2))])),
+  ]);
+  await mkdir(join(protocolDir, 'node_modules'), { recursive: true });
+  await cp(dirname(zodPackagePath), join(protocolDir, 'node_modules/zod'), { recursive: true });
+  await writeFile(join(protocolDir, 'package.json'), JSON.stringify({
+    name: manifest.name, version: manifest.version, type: manifest.type, files: ['dist'],
+    exports: manifest.exports, dependencies: { zod: manifest.dependencies.zod },
+  }));
+  // Emit the real schema owners into the disposable producer used by the publisher.
+  const producerConfig = join(protocolDir, 'tsconfig.json');
+  await writeFile(producerConfig, JSON.stringify({
+    extends: join(protocolSource, 'tsconfig.json'),
+    compilerOptions: {
+      outDir: './dist', tsBuildInfoFile: './dist/.tsbuildinfo',
+      typeRoots: [dirname(dirname(require.resolve('@types/node/package.json')))],
+    },
+    files: entries.map(([, entry]) => resolve(protocolSource, entry['happier-source'])),
+    include: [], exclude: [],
+  }));
+  const producerArgs = ['-p', producerConfig, '--noCheck', '--singleThreaded'];
+  const producer = resolveTypeScriptCliInvocation({ args: producerArgs, invocationKind: 'build' });
+  const emitted = await runCaptureResult(producer.command, [...producer.argsPrefix, ...producerArgs], {
+    cwd: protocolSource, ownedProcessGroup: true,
+  });
+  assert.equal(emitted.exitCode, 0, emitted.out);
+
   await mkdir(join(consumerDir, 'node_modules'), { recursive: true });
   await symlink(dirname(zodPackagePath), join(consumerDir, 'node_modules/zod'), process.platform === 'win32' ? 'junction' : 'dir');
   await writeFile(join(consumerDir, 'package.json'), JSON.stringify({
     name: '@fixture/cli-declarations', type: 'module',
-    dependencies: { '@happier-dev/agents': '0.0.0', '@happier-dev/protocol': '0.0.0', zod: zodPackage.version },
+    dependencies: { [manifest.name]: manifest.version, zod: zodPackage.version },
   }));
-  // Preserve the real publisher and its vendored runtime closure, not handwritten declarations.
-  syncBundledWorkspacePackages({ repoRoot, hostPackageDirs: [consumerDir], packages: ['agents', 'protocol'], pruneStale: true });
-  for (const name of ['agents', 'protocol']) {
-    const publishedManifest = join(consumerDir, 'node_modules/@happier-dev', name, 'package.json');
-    const publishedZod = createRequire(publishedManifest).resolve('zod/package.json');
-    assert.notEqual(realpathSync(publishedZod), realpathSync(zodPackagePath));
-    assert.equal(JSON.parse(await readFile(publishedZod, 'utf8')).version, zodPackage.version);
-  }
+  syncBundledWorkspacePackages({
+    repoRoot: fixture, hostPackageDirs: [consumerDir], packages: ['protocol'], pruneStale: true,
+  });
+  const publishedManifest = join(consumerDir, 'node_modules/@happier-dev/protocol/package.json');
+  const publishedZod = createRequire(publishedManifest).resolve('zod/package.json');
+  assert.notEqual(realpathSync(publishedZod), zodPackagePath);
+  assert.equal(JSON.parse(await readFile(publishedZod, 'utf8')).version, zodPackage.version);
   const cliConfig = ts.readConfigFile(join(cliDir, 'tsconfig.json'), ts.sys.readFile);
   assert.equal(cliConfig.error, undefined);
   const paths = Object.fromEntries(Object.entries(cliConfig.config.compilerOptions.paths)
@@ -58,7 +94,7 @@ test('the CLI declaration project names schemas from published workspace copies 
       declaration: true, emitDeclarationOnly: true, skipLibCheck: true, types: [],
       outDir: './dist', paths,
     },
-    files: ['index.ts'],
+    files: ['index.ts', 'apiTypes.ts'],
   }));
   await writeFile(join(consumerDir, 'index.ts'), [
     "import { z } from 'zod';",
@@ -77,11 +113,15 @@ test('the CLI declaration project names schemas from published workspace copies 
     'export function identifyRequest(selection: ProviderBoundModelRef) { return { selection }; }',
     'export const DirectSchema = z.object({ value: z.string() }).strict();',
   ].join('\n'));
-  const invocation = resolveTypeScriptCliInvocation({ args: ['-p', 'tsconfig.json'] });
+  await cp(join(repoRoot, 'apps/ui/sources/sync/api/types/apiTypes.ts'), join(consumerDir, 'apiTypes.ts'));
+  const invocation = resolveTypeScriptCliInvocation({ args: ['-p', 'tsconfig.json'], workspaceDir: consumerDir });
   const result = await runCaptureResult(invocation.command, [...invocation.argsPrefix, '-p', 'tsconfig.json', '--singleThreaded'], {
     cwd: consumerDir, ownedProcessGroup: true,
   });
   assert.equal(result.exitCode, 0, result.out);
   const declarations = await readFile(join(consumerDir, 'dist/index.d.ts'), 'utf8');
   assert.doesNotMatch(declarations, /node_modules\/zod/);
+  const apiTypes = await readFile(join(consumerDir, 'dist/apiTypes.d.ts'), 'utf8');
+  assert.match(apiTypes, /ApiEphemeralUpdateSchema/);
+  assert.doesNotMatch(apiTypes, /node_modules\/@happier-dev\/protocol/);
 });

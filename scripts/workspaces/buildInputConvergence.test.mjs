@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHook } from 'node:async_hooks';
+import { execFileSync } from 'node:child_process';
 import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -305,8 +306,9 @@ test('captured package builds resolve tooling workspace imports outside the buil
       runPackageBuild: async (capturedPackageDir, { env }) => {
         await writeFile(join(packageDir, 'src/input.mjs'), 'export const input = "live";\n');
         const tooling = join(capturedPackageDir, '../../apps/stack/scripts/utils/managed_lima/profiles.mjs');
-        const { profile, input } = await import(pathToFileURL(tooling).href);
-        const result = profile + ":" + input;
+        const result = execFileSync(process.execPath, ['--input-type=module', '--eval',
+          `import { profile, input } from ${JSON.stringify(pathToFileURL(tooling).href)}; process.stdout.write(profile + ':' + input);`,
+        ], { cwd: capturedPackageDir, env: { ...env, NODE_OPTIONS: '' }, encoding: 'utf8' });
         await writeFile(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'index.js'), `export const profile = ${JSON.stringify(result)};\n`);
       },
     },

@@ -1990,6 +1990,7 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   const initial = await inspectWorkspacePackageBuildState(packageDir, packageJson, {
     monorepoRoot, dependencyDirs, env: envIn, publicationMode,
   });
+  signal?.throwIfAborted();
   const current = currentWorkspacePackageResult(initial, force);
   if (current) return current;
 
