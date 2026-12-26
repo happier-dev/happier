@@ -143,6 +143,8 @@ export interface WorkspaceSource {
    * The local disk answers synchronously so command start keeps today's ordering.
    */
   resolveExecutable(command: string, env: NodeJS.ProcessEnv): string | null | Promise<string | null>;
+  /** Locate the managed JavaScript runtime in the target OS. */
+  resolveJavaScriptRuntime?(cwd: string, signal?: AbortSignal): Promise<string | null>;
   /** Start synchronously so callers attach listeners before any spawn error is delivered. */
   spawn(request: WorkspaceSpawnRequest): WorkspaceChildProcess;
   /**

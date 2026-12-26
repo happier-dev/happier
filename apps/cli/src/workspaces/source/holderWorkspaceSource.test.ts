@@ -134,6 +134,59 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         expect(result).toMatchObject({ ok: true, output: { cwd: root } });
     });
 
+    it.each(['installed-runtime', 'path-runtime', 'no-runtime'] as const)('resolves a JavaScript runtime in the holder target (%s)', async mode => {
+        const { runWorkflowCodeStep } = await import('@/codeMode/runWorkflowCodeStep');
+        const targetBin = await mkdtemp(join(directory, 'code-path-'));
+        const runtime = join(targetBin, 'runtime');
+        await symlink(process.execPath, runtime);
+        const installedToolPath = (command: string) => execFileSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).trim();
+        await symlink(installedToolPath('nohup'), join(targetBin, 'nohup'));
+        const socketPath = join(directory, `${mode}.sock`);
+        const tools = join(targetBin, 'private tools');
+        if (mode === 'installed-runtime') {
+            const current = join(tools, 'js-runtime', 'current');
+            await mkdir(join(current, 'bin'), { recursive: true });
+            await mkdir(join(current, 'runtime', 'bin'), { recursive: true });
+            await writeFile(join(current, 'bin', 'happier-js-runtime'),
+                '#!/bin/sh\nexec "\${0%/*}/../runtime/bin/node" "$@"\n', { mode: 0o755 });
+            await symlink(runtime, join(current, 'runtime', 'bin', 'node'));
+        }
+        if (mode === 'path-runtime') await symlink(runtime, join(targetBin, 'node'));
+        const runtimeTarget: SessionHolderTarget = {
+            ...target,
+            prepareLaunch: launch => ({
+                ...launch,
+                env: {
+                    PATH: targetBin, HOME: targetBin, HAPPIER_MANAGED_TOOLS_ROOT: tools,
+                },
+            }),
+        };
+        const targetAgent = spawnSessionHolderChild({ executablePath: holderExecutable!, socketPath,
+            command: installedToolPath('sleep'), args: ['600'], cwd: root, target: runtimeTarget });
+        let runtimeHolder: SessionHolderChild | undefined;
+        try {
+            await new Promise<void>((resolve, reject) => {
+                targetAgent.once('spawn', () => resolve());
+                targetAgent.once('error', reject);
+            });
+            runtimeHolder = await attachSessionHolderWorkspaceClient(socketPath, runtimeTarget);
+            const workspaceSource = createHolderWorkspaceSource({
+                id: `target:${mode}`, rootPath: root, holder: runtimeHolder, helperPath: helperExecutable!,
+            });
+            await expect(workspaceSource.resolveExecutable('node', {})).resolves.toBe(mode === 'path-runtime' ? join(targetBin, 'node') : null);
+            const result = await runWorkflowCodeStep({
+                code: 'return { cwd: process.cwd() };', placement: 'sandbox', cwd: root,
+                workspaceSource, connection: { execute: vi.fn(), close: vi.fn() }, timeoutMs: 10_000,
+            });
+            expect(result).toMatchObject(mode !== 'no-runtime'
+                ? { ok: true, output: { cwd: root } }
+                : { ok: false, errorCode: 'javascript_runtime_unavailable', error: expect.stringContaining('No JavaScript runtime') });
+        } finally {
+            runtimeHolder?.detach();
+            await targetAgent.terminateGroup({ graceMs: 100 });
+        }
+    }, 60_000);
+
     it('preserves the Code worker exit code when a descendant holds its output open in the target', async () => {
         const { runWorkflowCodeStep } = await import('@/codeMode/runWorkflowCodeStep');
         const workspaceSource = createHolderWorkspaceSource({

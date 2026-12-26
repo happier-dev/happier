@@ -266,7 +266,7 @@ describe('runWorkflowCodeStep', () => {
     const workspaceSource = {
       kind: 'target' as const,
       // A source may name its runtime at once instead of through a promise.
-      resolveExecutable: () => process.execPath,
+      resolveJavaScriptRuntime: async () => process.execPath,
       spawn: (request: { command: string; args: readonly string[] }) => {
         const child = spawn(request.command, [...request.args], { stdio: ['pipe', 'pipe', 'pipe'] });
         return Object.assign(child, { terminateTree: async () => { child.kill('SIGKILL'); } });
@@ -415,7 +415,7 @@ describe('runWorkflowCodeStep', () => {
     });
     const workspaceSource = {
       kind: 'target' as const,
-      resolveExecutable: async () => process.execPath,
+      resolveJavaScriptRuntime: async () => process.execPath,
       spawn: spawnSpy,
     };
     const result = await runWorkflowCodeStep({
@@ -436,7 +436,7 @@ describe('runWorkflowCodeStep', () => {
     const { spawn } = await import('node:child_process');
     const workspaceSource = {
       kind: 'target' as const,
-      resolveExecutable: async () => process.execPath,
+      resolveJavaScriptRuntime: async () => process.execPath,
       spawn: (request: { command: string; args: readonly string[] }) => {
         const child = spawn(request.command, [...request.args], { stdio: ['pipe', 'pipe', 'pipe'] });
         return Object.assign(child, { terminateTree: async () => { child.kill('SIGKILL'); } });
@@ -509,7 +509,7 @@ describe('runWorkflowCodeStep', () => {
       timeoutMs: 10_000,
       workspaceSource: {
         kind: 'target',
-        resolveExecutable: async () => {
+        resolveJavaScriptRuntime: async () => {
           controller.abort(new Error('cancelled_during_prepare'));
           return await new Promise<string | null>(() => {});
         },

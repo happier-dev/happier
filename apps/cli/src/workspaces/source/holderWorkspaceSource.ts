@@ -5,6 +5,8 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { readRpcErrorCode } from '@happier-dev/protocol/rpc/errors';
+import { buildPosixJavaScriptRuntimeProbe } from '@happier-dev/cli-common/agents/managedJavaScriptRuntime';
+import { execFileWithDeadline } from '@happier-dev/cli-common/process';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import type { SessionHolderChild, SessionHolderStreamProcess } from '@/subprocess/supervision/sessionHolder';
@@ -659,6 +661,17 @@ export function createHolderWorkspaceSource(input: Readonly<{
       const forget = () => { holderGitExecutables.delete(client); };
       void pending.then(path => { if (!path) forget(); }, forget);
       return pending;
+    },
+    resolveJavaScriptRuntime: async (cwd, signal) => {
+      let child: WorkspaceChildProcess | undefined;
+      const { stdout } = await execFileWithDeadline('/bin/sh', ['-c', buildPosixJavaScriptRuntimeProbe()], {
+        encoding: 'utf8',
+        signal,
+        spawnChild: (command, args) => (child = spawn({ command, args, cwd })),
+        terminateOnAbort: async () => { await child?.terminateTree(); },
+      });
+      const executable = String(stdout).replace(/\n$/u, '');
+      return path.posix.isAbsolute(executable) ? executable : null;
     },
     spawn,
     // The target's own tools on its PATH; a missing tool is the consumer's typed missing-tool outcome.

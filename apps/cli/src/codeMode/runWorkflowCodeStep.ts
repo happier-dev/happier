@@ -70,7 +70,7 @@ export type RunWorkflowCodeStepParams = Readonly<{
   runtimeExecutable?: string;
   workerScriptPath?: string;
   /** Accepted managed Sandbox/target process owner when `placement === 'sandbox'`. */
-  workspaceSource?: Pick<WorkspaceSource, 'kind' | 'resolveExecutable' | 'spawn'>;
+  workspaceSource?: Pick<WorkspaceSource, 'kind' | 'resolveJavaScriptRuntime' | 'spawn'>;
 }>;
 
 type WorkerOutboundMessage =
@@ -282,7 +282,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
 
     runtimeExecutable = params.runtimeExecutable ?? (
       useManagedWorkspaceProcess && params.workspaceSource
-        ? await awaitPreparation(Promise.resolve(params.workspaceSource.resolveExecutable('node', env)))
+        ? await awaitPreparation(params.workspaceSource.resolveJavaScriptRuntime?.(cwd, params.signal) ?? Promise.resolve(null))
         : resolveJavaScriptRuntimeExecutable({
             isBunRuntime: isBun(),
             processEnv: env,

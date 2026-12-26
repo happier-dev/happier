@@ -2,6 +2,8 @@ import { accessSync, constants as fsConstants } from 'node:fs';
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
+import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
+
 import { withWorkspaceBundleLock } from '../../workspaceBundleLock.mjs';
 import { expandHomeDirPath } from '../path/expandHomeDirPath.js';
 import { execFileWithDeadline, resolveExecutableCommand, resolveWindowsCommandInvocation } from '../process/index.js';
@@ -12,28 +14,33 @@ import { extractGitHubReleaseAsset } from './extractGitHubReleaseAsset.js';
 import { fetchNodeRuntimeReleaseAsset } from './nodeRelease.js';
 import { promoteManagedCurrentInstall } from './promoteManagedCurrentInstall.js';
 import { resolveManagedToolsRoot } from './managedToolsRoot.js';
+import { FIRST_PARTY_INSTALL_HOME_ENV_KEY, FIRST_PARTY_MANAGED_TOOLS_DIR_NAME, MANAGED_TOOLS_ROOT_ENV_KEY } from '../firstPartyRuntime/installLayoutContract.js';
 import type { AgentInstallProgressCallback } from './installProgress.js';
 
-function resolveManagedJavaScriptRuntimeBinaryName(): string {
-  return process.platform === 'win32' ? 'happier-js-runtime.cmd' : 'happier-js-runtime';
+const JS_RUNTIME_INSTALL_DIR = 'js-runtime';
+
+function managedWrapperPath(platform: NodeJS.Platform): readonly string[] {
+  return ['bin', platform === 'win32' ? 'happier-js-runtime.cmd' : 'happier-js-runtime'];
+}
+
+function managedNodePath(platform: NodeJS.Platform): readonly string[] {
+  return platform === 'win32' ? ['runtime', 'node.exe'] : ['runtime', 'bin', 'node'];
 }
 
 export function managedJavaScriptRuntimeInstallDir(processEnv: Readonly<Record<string, string | undefined>> = process.env): string {
-  return join(resolveManagedToolsRoot(processEnv), 'js-runtime');
+  return join(resolveManagedToolsRoot(processEnv), JS_RUNTIME_INSTALL_DIR);
 }
 
 export function managedJavaScriptRuntimeBinPath(processEnv: Readonly<Record<string, string | undefined>> = process.env): string {
-  return join(managedJavaScriptRuntimeInstallDir(processEnv), 'current', 'bin', resolveManagedJavaScriptRuntimeBinaryName());
+  return join(managedJavaScriptRuntimeInstallDir(processEnv), 'current', ...managedWrapperPath(process.platform));
 }
 
 function resolveNextManagedJavaScriptRuntimeBinPath(processEnv: NodeJS.ProcessEnv): string {
-  return join(managedJavaScriptRuntimeInstallDir(processEnv), 'next', 'bin', resolveManagedJavaScriptRuntimeBinaryName());
+  return join(managedJavaScriptRuntimeInstallDir(processEnv), 'next', ...managedWrapperPath(process.platform));
 }
 
 function resolveManagedNodeBinaryPath(processEnv: Readonly<Record<string, string | undefined>>): string {
-  return process.platform === 'win32'
-    ? join(managedJavaScriptRuntimeInstallDir(processEnv), 'current', 'runtime', 'node.exe')
-    : join(managedJavaScriptRuntimeInstallDir(processEnv), 'current', 'runtime', 'bin', 'node');
+  return join(managedJavaScriptRuntimeInstallDir(processEnv), 'current', ...managedNodePath(process.platform));
 }
 
 export function resolveJavaScriptRuntimePathEntries(params: Readonly<{
@@ -117,6 +124,24 @@ export function resolveExistingManagedJavaScriptRuntimeCommand(
   } catch {
     return null;
   }
+}
+
+/**
+ * Probe the managed installation and PATH in a POSIX target before a JS runtime is available.
+ */
+export function buildPosixJavaScriptRuntimeProbe(): string {
+  const variable = (key: string) => '${' + key + '-}';
+  const defaultHomeDir = getReleaseRingCatalogEntry('stable').defaultHomeDirName ?? '.happier';
+  return [
+    'tools="' + variable(MANAGED_TOOLS_ROOT_ENV_KEY) + '"',
+    'home="${' + FIRST_PARTY_INSTALL_HOME_ENV_KEY + ':-${HAPPIER_HOME_DIR:-${HOME:+$HOME/' + defaultHomeDir + '}}}"',
+    'tools="${tools:-${home:+$home/' + FIRST_PARTY_MANAGED_TOOLS_DIR_NAME + '}}"',
+    'current="$tools/' + JS_RUNTIME_INSTALL_DIR + '/current"',
+    'wrapper="$current/' + managedWrapperPath('linux').join('/') + '"',
+    'node="$current/' + managedNodePath('linux').join('/') + '"',
+    'case "$tools" in /*) if [ -f "$wrapper" ] && [ -x "$wrapper" ] && [ -f "$node" ] && [ -x "$node" ]; then printf "%s\\n" "$wrapper"; exit 0; fi;; esac',
+    'command -v node || :',
+  ].join('\n');
 }
 
 function isDirectBunExecutablePath(execPath: string): boolean {
