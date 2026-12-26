@@ -33,13 +33,13 @@ export function WorkflowStartingLine(props: Readonly<{
     return props.stop ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
             {line}
-            <WorkflowPendingRunStopButton {...props.stop} />
+            <WorkflowPendingRunStopButton {...props.stop} kind="request" />
         </View>
     ) : line;
 }
 
-export function WorkflowPendingRunStopButton(props: WorkflowPendingRunStop): React.ReactElement {
-    const title = t('workflows.run.stop');
+export function WorkflowPendingRunStopButton(props: WorkflowPendingRunStop & Readonly<{ kind: 'request' | 'run' }>): React.ReactElement {
+    const title = props.kind === 'request' ? t('approvals.cancelRequest') : t('workflows.run.stop');
     return <SectionActionButton
         testID={`workflow-runs:now:starting-computer:${props.runId}:stop`}
         title={title}

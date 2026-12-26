@@ -1352,7 +1352,7 @@ export function WorkflowRunComposer(
                 machineId={retained?.project?.machineId ?? null}
                 stop={props.pendingStop}
               />
-            ) : props.pendingStop ? <WorkflowPendingRunStopButton {...props.pendingStop} /> : null}
+            ) : props.pendingStop ? <WorkflowPendingRunStopButton {...props.pendingStop} kind="request" /> : null}
             {props.includesUnsavedEdits ? (
               <Text testID={`${prefix}-unsaved`} style={styles.secondary}>
                 {t('workflows.start.unsaved')}

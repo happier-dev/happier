@@ -188,7 +188,7 @@ function WorkflowRunsStartingComputerSection(props: Readonly<{ serverId: string 
           {...(run.cancel ? {
             showChevron: false,
             rightElement: (
-              <WorkflowPendingRunStopButton runId={run.runId} cancelling={run.cancelling} cancel={run.cancel} />
+              <WorkflowPendingRunStopButton runId={run.runId} cancelling={run.cancelling} cancel={run.cancel} kind="run" />
             ),
           } : run.state === 'asks' ? {
             showChevron: false,

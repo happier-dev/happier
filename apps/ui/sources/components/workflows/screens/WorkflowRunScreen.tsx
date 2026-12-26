@@ -2546,7 +2546,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             title={t(pageStart.state === 'reconciling' ? 'workflows.start.stillStarting' : 'workflows.start.starting')}
             accessibilitySemantics="status" />
             : pageStart.refusal ? <WorkflowStartRefusal refusal={pageStart.refusal} testID="workflow-run-again-refused" /> : null}
-        {pageStart.stop ? <WorkflowPendingRunStopButton {...pageStart.stop} /> : null}
+        {pageStart.stop ? <WorkflowPendingRunStopButton {...pageStart.stop} kind="request" /> : null}
     </>;
     // While Run again is unsettled its review is the request it re-sends, including any Agent swap.
     const runAgainRetained = runNow.retainedRequest;

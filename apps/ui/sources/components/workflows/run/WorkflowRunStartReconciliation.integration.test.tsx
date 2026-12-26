@@ -123,19 +123,16 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
         credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
         request: async (url, init) => {
             const path = new URL(String(url)).pathname;
-            if (currentOutcome === 'admission-unavailable'
-                && path === bindExternalActionExecutionAuthorizationHttpPathV1('workflow.run.start')) {
-                // An invalid Home authorization reply is rejected before Action dispatch.
-                return json({});
-            }
             if (currentOutcome === 'not-admitted' && path === '/v1/actions/workflow.run.start') {
                 return json(ExternalActionHttpErrorSchema.parse({ error: 'invalid_request', code: 'action_not_admitted' }), 500);
             }
-            if (currentOutcome === 'stop-before-issue'
+            if ((currentOutcome === 'stop-before-issue' || currentOutcome === 'admission-unavailable')
                 && path === bindExternalActionExecutionAuthorizationHttpPathV1('workflow.run.start')) {
                 const request = JSON.parse(String(init?.body));
                 startHeld.resolve(request.envelope.requestId);
                 await releaseOriginal.promise;
+                // An invalid Home authorization reply is rejected before Action dispatch.
+                if (currentOutcome === 'admission-unavailable') return json({});
             }
             const handled = await external.handle(new URL(String(url)), init);
             if (handled) return handled;
@@ -500,18 +497,37 @@ describe('Run start response-loss through the real composer, authenticated HTTP 
         expect(h.screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
         expect(h.counts()).toEqual({ admissions: 0, reads: 0, dispatches: 1 });
     });
-    it.each([
-        { outcome: 'admission-unavailable', reason: 'session.startFailure.cause.admission_unavailable' },
-        { outcome: 'not-admitted', reason: 'ui.pluginUi.actionFailed errors.tryAgain' },
-    ] as const)('does not reconcile or dispatch after a generic known no-admission result ($outcome)', async ({ outcome, reason }) => {
-        const h = await harness(outcome);
+    it('offers to cancel the pending request and keeps a refusal in the sheet without offering to Stop a Run', async () => {
+        const h = await harness('admission-unavailable');
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await h.heldStart;
+        const cancelTestId = `workflow-runs:now:starting-computer:${h.pendingRunId()}:stop`;
+        try {
+            expect(h.screen.findByTestId(cancelTestId)?.props.accessibilityLabel).toBe('approvals.cancelRequest');
+        } finally {
+            await act(async () => { await h.finishOriginal(); await h.pending(); });
+        }
+        expect(h.screen.findByTestId(cancelTestId)).toBeNull();
+        expect(h.opened).not.toHaveBeenCalled();
+        expect(h.readModals()).toEqual([]);
+        expect(h.readState()).toBe('idle');
+        expect(h.screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
+        expect(h.screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe('session.startFailure.cause.admission_unavailable');
+        expect(h.screen.findAll((node) => node.props.children === 'admission_unavailable')).toHaveLength(0);
+        await h.screen.pressByTestIdAsync('workflow-run-inputs-start-problem-details');
+        expect(h.screen.findAll((node) => node.props.children === 'admission_unavailable').length).toBeGreaterThan(0);
+        expect(h.counts()).toEqual({ admissions: 0, reads: 0, dispatches: 0 });
+    });
+
+    it('does not reconcile or dispatch after a known not-admitted response', async () => {
+        const h = await harness('not-admitted');
         await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
         await act(async () => { await h.pending(); });
         expect(h.opened).not.toHaveBeenCalled();
         expect(h.readModals()).toEqual([]);
         expect(h.readState()).toBe('idle');
         expect(h.screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
-        expect(h.screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe(reason);
+        expect(h.screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe('ui.pluginUi.actionFailed errors.tryAgain');
         expect(h.counts()).toEqual({ admissions: 0, reads: 0, dispatches: 0 });
     });
     it('rejoins an absent Start and a delayed original consumes the same canonical admission', async () => {
