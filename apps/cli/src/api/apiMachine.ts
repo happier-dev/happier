@@ -5937,9 +5937,11 @@ export class ApiMachineClient {
             // its independently verified P2 result instead.
             if (!jointTarget && parsed.targetWorkspace?.machineId !== destination.machineId) return parsed;
             const { recipient: _published, ...destinationIdentity } = destination;
-            const { recipient: _witnessed, ...witnessedIdentity } = parsed.physicalEndpoint ?? {};
-            if (parsed.physicalEndpoint && !isDeepStrictEqual(witnessedIdentity, destinationIdentity)) {
-                throw unavailable('outcomeUnknown', { stage: 'response_binding', reason: 'destination_witness_mismatch' });
+            if (parsed.physicalEndpoint) {
+                const { recipient: _witnessed, ...witnessedIdentity } = parsed.physicalEndpoint;
+                if (!isDeepStrictEqual(witnessedIdentity, destinationIdentity)) {
+                    throw unavailable('outcomeUnknown', { stage: 'response_binding', reason: 'destination_witness_mismatch' });
+                }
             }
             return { ...parsed, physicalEndpoint };
         }
