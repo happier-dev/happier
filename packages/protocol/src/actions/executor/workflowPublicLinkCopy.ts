@@ -11,7 +11,7 @@ import type { ArtifactPublicLinkKeyholdingResourceV1 } from './artifactPublicLin
 export type WorkflowPublicLinkCopyWriteV1 = Readonly<{
   artifactId: string;
   idScope: ArtifactIdScopeV1;
-  header: Readonly<Record<string, unknown>>;
+  header: Readonly<Record<string, unknown> & { metadata: Readonly<{ title: string; description?: string }> }>;
   body: string;
   expectedRevision?: ArtifactRevisionV1;
   signal?: AbortSignal;
@@ -66,4 +66,18 @@ export function workflowPublicLinkCopyWriterInputV1(
     body: JSON.stringify({ kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, definition: projectPortableWorkflowDefinitionV1(body.data.definition) }),
     expectedRevision, signal,
   };
+}
+
+export function workflowPublicLinkCopyRefreshInputV1(
+  source: ArtifactPublicLinkKeyholdingResourceV1,
+  identity: ReturnType<typeof workflowPublicLinkCopyIdentityV1>,
+  copy: ArtifactPublicLinkKeyholdingResourceV1,
+  signal?: AbortSignal,
+): WorkflowPublicLinkCopyWriteV1 | undefined {
+  const next = workflowPublicLinkCopyWriterInputV1(source, identity, copy.revision, signal);
+  const currentHeader = WorkflowDefinitionArtifactHeaderV1ReadSchema.safeParse(copy.header);
+  const nextMetadata = next.header.metadata;
+  if (currentHeader.success && currentHeader.data.metadata.title === nextMetadata.title
+    && currentHeader.data.metadata.description === nextMetadata.description && copy.body === next.body) return;
+  return next;
 }

@@ -32,7 +32,7 @@ import { deriveMessageReactionEqualityTokenV1 } from '../../expressions/reaction
 import type { MessageReactionV1, ReactionFactV1 } from '../../expressions/reactionsV1.js';
 import {
   isWorkflowPublicLinkSourceV1, workflowPublicLinkCopyIdentityV1, workflowPublicLinkCopyUnavailable,
-  workflowPublicLinkCopyWriterInputV1, type WorkflowPublicLinkCopyWriteV1,
+  workflowPublicLinkCopyRefreshInputV1, workflowPublicLinkCopyWriterInputV1, type WorkflowPublicLinkCopyWriteV1,
 } from './workflowPublicLinkCopy.js';
 
 export type ArtifactPublicLinkActionIdV1 = 'artifact.public_link.create' | ArtifactPublicLinkReviewActionIdV1 | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.public_link.audit';
@@ -416,7 +416,8 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
         const links = await readArtifactPublicLinksV1({ ...params, artifactId: copy.artifactId, audience, signal: args.signal });
         const publicShare = links.publicShares.find(link => link.id === update.shareId);
         if (!publicShare) throw Object.assign(new Error('public_share_not_found'), { code: 'public_share_not_found' });
-        await write(workflowPublicLinkCopyWriterInputV1(resource, identity, copy.revision, args.signal));
+        const next = workflowPublicLinkCopyRefreshInputV1(resource, identity, copy, args.signal);
+        if (next) await write(next);
         return { publicShare };
       }
       const { shareId, cloudDestination: _cloudDestination, ...settings } = update;

@@ -71,11 +71,11 @@ describe('keyholding Artifact public-link Actions', () => {
     const initialRevision = { headerVersion: 1, bodyVersion: 1 };
     const sourceKey = encryptionMode === 'e2ee' ? new Uint8Array(32).fill(7) : null;
     const copyKey = encryptionMode === 'e2ee' ? new Uint8Array(32).fill(17) : null;
-    const sourceAt = (revision: typeof initialRevision, text: string): ArtifactPublicLinkKeyholdingResourceV1 => ({
+    const sourceAt = (revision: typeof initialRevision, text: string, region = 'private-region-value'): ArtifactPublicLinkKeyholdingResourceV1 => ({
       artifactId, revision, ownerAccountId: 'publisher', access: 'owner', encryptionMode, dataKey: sourceKey,
       header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision, metadata: { title: 'Workflow' } },
       body: JSON.stringify({ kind: 'workflow-definition.v1', definition: {
-        version: 1, defaults: { environmentVariables: { REGION: 'private-region-value' } }, inputs: [],
+        version: 1, defaults: { environmentVariables: { REGION: region } }, inputs: [],
         blocks: [{ kind: 'step', id: 'step-1', document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
       } }),
     });
@@ -149,16 +149,25 @@ describe('keyholding Artifact public-link Actions', () => {
     await expect(execute({ actionId: 'artifact.public_link.list', input: { artifactId } }))
       .resolves.toEqual({ publicShares: [active] });
     const refresh = { actionId: 'artifact.public_link.update', input: { artifactId, shareId: 'share-1', refreshContent: true } } as const;
+    const publishedRevision = copied()?.revision;
+    source = sourceAt(initialRevision, 'first saved prompt');
+    await expect(execute(refresh)).resolves.toEqual({ publicShare: active });
+    source = sourceAt({ headerVersion: 2, bodyVersion: 2 }, 'first saved prompt', 'another-private-region');
+    await expect(execute(refresh)).resolves.toEqual({ publicShare: active });
+    expect(copied()?.revision).toEqual(publishedRevision);
+
+    source = sourceAt({ headerVersion: 3, bodyVersion: 3 }, 'second saved prompt');
     refuseUpdate = true;
     await expect(execute(refresh)).rejects.toMatchObject({ code: 'version_mismatch' });
     expect(copied()?.body).toContain('first saved prompt');
     refuseUpdate = false;
     await expect(execute(refresh)).resolves.toEqual({ publicShare: active });
     expect(copied()?.body).toContain('second saved prompt');
+    expect(copied()?.revision).toEqual({ headerVersion: 2, bodyVersion: 2 });
     expect(copied()?.dataKey).toEqual(copyKey);
     expect(issued).toHaveLength(1);
 
-    source = sourceAt({ headerVersion: 3, bodyVersion: 3 }, 'replacement prompt without the earlier words');
+    source = sourceAt({ headerVersion: 4, bodyVersion: 4 }, 'replacement prompt without the earlier words');
     refuseIssuance = true;
     await expect(execute({ actionId: 'artifact.public_link.create', input: { artifactId } })).rejects.toMatchObject({ code: 'version_mismatch' });
     expect(copied()?.body).toContain('second saved prompt');
