@@ -2032,7 +2032,7 @@ jobs:
           args: --frozen-lockfile
 
       - name: Generate the App files the tests import
-        run: node apps/ui/scripts/prepareUiBrowserBundles.mjs
+        run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/ui/scripts/prepareUiBrowserBundles.mjs --test-assets
 
       - name: Prepare Chromium for the real layout tests
         uses: ./.github/actions/install-ci-chromium

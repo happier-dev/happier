@@ -50,6 +50,7 @@ export async function readSourceBrowserSpecs(uiPackageDir) {
 export async function prepareUiBrowserBundles({
   uiPackageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..'),
   env = process.env,
+  testAssets = false,
 } = {}) {
   // A finite source checkout can borrow node_modules without running postinstall.
   if (resolveUiPostinstallTasks({ env }).includes('vendor-monaco')) {
@@ -59,10 +60,35 @@ export async function prepareUiBrowserBundles({
   const { buildStreamWebViewBundle } = await import('../tools/stream/buildStreamWebViewBundle.mjs');
   await buildStreamWebViewBundle({ expoAppDir: uiPackageDir });
   await generateArtifactReadOnlyViewerLoaders(uiPackageDir);
+  if (testAssets) await prepareUiTestAssets(uiPackageDir);
+}
+
+async function prepareUiTestAssets(uiPackageDir) {
+  const repoRoot = resolve(uiPackageDir, '../..');
+  const { EMBEDDED_FEATURE_POLICIES_OUTPUT, writeEmbeddedFeaturePolicies } =
+    await import('../../../packages/protocol/scripts/generate-embedded-feature-policies.mjs');
+  if (!existsSync(resolve(repoRoot, EMBEDDED_FEATURE_POLICIES_OUTPUT))) {
+    await writeEmbeddedFeaturePolicies({ repoRoot });
+  }
+
+  const { generateBundledPluginUiArtifacts, resolveBundledPluginUiArtifactsOutputPath } =
+    await import('./generateBundledPluginUiArtifacts.mjs');
+  const inventoryPath = resolveBundledPluginUiArtifactsOutputPath(repoRoot);
+  if (!existsSync(inventoryPath)) {
+    await generateBundledPluginUiArtifacts({ repoRoot, publicationMode: 'source' });
+  }
+
+  const { prepareSourceUiAssets, resolveSourceUiAssetsRecordPath } = await import('./prepareSourceUiAssets.mjs');
+  await prepareSourceUiAssets({
+    uiPackageDir,
+    outputDir: resolve(uiPackageDir, '.expo/hstack/source-assets'),
+    recordPath: resolveSourceUiAssetsRecordPath(inventoryPath),
+    includePublicBrowserWorkers: false,
+  });
 }
 
 // Node resolves the module URL through aliases such as macOS /var but preserves argv.
 if (process.argv[1] && existsSync(process.argv[1])
     && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  await prepareUiBrowserBundles();
+  await prepareUiBrowserBundles({ testAssets: process.argv.includes('--test-assets') });
 }
