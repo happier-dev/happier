@@ -1291,7 +1291,7 @@ function ConnectionTransportRow(props: Readonly<{
   );
 }
 
-function formatDuration(value: number, t: Translate): string {
+function formatDuration(value: number, t: Translate, locale: string): string {
   const units = [
     [MILLISECONDS_PER_DAY, 'plugins.channels.surface.day', 'plugins.channels.surface.days', 'day', 'days'],
     [MILLISECONDS_PER_HOUR, 'plugins.channels.surface.hour', 'plugins.channels.surface.hours', 'hour', 'hours'],
@@ -1300,12 +1300,12 @@ function formatDuration(value: number, t: Translate): string {
   for (const [milliseconds, singularKey, pluralKey, singularFallback, pluralFallback] of units) {
     if (value % milliseconds !== 0) continue;
     const quantity = value / milliseconds;
-    return `${quantity.toLocaleString()} ${quantity === 1
+    return `${quantity.toLocaleString(locale)} ${quantity === 1
       ? t(singularKey, singularFallback)
       : t(pluralKey, pluralFallback)}`;
   }
   const seconds = value / MILLISECONDS_PER_SECOND;
-  const secondsText = seconds.toLocaleString(undefined, { maximumFractionDigits: 3 });
+  const secondsText = seconds.toLocaleString(locale, { maximumFractionDigits: 3 });
   return `${secondsText} ${seconds === 1
     ? t('plugins.channels.surface.second', 'second')
     : t('plugins.channels.surface.seconds', 'seconds')}`;
@@ -1315,12 +1315,13 @@ function durationPresetOptions(
   presets: readonly number[],
   currentValue: string,
   t: Translate,
+  locale: string,
 ): readonly Readonly<{ value: string; label: string }>[] {
   const current = Number(currentValue);
   const values = Number.isInteger(current) && current >= 0
     ? [...new Set([...presets, current])].sort((left, right) => left - right)
     : presets;
-  return values.map((value) => ({ value: String(value), label: formatDuration(value, t) }));
+  return values.map((value) => ({ value: String(value), label: bindingInboundDelayLabel(value, t, locale) }));
 }
 
 function parseResourceErrorMessage(
@@ -4095,6 +4096,7 @@ function BindingEditConfirmationSummary(props: Readonly<{
   t: Translate;
 }>): React.ReactElement {
   const { draft, t } = props;
+  const { locale } = useSurfaceContext();
   const nameOf = (id: string) => bindingPersonLabel(id, props.pickedPeople?.find((person) => person.id === id)?.label);
   const summarizeRecipe = useRouterRecipeSummary(t);
   const targetLabel = useBindingEditorTargetLabel(draft.target, t);
@@ -4130,7 +4132,7 @@ function BindingEditConfirmationSummary(props: Readonly<{
             label: t('plugins.channels.surface.bindingCreateInputMode', 'Incoming messages'),
             value: bindingInputModeLabel(draft.inputMode, t),
           },
-          { label: t('plugins.channels.surface.bindingEditDebounce', 'Message grouping delay'), value: bindingInboundDelayLabel(Number(draft.inboundDebounceMs), t) },
+          { label: t('plugins.channels.surface.bindingEditDebounce', 'Message grouping delay'), value: bindingInboundDelayLabel(Number(draft.inboundDebounceMs), t, locale) },
           ...bindingPolicyFacts(draft, draft.target.kind, t),
           {
             label: t('plugins.channels.surface.bindingReviewState', 'This conversation'),
@@ -5044,8 +5046,8 @@ function bindingApprovalAudienceLabel(target: BindingEditorTarget, t: Translate)
   );
 }
 
-function bindingInboundDelayLabel(value: number, t: Translate): string {
-  return value === 0 ? t('plugins.channels.surface.bindingEditDebounceNone', 'No delay') : formatDuration(value, t);
+function bindingInboundDelayLabel(value: number, t: Translate, locale: string): string {
+  return value === 0 ? t('plugins.channels.surface.bindingEditDebounceNone', 'No delay') : formatDuration(value, t, locale);
 }
 
 function bindingEditorDebounceMs(value: string): number | undefined {
@@ -7826,6 +7828,7 @@ function BindingPolicyControls(props: Readonly<{
   t: Translate;
 }>): React.ReactElement {
   const { fields, onChange } = props;
+  const { locale } = useSurfaceContext();
   const enabledLabel = props.t('plugins.channels.surface.bindingEditEnabled', 'Turn this conversation on');
   const allowBotsLabel = props.t('plugins.channels.surface.bindingCreateAllowBots', 'Let other bots write');
   const linkPreviewLabel = props.t('plugins.channels.surface.bindingCreateLinkPreview', 'Link previews');
@@ -7914,8 +7917,7 @@ function BindingPolicyControls(props: Readonly<{
             testID="channels-binding-inbound-debounce"
             presentation="field"
             label={debounceLabel}
-            options={durationPresetOptions(INBOUND_GROUPING_PRESETS_MS, fields.inboundDebounceMs, props.t)
-              .map((option) => ({ ...option, label: bindingInboundDelayLabel(Number(option.value), props.t) }))}
+            options={durationPresetOptions(INBOUND_GROUPING_PRESETS_MS, fields.inboundDebounceMs, props.t, locale)}
             value={fields.inboundDebounceMs}
             disabled={props.disabled}
             onChange={(inboundDebounceMs) => {

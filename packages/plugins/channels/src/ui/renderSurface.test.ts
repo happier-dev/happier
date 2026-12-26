@@ -6718,7 +6718,7 @@ describe('Channels mounted binding editor', () => {
       identity: { instanceId: 'fixture-instance-102', mountNonce: 'fixture-mount-102' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
-      surfaceContext: createChannelsPageSurfaceContext(),
+      surfaceContext: { ...createChannelsPageSurfaceContext(), locale: 'de-DE' },
       subPath: 'binding-1',
       adapter: createChannelsSemanticAdapter(emptyDataClient, undefined, { overlays: true }),
       handlers: {
@@ -6768,7 +6768,7 @@ describe('Channels mounted binding editor', () => {
       // Seven durations are a field that opens the shared menu.
       await pressButtonWithAccessibleLabelFragment('Message grouping delay');
       const delayOption = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'))
-        .find((candidate) => candidate.textContent?.includes('0.75 seconds'));
+        .find((candidate) => candidate.textContent?.includes('0,75 seconds'));
       expect(delayOption).toBeDefined();
       await act(async () => { delayOption?.click(); });
       await fixture.press(await fixture.getByRole('radio', {
