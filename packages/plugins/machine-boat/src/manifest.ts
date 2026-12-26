@@ -233,12 +233,16 @@ const plugin = definePlugin({
       inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerOptionsResultV1Schema,
       async run(_input, context): Promise<MachineProvisionerOptionsResultV1> {
         const facts = await runtime(context).options().catch(rethrowNativeFailure);
-        return { base: { launch: {}, guestPlatform: 'linux', retention, nativeFacts: { monthlyCapStatus: 'none' },
+        const blank = sourceOption({ kind: 'blank' }, 'Blank sandbox');
+        const alternateSources = [
+          ...facts.snapshots.map(snapshot => sourceOption({ kind: 'named-snapshot', name: snapshot.name }, `Snapshot ${snapshot.name}`)),
+          ...facts.sandboxes.map(sandbox => sourceOption({ kind: 'fork', sandboxId: sandbox.id }, `Fork ${sandbox.name ?? sandbox.id} (${sandbox.id})`)),
+        ];
+        return { base: { launch: { source: { kind: 'blank' } }, guestPlatform: 'linux', retention,
+          nativeFacts: { monthlyCapStatus: 'none', ...(alternateSources.length ? {} : blank.nativeFacts) },
         }, dimensions: {
           size: facts.sizes.map(sizeOption),
-          image: [sourceOption({ kind: 'blank' }, 'Blank sandbox'),
-            ...facts.snapshots.map(snapshot => sourceOption({ kind: 'named-snapshot', name: snapshot.name }, `Snapshot ${snapshot.name}`)),
-            ...facts.sandboxes.map(sandbox => sourceOption({ kind: 'fork', sandboxId: sandbox.id }, `Fork ${sandbox.name ?? sandbox.id} (${sandbox.id})`))],
+          image: alternateSources.length ? [blank, ...alternateSources] : [],
           location: [{ id: 'eu', title: 'EU only', assignments: [], nativeFacts: { location: { id: 'eu', title: 'EU only' } } }],
           network: [], duration: [],
         } };

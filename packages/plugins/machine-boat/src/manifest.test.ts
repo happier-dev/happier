@@ -5,7 +5,8 @@ import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { executeManagedMachineAcquire } from '@happier-dev/cli-common/machines/managed';
 import { defineMachineProvisionerReconciliationSchemas, MachineProvisionerCheckResultV1Schema,
-  MachineProvisionerNativeExecResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema, MachineProvisionerPowerResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
+  MachineProvisionerNativeExecResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema,
+  MachineProvisionerPowerResultV1Schema, projectMachineProvisionerSelectionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import * as exports from './index.js';
 import { PLUGIN, PLUGIN_MANIFEST, ROLE_SCHEMAS, prepareStoredSchemas } from './manifest.js';
 import { BoatLaunchV1Schema, BoatNativeOperationV1Schema, BoatResourceV1Schema } from './machine/schemas.js';
@@ -228,8 +229,12 @@ describe('Boat machine provisioner contract', () => {
     expect(result.dimensions.size.find(value => value.id === 'xlarge')).toMatchObject({
       assignments: [{ path: 'size', value: 'xlarge' }], prices: [{ amount: '0.200', unit: 'hour' }],
     });
-    expect(result.dimensions.image).toEqual([expect.objectContaining({ id: 'blank', assignments: [{ path: 'source', value: { kind: 'blank' } }] })]);
-    expect(result.dimensions.location).toEqual([expect.objectContaining({ nativeFacts: { location: { id: 'eu', title: 'EU only' } } })]);
+    expect(result.dimensions.image).toEqual([]);
+    expect(projectMachineProvisionerSelectionV1({ options: result, selection: { size: 'small', location: 'eu' },
+      launchSchema: BoatLaunchV1Schema.jsonSchema })).toMatchObject({
+      kind: 'ready', launch: { size: 'small', source: { kind: 'blank' } },
+      nativeFacts: { location: { id: 'eu', title: 'EU only' }, preparationGuest: { target: { os: 'linux', arch: 'x64' } } },
+    });
   });
 
   it('offers preparation for base images while a live fork remains a cold source', async () => {
