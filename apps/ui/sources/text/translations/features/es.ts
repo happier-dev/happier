@@ -4147,7 +4147,7 @@ const apiTokenSettingsTranslations = { es: translated({
             },
             unattended: {
                 choice: "Acceso desatendido al equipo",
-                consequence: "Copia en este token los métodos de autenticación actualmente verificados de esta credencial para trabajo restringido del equipo. El acceso de cifrado es independiente.",
+                consequence: "Algunos equipos exigen pasos de inicio de sesión adicionales. Si lo activas, los que ya completaste también cuentan para este token, así que puede trabajar sin ti en esos equipos. No abre contenido cifrado.",
                 authorized: "Acceso desatendido al equipo autorizado",
                 notAuthorized: "Sin acceso desatendido al equipo",
                 evidenceLimit: "Esta credencial tiene demasiados métodos de autenticación verificados para copiarlos. No se creó ningún token.",
@@ -4181,7 +4181,7 @@ const apiTokenSettingsTranslations = { es: translated({
             create: {
                 button: 'Crear token',
                 title: 'Crear token de API',
-                subtitle: 'Nombra la integración y elige cuándo caduca este token. Tu Home puede leer las solicitudes y los resultados de la API ordinaria; el acceso al cifrado puede proteger las llamadas del SDK compatibles.',
+                subtitle: "Ponle nombre a lo que usará este token y elige cuándo caduca. Tu Home puede leer sus solicitudes y respuestas, salvo que se envíen cifradas.",
                 submit: 'Crear token',
                 label: 'Etiqueta',
                 labelPlaceholder: 'Automatización de lanzamientos',

@@ -4246,7 +4246,7 @@ const apiTokenSettingsTranslations = { pt: translated({
             },
             unattended: {
                 choice: "Acesso autônomo à equipe",
-                consequence: "Copia para este token os métodos de autenticação atualmente verificados desta credencial para trabalho restrito da equipe. O acesso à criptografia é independente.",
+                consequence: "Algumas equipes exigem etapas extras de login. Com isto ativado, as que você já concluiu também valem para este token, que pode trabalhar sem você nessas equipes. Ele não abre conteúdo criptografado.",
                 authorized: "Acesso autônomo à equipe autorizado",
                 notAuthorized: "Sem acesso autônomo à equipe",
                 evidenceLimit: "Esta credencial tem métodos de autenticação verificados demais para copiar. Nenhum token foi criado.",
@@ -4280,7 +4280,7 @@ const apiTokenSettingsTranslations = { pt: translated({
             create: {
                 button: 'Criar token',
                 title: 'Criar token de API',
-                subtitle: 'Dê um nome à integração e escolha quando este token expira. Seu Home pode ler solicitações e resultados da API comum; o acesso à criptografia pode proteger chamadas compatíveis do SDK.',
+                subtitle: "Dê um nome ao que vai usar este token e escolha quando ele expira. Seu Home pode ler as solicitações e respostas dele, a menos que sejam enviadas criptografadas.",
                 submit: 'Criar token',
                 label: 'Rótulo',
                 labelPlaceholder: 'Automação de lançamentos',

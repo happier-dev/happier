@@ -4177,7 +4177,7 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
             },
             unattended: {
                 choice: "無人值守團隊存取",
-                consequence: "將此憑證目前已驗證的驗證方式複製到權杖，用於受限團隊工作。加密存取權限另行設定。",
+                consequence: "有些團隊要求額外的登入步驟。開啟後，您已完成的步驟也適用於此權杖，它便可在這些團隊中自行工作。它不會開啟加密內容。",
                 authorized: "已授權無人值守團隊存取",
                 notAuthorized: "無無人值守團隊存取",
                 evidenceLimit: "此憑證包含過多已驗證的驗證方式，無法複製。未建立權杖。",
@@ -4211,7 +4211,7 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
             create: {
                 button: '建立權杖',
                 title: '建立 API 權杖',
-                subtitle: '為整合命名，並選擇此權杖的到期時間。您的 Home 可以讀取一般 API 請求和結果；加密存取可保護支援的 SDK 呼叫。',
+                subtitle: "為使用此權杖的程式命名，並選擇到期時間。除非加密傳送，否則您的 Home 可以讀取它的請求和回答。",
                 submit: '建立權杖',
                 label: '標籤',
                 labelPlaceholder: '發佈自動化',

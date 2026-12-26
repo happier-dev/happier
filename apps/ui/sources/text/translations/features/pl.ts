@@ -4265,7 +4265,7 @@ const apiTokenSettingsTranslations = { pl: translated({
             },
             unattended: {
                 choice: "Nienadzorowany dostęp do zespołu",
-                consequence: "Kopiuje do tokenu aktualnie zweryfikowane metody uwierzytelniania tego poświadczenia na potrzeby ograniczonej pracy zespołowej. Dostęp do szyfrowania jest niezależny.",
+                consequence: "Niektóre zespoły wymagają dodatkowych kroków logowania. Po włączeniu kroki, które masz już za sobą, liczą się także dla tego tokenu, więc może on pracować w tych zespołach bez Ciebie. Nie otwiera zaszyfrowanych treści.",
                 authorized: "Nienadzorowany dostęp do zespołu autoryzowany",
                 notAuthorized: "Brak nienadzorowanego dostępu do zespołu",
                 evidenceLimit: "To poświadczenie ma zbyt wiele zweryfikowanych metod uwierzytelniania do skopiowania. Token nie został utworzony.",
@@ -4299,7 +4299,7 @@ const apiTokenSettingsTranslations = { pl: translated({
             create: {
                 button: 'Utwórz token',
                 title: 'Utwórz token API',
-                subtitle: 'Nadaj integracji nazwę i wybierz, kiedy token wygaśnie. Zwykłe żądania i wyniki API są czytelne dla Twojego Home; dostęp do szyfrowania może chronić obsługiwane wywołania SDK.',
+                subtitle: "Nazwij to, co będzie używać tego tokenu, i wybierz, kiedy wygaśnie. Twój Home może odczytać jego żądania i odpowiedzi, chyba że są wysyłane zaszyfrowane.",
                 submit: 'Utwórz token',
                 label: 'Etykieta',
                 labelPlaceholder: 'Automatyzacja wydań',

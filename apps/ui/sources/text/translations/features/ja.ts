@@ -4211,7 +4211,7 @@ const apiTokenSettingsTranslations = { ja: translated({
             },
             unattended: {
                 choice: "無人のチームアクセス",
-                consequence: "制限されたチーム作業のため、この認証情報で現在検証済みの認証方法をトークンへコピーします。暗号化アクセスとは別です。",
+                consequence: "チームによっては、サインイン時に追加の手順が必要です。オンにすると、あなたがすでに済ませた手順がこのトークンにも適用され、そのチームであなたがいなくても作業できます。暗号化されたコンテンツは開けません。",
                 authorized: "無人のチームアクセスを許可済み",
                 notAuthorized: "無人のチームアクセスなし",
                 evidenceLimit: "コピーできる検証済み認証方法の上限を超えています。トークンは作成されませんでした。",
@@ -4245,7 +4245,7 @@ const apiTokenSettingsTranslations = { ja: translated({
             create: {
                 button: 'トークンを作成',
                 title: 'API トークンを作成',
-                subtitle: '連携に名前を付け、このトークンの有効期限を選択してください。通常の API リクエストと結果は Home から読み取れます。暗号化アクセスを使うと、対応する SDK 呼び出しを保護できます。',
+                subtitle: "このトークンを使うものに名前を付け、有効期限を選択してください。暗号化して送られない限り、リクエストと応答は Home から読み取れます。",
                 submit: 'トークンを作成',
                 label: 'ラベル',
                 labelPlaceholder: 'リリースの自動化',

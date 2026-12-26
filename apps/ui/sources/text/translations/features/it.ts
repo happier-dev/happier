@@ -4260,7 +4260,7 @@ const apiTokenSettingsTranslations = { it: translated({
             },
             unattended: {
                 choice: "Accesso non presidiato al team",
-                consequence: "Copia in questo token i metodi di autenticazione attualmente verificati di questa credenziale per il lavoro limitato del team. L’accesso alla crittografia è indipendente.",
+                consequence: "Alcuni team richiedono passaggi di accesso aggiuntivi. Se attivi questa opzione, quelli che hai già completato valgono anche per questo token, che può così lavorare senza di te in quei team. Non apre i contenuti crittografati.",
                 authorized: "Accesso non presidiato al team autorizzato",
                 notAuthorized: "Nessun accesso non presidiato al team",
                 evidenceLimit: "Questa credenziale ha troppi metodi di autenticazione verificati da copiare. Non è stato creato alcun token.",
@@ -4294,7 +4294,7 @@ const apiTokenSettingsTranslations = { it: translated({
             create: {
                 button: 'Crea token',
                 title: 'Crea token API',
-                subtitle: 'Dai un nome all’integrazione e scegli quando scade questo token. Il tuo Home può leggere richieste e risultati dell’API ordinaria; l’accesso alla crittografia può proteggere le chiamate SDK supportate.',
+                subtitle: "Dai un nome a ciò che userà questo token e scegli quando scade. Il tuo Home può leggerne le richieste e le risposte, a meno che non siano inviate crittografate.",
                 submit: 'Crea token',
                 label: 'Etichetta',
                 labelPlaceholder: 'Automazione delle release',

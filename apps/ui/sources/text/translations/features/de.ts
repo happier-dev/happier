@@ -4264,7 +4264,7 @@ const apiTokenSettingsTranslations = { de: translated({
             },
             unattended: {
                 choice: "Unbeaufsichtigter Teamzugriff",
-                consequence: "Kopiert die aktuell verifizierten Anmeldemethoden dieses Zugangsnachweises für eingeschränkte Teamarbeit in den Token. Verschlüsselungszugriff ist davon unabhängig.",
+                consequence: "Manche Teams verlangen zusätzliche Anmeldeschritte. Wenn das an ist, gelten die Schritte, die du schon erledigt hast, auch für diesen Token, sodass er in diesen Teams ohne dich arbeiten kann. Verschlüsselte Inhalte öffnet er damit nicht.",
                 authorized: "Unbeaufsichtigter Teamzugriff autorisiert",
                 notAuthorized: "Kein unbeaufsichtigter Teamzugriff",
                 evidenceLimit: "Dieser Zugangsnachweis hat zu viele verifizierte Anmeldemethoden zum Kopieren. Es wurde kein Token erstellt.",
@@ -4298,7 +4298,7 @@ const apiTokenSettingsTranslations = { de: translated({
             create: {
                 button: 'Token erstellen',
                 title: 'API-Token erstellen',
-                subtitle: 'Benenne die Integration und wähle, wann dieser Token abläuft. Normale API-Anfragen und -Ergebnisse sind für dein Home lesbar; mit Verschlüsselungszugriff können unterstützte SDK-Aufrufe geschützt werden.',
+                subtitle: "Benenne, wofür dieser Token ist, und wähle, wann er abläuft. Dein Home kann seine Anfragen und Antworten lesen, außer sie werden verschlüsselt gesendet.",
                 submit: 'Token erstellen',
                 label: 'Bezeichnung',
                 labelPlaceholder: 'Release-Automatisierung',

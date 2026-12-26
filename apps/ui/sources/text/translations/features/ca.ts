@@ -4252,7 +4252,7 @@ const apiTokenSettingsTranslations = { ca: translated({
             },
             unattended: {
                 choice: "Accés desatès a l’equip",
-                consequence: "Copia en aquest token els mètodes d’autenticació verificats actualment d’aquesta credencial per al treball restringit de l’equip. L’accés al xifratge és independent.",
+                consequence: "Alguns equips exigeixen passos addicionals per iniciar la sessió. Si ho actives, els que ja has completat també compten per a aquest token, que podrà treballar sense tu en aquests equips. No obre contingut xifrat.",
                 authorized: "Accés desatès a l’equip autoritzat",
                 notAuthorized: "Sense accés desatès a l’equip",
                 evidenceLimit: "Aquesta credencial té massa mètodes d’autenticació verificats per copiar-los. No s’ha creat cap token.",
@@ -4286,7 +4286,7 @@ const apiTokenSettingsTranslations = { ca: translated({
             create: {
                 button: 'Crea un token',
                 title: "Crea un token d'API",
-                subtitle: "Anomena la integració i tria quan caduca aquest token. El teu Home pot llegir les sol·licituds i els resultats de l’API ordinària; l’accés al xifratge pot protegir les crides de l’SDK compatibles.",
+                subtitle: "Posa nom al que farà servir aquest token i tria quan caduca. El teu Home pot llegir-ne les sol·licituds i les respostes, tret que s’enviïn xifrades.",
                 submit: 'Crea un token',
                 label: 'Etiqueta',
                 labelPlaceholder: 'Automatització de llançaments',

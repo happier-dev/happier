@@ -34,7 +34,7 @@ export const english = {
         },
         unattended: {
             choice: "Unattended Team access",
-            consequence: "Copies this signed-in credential’s currently verified authentication methods into this token for restricted Team work. Encryption access is separate.",
+            consequence: "Some Teams require extra sign-in steps. With this on, the steps you have already completed count for this token too, so it can work in those Teams without you. It doesn’t open encrypted content.",
             authorized: "Unattended Team access authorized",
             notAuthorized: "No unattended Team access",
             evidenceLimit: "This credential has too many verified authentication methods to copy. No token was created.",
@@ -68,7 +68,7 @@ export const english = {
         create: {
             button: 'Create token',
             title: 'Create API token',
-            subtitle: 'Name the integration and choose when this token expires. Ordinary API requests and results are readable by your Home; encryption access can protect supported SDK calls.',
+            subtitle: "Name what will use this token and choose when it expires. Your Home can read its requests and answers, unless they are sent encrypted.",
             submit: 'Create token',
             label: 'Label',
             labelPlaceholder: 'Release automation',

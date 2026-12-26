@@ -4156,7 +4156,7 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
             },
             unattended: {
                 choice: "无人值守团队访问",
-                consequence: "将此凭据当前已验证的身份验证方式复制到令牌，用于受限团队工作。加密访问权限单独设置。",
+                consequence: "有些团队要求额外的登录步骤。开启后，您已完成的步骤也适用于此令牌，它便可在这些团队中自行工作。它不会打开加密内容。",
                 authorized: "已授权无人值守团队访问",
                 notAuthorized: "无无人值守团队访问",
                 evidenceLimit: "此凭据包含过多已验证的身份验证方式，无法复制。未创建令牌。",
@@ -4190,7 +4190,7 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
             create: {
                 button: '创建令牌',
                 title: '创建 API 令牌',
-                subtitle: '为集成命名，并选择此令牌的过期时间。您的 Home 可以读取普通 API 请求和结果；加密访问可保护受支持的 SDK 调用。',
+                subtitle: "为使用此令牌的程序命名，并选择过期时间。除非加密发送，否则您的 Home 可以读取它的请求和回答。",
                 submit: '创建令牌',
                 label: '标签',
                 labelPlaceholder: '发布自动化',

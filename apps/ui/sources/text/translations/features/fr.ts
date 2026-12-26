@@ -4287,7 +4287,7 @@ const apiTokenSettingsTranslations = { fr: translated({
             },
             unattended: {
                 choice: "Accès autonome à l’équipe",
-                consequence: "Copie dans ce jeton les méthodes d’authentification actuellement vérifiées de cet identifiant pour le travail restreint de l’équipe. L’accès au chiffrement est indépendant.",
+                consequence: "Certaines équipes exigent des étapes de connexion supplémentaires. Si cette option est activée, celles que tu as déjà faites comptent aussi pour ce jeton, qui peut alors travailler sans toi dans ces équipes. Il n’ouvre pas le contenu chiffré.",
                 authorized: "Accès autonome à l’équipe autorisé",
                 notAuthorized: "Aucun accès autonome à l’équipe",
                 evidenceLimit: "Cet identifiant comporte trop de méthodes d’authentification vérifiées à copier. Aucun jeton n’a été créé.",
@@ -4321,7 +4321,7 @@ const apiTokenSettingsTranslations = { fr: translated({
             create: {
                 button: 'Créer un jeton',
                 title: 'Créer un jeton API',
-                subtitle: 'Nomme l’intégration et choisis quand ce jeton expire. Ton Home peut lire les requêtes et résultats de l’API ordinaire ; l’accès au chiffrement peut protéger les appels SDK compatibles.',
+                subtitle: "Nomme ce qui utilisera ce jeton et choisis quand il expire. Ton Home peut lire ses requêtes et ses réponses, sauf si elles sont envoyées chiffrées.",
                 submit: 'Créer un jeton',
                 label: 'Libellé',
                 labelPlaceholder: 'Automatisation des versions',
