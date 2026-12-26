@@ -26,6 +26,7 @@ type SideChatControls = Readonly<{
     }>): boolean;
     resumePluginDraft?(scope: ServerAccountScope, record: CurrentUiContextRecordRef, source: SideChatPluginDraftSource):
         Readonly<{ draftId: string; dataId: string | null }> | null;
+    promoteArtifactDraft?(scope: ServerAccountScope, draftId: string, artifactId: string): void;
     toggleSwitcher(anchorRef?: React.RefObject<unknown>): void;
 }>;
 

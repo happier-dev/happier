@@ -351,6 +351,17 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
             && readExpandedDockSessionId(presentation.read()) === sessionId) coverDraft(current, sessionId);
         return true;
     }, [coverDraft, presentation]);
+    const claimRecord = React.useCallback(async (
+        target: SideChatTarget, pin: CurrentUiContextRecordRef | undefined, isCurrent: () => boolean,
+    ) => {
+        if (!lifetime) return { status: 'unavailable' as const, reason: 'side_chat_scope_retired' };
+        const session = storage.getState().sessions[target.sessionId];
+        // Recipients may read the Session but cannot write its owner's private routing metadata.
+        if (session && !isSessionAccessOwner(session.access, session.accessLevel)) return { status: 'applied' as const };
+        return claimSideChatCurrentUiRoute({
+            ...target, accountId: lifetime.scope.accountId, recordPin: pin, isCallerCurrent: isCurrent,
+        });
+    }, [lifetime]);
     const open = React.useCallback(async (
         target: SideChatTarget,
         recordRef?: CurrentUiContextRecordRef,
@@ -375,14 +386,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 if (hydrated.kind === 'available') return null;
                 return hydrated.kind === 'awaiting_push' ? hydrated.errorCode : hydrated.errorCode ?? hydrated.cause;
             },
-            claim: async (target, pin) => {
-                const session = storage.getState().sessions[target.sessionId];
-                // Recipients may read the Session but cannot write its owner's private routing metadata.
-                if (session && !isSessionAccessOwner(session.access, session.accessLevel)) return { status: 'applied' };
-                return claimSideChatCurrentUiRoute({
-                    ...target, accountId: lifetime.scope.accountId, recordPin: pin, isCallerCurrent: isCurrent,
-                });
-            },
+            claim: (target, pin) => claimRecord(target, pin, isCurrent),
             readSavedRecord: ({ sessionId }) => {
                 const session = storage.getState().sessions[sessionId];
                 return session ? readSessionOwnerMetadataView(session)?.sideChatUiRouteV1?.recordPin : undefined;
@@ -394,7 +398,21 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
             closeSwitcher();
         }
         return result;
-    }, [closeSwitcher, coverDraft, lifetime, presentation]);
+    }, [claimRecord, closeSwitcher, coverDraft, lifetime, presentation]);
+    const promoteArtifactDraft = React.useCallback((scope: ServerAccountScope, draftId: string, artifactId: string) => {
+        if (!presentation || !lifetime?.isCurrent() || !areServerAccountScopesEqual(scope, lifetime.scope)) return;
+        const from = { kind: 'artifact-draft', id: draftId };
+        const to = { kind: 'artifact', id: artifactId };
+        setDraft(current => current?.owner === presentation
+            && current.route.recordPin?.kind === from.kind && current.route.recordPin.id === from.id
+            ? { ...current, route: { ...current.route, recordPin: to } } : current);
+        for (const chat of presentation.read()) {
+            if (chat.recordRef?.kind !== from.kind || chat.recordRef.id !== from.id) continue;
+            void claimRecord(chat.address, to, lifetime.isCurrent).then(result => {
+                if (result.status === 'applied' && lifetime.isCurrent()) presentation.updateRecord(chat.address, from, to);
+            });
+        }
+    }, [claimRecord, lifetime, presentation]);
     const openDraft = React.useCallback((scope: ServerAccountScope, seed: SeededDraft) => {
         if (!presentation || !lifetime?.isCurrent() || !areServerAccountScopesEqual(scope, lifetime.scope)) return false;
         if (!isSideChatOverlayPresented(presentation.read(), draftPresented.current !== null)) {
@@ -528,8 +546,8 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         }
     });
     const value = React.useMemo(() => lifetime && presentation ? {
-        serverId: lifetime.scope.serverId, presentation, open, openDraft, resumePluginDraft, toggleSwitcher,
-    } : null, [lifetime, presentation, open, openDraft, resumePluginDraft, toggleSwitcher]);
+        serverId: lifetime.scope.serverId, presentation, open, openDraft, promoteArtifactDraft, resumePluginDraft, toggleSwitcher,
+    } : null, [lifetime, presentation, open, openDraft, promoteArtifactDraft, resumePluginDraft, toggleSwitcher]);
     const openActionDraft = React.useCallback((options: Readonly<{ draftId: string; recordRef?: CurrentUiContextRecordRef }>) => (
         lifetime ? openDraft(lifetime.scope, {
             params: { draftId: options.draftId },

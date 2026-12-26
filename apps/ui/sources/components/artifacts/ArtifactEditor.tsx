@@ -204,10 +204,7 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
             isDirtyRef.current = false;
             if (mode === 'new') {
                 // The draft a Side Chat was opened for is this document from now on.
-                for (const chat of sideChat?.presentation?.read() ?? []) {
-                    if (chat.recordRef?.kind !== 'artifact-draft' || chat.recordRef.id !== draftId) continue;
-                    void sideChat!.open(chat.address, { kind: 'artifact', id: outcome.value.artifactId });
-                }
+                if (scope) sideChat?.promoteArtifactDraft?.(scope, draftId, outcome.value.artifactId);
                 router.replace(artifactViewRoute(outcome.value.artifactId) as never);
             } else safeRouterBack({ router, fallbackHref: '/artifacts' });
             return true;

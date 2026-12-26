@@ -253,9 +253,9 @@ describe('ArtifactEditor', () => {
         const chat = { serverId, sessionId: 'side-chat-a' };
         const sideChat: NonNullable<React.ContextType<typeof SideChatContext>> = {
             serverId, presentation, openDraft: () => false, toggleSwitcher: () => {},
-            // The host's own open; reading the Session and writing its metadata are the Home boundary.
-            open: (target, record) => presentation.openExisting(target, record, {
-                isCurrent: () => true, resolve: async () => null, claim: async () => ({ status: 'applied' }) }),
+            open: async () => ({ status: 'applied' }),
+            promoteArtifactDraft: (_scope, draftId, artifactId) => presentation.updateRecord(chat,
+                { kind: 'artifact-draft', id: draftId }, { kind: 'artifact', id: artifactId }),
         };
         const screen = await renderMountedCurrentUiContext(<SideChatContext.Provider value={sideChat}>
             <ReadContext /><ArtifactEditor artifact={null} mode="new" /></SideChatContext.Provider>);
