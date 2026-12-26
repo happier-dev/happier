@@ -229,8 +229,12 @@ export function useLivePluginResourceProjection<T, Selected>(
   const { entry, enabled, active, readiness, refresh } = usePluginResourceBinding(resource, options);
   const present = usePluginResourceReadinessPresentation<T>(readiness);
   const selectorRef = useRef(selector);
-  selectorRef.current = snapshot => selector(present(snapshot));
-  const selected = useMemo(() => entry.select(projection, snapshot => selectorRef.current(snapshot)), [entry, projection]);
+  selectorRef.current = selector;
+  // A readiness transition can change the presented snapshot before Resource data changes.
+  const selected = useMemo(
+    () => entry.select(projection, snapshot => selectorRef.current(present(snapshot))),
+    [entry, projection, present],
+  );
   const subscribe = useCallback(
     (listener: () => void) => enabled && active && !readiness.pending && readiness.ready !== false
       ? selected.subscribe(listener, true) : () => {},

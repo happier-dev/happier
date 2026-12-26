@@ -305,7 +305,11 @@ describe('plugin host API hooks', () => {
   });
 
   it('presents readiness before raw and typed Resource selection and reacquires once', async () => {
-    const host = createHostApiStub();
+    const initialAdmission = deferred<Awaited<ReturnType<PluginUiHostApi['watchResource']>>>();
+    const watchResource = vi.fn<PluginUiHostApi['watchResource']>()
+      .mockReturnValueOnce(initialAdmission.promise)
+      .mockResolvedValue({ dispose() {} });
+    const host = createHostApiStub({ watchResource });
     type Model = Readonly<{ status: string }>;
     const decode = vi.fn((content: ResourceContent): Model => {
       const parsed: unknown = JSON.parse(new TextDecoder().decode(content.bytes));
@@ -349,7 +353,8 @@ describe('plugin host API hooks', () => {
     await act(async () => { tree.update(render(false, true)); });
     const retained = result.resource.value;
     const retainedModel = projected.value.value;
-    expect(retained).toBeDefined();
+    if (!retained) throw new Error('Expected the mounted Resource to read its baseline.');
+    await act(async () => { initialAdmission.resolve({ admittedDigest: retained.digest, dispose() {} }); });
     expect(retainedModel).toEqual({ status: 'ready' });
     expect(result.resource).toMatchObject({ pending: 'idle', freshness: 'fresh' });
     expect(projected.value).toMatchObject({ pending: 'idle', freshness: 'fresh' });
