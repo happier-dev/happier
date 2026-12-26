@@ -34,7 +34,7 @@ import type { AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/r
 import { configuration } from '@/configuration';
 import { SkillCatalogItemV1Schema } from '@happier-dev/protocol/runtime/catalog/skills';
 import { resolveHappierSkillIdentity } from '@/prompts/skills/runtime/resolveHappierSkillIdentity';
-import { readRuntimeAuthUsageLimitRecoveryAttemptId, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CheckRuntimeAuthUsageLimitRecovery, type ForwardUsageLimitWaitToDaemon, type ReadCurrentUsageLimitRecoveryIssue } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
+import { isTemporaryThrottleRecoveryFingerprint, readRuntimeAuthUsageLimitRecoveryAttemptId, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CheckRuntimeAuthUsageLimitRecovery, type ForwardUsageLimitWaitToDaemon, type ReadCurrentUsageLimitRecoveryIssue } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
 import { admitNativeUsageLimitResetCreditIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
 import {
   resolveUsageLimitRecoveryEnabled,
@@ -748,6 +748,14 @@ export function registerSessionControlHandlers(
         ? { runtimeAuthRecoveryAttemptId: request.runtimeAuthRecoveryAttemptId }
         : {}),
     };
+    if (isTemporaryThrottleRecoveryFingerprint(exactRequest.issueFingerprint) && opts.forwardUsageLimitWaitToDaemon) {
+      if (exactRequest.sessionId !== opts.sessionId) {
+        return buildUsageLimitRecoveryOperationError({ errorCode: 'invalid_parameters', status: 'malformed_response' });
+      }
+      return normalizeUsageLimitRecoveryOperationResult(await opts.forwardUsageLimitWaitToDaemon('cancel', exactRequest), {
+        sessionId: opts.sessionId,
+      });
+    }
     if (typeof opts.sessionRuntimeControls?.cancelUsageLimitWaitResume !== 'function') {
       return normalizeUsageLimitRecoveryOperationResult(
         unsupported(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL),

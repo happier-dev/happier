@@ -280,7 +280,6 @@ export function createDaemonMachineBootstrapRuntime(
     ownsProtectedSessionUsageLimitRecovery?: BootstrapRuntime['ownsProtectedSessionUsageLimitRecovery'];
     wakeRuntimeAuthRecoveryPresentation?: BootstrapRuntime['wakeRuntimeAuthRecoveryPresentation'];
     retryTemporaryThrottleNow?: BootstrapRuntime['retryTemporaryThrottleNow'];
-    readTemporaryThrottleRecovery?: BootstrapRuntime['readTemporaryThrottleRecovery'];
     cancelTemporaryThrottleRecovery?: BootstrapRuntime['cancelTemporaryThrottleRecovery'];
     setDaemonServerWorkOnline: BootstrapRuntime['setDaemonServerWorkOnline'];
     onMachineConnectionOnline: NonNullable<BootstrapRuntime['onMachineConnectionOnline']>;
@@ -1160,9 +1159,6 @@ export function createDaemonMachineBootstrapRuntime(
       : {}),
     ...(params.retryTemporaryThrottleNow
       ? { retryTemporaryThrottleNow: params.retryTemporaryThrottleNow }
-      : {}),
-    ...(params.readTemporaryThrottleRecovery
-      ? { readTemporaryThrottleRecovery: params.readTemporaryThrottleRecovery }
       : {}),
     ...(params.cancelTemporaryThrottleRecovery
       ? { cancelTemporaryThrottleRecovery: params.cancelTemporaryThrottleRecovery }

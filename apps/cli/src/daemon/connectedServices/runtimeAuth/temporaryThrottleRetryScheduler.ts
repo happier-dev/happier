@@ -6,6 +6,7 @@ import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectTemporaryThrottleRecoveryMetadata } from './projection/temporaryThrottleRecoveryMetadata';
 import { configuration } from '@/configuration';
+import { projectTemporaryThrottleRecoveryFingerprint, type CancelTemporaryThrottleRecovery } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
 import type { SessionUsageLimitRecoveryReadinessProbeResult } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryControlTypes';
 import {
   DurableBackoffRecoveryScheduler,
@@ -543,6 +544,22 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       const ended = current && (current.scope || recoveryKind === 'capacity' || recoveryKind === 'temporary_throttle' || recoveryKind === 'usage_limit') && input.observedAtMs >= current.armedAtMs;
       return { intent: ended ? null : current, result: undefined };
     } });
+  }
+
+  async cancelWaiting(input: Parameters<CancelTemporaryThrottleRecovery>[0]): ReturnType<CancelTemporaryThrottleRecovery> {
+    let rejection: 'issue_mismatch' | 'inactive' = 'inactive';
+    const cancelled = await this.#scheduler.cancel({
+      sessionId: input.sessionId,
+      matches: (intent) => {
+        if (projectTemporaryThrottleRecoveryFingerprint(intent.issueFingerprint) !== input.issueFingerprint
+          || intent.armedAtMs !== input.armedAtMs) {
+          rejection = 'issue_mismatch';
+          return false;
+        }
+        return intent.status === 'waiting';
+      },
+    });
+    return cancelled ? 'cancelled' : rejection;
   }
 
   cancel(input: Readonly<{ sessionId: string; issueFingerprint?: string; armedAtMs?: number }>): Promise<ConnectedServiceTemporaryThrottleRetryIntent | null> {

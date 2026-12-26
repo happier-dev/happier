@@ -1,5 +1,5 @@
 import '@/testkit/async/mockNodeTimers';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -203,8 +203,25 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
     }
   });
   it('routes Stop retrying to the temporary recovery owner without quota mutation', async () => {
-    const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => 1_000, store: createMemoryStore().store, resume: async () => ({ status: 'continued' }) });
-    await scheduler.enable({ sessionId: 'sess-1', serviceId: 'openai-codex', profileId: 'primary', groupId: null, issueFingerprint: 'overload', continuation: { interruptedOriginId: 'turn-1', resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'capacity' } });
+    let nowMs = 1_000;
+    const directory = await mkdtemp(join(tmpdir(), 'throttle-cancel-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    let entered!: () => void;
+    let finish!: () => void;
+    const enteredResume = new Promise<void>(resolve => { entered = resolve; });
+    const finishResume = new Promise<void>(resolve => { finish = resolve; });
+    const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+      nowMs: () => nowMs,
+      store: createRecoveryIntentFileStore(join(directory, 'intents.json')),
+      resume: async () => {
+        entered();
+        await finishResume;
+        return { status: 'continued' };
+      },
+    });
+    onTestFinished(() => scheduler.dispose());
+    const enable = (interruptedOriginId = 'turn-1', profileId = 'primary') => scheduler.enable({ sessionId: 'sess-1', serviceId: 'openai-codex', profileId, groupId: null, issueFingerprint: 'overload', continuation: { interruptedOriginId, resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'capacity' } });
+    await enable();
     const intent = scheduler.read('sess-1')!;
     const routeInput: Parameters<typeof routeSessionUsageLimitRecoveryWaitResumeCancel>[0] = {
       token: 'token', sessionId: 'sess-1', rawSession: {
@@ -216,8 +233,7 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       stageUsageLimitRecoveryMutation: async () => { throw new Error('Must not mutate quota recovery'); },
       callLiveSessionRpc: async () => ({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }),
       request: { sessionId: 'sess-1', issueFingerprint: `temporary-throttle:${intent.issueFingerprint}`, armedAtMs: intent.armedAtMs },
-      readTemporaryThrottleRecovery: (sessionId: string) => scheduler.read(sessionId),
-      cancelTemporaryThrottleRecovery: (input: { sessionId: string }) => scheduler.cancel(input),
+      cancelTemporaryThrottleRecovery: input => scheduler.cancelWaiting(input),
     };
     await expect(routeSessionUsageLimitRecoveryWaitResumeCancel({ ...routeInput, request: { ...routeInput.request, armedAtMs: intent.armedAtMs - 1 } })).resolves.toMatchObject({ ok: false });
     expect(scheduler.read('sess-1')?.status).toBe('waiting');
@@ -226,7 +242,27 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
     const result = await routeSessionUsageLimitRecoveryWaitResumeCancel(routeInput);
     expect(result).toMatchObject({ ok: true, status: 'cancelled' });
     expect(scheduler.read('sess-1')?.status).toBe('cancelled');
-    scheduler.dispose();
+
+    nowMs += 1;
+    await enable('turn-2', 'secondary');
+    const next = scheduler.read('sess-1')!;
+    nowMs = next.nextRetryAtMs!;
+    const retry = scheduler.wake({ sessionId: 'sess-1', reason: 'timer' });
+    const cancelLate = () => routeSessionUsageLimitRecoveryWaitResumeCancel({
+      ...routeInput, request: { ...routeInput.request, issueFingerprint: `temporary-throttle:${next.issueFingerprint}`, armedAtMs: next.armedAtMs },
+    });
+    const inactive = { ok: false, status: 'inactive', errorCode: 'session_usage_limit_recovery_control_inactive' };
+    try {
+      await Promise.race([enteredResume, retry.then(() => { throw new Error('Retry settled before entering resume'); })]);
+      expect(scheduler.read('sess-1')?.status).toBe('checking');
+      await expect(cancelLate()).resolves.toMatchObject(inactive);
+    } finally {
+      finish();
+      await retry;
+    }
+    await expect(retry).resolves.toEqual({ status: 'resumed' });
+    await expect(cancelLate()).resolves.toMatchObject(inactive);
+    expect(scheduler.read('sess-1')?.status).toBe('awaiting_outcome');
   });
   it('reuses the containing scheduler cadence for consecutive overloads until completed model execution', async () => {
     let nowMs = 1_000;

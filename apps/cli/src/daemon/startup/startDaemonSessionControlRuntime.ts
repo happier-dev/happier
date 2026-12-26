@@ -1703,9 +1703,9 @@ export async function startDaemonSessionControlRuntime(
     ) => ReturnType<ConnectedServiceTemporaryThrottleRetryScheduler['read']>;
     cancelTemporaryThrottleRecovery: (
       input: Parameters<
-        ConnectedServiceTemporaryThrottleRetryScheduler['cancel']
+        ConnectedServiceTemporaryThrottleRetryScheduler['cancelWaiting']
       >[0],
-    ) => ReturnType<ConnectedServiceTemporaryThrottleRetryScheduler['cancel']>;
+    ) => ReturnType<ConnectedServiceTemporaryThrottleRetryScheduler['cancelWaiting']>;
     restoreReattachedSessionTargetRelays: () => Promise<void>;
     reconcileReattachedConnectedServiceCredentialProjection: () => Promise<void>;
     reconcileConnectedServicesProjection: (
@@ -18457,9 +18457,9 @@ export async function startDaemonSessionControlRuntime(
       temporaryThrottleScheduler.read(sessionId),
     cancelTemporaryThrottleRecovery: async (
       input: Parameters<
-        ConnectedServiceTemporaryThrottleRetryScheduler['cancel']
+        ConnectedServiceTemporaryThrottleRetryScheduler['cancelWaiting']
       >[0],
-    ) => await temporaryThrottleScheduler.cancel(input),
+    ) => await temporaryThrottleScheduler.cancelWaiting(input),
     restoreReattachedSessionTargetRelays: () => sparedHeldAgents.restoreRelays(params.trackedSessionsByKey.values()),
     reconcileReattachedConnectedServiceCredentialProjection,
     reconcileConnectedServicesProjection,

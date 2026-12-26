@@ -22,6 +22,7 @@ import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/proto
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { resolveSocketRpcSessionWriteAuthorization } from '@happier-dev/protocol/rpc/socket';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -220,6 +221,7 @@ async function createProtectedRecoveryHome(ownMachine = false, accountSettings =
     settleLostRuntimeAuthUsageLimitWait: daemon.settleLostRuntimeAuthUsageLimitWait,
     checkRuntimeAuthUsageLimitRecovery: daemon.checkRuntimeAuthUsageLimitRecovery,
     cancelConnectedServiceRuntimeAuthRecovery: daemon.cancelConnectedServiceRuntimeAuthRecovery,
+    cancelTemporaryThrottleRecovery: daemon.cancelTemporaryThrottleRecovery,
     ...(ownMachine ? { stageUsageLimitRecoveryMutation: h.requester.daemonSessionMutationCustody.stage } : {}),
     scheduleInactiveSessionUsageLimitRecoveryCheck: input => checkOwner.schedule({ ...input, scheduler }),
     ...(daemon.externalActionIngressOwner ? { externalActionIngressOwner: daemon.externalActionIngressOwner } : {}),
@@ -679,6 +681,61 @@ it.each(['running', 'stopped'] as const)("waits for a connected account's reset 
   await scheduler.wake({ sessionId: h.sessionId, reason: 'timer' });
   expect(sentToSession).toHaveLength(1);
   expect(readWaits()).toEqual([expect.objectContaining({ status: 'resumed_awaiting_proof' })]);
+}, 30_000);
+
+it.each(['owner', 'guest'] as const)('cancels the connected temporary throttle wait through the running Session as %s', async caller => {
+  const home = await createProtectedRecoveryHome(true);
+  const { h, row, readRecovery, storeMetadata } = home;
+  const serviceId = 'happier.agent.codex/openai-codex';
+  const connectedServices = { v: 2 as const, bindingsByServiceId: {
+    [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' },
+  } };
+  storeMetadata({ connectedServices });
+  if (!h.tracked.spawnOptions) throw new Error('Expected the active runner spawn options');
+  h.tracked.spawnOptions.connectedServices = connectedServices;
+  const issue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_status_error',
+    code: 'provider_temporary_throttle', agentId: 'codex', agentTurnId: 'throttled-turn', occurredAt: Date.now(),
+    temporaryThrottle: { v: 1, retryAfterMs: 60_000, recoverability: 'retry' } };
+  Object.assign(row, { latestTurnId: issue.agentTurnId, latestTurnStatus: 'failed',
+    latestTurnStatusObservedAt: issue.occurredAt, lastRuntimeIssue: issue });
+  const control = boundary.control as Parameters<typeof startDaemonControlServer>[0];
+  await expect(control.handleConnectedServiceRuntimeAuthFailure!({
+    sessionId: h.sessionId, switchesThisTurn: 0, interruptedOriginId: issue.agentTurnId!, resumePromptMode: 'standard',
+    classification: { kind: 'temporary_throttle', limitCategory: 'rate_limit', serviceId, profileId: 'work', groupId: null,
+      resetsAtMs: null, retryAfterMs: 60_000, quotaScope: 'provider', planType: null, rateLimits: null, source: 'structured_provider_error' },
+  })).resolves.toMatchObject({ status: 'temporary_retry_armed' });
+  await expect.poll(readRecovery).toMatchObject({ status: 'waiting', issueFingerprint: expect.stringMatching(/^temporary-throttle:/) });
+  const { issueFingerprint, armedAtMs } = readRecovery()!;
+  const runner = startOwnWaitRunner(home);
+  const method = SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL;
+  // The Home socket is the boundary here. Its integration suite exercises guest admission.
+  const owner = caller === 'owner';
+  const access = projectSessionAccessCapabilitiesV1({ owner, grants: owner ? [] : [{ accessLevel: 'edit', canApprovePermissions: false }] });
+  expect(resolveSocketRpcSessionWriteAuthorization(`${h.sessionId}:${method}`)?.authority).toBe('submitAgentInput');
+  expect(access.submitAgentInput).toBe(true);
+  const cancel = { sessionId: h.sessionId, issueFingerprint, armedAtMs };
+  if (caller === 'guest') {
+    await expect(runner.rpcHandlerManager.invokeLocal(method, { ...cancel, sessionId: 'another-session' }))
+      .resolves.toMatchObject({ ok: false });
+    expect(runner.relayed).toEqual([]);
+  }
+  await expect(runner.rpcHandlerManager.invokeLocal(method, cancel)).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+  expect(h.daemon.readTemporaryThrottleRecovery(h.sessionId)).toMatchObject({ status: 'cancelled' });
+  expect(runner.relayed).toEqual([RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL]);
+  await expect.poll(readRecovery).toMatchObject({ status: 'cancelled' });
+}, 30_000);
+
+it('does not arm a daemon throttle wait for the engine sign-in', async () => {
+  const { h, readRecovery } = await createProtectedRecoveryHome(true);
+  const control = boundary.control as Parameters<typeof startDaemonControlServer>[0];
+  await expect(control.handleConnectedServiceRuntimeAuthFailure!({
+    sessionId: h.sessionId, switchesThisTurn: 0, interruptedOriginId: 'native-throttle', resumePromptMode: 'standard',
+    classification: { kind: 'temporary_throttle', limitCategory: 'rate_limit', serviceId: 'happier.agent.codex/openai-codex',
+      profileId: null, groupId: null, resetsAtMs: null, retryAfterMs: 60_000, quotaScope: 'provider',
+      planType: null, rateLimits: null, source: 'structured_provider_error' },
+  })).resolves.toMatchObject({ status: 'recovery_superseded', reason: 'source_tuple_unavailable' });
+  expect(h.daemon.readTemporaryThrottleRecovery(h.sessionId)).toBeNull();
+  expect(readRecovery()).toBeUndefined();
 }, 30_000);
 
 it("starts a wait for the provider's own sign-in after an earlier connected wait was cancelled", async () => {

@@ -166,6 +166,12 @@ describe('Session work admission after Machine grant withdrawal', () => {
                 ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
             });
             expect(emitWithAck).not.toHaveBeenCalled();
+            const cancelWait = SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL;
+            expect(await call(cancelWait, editorSocket)).toEqual({ ok: true, result: { delivered: true } });
+            expect(emitWithAck.mock.calls[0]?.[1]).toMatchObject({
+                method: `${session.id}:${cancelWait}`, params: 'sealed-work-request',
+                authorization: { kind: 'session.write', sessionId: session.id },
+            });
             const childControl = SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL;
             expect(await call(childControl, editorSocket)).toEqual({ ok: true, result: { delivered: true } });
             expect(emitWithAck.mock.calls[0]?.[1]).toMatchObject({
@@ -192,6 +198,8 @@ describe('Session work admission after Machine grant withdrawal', () => {
             expect(await call(listRuns, custodianSocket)).toMatchObject({ ok: false });
             expect(emitWithAck).not.toHaveBeenCalled();
             await db.sessionGrant.update({ where: { id: editorGrant.id }, data: { accessLevel: 'view' } });
+            expect(await call(cancelWait, editorSocket)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            expect(emitWithAck).not.toHaveBeenCalled();
             expect(await call(childControl, editorSocket)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
             expect(emitWithAck).not.toHaveBeenCalled();
             // Home admits a fresh Run start only for the Session's own Account and forwards that proof.

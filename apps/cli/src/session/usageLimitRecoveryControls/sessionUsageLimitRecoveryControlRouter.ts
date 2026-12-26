@@ -38,7 +38,7 @@ import { hasSameUsageLimitRecoveryIdentity } from './mergeUsageLimitRecoveryInte
 import { createBackoffSessionUsageLimitRecoveryControlAdapter } from './createBackoffSessionUsageLimitRecoveryControlAdapter';
 import { readTeamCredentialLimitReadiness } from './readTeamCredentialLimitReadiness';
 import type { UsageLimitContinuationResult } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
-import { readRuntimeAuthUsageLimitRecoveryAttemptId, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CheckRuntimeAuthUsageLimitRecovery } from './runtimeAuthUsageLimitRecoveryControl';
+import { isTemporaryThrottleRecoveryFingerprint, readRuntimeAuthUsageLimitRecoveryAttemptId, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CancelTemporaryThrottleRecovery, type CheckRuntimeAuthUsageLimitRecovery } from './runtimeAuthUsageLimitRecoveryControl';
 
 type RouteSessionUsageLimitRecoveryControlParams = Readonly<{
   token: string;
@@ -54,8 +54,7 @@ type RouteSessionUsageLimitRecoveryControlParams = Readonly<{
   /** The live Session leaves the routed result for its scheduler to settle. */
   stageUsageLimitRecoveryMutation?: StageUsageLimitRecoveryMutation;
   resolveAdapter?: ResolveSessionUsageLimitRecoveryControlAdapter;
-  readTemporaryThrottleRecovery?: (sessionId: string) => Readonly<{ issueFingerprint: string; armedAtMs: number }> | null;
-  cancelTemporaryThrottleRecovery?: (input: Readonly<{ sessionId: string; issueFingerprint?: string; armedAtMs?: number }>) => Promise<unknown> | unknown;
+  cancelTemporaryThrottleRecovery?: CancelTemporaryThrottleRecovery;
   retryTemporaryThrottleNow?: (input: Readonly<{
     sessionId: string;
   }>) => Promise<unknown> | unknown;
@@ -435,6 +434,24 @@ export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
 export async function routeSessionUsageLimitRecoveryWaitResumeCancel(
   params: RouteSessionUsageLimitRecoveryWaitResumeCancelParams,
 ): Promise<unknown> {
+  const { issueFingerprint, armedAtMs } = params.request;
+  if (isTemporaryThrottleRecoveryFingerprint(issueFingerprint)) {
+    const context = await ensureLocalInactiveControlContext(params);
+    if (!context.ok) return context.result;
+    if (typeof armedAtMs !== 'number') {
+      return stableError('session_usage_limit_recovery_control_attempt_identity_required', params.sessionId);
+    }
+    const outcome = await params.cancelTemporaryThrottleRecovery?.({ sessionId: params.sessionId, issueFingerprint, armedAtMs });
+    if (outcome === 'cancelled') {
+      return buildUsageLimitRecoveryOperationSuccess({ sessionId: params.sessionId, status: 'cancelled' });
+    }
+    if (outcome === 'issue_mismatch') {
+      return stableError('session_usage_limit_recovery_control_issue_mismatch', params.sessionId);
+    }
+    return buildUsageLimitRecoveryOperationError({ sessionId: params.sessionId, status: 'inactive',
+      errorCode: 'session_usage_limit_recovery_control_inactive' });
+  }
+
   const existing = parseRecoveryIntent(params.metadata ?? {});
   if (params.rawSession.active === true && !existing?.runtimeAuthRecoveryAttemptId) {
     const liveResult = normalizeUsageLimitRecoveryOperationResult(await params.callLiveSessionRpc(), {
@@ -444,27 +461,12 @@ export async function routeSessionUsageLimitRecoveryWaitResumeCancel(
       return liveResult;
     }
   }
-
-  if (params.request.issueFingerprint?.startsWith('temporary-throttle:') || isRetryableTemporaryThrottleIssue(params.rawSession)) {
-    const context = await ensureLocalInactiveControlContext(params);
-    if (!context.ok) return context.result;
-    const recovery = params.readTemporaryThrottleRecovery?.(params.sessionId);
-    if (!recovery || !params.cancelTemporaryThrottleRecovery) {
-      return stableError('session_usage_limit_recovery_control_inactive', params.sessionId);
-    }
-    const fingerprint = recovery.issueFingerprint.startsWith('temporary-throttle:')
-      ? recovery.issueFingerprint : `temporary-throttle:${recovery.issueFingerprint}`;
-    if (params.request.issueFingerprint !== fingerprint || params.request.armedAtMs !== recovery.armedAtMs) {
-      return stableError('session_usage_limit_recovery_control_issue_mismatch', params.sessionId);
-    }
-    const cancelled = await params.cancelTemporaryThrottleRecovery({
-      sessionId: params.sessionId, issueFingerprint: recovery.issueFingerprint, armedAtMs: recovery.armedAtMs,
-    });
-    if (!cancelled) return stableError('session_usage_limit_recovery_control_inactive', params.sessionId);
-    return buildUsageLimitRecoveryOperationSuccess({ sessionId: params.sessionId, status: 'cancelled' });
-  }
   const context = await ensureLocalInactiveControlContext(params);
   if (!context.ok) return context.result;
+
+  if (isRetryableTemporaryThrottleIssue(params.rawSession)) {
+    return stableError('session_usage_limit_recovery_control_issue_mismatch', params.sessionId);
+  }
 
   const requestedFingerprint = params.request.issueFingerprint;
   const requestedArmedAtMs = params.request.armedAtMs;

@@ -705,8 +705,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   daemonServerWorkScheduler: DaemonServerWorkScheduler;
   sessionLaunchActivity?: SessionLaunchActivity;
   retryTemporaryThrottleNow?: (input: Readonly<{ sessionId: string }>) => Promise<unknown> | unknown;
-  readTemporaryThrottleRecovery?: (sessionId: string) => Readonly<{ issueFingerprint: string; armedAtMs: number }> | null;
-  cancelTemporaryThrottleRecovery?: (input: Readonly<{ sessionId: string; issueFingerprint?: string; armedAtMs?: number }>) => Promise<unknown> | unknown;
+  cancelTemporaryThrottleRecovery?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').CancelTemporaryThrottleRecovery;
   cancelConnectedServiceRuntimeAuthRecovery?: (input: Readonly<{
     sessionId: string;
     attemptId: string;
@@ -1588,9 +1587,6 @@ export async function bootstrapMachineSyncRuntime(
           : {}),
         ...(params.retryTemporaryThrottleNow
           ? { retryTemporaryThrottleNow: params.retryTemporaryThrottleNow }
-          : {}),
-        ...(params.readTemporaryThrottleRecovery
-          ? { readTemporaryThrottleRecovery: params.readTemporaryThrottleRecovery }
           : {}),
         ...(params.cancelTemporaryThrottleRecovery
           ? { cancelTemporaryThrottleRecovery: params.cancelTemporaryThrottleRecovery }

@@ -57,7 +57,7 @@ import {
   type SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
-import { readRuntimeAuthUsageLimitRecoveryAttemptId, type CheckRuntimeAuthUsageLimitRecovery } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
+import { isTemporaryThrottleRecoveryFingerprint, readRuntimeAuthUsageLimitRecoveryAttemptId, type CancelTemporaryThrottleRecovery, type CheckRuntimeAuthUsageLimitRecovery } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
 
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
 import { logger } from '@/ui/logger';
@@ -84,6 +84,7 @@ type RegisterMachineSessionGoalRpcHandlersDeps = Readonly<{
   /** The runner of this Session holds only its Session key, so this daemon keeps its wait even while it runs. */
   ownsProtectedSessionUsageLimitRecovery?: (sessionId: string) => boolean;
   retryTemporaryThrottleNow?: RetryTemporaryThrottleNow;
+  cancelTemporaryThrottleRecovery?: CancelTemporaryThrottleRecovery;
   currentMachineId?: string;
   machineActionDirectTargetTransport?: Parameters<typeof createCliActionDeps>[0]['machineActionDirectTargetTransport'];
   stageUsageLimitRecoveryMutation?: (input: Readonly<{
@@ -561,6 +562,9 @@ async function executeUsageLimitControl(params: Readonly<{
           }))?.policy ?? null;
         },
       },
+      ...(params.deps?.cancelTemporaryThrottleRecovery
+        ? { cancelTemporaryThrottleRecovery: params.deps.cancelTemporaryThrottleRecovery }
+        : {}),
       ...(params.deps?.retryTemporaryThrottleNow
         ? { retryTemporaryThrottleNow: params.deps.retryTemporaryThrottleNow }
         : {}),
@@ -583,6 +587,7 @@ async function executeUsageLimitControl(params: Readonly<{
       if (
         normalized.ok
         && request.issueFingerprint
+        && !isTemporaryThrottleRecoveryFingerprint(request.issueFingerprint)
         && typeof request.armedAtMs === 'number'
       ) {
         const accepted = SessionUsageLimitRecoveryV1Schema.safeParse(normalized.metadata?.[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);

@@ -410,6 +410,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   settleLostRuntimeAuthUsageLimitWait?: (sessionId: string) => Promise<void>;
   ownsProtectedSessionUsageLimitRecovery?: (sessionId: string) => boolean;
   retryTemporaryThrottleNow?: RetryTemporaryThrottleNow;
+  cancelTemporaryThrottleRecovery?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').CancelTemporaryThrottleRecovery;
   currentMachineId?: string;
   withSessionConfigOptionEnvironment?: WithSessionConfigOptionEnvironment;
   withSessionAccountContext?: import('@/daemon/sessionEncryption/requesterSessionAccountContextCustody').RequesterSessionAccountContextCustody['withSessionAccountContext'];
@@ -601,6 +602,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       settleLostRuntimeAuthUsageLimitWait: params.deps?.settleLostRuntimeAuthUsageLimitWait,
       ownsProtectedSessionUsageLimitRecovery: params.deps?.ownsProtectedSessionUsageLimitRecovery,
       retryTemporaryThrottleNow: params.deps?.retryTemporaryThrottleNow,
+      cancelTemporaryThrottleRecovery: params.deps?.cancelTemporaryThrottleRecovery,
       currentMachineId: params.deps?.currentMachineId,
       ...(params.deps?.currentMachineId ? { machineActionDirectTargetTransport: {
         machineId: params.deps.currentMachineId,
