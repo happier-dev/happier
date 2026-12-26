@@ -1565,6 +1565,7 @@ export type DeploymentsActionResultById = {
         review: {
             creationDefaults: ActionDtoShape_f3864ae9224f850e;
             creationDefaultsBasis?: ActionDtoShape_8b27adbbf0a15be2;
+            environmentName?: string | undefined;
             definitionCommitment?: string | undefined;
             buildStrategy?: undefined | {
                 kind: 'railpack';
