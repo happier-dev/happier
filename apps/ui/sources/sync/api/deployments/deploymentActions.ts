@@ -30,6 +30,7 @@ import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainActionFailureFromDomainFailure, homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readDeploymentEnvironmentArtifactV1, withDeploymentEnvironmentRecipientDeliveryV1 } from '@happier-dev/deployments';
 import { createUiDeploymentContentRecipientPorts } from './deploymentContentRecipients';
 import type * as z from 'zod/mini';
@@ -410,6 +411,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (isDeploymentActionFailure(read)) return read;
         const current = DeploymentEnvironmentGetResultV1Schema.parse(read);
         if (!current.ok) return failure(current.error);
+        if (!hasDeploymentArtifactContentV1(current.environment)) return failure('deployment_content_unavailable');
         const artifact = await account.readArtifactContent(current.environment.contentArtifactId, {
             includeAssociatedContentOpener: true, signal: context.signal,
         });
@@ -647,8 +649,10 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             if (isDeploymentActionFailure(read)) return read;
             const detail = DeploymentEnvironmentGetResultV1Schema.parse(read);
             if (!detail.ok) return detail;
-            const opened = readDeploymentEnvironmentArtifactV1(detail.environment,
-                await account.readArtifactContent(detail.environment.contentArtifactId, { signal: context.signal }));
+            const artifact = hasDeploymentArtifactContentV1(detail.environment)
+                ? await account.readArtifactContent(detail.environment.contentArtifactId, { signal: context.signal })
+                : null;
+            const opened = readDeploymentEnvironmentArtifactV1(detail.environment, artifact);
             account.assertCurrent();
             if (!opened.ok) return { ...failure(opened.error), failureCause: opened.failureCause };
             return { ...detail, telemetryFunnel: opened.content.telemetryFunnel ?? null };

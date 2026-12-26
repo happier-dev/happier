@@ -124,6 +124,25 @@ it('uses the Environment telemetry Action on a collectorless Environment and car
     expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'hosted_analytics_not_included' });
 });
 
+it('refuses telemetry reads and writes for an erased Environment without looking up an Artifact', async () => {
+    const { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1: read, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1: write } =
+        await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+    const environmentId = 'erased-environment';
+    const path = `/v1/deployments/environments/${environmentId}`;
+    homes.answer(serverId, `GET ${path}`, { body: { ok: true,
+        environment: createDeploymentEnvironmentHeaderV1({ id: environmentId, contentArtifactId: null, deletedAtMs: 2000 }),
+        targetLinks: [],
+    } });
+    const deps = createUiDeploymentActionDeps(requireAccount());
+    const failure = { ok: false, errorCode: 'deployment_content_unavailable' };
+    await expect(deps.deploymentAction!(read, { serverId, environmentId, includeTelemetryFunnel: true }, {}))
+        .resolves.toMatchObject({ ...failure, failureCause: { phase: 'deployment.artifact.missing' } });
+    await expect(deps.deploymentAction!(write, { serverId, environmentId, expectedRevision: 1, hostedEvents: true }, {}))
+        .resolves.toMatchObject(failure);
+    expect(homes.requestsFor('/v1/artifacts/null')).toHaveLength(0);
+    expect(homes.requestsFor(`${path}/telemetry`)).toHaveLength(0);
+});
+
 it('uses the Environment Artifact key for collectorless setup on an encrypted Environment', async () => {
     account?.dispose();
     const secret = new Uint8Array(32).fill(27);

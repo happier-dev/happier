@@ -22,6 +22,7 @@ import { readPromptLibraryCatalogRecordV1, updatePromptLibraryRegistrySourcesV1,
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { REGISTRY_ITEMS_LIST_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createUiRegistryHttpV1 } from './registryHttpV1';
@@ -573,7 +574,9 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                                 });
                                 if (!detailResult.ok || !detailResult.value.ok) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
                                 const detail = detailResult.value;
-                                const artifact = await account.readArtifactContent(detail.environment.contentArtifactId, { signal: readSignal });
+                                const artifact = hasDeploymentArtifactContentV1(detail.environment)
+                                    ? await account.readArtifactContent(detail.environment.contentArtifactId, { signal: readSignal })
+                                    : null;
                                 const opened = readDeploymentEnvironmentArtifactV1(detail.environment, artifact);
                                 if (!opened.ok) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
                                 return { environment: detail.environment, content: opened.content };
