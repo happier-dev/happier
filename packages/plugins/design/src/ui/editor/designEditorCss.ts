@@ -499,7 +499,11 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-stop{display:grid;grid-template-columns:minmax(0,1fr) 52px 24px;gap:4px;align-items:center}
 .dce-stop .dce-fpick{min-width:0}
 .dce-stop > .dce-ib{width:24px;height:24px}
-.dce-fmtmenu{max-height:360px;overflow-y:auto;scrollbar-width:thin}
+/* Wide enough for the longest format beside its file name; a parameter's longer key shortens instead of scrolling sideways. */
+.dce-fmtmenu{width:304px;max-height:360px;overflow:hidden auto;scrollbar-width:thin}
+.dce-fmtmenu .dce-mi2{width:100%}
+.dce-fmtmenu .dce-mi2 .t{flex:1 1 auto}
+.dce-fmtmenu .dce-mi2 .c{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dce-dlmenu{width:248px}
 /* Export / Code holds code, previews and checks, not a file list: the lab popover's width, inside the window. */
 .dce-exportmenu{width:min(640px,calc(100vw - 24px))}
