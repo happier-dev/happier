@@ -36,6 +36,44 @@ const authoredPreviewTemplate = { v: 1, enabled: true, forkPreviews: 'off',
     runtimeTargetLinkId: 'runtime', domain: null, bindingBlueprints: [], data: [] } satisfies NonNullable<DeploymentEnvironmentContentV1['previewTemplate']>;
 
 describe('opened Environment content preparation', () => {
+    it('admits a Team replacement without personal SELF authorship and still requires it for a personal Environment', async () => {
+        const detail = createDeploymentEnvironmentDetailV1();
+        detail.content.definition = { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: ['app'] } };
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const machineKey = new Uint8Array(32).fill(7);
+        const credentials = { token, encryption: { type: 'dataKey' as const, machineKey,
+            publicKey: libsodiumPublicKeyFromSecretKey(machineKey) } };
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
+        if (resource.mode !== 'e2ee') throw new Error('Expected an encrypted Artifact fixture');
+        const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey));
+        const replacementId = 'team-replacement';
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
+            if (path.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 0 } };
+            const id = path.split('/').at(-1);
+            if (id !== replacementId && id !== detail.environment.contentArtifactId) throw new Error(`Unexpected Artifact read ${path}`);
+            const content = id === replacementId ? { ...detail.content, name: 'Updated Environment' } : detail.content;
+            return { status: 200, data: { id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'e2ee',
+                dataEncryptionKey: resource.dataEncryptionKey,
+                header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name, environmentId: detail.environment.id }),
+                body: encode({ body: JSON.stringify(content) }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+        });
+        const prepare = createPrepareEnvironmentContentForHost({ credentials, serverHttpBaseUrl: 'https://home.test',
+            resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }) });
+        const request = { actionId: 'deployments.environments.update' as const, context: { authority: 'account_automation' as const },
+            input: { serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
+                contentArtifactId: replacementId, contentHeaderVersion: 1, contentBodyVersion: 1 } };
+        const targetLinks = detail.targetLinks.map(item => item.targetLink);
+        await expect(prepare({ ...request, loaded: { ok: true, targetLinks,
+            environment: { ...detail.environment, owner: { kind: 'account', accountId: 'owner' } } } }))
+            .resolves.toMatchObject({ ok: false, errorCode: 'saved_content_authorship_required' });
+        await expect(prepare({ ...request, loaded: { ok: true, targetLinks,
+            environment: { ...detail.environment, owner: { kind: 'team', teamId: 'team' } } } }))
+            .resolves.toMatchObject({ input: { contentArtifactId: replacementId },
+                bindingContent: { nextContent: { name: 'Updated Environment' } } });
+    });
+
     it.each([
         ['plain', 'release settings'],
         ['e2ee', 'release settings'],

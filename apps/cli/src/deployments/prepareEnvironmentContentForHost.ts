@@ -97,8 +97,15 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 if (!loaded.ok) throw createActionExecuteFailureError({ ok: false, errorCode: loaded.error, error: loaded.error });
                 return loaded;
             };
+            const updateInput = request.actionId === 'deployments.environments.update' && 'environmentId' in request.input
+                ? request.input : undefined;
+            const loadedUpdate = updateInput ? request.loaded ?? await readMetadata(updateInput.environmentId) : undefined;
+            if (updateInput && loadedUpdate && (loadedUpdate.environment.id !== updateInput.environmentId
+                || loadedUpdate.environment.revision !== updateInput.expectedRevision))
+                return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
             const artifact = await open(request.input.contentArtifactId);
-            let candidate = readDeploymentEnvironmentContentForHost(request.input, artifact, request.context);
+            let candidate = readDeploymentEnvironmentContentForHost(loadedUpdate
+                ? { ...request.input, owner: loadedUpdate.environment.owner } : request.input, artifact, request.context);
             if (!candidate.ok) return projectDeploymentFailure(candidate.error, candidate);
             // Create cannot bypass the existing binding and backup update writers,
             // including in E2EE mode where the server cannot inspect these leaves.
@@ -130,22 +137,16 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
             if (request.actionId === 'deployments.environments.create' && candidate.content.confirmedSecretRecipients
                 && !isDeepStrictEqual(candidate.content.confirmedSecretRecipients, confirmedInTemplate))
                 return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
-            const updateInput = request.actionId === 'deployments.environments.update' && 'environmentId' in request.input
-                ? request.input : undefined;
             const storagePatch = updateInput ? omitDeploymentEnvironmentPrivateContentPatchV1(updateInput.patch ?? {}) : undefined;
             const hasPrivatePatch = updateInput !== undefined && !isDeepStrictEqual(updateInput.patch ?? {}, storagePatch);
             let currentContent: DeploymentEnvironmentContentV1 | undefined;
-            let loadedUpdate: LoadedEnvironment | undefined;
             let previousDefinition: DeploymentEnvironmentDefinitionV1 | undefined;
             const definitionInput = updateInput?.patch?.definition;
             const serviceEditInput = updateInput?.patch?.serviceEdit;
             let preparedContent: Readonly<{ input: DeploymentEnvironmentUpdateInputV1;
                 environment: Awaited<ReturnType<typeof readMetadata>>['environment'] }> | undefined;
-            if (request.actionId === 'deployments.environments.update' && 'environmentId' in request.input) {
-                const loaded = request.loaded ?? await readMetadata(request.input.environmentId);
-                loadedUpdate = loaded;
-                if (loaded.environment.id !== request.input.environmentId || loaded.environment.revision !== request.input.expectedRevision)
-                    return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+            if (loadedUpdate && 'environmentId' in request.input) {
+                const loaded = loadedUpdate;
                 const currentReference = request.input.contentArtifactId === loaded.environment.contentArtifactId
                     && request.input.contentHeaderVersion === loaded.environment.contentHeaderVersion
                     && request.input.contentBodyVersion === loaded.environment.contentBodyVersion;
