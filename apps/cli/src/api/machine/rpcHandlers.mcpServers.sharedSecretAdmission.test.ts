@@ -22,7 +22,6 @@ import { createMcpOwnerRpcContext, MCP_TEST_HOME_ID } from './mcpServers.testkit
 // Only true boundaries are simulated: the Home HTTP transport, the stored
 // credential file and the Home features read. The catalog refresh, its
 // admission decision and the MCP materializer all run for real.
-vi.mock('axios', () => ({ default: { defaults: {}, get: vi.fn(), post: vi.fn(), isAxiosError: () => false } }));
 const persistence = vi.hoisted(() => ({ readStoredCredentials: vi.fn() }));
 vi.mock('@/persistence', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/persistence')>(),
@@ -31,7 +30,6 @@ vi.mock('@/persistence', async (importOriginal) => ({
 describe('rpcHandlers.mcpServers (shared Saved Secret admission)', () => {
   beforeEach(() => {
     resetInMemoryAccountSettingsContextForTests();
-    vi.mocked(axios.get).mockReset();
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -75,7 +73,7 @@ describe('rpcHandlers.mcpServers (shared Saved Secret admission)', () => {
     persistence.readStoredCredentials.mockResolvedValue({ token, encryption: null });
     // The Home's current authorized answer no longer contains the resource.
     let observedRevokedCatalog = false;
-    vi.mocked(axios.get).mockImplementation(async url => {
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/saved-secrets/resources/materials') {
         observedRevokedCatalog = true;
