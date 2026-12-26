@@ -1332,10 +1332,14 @@ jobs:
         with:
           node-version-file: .node-version
 
-      - name: Setup integrity-checked pnpm
-        shell: bash
-        run: |
-          node scripts/ci/setup-pnpm.mjs
+      - name: Install dependencies
+        # The catalog test reads the model families through the plugin's own source loader.
+        env:
+          npm_config_production: "false"
+          HAPPIER_INSTALL_SCOPE: none
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
 
       - name: Setup pinned Go toolchain and module cache
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5

@@ -23,9 +23,12 @@ func TestGeneratedCatalogMatchesPinnedSDKSource(t *testing.T) {
 	if err := json.Unmarshal(data, &module); err != nil {
 		t.Fatal(err)
 	}
-	familyJSON, err := catalogProjectorCommand("--print-families").Output()
+	projector := catalogProjectorCommand("--print-families")
+	var projectorErrors bytes.Buffer
+	projector.Stderr = &projectorErrors
+	familyJSON, err := projector.Output()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read the model families: %v\n%s", err, projectorErrors.String())
 	}
 	families, err := readFamilies(bytes.NewReader(familyJSON))
 	if err != nil {
