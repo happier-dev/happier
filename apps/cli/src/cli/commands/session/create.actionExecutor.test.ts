@@ -729,7 +729,10 @@ describe('happier session create (action executor)', () => {
     }
   });
 
-  it('defaults the spawn path from the stack-invoked cwd when --path is omitted', async () => {
+  it.each([
+    { args: [], label: 'omitted' },
+    { args: ['--path', '.'], label: 'the current directory' },
+  ])('uses the stack-invoked cwd when --path is $label', async ({ args }) => {
     execute.mockResolvedValueOnce(sessionSpawnSuccess('sess-2'));
 
     const previous = process.env.HAPPIER_STACK_INVOKED_CWD;
@@ -739,7 +742,7 @@ describe('happier session create (action executor)', () => {
     try {
       execute.mockClear();
       await handleSessionCommand(
-        ['create', '--json'],
+        ['create', ...args, '--json'],
         {
           readCredentialsFn: async () => ({
             token: 'token_test',
