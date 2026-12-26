@@ -52,7 +52,7 @@ test('one root owner admits package outputs before taking the shared publication
   assert.deepEqual(events, [
     ['admit', '/repo', ['@happier-dev/cli-common'], undefined, true],
     ['resolve', '/repo/packages/example'],
-    ['admit', '/repo', ['@happier-dev/protocol', '@happier-dev/agents'], true, true],
+    ['admit', '/repo', ['@happier-dev/protocol', '@happier-dev/agents'], undefined, true],
     ['lock', '/repo/.project/tmp/workspace-bundle.lock'],
     ['publish', 3, 'artifact'],
     ['consume', 3],

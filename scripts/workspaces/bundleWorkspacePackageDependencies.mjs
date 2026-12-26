@@ -43,7 +43,6 @@ export async function bundleWorkspacePackageDependencies(options) {
   const repoRoot = resolve(options.repoRoot);
   const hostPackageDir = resolve(options.hostPackageDir);
   const publicationMode = options.publicationMode ?? 'live';
-  const forceArtifactWorkspaceBuilds = publicationMode === 'artifact';
   const quiet = options.quiet ?? false;
   const baseEnv = options.env ?? process.env;
   const ensureWorkspacePackagesBuiltByName = (
@@ -86,7 +85,6 @@ export async function bundleWorkspacePackageDependencies(options) {
       signal: options.signal,
       includeDevDependencies: false,
       publicationMode,
-      ...(forceArtifactWorkspaceBuilds ? { force: true } : {}),
     });
   }
 

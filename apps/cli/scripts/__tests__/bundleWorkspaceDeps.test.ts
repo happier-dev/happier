@@ -97,14 +97,19 @@ writeFileSync(join(output, 'workspaces/index.js'), ${JSON.stringify(`export * fr
       const compiledNames = () => readFileSync(compilationRecord, 'utf8').trim().split('\n').map(value => JSON.parse(value));
       const beforeArtifact = compiledNames().length;
       await adapter.bundleWorkspaceDeps({ repoRoot, happyCliDir, env, publicationMode: 'artifact', ensureWorkspacePackagesBuiltByName: ensure });
+      // The build just made these outputs, so a release does not compile them again.
+      expect(compiledNames().slice(beforeArtifact)).toEqual([]);
+      const protocolEntry = join(repoRoot, 'packages/protocol/dist/index.js');
+      writeFileSync(protocolEntry, 'export const ready = "changed after the build";\n');
+      await adapter.bundleWorkspaceDeps({ repoRoot, happyCliDir, env, publicationMode: 'artifact', ensureWorkspacePackagesBuiltByName: ensure });
       expect(compiledNames().slice(beforeArtifact)).toEqual(['@happier-dev/protocol']);
-      // Package-local publishers use the same helper owner. A stale tool must
-      // be rebuilt even though only the selected runtime package is forced.
+      expect(readFileSync(protocolEntry, 'utf8')).toContain('ready = true');
+      // Package-local publishers use the same helper owner, which rebuilds a stale tool.
       writeFileSync(join(packageDir, 'src/index.ts'), 'export const changedImplementation = true;\n');
       const beforeChangedHelper = compiledNames().length;
       await bundleWorkspacePackageDependencies({ repoRoot, hostPackageDir: happyCliDir, env,
         publicationMode: 'artifact', ensureWorkspacePackagesBuiltByName: ensure });
-      expect(compiledNames().slice(beforeChangedHelper)).toEqual(['@happier-dev/cli-common', '@happier-dev/protocol']);
+      expect(compiledNames().slice(beforeChangedHelper)).toEqual(['@happier-dev/cli-common']);
       writeWorkspacePackageFixture({ repoRoot, workspacePath: 'packages/extra', packageName: '@happier-dev/extra',
         files: { 'dist/index.js': 'export const selectedAfterWait = true;\n' } });
       const copyWaitObserved = join(sandbox.repoRoot, 'copy-wait-observed');
@@ -1169,25 +1174,24 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
         'export async function publishAnotherRuntimeTree() { throw new Error(\'second publication owner invoked\'); }\n',
       );
 
-      const artifactBuildAdmissions: Array<{ names: string[]; force: boolean }> = [];
+      const artifactBuildAdmissions: Array<{ names: string[]; mode: string | undefined; force: boolean }> = [];
       let artifactBundlePhase = false;
       const ensureWorkspacePackagesBuiltByName = async (
         targetRoot: string,
         names: readonly string[],
-        options: { force?: boolean } = {},
+        options: { force?: boolean; publicationMode?: string } = {},
       ) => {
         if (targetRoot === repoRoot && artifactBundlePhase) {
-          artifactBuildAdmissions.push({ names: [...names], force: options.force === true });
+          artifactBuildAdmissions.push({ names: [...names], mode: options.publicationMode, force: options.force === true });
           // Any ordinary workspace admission can decide that the staged bundle
           // is not the compiler-owned output and replace it with the small
           // TypeScript re-export tree. Generator-owned package output is
-          // therefore immutable throughout pack-time copying, not merely
-          // exempt from force builds.
+          // therefore immutable throughout pack-time copying.
           if (names.includes(packageName)) {
             writeFileSync(resolve(pluginPackageDir, 'dist', 'index.js'), 'export { grok } from "./grok.js";\n');
             rmSync(resolve(pluginPackageDir, 'dist', '.happier-chunks'), { recursive: true, force: true });
           }
-          if (options.force === true && names.includes(nonPluginPackageName)) {
+          if (names.includes(nonPluginPackageName)) {
             writeFileSync(resolve(nonPluginPackageDir, 'dist', 'index.js'), 'export const protocol = "artifact";\n');
           }
         }
@@ -1209,16 +1213,8 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
       expect(
         readFileSync(resolve(bundledPackageDir, 'dist', '.happier-chunks', 'chunk-GROK0001.js'), 'utf8'),
       ).toBe(stagedChunkSource);
-      expect(
-        artifactBuildAdmissions
-          .filter((admission) => admission.force)
-          .flatMap((admission) => admission.names),
-      ).not.toContain(packageName);
-      expect(
-        artifactBuildAdmissions
-          .filter((admission) => admission.force)
-          .flatMap((admission) => admission.names),
-      ).toContain(nonPluginPackageName);
+      // The build owner decides by inputs and output digests whether a package needs a new compile.
+      expect(artifactBuildAdmissions).toContainEqual({ names: [nonPluginPackageName], mode: 'artifact', force: false });
       expect(
         artifactBuildAdmissions
           .flatMap((admission) => admission.names),

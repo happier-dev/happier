@@ -190,17 +190,17 @@ describe('bundleWorkspaceDeps', () => {
       ).toBe('export const generation = "stale";\n');
       expect(liveAdmissionCalls.every(({ force }) => force === undefined)).toBe(true);
 
-      const artifactAdmissionCalls: Array<{ packageNames: string[]; force: boolean | undefined }> = [];
+      const artifactAdmissionCalls: Array<{ packageNames: string[]; publicationMode: string | undefined }> = [];
       await bundleWorkspaceDeps({
         repoRoot: sandbox,
         supportDir: resolve(sandbox, 'packages', 'support'),
         publicationMode: 'artifact',
         ensureWorkspacePackagesBuiltByName: async (_root, packageNames, options) => {
-          artifactAdmissionCalls.push({ packageNames, force: options?.force });
-          if (options?.force === true && packageNames.includes('@happier-dev/release-runtime')) {
+          artifactAdmissionCalls.push({ packageNames, publicationMode: options?.publicationMode });
+          if (options?.publicationMode === 'artifact' && packageNames.includes('@happier-dev/release-runtime')) {
             writeFileSync(releaseRuntimeDistPath, 'export const generation = "current";\n', 'utf8');
           }
-          return { ok: true, built: options?.force === true ? packageNames : [], skipped: [] };
+          return { ok: true, built: options?.publicationMode === 'artifact' ? packageNames : [], skipped: [] };
         },
       });
       expect(
@@ -220,18 +220,18 @@ describe('bundleWorkspaceDeps', () => {
       ).toBe('export const generation = "current";\n');
       expect(
         artifactAdmissionCalls.some(
-          ({ packageNames, force }) => (
+          ({ packageNames, publicationMode }) => (
             packageNames.length === 1
             && packageNames[0] === '@happier-dev/cli-common'
-            && force === true
+            && publicationMode === 'artifact'
           ),
         ),
       ).toBe(true);
       expect(
         artifactAdmissionCalls.some(
-          ({ packageNames, force }) => (
+          ({ packageNames, publicationMode }) => (
             packageNames.includes('@happier-dev/release-runtime')
-            && force === true
+            && publicationMode === 'artifact'
           ),
         ),
       ).toBe(true);

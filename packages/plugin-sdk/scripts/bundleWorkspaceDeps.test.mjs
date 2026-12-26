@@ -481,7 +481,7 @@ test('plugin-sdk runtime bundling admits the resolved artifact closure and publi
   ]);
 });
 
-test('plugin-sdk artifact bundling rebuilds newer stale workspace output from current source', async () => {
+test('plugin-sdk artifact bundling copies what the build owner prepared for a release', async () => {
   const repoRoot = await mkdtemp(resolve(tmpdir(), 'happy-plugin-sdk-artifact-admission-'));
   const pluginSdkDir = resolve(repoRoot, 'packages', 'plugin-sdk');
   const protocolDir = resolve(repoRoot, 'packages', 'protocol');
@@ -505,11 +505,11 @@ test('plugin-sdk artifact bundling rebuilds newer stale workspace output from cu
       publicationMode: 'artifact',
       withWorkspaceBundleLock: async (publish) => await publish({ heldLockValue: 'test-owner' }),
       ensureWorkspacePackagesBuiltByName: async (_root, packageNames, options) => {
-        admissionCalls.push({ packageNames, force: options?.force });
-        if (options?.force === true && packageNames.includes('@happier-dev/protocol')) {
+        admissionCalls.push({ packageNames, publicationMode: options?.publicationMode, force: options?.force });
+        if (packageNames.includes('@happier-dev/protocol')) {
           await writeFile(protocolDistPath, 'export const generation = "current";\n', 'utf8');
         }
-        return { ok: true, built: options?.force === true ? packageNames : [], skipped: [] };
+        return { ok: true, built: packageNames, skipped: [] };
       },
       loadCliCommonWorkspacesModule: async (
         root,
@@ -534,8 +534,8 @@ test('plugin-sdk artifact bundling rebuilds newer stale workspace output from cu
 
     assert.equal(bundledProtocolContents, 'export const generation = "current";\n');
     assert.deepEqual(admissionCalls, [
-      { packageNames: ['@happier-dev/cli-common'], force: undefined },
-      { packageNames: ['@happier-dev/protocol'], force: true },
+      { packageNames: ['@happier-dev/cli-common'], publicationMode: 'artifact', force: undefined },
+      { packageNames: ['@happier-dev/protocol'], publicationMode: 'artifact', force: undefined },
     ]);
   } finally {
     await rm(repoRoot, { recursive: true, force: true });

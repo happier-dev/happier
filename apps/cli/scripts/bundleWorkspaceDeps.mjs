@@ -70,7 +70,7 @@ export async function bundleWorkspaceDeps(opts = {}) {
 
   const baseEnv = opts.env ?? process.env;
   const publicationMode = opts.publicationMode ?? 'live';
-  const forceArtifactWorkspaceBuilds = publicationMode === 'artifact';
+  const publishesArtifact = publicationMode === 'artifact';
   const ensureWorkspacePackagesBuiltByName = opts.ensureWorkspacePackagesBuiltByName
     ?? ensureWorkspacePackagesBuiltByNameDefault;
   const {
@@ -142,29 +142,29 @@ export async function bundleWorkspaceDeps(opts = {}) {
   const bundledWorkspacePackageNames = [...new Set(
     bundles.map((bundle) => String(bundle?.packageName ?? bundle?.name ?? '').trim()).filter(Boolean),
   )];
-  const generatorOwnedPluginPackageNames = forceArtifactWorkspaceBuilds
+  const generatorOwnedPluginPackageNames = publishesArtifact
     ? new Set(discoveredBundledPluginPackageNames)
     : new Set();
-    // `build:shared` is the natural prepack builder and owns the full force-build
+    // `build:shared` is the natural prepack builder and owns the full build
     // followed by first-party plugin runtime publication. The pack-time copier must
     // not re-admit those canonical members to the ordinary
-    // workspace compiler again: even a non-forced staleness check can replace the
+    // workspace compiler again: even a staleness check can replace the
     // staged bundle/chunk tree with compiler-owned reexports. The direct prepared-tree
     // correspondence check below is the admission check for those bytes.
-  const workspacePackageNamesToForceBuild = bundledWorkspacePackageNames.filter(
+  // The build owner reuses a package only when its inputs, compiler and every output digest still match.
+  const workspacePackageNamesToBuild = bundledWorkspacePackageNames.filter(
     (packageName) => !generatorOwnedPluginPackageNames.has(packageName),
   );
-  if (workspacePackageNamesToForceBuild.length > 0) {
+  if (workspacePackageNamesToBuild.length > 0) {
     await ensureWorkspacePackagesBuiltByName(
       targetRepoRoot,
-      workspacePackageNamesToForceBuild,
+      workspacePackageNamesToBuild,
       {
         quiet: false,
         env: baseEnv,
         ...(opts.signal ? { signal: opts.signal } : {}),
         includeDevDependencies: false,
         publicationMode,
-        ...(forceArtifactWorkspaceBuilds ? { force: true } : {}),
       },
     );
   }
@@ -173,7 +173,7 @@ export async function bundleWorkspaceDeps(opts = {}) {
     // manifest and guardrails after waiting, then copy through the immutable
     // prepared helper; missing prepared outputs fail in the canonical copier.
     const { bundles: currentBundles, discoveredBundledPluginPackageNames: currentPluginNames } = readBundleInputs();
-    const currentGeneratorOwnedPluginPackageNames = forceArtifactWorkspaceBuilds ? new Set(currentPluginNames) : new Set();
+    const currentGeneratorOwnedPluginPackageNames = publishesArtifact ? new Set(currentPluginNames) : new Set();
     bundleWorkspacePackagesWithRuntimeDependencies({
       bundles: currentBundles.map((bundle) => (
         currentGeneratorOwnedPluginPackageNames.has(bundle.packageName)

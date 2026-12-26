@@ -342,11 +342,11 @@ test('bundleWorkspaceDeps artifact mode rebuilds newer stale workspace output fr
       relayDir,
       publicationMode: 'artifact',
       ensureWorkspacePackagesBuiltByName: async (_root, packageNames, options) => {
-        admissionCalls.push({ packageNames, force: options?.force });
-        if (options?.force === true && packageNames.includes('@happier-dev/release-runtime')) {
+        admissionCalls.push({ packageNames, publicationMode: options?.publicationMode });
+        if (options?.publicationMode === 'artifact' && packageNames.includes('@happier-dev/release-runtime')) {
           writeFileSync(distPath, 'export const generation = "current";\n', 'utf8');
         }
-        return { ok: true, built: options?.force === true ? packageNames : [], skipped: [] };
+        return { ok: true, built: options?.publicationMode === 'artifact' ? packageNames : [], skipped: [] };
       },
     });
 
@@ -359,19 +359,19 @@ test('bundleWorkspaceDeps artifact mode rebuilds newer stale workspace output fr
     );
     assert.equal(
       admissionCalls.some(
-        ({ packageNames, force }) => (
+        ({ packageNames, publicationMode }) => (
           packageNames.length === 1
           && packageNames[0] === '@happier-dev/cli-common'
-          && force === true
+          && publicationMode === 'artifact'
         ),
       ),
       true,
     );
     assert.equal(
       admissionCalls.some(
-        ({ packageNames, force }) => (
+        ({ packageNames, publicationMode }) => (
           packageNames.includes('@happier-dev/release-runtime')
-          && force === true
+          && publicationMode === 'artifact'
         ),
       ),
       true,
