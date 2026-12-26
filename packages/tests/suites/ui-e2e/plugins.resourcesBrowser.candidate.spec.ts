@@ -1,3 +1,4 @@
+// Plugin release QA runs test:ui:e2e for this file with HAPPIER_PACKED_RESOURCES_BROWSER_QA=1 and the prepared candidate fixture.
 import { expect, test } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';

@@ -1,3 +1,4 @@
+// Claude integration release QA runs test:agents for this file with a disposable signed-in Claude CLI, HAPPIER_TEST_REAL_CLAUDE=1 and HAPPIER_TEST_REAL_CLAUDE_FULL=1 for the full probe.
 /**
  * Real Claude Code probe (opt-in):
  * - Ensures the teammate spawn tool_result can be correlated back to the originating tool_use name.

@@ -1,3 +1,4 @@
+// Provider release QA runs test:ui:e2e for this file with the named disposable Stack's App and Home URLs in HAPPIER_E2E_PROVIDER_CATALOG_APP_URL and HAPPIER_E2E_PROVIDER_CATALOG_HOME_URL.
 import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';

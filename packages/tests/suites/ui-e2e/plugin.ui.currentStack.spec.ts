@@ -1,3 +1,4 @@
+// Plugin release QA runs test:ui:e2e:plugin-current-stack against a named disposable Stack with the Plugin UI fixtures.
 import { expect, test } from '@playwright/test';
 import { createHash, randomUUID } from 'node:crypto';
 

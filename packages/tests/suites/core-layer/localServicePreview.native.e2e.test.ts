@@ -1,3 +1,4 @@
+// Iroh release QA runs this core-layer file with HAPPIER_IROH_TEST_PACKAGE_ROOT set to the native Iroh package containing the built test addon.
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { connect } from 'node:net';

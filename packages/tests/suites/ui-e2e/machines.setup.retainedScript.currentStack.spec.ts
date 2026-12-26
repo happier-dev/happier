@@ -1,3 +1,4 @@
+// Machine QA runs test:ui:e2e for this file with HAPPIER_E2E_MACHINE_SETUP_CURRENT_STACK=1 against a named disposable Stack and its selected Machine.
 import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';

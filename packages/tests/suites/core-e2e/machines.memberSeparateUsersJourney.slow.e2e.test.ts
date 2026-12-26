@@ -1,3 +1,4 @@
+// Machine release QA runs test:core:slow on a disposable Linux worker with separate host and member users, HAPPIER_RUN_REAL_UID_INTEGRATION=1, the member CLI binary and a PostgreSQL test database.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';

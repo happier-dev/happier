@@ -1,3 +1,4 @@
+// The DB Workbench browser harness launches this Vitest file as a subprocess with HAPPIER_DBW_BROWSER_FIXTURE_PIPE set to its own fixture pipe.
 import { test } from 'vitest';
 
 import { serveDatabaseWorkbenchFixture } from './databaseWorkbenchFixtureProcess';

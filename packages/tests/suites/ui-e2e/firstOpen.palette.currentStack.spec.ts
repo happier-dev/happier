@@ -1,3 +1,4 @@
+// App design QA runs test:ui:e2e for this file with HAPPIER_QA_FIRST_OPEN_UI_URL set for a named disposable Stack.
 import { expect, test } from '@playwright/test';
 import { mkdir, rm } from 'node:fs/promises';
 

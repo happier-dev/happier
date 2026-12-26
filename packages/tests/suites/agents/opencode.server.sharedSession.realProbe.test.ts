@@ -1,3 +1,4 @@
+// OpenCode integration release QA runs test:agents for this file with HAPPIER_TEST_REAL_OPENCODE=1 and the real OpenCode server and provider fixture.
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdirSync } from 'node:fs';
 import { createWriteStream } from 'node:fs';

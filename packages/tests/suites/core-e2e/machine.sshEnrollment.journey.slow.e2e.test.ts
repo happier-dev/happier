@@ -1,3 +1,4 @@
+// Machine release QA runs test:core:slow for this file with the HAPPIER_E2E_SSH_* variables set for a disposable SSH host, the guest CLI payload and a PostgreSQL test Home.
 import { copyFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';

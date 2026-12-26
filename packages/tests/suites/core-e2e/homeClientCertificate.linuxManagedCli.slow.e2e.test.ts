@@ -1,3 +1,4 @@
+// Linux CLI release QA runs test:core:slow for this file with HAPPIER_E2E_LINUX_MANAGED_CERTIFICATE=1 on Linux x64 with Docker, Cargo and the PKCS#11 packages.
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { access, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';

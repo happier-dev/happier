@@ -1,3 +1,4 @@
+// Session Board release QA runs test:ui:e2e:session-board-current-stack against a named disposable Stack with the selected Board fixture.
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';

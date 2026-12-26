@@ -1,3 +1,4 @@
+// Plugin release QA runs test:ui:e2e:plugin-current-stack:session-agent against a named disposable Stack with the external Agent fixture.
 import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 
