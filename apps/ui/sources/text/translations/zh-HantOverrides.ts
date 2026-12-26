@@ -3913,7 +3913,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 resume_reachability_inputs_missing: '無法驗證工作階段恢復',
                 metadata_update_failed: '無法儲存工作階段驗證選擇',
                 no_eligible_group_member: '沒有符合條件的備援帳號',
-                recovery_retry_scheduled: '已安排提供者復原重試',
+                recovery_retry_scheduled: 'Happier 會自動重試',
                 recovery_dead_lettered: '提供者復原已達重試上限',
                 provider_account_adoption_mismatch: '提供者停留在其他帳號',
                 post_switch_verification_failed: '無法驗證提供者帳號',
