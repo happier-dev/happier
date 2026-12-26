@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -11,7 +12,6 @@ import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/s
 
 import { areAgentRegistryChecksumsPublished } from '@/agents/registry/agentRegistryChecksums';
 import type { RegistryUpdateCheckState } from '@/registries/useRegistryUpdateCheck';
-import { formatCachedMachineDateTime } from '@/components/machines/machineDateFormatCache';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -55,7 +55,7 @@ function launchVersion(definition: AcpBackendDefinitionV1): string | null {
 }
 
 function formatClock(ms: number): string {
-  return formatCachedMachineDateTime(ms, undefined, {
+  return formatWithCachedDateTimeFormatter(ms, undefined, {
     hour: '2-digit',
     minute: '2-digit',
   });

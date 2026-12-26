@@ -234,15 +234,22 @@ function resolveNumberFormatter(
     return formatter;
 }
 
+/** A cached formatter when Intl.DateTimeFormat is available on this runtime. */
+export function findCachedDateTimeFormatter(
+    locales?: Intl.LocalesArgument,
+    options?: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat | null {
+    const DateTimeFormatCtor = readDateTimeFormatCtor();
+    return DateTimeFormatCtor ? resolveDateTimeFormatter(DateTimeFormatCtor, locales ?? getAppFormattingLocale(), options) : null;
+}
+
 export function getCachedDateTimeFormatter(
     locales?: Intl.LocalesArgument,
     options?: Intl.DateTimeFormatOptions,
 ): Intl.DateTimeFormat {
-    const DateTimeFormatCtor = readDateTimeFormatCtor();
-    if (!DateTimeFormatCtor) {
-        throw new TypeError('Intl.DateTimeFormat is unavailable');
-    }
-    return resolveDateTimeFormatter(DateTimeFormatCtor, locales ?? getAppFormattingLocale(), options);
+    const formatter = findCachedDateTimeFormatter(locales, options);
+    if (formatter) return formatter;
+    throw new TypeError('Intl.DateTimeFormat is unavailable');
 }
 
 export function formatWithCachedDateTimeFormatter(
@@ -290,6 +297,12 @@ export function formatWithCachedNumberFormatter(
 const SAME_YEAR_CALENDAR_DATE_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
     day: 'numeric',
     month: 'short',
+});
+
+/** The date and time fields used by Date.toLocaleString() with no options. */
+export const LOCAL_DATE_TIME_FIELDS: Intl.DateTimeFormatOptions = Object.freeze({
+    year: 'numeric', month: 'numeric', day: 'numeric',
+    hour: 'numeric', minute: 'numeric', second: 'numeric',
 });
 
 const OTHER_YEAR_CALENDAR_DATE_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({

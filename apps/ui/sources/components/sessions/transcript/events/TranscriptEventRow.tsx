@@ -1,3 +1,4 @@
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { Typography } from '@/constants/Typography';
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
@@ -549,6 +550,7 @@ function ConnectedServiceAccountSwitchEventRow(props: TranscriptEventRowProps & 
 }
 
 function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ connectedServiceSwitchMessage?: string }>) {
+    usePreferredLanguage();
     const { theme } = useUnistyles();
     const deemphasized = props.emphasis === 'deemphasized';
     // Host accounting evidence is retained for Usage/Coach, not a conversation

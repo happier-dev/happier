@@ -7,6 +7,8 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { commitPreferredLanguage } from '@/text/preferredLanguage';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import type {
     PluginProjectionAction,
@@ -137,6 +139,7 @@ describe('MessageView timestamps', () => {
     afterEach(() => {
         vi.restoreAllMocks();
         standardCleanup();
+        commitPreferredLanguage(null);
         getStorage().setState(getStorage().getInitialState(), true);
     });
 
@@ -283,7 +286,7 @@ describe('MessageView timestamps', () => {
 
         expect(userScreen.findByTestId('transcript-message-timestamp:u1')?.props.children).toBe('May 19, 2026, 4:30 PM');
         expect(agentScreen.findByTestId('transcript-message-timestamp:a1')?.props.children).toBe('May 19, 2026, 4:30 PM');
-        expect(Intl.DateTimeFormat).toHaveBeenCalledWith(undefined, {
+        expect(Intl.DateTimeFormat).toHaveBeenCalledWith(getAppFormattingLocale(), {
             dateStyle: 'medium',
             timeStyle: 'short',
         });
@@ -310,6 +313,28 @@ describe('MessageView timestamps', () => {
         expect(row?.props.style).toEqual(expect.arrayContaining([expect.objectContaining({ flexDirection: 'row-reverse' })]));
         expect(actionContainer?.props.accessibilityElementsHidden).toBeUndefined();
         expect(flattenStyle(actionContainer?.props.style).pointerEvents).toBe('none');
+    });
+
+    it('updates a visible message timestamp when the app language changes', async () => {
+        timestampDisplayMode = 'always';
+        commitPreferredLanguage('en');
+        vi.mocked(Intl.DateTimeFormat).mockImplementation((function DateTimeFormat(locale: Intl.LocalesArgument) {
+            return { format: () => locale === 'de' ? '19.05.2026, 16:30' : 'May 19, 2026, 4:30 PM' };
+        }) as unknown as typeof Intl.DateTimeFormat);
+        const { MessageView } = await import('./MessageView');
+        const screen = await renderScreen(
+            <MessageView
+                sessionId="s1"
+                metadata={null}
+                message={{ kind: 'user-text', id: 'switch-u1', localId: 'local-u1', createdAt: 1, text: 'hello' }}
+            />,
+        );
+        const time = () => screen.findByTestId('transcript-message-timestamp:switch-u1')?.props.children;
+        expect(time()).toBe('May 19, 2026, 4:30 PM');
+
+        await React.act(async () => commitPreferredLanguage('de'));
+
+        expect(time()).toBe('19.05.2026, 16:30');
     });
 
     it('does not render message timestamps in never mode even when actions are visible', async () => {

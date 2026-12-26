@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { Pressable, ScrollView, StyleSheet as RNStyleSheet, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -38,64 +39,22 @@ const MONDAY = new Date(2024, 0, 1, 12);
 const HOURS_24: readonly number[] = Object.freeze(Array.from({ length: 24 }, (_, value) => value));
 const MINUTES_60: readonly number[] = Object.freeze(Array.from({ length: 60 }, (_, value) => value));
 
-let cachedDtfCtor: typeof Intl.DateTimeFormat | undefined;
-let cachedWeekdayFormatter: Intl.DateTimeFormat | null | undefined;
-let cachedMonthFormatter: Intl.DateTimeFormat | null | undefined;
-let cachedFullDateFormatter: Intl.DateTimeFormat | null | undefined;
-let cachedTimeHeaderFormatter: Intl.DateTimeFormat | null | undefined;
-
-function resolveDateTimeFormatCtor(): typeof Intl.DateTimeFormat | null {
-    const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
-    if (typeof Ctor !== 'function') return null;
-    if (cachedDtfCtor !== Ctor) {
-        cachedDtfCtor = Ctor;
-        cachedWeekdayFormatter = undefined;
-        cachedMonthFormatter = undefined;
-        cachedFullDateFormatter = undefined;
-        cachedTimeHeaderFormatter = undefined;
-    }
-    return Ctor;
-}
+const NARROW_WEEKDAY = Object.freeze({ weekday: 'narrow' } as const);
+const MONTH_AND_YEAR = Object.freeze({ month: 'long', year: 'numeric' } as const);
+const FULL_DATE = Object.freeze({ dateStyle: 'full' } as const);
+const TIME_HEADER = Object.freeze({ hour: 'numeric', minute: '2-digit' } as const);
 
 function formatWeekdayNarrow(date: Date): string {
-    const Ctor = resolveDateTimeFormatCtor();
-    if (Ctor) {
-        if (cachedWeekdayFormatter === undefined) {
-            try { cachedWeekdayFormatter = new Ctor(undefined, { weekday: 'narrow' }); } catch { cachedWeekdayFormatter = null; }
-        }
-        if (cachedWeekdayFormatter) return cachedWeekdayFormatter.format(date);
-    }
-    return date.toLocaleDateString(undefined, { weekday: 'narrow' });
+    return formatWithCachedDateTimeFormatter(date, undefined, NARROW_WEEKDAY);
 }
 function formatMonthLong(date: Date): string {
-    const Ctor = resolveDateTimeFormatCtor();
-    if (Ctor) {
-        if (cachedMonthFormatter === undefined) {
-            try { cachedMonthFormatter = new Ctor(undefined, { month: 'long', year: 'numeric' }); } catch { cachedMonthFormatter = null; }
-        }
-        if (cachedMonthFormatter) return cachedMonthFormatter.format(date);
-    }
-    return date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    return formatWithCachedDateTimeFormatter(date, undefined, MONTH_AND_YEAR);
 }
 function formatFullDate(date: Date): string {
-    const Ctor = resolveDateTimeFormatCtor();
-    if (Ctor) {
-        if (cachedFullDateFormatter === undefined) {
-            try { cachedFullDateFormatter = new Ctor(undefined, { dateStyle: 'full' }); } catch { cachedFullDateFormatter = null; }
-        }
-        if (cachedFullDateFormatter) return cachedFullDateFormatter.format(date);
-    }
-    return date.toLocaleDateString(undefined, { dateStyle: 'full' });
+    return formatWithCachedDateTimeFormatter(date, undefined, FULL_DATE);
 }
 function formatTimeHeader(date: Date): string {
-    const Ctor = resolveDateTimeFormatCtor();
-    if (Ctor) {
-        if (cachedTimeHeaderFormatter === undefined) {
-            try { cachedTimeHeaderFormatter = new Ctor(undefined, { hour: 'numeric', minute: '2-digit' }); } catch { cachedTimeHeaderFormatter = null; }
-        }
-        if (cachedTimeHeaderFormatter) return cachedTimeHeaderFormatter.format(date);
-    }
-    return date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    return formatWithCachedDateTimeFormatter(date, undefined, TIME_HEADER);
 }
 
 function dayOrdinal(value: Date): number {

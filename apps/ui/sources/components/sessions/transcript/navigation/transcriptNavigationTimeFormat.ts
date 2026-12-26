@@ -1,69 +1,11 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
 
 const DAY_MS = 86_400_000;
 
-let cachedDtfCtor: typeof Intl.DateTimeFormat | undefined;
-let cachedClockTimeFormatter: Intl.DateTimeFormat | null | undefined;
-let cachedDayFormatterShort: Intl.DateTimeFormat | null | undefined;
-let cachedDayFormatterWithYear: Intl.DateTimeFormat | null | undefined;
-
-function resolveDateTimeFormatCtor(): typeof Intl.DateTimeFormat | null {
-    const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
-    if (typeof Ctor !== 'function') return null;
-    if (cachedDtfCtor !== Ctor) {
-        cachedDtfCtor = Ctor;
-        cachedClockTimeFormatter = undefined;
-        cachedDayFormatterShort = undefined;
-        cachedDayFormatterWithYear = undefined;
-    }
-    return Ctor;
-}
-
-function getClockTimeFormatter(): Intl.DateTimeFormat | null {
-    const Ctor = resolveDateTimeFormatCtor();
-    if (!Ctor) return null;
-    if (cachedClockTimeFormatter !== undefined) return cachedClockTimeFormatter;
-    try {
-        cachedClockTimeFormatter = new Ctor(undefined, {
-            hour: '2-digit',
-            minute: '2-digit',
-            hourCycle: 'h23',
-        });
-    } catch {
-        cachedClockTimeFormatter = null;
-    }
-    return cachedClockTimeFormatter;
-}
-
-function getDayFormatter(includeYear: boolean): Intl.DateTimeFormat | null {
-    const Ctor = resolveDateTimeFormatCtor();
-    if (!Ctor) return null;
-    if (includeYear) {
-        if (cachedDayFormatterWithYear !== undefined) return cachedDayFormatterWithYear;
-        try {
-            cachedDayFormatterWithYear = new Ctor(undefined, {
-                weekday: 'short',
-                day: 'numeric',
-                month: 'short',
-                year: 'numeric',
-            });
-        } catch {
-            cachedDayFormatterWithYear = null;
-        }
-        return cachedDayFormatterWithYear;
-    }
-    if (cachedDayFormatterShort !== undefined) return cachedDayFormatterShort;
-    try {
-        cachedDayFormatterShort = new Ctor(undefined, {
-            weekday: 'short',
-            day: 'numeric',
-            month: 'short',
-        });
-    } catch {
-        cachedDayFormatterShort = null;
-    }
-    return cachedDayFormatterShort;
-}
+const CLOCK_TIME = Object.freeze({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const);
+const SHORT_DAY = Object.freeze({ weekday: 'short', day: 'numeric', month: 'short' } as const);
+const DAY_WITH_YEAR = Object.freeze({ ...SHORT_DAY, year: 'numeric' } as const);
 
 function resolveDayStartMs(atMs: number): number {
     const date = new Date(atMs);
@@ -73,9 +15,7 @@ function resolveDayStartMs(atMs: number): number {
 
 /** "10:18" in the reader's locale: the turn stamp, the "Back to" target. */
 export function formatTranscriptNavigationClockTime(atMs: number): string {
-    const formatter = getClockTimeFormatter();
-    if (formatter) return formatter.format(atMs);
-    return new Date(atMs).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    return formatWithCachedDateTimeFormatter(atMs, undefined, CLOCK_TIME);
 }
 
 /** A day header: the relative name when there is one ("Today"), and always the date ("Tue 30 Sep"). */
@@ -90,15 +30,7 @@ export function formatTranscriptNavigationDay(dayStartMs: number, nowMs: number)
             ? t('sessionHistory.yesterday')
             : null;
     const includeYear = todayStartMs - dayStartMs > 300 * DAY_MS;
-    const formatter = getDayFormatter(includeYear);
-    const date = formatter
-        ? formatter.format(dayStartMs)
-        : new Date(dayStartMs).toLocaleDateString(undefined, {
-            weekday: 'short',
-            day: 'numeric',
-            month: 'short',
-            year: includeYear ? 'numeric' : undefined,
-        });
+    const date = formatWithCachedDateTimeFormatter(dayStartMs, undefined, includeYear ? DAY_WITH_YEAR : SHORT_DAY);
     return { name, date };
 }
 

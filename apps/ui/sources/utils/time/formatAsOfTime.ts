@@ -1,5 +1,5 @@
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { formatHappierAsOfTime } from '@happier-dev/plugin-ui/presentation';
-import { getPreferredLanguage } from '@/text';
 
 /**
  * When cached facts were read, as a person says it ("10:42", "26 Sep, 18:44"). One formatter for the
@@ -7,5 +7,5 @@ import { getPreferredLanguage } from '@/text';
  * language the rest of the app shows its times in.
  */
 export function formatAsOfTime(at: number, now?: number): string {
-    return formatHappierAsOfTime(at, now, getPreferredLanguage());
+    return formatHappierAsOfTime(at, now, getAppFormattingLocale());
 }

@@ -1,3 +1,4 @@
+import { findCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { View } from 'react-native';
 import { AttentionQuietHoursWindowInputSchema } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
@@ -6,7 +7,6 @@ import { Item } from '@/components/ui/lists/Item';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { getCachedDateTimeFormat } from '@/components/workflows/presentation/workflowDateFormatCache';
 import { t, usePreferredLanguage } from '@/text';
 import { resolveAppLocalDateTimePicker } from './LocalDateTimeEditor';
 
@@ -37,7 +37,7 @@ export function LocalTimeField(props: Readonly<{
 export function useWeekdayLabels(): ReadonlyArray<Readonly<{ day: MaintenanceWindowWeekdayV1; title: string }>> {
     const language = usePreferredLanguage();
     return React.useMemo(() => {
-        const formatter = getCachedDateTimeFormat(language, { weekday: 'long' });
+        const formatter = findCachedDateTimeFormatter(undefined, { weekday: 'long' });
         return MAINTENANCE_WINDOW_WEEKDAYS_V1.map((day, index) => {
             const date = new Date(2024, 0, 1 + index, 12);
             return { day, title: formatter ? formatter.format(date) : date.toDateString().slice(0, 3) };

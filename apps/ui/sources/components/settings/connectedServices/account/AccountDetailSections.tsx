@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { presentConnectedServiceQuotaFreshness } from '@/sync/domains/connectedServices/presentConnectedServiceQuotaFreshness';
 import * as React from 'react';
 import { Pressable, View, type LayoutChangeEvent } from 'react-native';
@@ -11,7 +12,6 @@ import type { ProviderAccountSubscriptionV1 } from '@happier-dev/protocol/connec
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
-import { formatCachedMachineDateTime } from '@/components/machines/machineDateFormatCache';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
@@ -224,7 +224,7 @@ export const AccountDetailSubscriptionSectionView = React.memo(function AccountD
     const presented = presentAccountSubscription(props.subscription, props.now);
     if (!presented) return null;
     const testID = props.testID ?? 'account-detail-subscription';
-    const ends = presented.endsAtMs === null ? null : formatCachedMachineDateTime(presented.endsAtMs, [], { day: 'numeric', month: 'short' });
+    const ends = presented.endsAtMs === null ? null : formatWithCachedDateTimeFormatter(presented.endsAtMs, undefined, { day: 'numeric', month: 'short' });
     const days = presented.days ?? 0;
     const subtitle = presented.state === 'none'
         ? t('connectedServicesCollection.subscriptionNone')
@@ -336,7 +336,7 @@ export const AccountDetailResetsSectionView = React.memo(function AccountDetailR
         >
             {props.outcome}
             {rows.map((row) => {
-                const expires = row.expiresAtMs === null ? null : formatCachedMachineDateTime(row.expiresAtMs, [], { day: 'numeric', month: 'short' });
+                const expires = row.expiresAtMs === null ? null : formatWithCachedDateTimeFormatter(row.expiresAtMs, undefined, { day: 'numeric', month: 'short' });
                 const detailLines = [
                     row.description,
                     row.details ? t('connectedServices.account.resets.remainingCount', { count: row.details.remainingCount }) : null,

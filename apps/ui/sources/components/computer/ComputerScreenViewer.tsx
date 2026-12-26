@@ -1,3 +1,4 @@
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { ComputerRecordingControl } from './useSessionComputerRecording';
 import { HeldComputerAnnotation, type HeldComputerAnnotationProps } from './HeldComputerAnnotation';
 import { BrowserRecordingCapsule } from '@/components/browser/recording/BrowserRecordingCapsule';
@@ -23,7 +24,6 @@ import { RemoteViewerControlBar, RemoteViewerHandBackScope } from '@/components/
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { useBrowserSoftKeyboard } from '@/components/browser/streamed/useBrowserSoftKeyboard';
 import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
-import { formatCachedMachineDateTime } from '@/components/machines/machineDateFormatCache';
 import { LiveStreamPlayer } from '@/components/stream/LiveStreamPlayer';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -248,7 +248,7 @@ export function resolveComputerPresenceCapsule(
 }
 
 function formatFrameTime(atMs: number): string {
-    return formatCachedMachineDateTime(atMs, [], { hour: '2-digit', minute: '2-digit' });
+    return formatWithCachedDateTimeFormatter(atMs, undefined, { hour: '2-digit', minute: '2-digit' });
 }
 
 function ViewerStreamInput(props: Readonly<{

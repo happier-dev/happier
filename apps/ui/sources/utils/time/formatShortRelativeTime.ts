@@ -1,10 +1,10 @@
+import { formatWithCachedDateTimeFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
 
 const MAX_CACHED_FORMATTERS = 32;
 let cachedRelativeTimeFormatCtor: typeof Intl.RelativeTimeFormat | undefined;
 const relativeTimeFormatCache = new Map<string, Intl.RelativeTimeFormat>();
-let cachedMediumDateFormatCtor: typeof Intl.DateTimeFormat | undefined;
-const mediumDateFormatCache = new Map<string, Intl.DateTimeFormat>();
+const MEDIUM_DATE = Object.freeze({ dateStyle: 'medium' } as const);
 
 function localeCacheKey(locales?: Intl.LocalesArgument): string {
     if (locales === undefined) return '__default__';
@@ -37,24 +37,6 @@ function getCachedRelativeTimeFormat(
     return formatter;
 }
 
-function getCachedMediumDateFormat(locales: Intl.LocalesArgument | undefined): Intl.DateTimeFormat {
-    const Ctor = Intl.DateTimeFormat;
-    if (cachedMediumDateFormatCtor !== Ctor) {
-        mediumDateFormatCache.clear();
-        cachedMediumDateFormatCtor = Ctor;
-    }
-    const key = localeCacheKey(locales);
-    const cached = mediumDateFormatCache.get(key);
-    if (cached) return cached;
-    const formatter = new Ctor(locales, { dateStyle: 'medium' });
-    if (mediumDateFormatCache.size >= MAX_CACHED_FORMATTERS) {
-        const oldestKey = mediumDateFormatCache.keys().next().value;
-        if (oldestKey !== undefined) mediumDateFormatCache.delete(oldestKey);
-    }
-    mediumDateFormatCache.set(key, formatter);
-    return formatter;
-}
-
 /** Locale-aware relative label with an absolute-date fallback for Hermes builds without RelativeTimeFormat. */
 export function formatRelativeTimeOrAbsolute(
     atMs: number,
@@ -64,9 +46,9 @@ export function formatRelativeTimeOrAbsolute(
 ): string {
     try {
         const numeric = value === 1 || value === -1 ? 'auto' : 'always';
-        return getCachedRelativeTimeFormat(locales, numeric).format(value, unit);
+        return getCachedRelativeTimeFormat(locales ?? getAppFormattingLocale(), numeric).format(value, unit);
     } catch {
-        return getCachedMediumDateFormat(locales).format(new Date(atMs));
+        return formatWithCachedDateTimeFormatter(atMs, locales, MEDIUM_DATE);
     }
 }
 

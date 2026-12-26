@@ -76,7 +76,7 @@ describe('W79 Mobile P15 — Hermes-safe Intl caching & steady-state useRef(new 
             'sources/components/computer/ComputerScreenViewer.tsx',
         ]) {
             const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
-            expect(src).toContain('formatCachedMachineDateTime');
+            expect(src).toContain('formatWithCachedDateTimeFormatter');
             expect(src).not.toMatch(/\.toLocale(?:Date|Time)String\s*\(/);
         }
 

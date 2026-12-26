@@ -16,6 +16,7 @@ import { TranscriptFindMessageProvider, useTranscriptFindActive, useTranscriptFi
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { readBundledPluginName } from '@/sync/domains/plugins/ui/installedPluginText';
 import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { Message, UserTextMessage, AgentTextMessage, ToolCallMessage } from "@happier-dev/session-core/messages";
 import { Metadata } from '@happier-dev/session-core/state';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
@@ -1230,6 +1231,7 @@ function UserTextBlock(props: {
     isWeb,
     showActions: showMessageActions,
   });
+  usePreferredLanguage(timestampPresentation.showTimestamp || messageDisplay.isVoiceAgentTurn);
   const timestampText = resolveMessageMetaText({
     showTimestamp: timestampPresentation.showTimestamp,
     createdAt: props.message.createdAt,
@@ -1678,6 +1680,7 @@ function AgentTextBlock(props: {
     isWeb,
     showActions: showMessageActions,
   });
+  usePreferredLanguage(timestampPresentation.showTimestamp || messageDisplay.isVoiceAgentTurn);
   const timestampText = resolveMessageMetaText({
     showTimestamp: timestampPresentation.showTimestamp,
     createdAt: props.message.createdAt,
