@@ -74,7 +74,12 @@ describe('target action current-intent adapter', () => {
     expect(subscribeChanges).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])('retains the signed proof but only retains durable invocation operands (live custody %s)', async liveOnly => {
+  it.each([
+    { liveOnly: true, encrypted: false },
+    { liveOnly: false, encrypted: false },
+    { liveOnly: true, encrypted: true },
+    { liveOnly: false, encrypted: true },
+  ])('retains the signed proof and only durable replay inputs (live custody $liveOnly, encrypted $encrypted)', async ({ liveOnly, encrypted }) => {
     const artifactId = `signed-target-approval-${liveOnly}`;
     const marker = 'synthetic-bound-value';
     const input = { query: 'SELECT $1', parameter: marker };
@@ -82,23 +87,30 @@ describe('target action current-intent adapter', () => {
     const caller = { kind: 'session' as const, sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 };
     const target = { kind: 'machine' as const, machineId: 'worker' };
     const actionId = 'action.invoke';
-    const envelope = { v: 1 as const, requestId: 'agent-request', target, input: { action, input } };
+    const requestId = 'agent-request';
+    const envelope = encrypted
+      ? { v: 2 as const, requestId, target, contributedAction: action, payload: { t: 'encrypted' as const, c: 'sealed-input' } }
+      : { v: 1 as const, requestId, target, input: { action, input } };
+    const transportKey = { kind: 'installation_sealed_v1', installationId: 'owner-installation', ciphertext: 'sealed-key' };
     const executionOrigin = ApprovalExecutionOriginV1Schema.parse({
       v: 1, authority: 'account_automation', surface: 'agent', caller, callerPermissionMode: 'default',
       sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: 'agent-turn', via: 'action' },
       accountId: 'requester', serverId: 'home', serverIdentityId: 'srv_home', machineId: target.machineId,
       target, actionId, requestId: envelope.requestId, originalActionEnvelope: envelope,
       externalActionInputSignature: 'a'.repeat(86),
-      externalActionExecutionAuthorization: { v: 1, token: 'fixture-root', binding: {
-        accountId: 'requester', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
-        accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', machineId: target.machineId,
-        installationId: 'owner-installation', actionId, requestId: envelope.requestId,
-        contributedActionId: formatQualifiedPluginActionId(action),
-        target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-        sessionActionSource: { machineId: target.machineId, installationId: 'owner-installation' },
-        sessionActionOrigin: { v: 1, caller, sourceTurnId: 'agent-turn', callerPermissionMode: 'default',
-          requestId: envelope.requestId },
-      } },
+      externalActionExecutionAuthorization: { v: 1, token: 'fixture-root',
+        ...(encrypted ? { invocationTransportKey: transportKey } : {}),
+        binding: {
+          accountId: 'requester', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+          accountEncryptionMode: encrypted ? 'e2ee' : 'plain', serverIdentityId: 'srv_home', machineId: target.machineId,
+          installationId: 'owner-installation', actionId, requestId: envelope.requestId,
+          contributedActionId: formatQualifiedPluginActionId(action),
+          target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          sessionActionSource: { machineId: target.machineId, installationId: 'owner-installation' },
+          sessionActionOrigin: { v: 1, caller, sourceTurnId: 'agent-turn', callerPermissionMode: 'default',
+            requestId: envelope.requestId },
+        },
+      },
     });
     const create = vi.fn(async (request: TargetActionApprovalRequestV1) => {
       if (liveOnly) deliverApproved(artifactId, request);
@@ -116,10 +128,12 @@ describe('target action current-intent adapter', () => {
     expect(request.input).toEqual({ query: input.query, parameter: liveOnly ? '[REDACTED]' : marker });
     expect(request.executionOriginV1).toMatchObject({
       requestId: executionOrigin.requestId,
-      externalActionExecutionAuthorization: executionOrigin.externalActionExecutionAuthorization,
+      externalActionExecutionAuthorization: { binding: executionOrigin.externalActionExecutionAuthorization?.binding },
       externalActionInputSignature: executionOrigin.externalActionInputSignature,
     });
     expect(request.executionOriginV1?.originalActionEnvelope).toEqual(liveOnly ? undefined : envelope);
+    expect(request.executionOriginV1?.externalActionExecutionAuthorization?.invocationTransportKey)
+      .toEqual(encrypted && !liveOnly ? transportKey : undefined);
     expect(JSON.stringify(request).includes(marker)).toBe(!liveOnly);
   });
 

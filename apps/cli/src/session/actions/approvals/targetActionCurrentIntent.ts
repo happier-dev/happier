@@ -5,6 +5,7 @@ import { resolvePluginLocalizedStringV2Text as resolveLocalizedConfirmationText 
 import type { TargetActionCurrentIntentRequest, TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
 import { createLiveApprovalDecision } from './liveDecision';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { settleApprovalExecutionOriginReplayInputsV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { settleTargetActionApprovalReplayInputs } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import { projectTargetActionApprovalInput, resolveApprovalRequestApproveAdmission, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { createCliApprovalsArtifactStore } from './artifactStore';
@@ -41,13 +42,10 @@ function createTargetActionApprovalRequestCandidate(
   }
   const liveOnly = currentIntent.approvalInputCustody === 'live_only' || projected.confidentialPaths.length > 0
     || (requesterConfirmation !== undefined && requestedSurface === 'plugin');
-  let retainedOrigin = executionOriginV1;
-  if (liveOnly && executionOriginV1) {
-    // The held invocation already owns the original operands. Persisting its
-    // envelope would bypass the confidential-input projection above.
-    const { originalActionEnvelope: _privateEnvelope, ...proof } = executionOriginV1;
-    retainedOrigin = proof;
-  }
+  // The held invocation owns both the envelope and the key that opens it.
+  const retainedOrigin = liveOnly && executionOriginV1
+    ? settleApprovalExecutionOriginReplayInputsV1(executionOriginV1)
+    : executionOriginV1;
   const confirmation = resolveTargetActionConfirmationPresentation(action.confirmation, projected);
   const candidate = {
     v: 1,
