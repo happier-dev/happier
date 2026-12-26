@@ -34,6 +34,7 @@ import {
     PRESENT_USER_REQUIRED_ERROR,
 } from "./apiTokenRouteAdmission";
 import { resolveCommittedExternalActionInputMachine } from "@/app/api/socket/externalActionDispatcher";
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from "@happier-dev/protocol/deployments/deploymentActionIdsV1";
 import { recordRequestMachineDriveReach } from "@/app/machines/machineDriveReach";
 import { readBearerCredential, verifyRequestPrincipal, type RequestPrincipalVerification } from "./verifyRequestPrincipal";
 import { isApiTokenRequestOriginAllowed } from "./isApiTokenRequestOriginAllowed";
@@ -44,6 +45,7 @@ import {
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_VERIFY_HTTP_PATH_TEMPLATE_V1,
+    EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER,
@@ -126,7 +128,16 @@ function sendInvalidConnectionCredentialFailure(request: FastifyRequest, reply: 
     const error = configuredError === "authentication_failed" || configuredError === "invalid_token"
         ? configuredError
         : "invalid_token";
-    if (authorizationRefusal === undefined && failure === undefined) return sendAuthenticationFailure(reply, error);
+    if (authorizationRefusal === undefined && failure === undefined) {
+        const actionId = (request.params as { actionId?: string } | undefined)?.actionId;
+        if (error === "invalid_token" && request.routeOptions.url === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}:actionId`
+            && actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
+            return reply.code(401).serializer(JSON.stringify).send({ error, details: {
+                message: "The deploy token is invalid, expired, or has been revoked. Check the token or create a new one.",
+            } });
+        }
+        return sendAuthenticationFailure(reply, error);
+    }
     return reply.code(401).serializer(JSON.stringify).send({ error, ...(authorizationRefusal ? { authorizationRefusal } : {}),
         ...(failure?.details === undefined ? {} : { details: failure.details }),
         ...(failure?.failureCause === undefined ? {} : { failureCause: failure.failureCause }) });

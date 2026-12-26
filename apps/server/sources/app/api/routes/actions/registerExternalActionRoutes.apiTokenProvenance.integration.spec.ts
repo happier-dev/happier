@@ -340,7 +340,11 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
             expect(await verifyCurrentExternalActionPrincipal(issuedBinding)).toBeNull();
             await db.deploymentEnvironment.update({ where: { id: environmentId }, data: { controllerMachineId: controller.id } });
             const revoked = await submit(pat.token, 'after-revoke');
-            expect(revoked.statusCode, revoked.body).toBe(401);
+            expect(revoked.statusCode).toBe(401);
+            expect(ExternalActionHttpErrorSchema.parse(revoked.json())).toMatchObject({
+                error: 'invalid_token',
+                details: { message: 'The deploy token is invalid, expired, or has been revoked. Check the token or create a new one.' },
+            });
             expect(forwarded).toEqual(forwardedBeforeMove);
             expect(admittedShas).toEqual(['a'.repeat(40), 'b'.repeat(40), 'a'.repeat(40)]);
         } finally {
