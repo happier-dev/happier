@@ -179,6 +179,22 @@ function parseRuntimeActionInput(args: RuntimeActionExecuteArgs): Readonly<
         : { ok: false, result: invalidParametersResult };
 }
 
+function resolveBrowserMachineExecutor({ externalActionTarget }: ActionExecutorContext, executeOnMachine?: RuntimeActionExecute) {
+    return externalActionTarget?.kind === 'machine' && externalActionTarget.machineId.trim() ? executeOnMachine : undefined;
+}
+
+function resolveBrowserCommandRoute(
+    args: RuntimeActionExecuteArgs,
+    command: BrowserCommandV1,
+    input: Pick<CreateBrowserRuntimeActionExecutorInput, 'control' | 'resolveControl' | 'executeOnMachine'>,
+) {
+    const scope = createServerAccountScope(resolveServerProfileScopeIdForIdentifier(args.context.serverId), args.context.runtimeAccountId);
+    const control = input.control ?? input.resolveControl?.(command, scope ?? undefined) ?? undefined;
+    const executeOnMachine = resolveBrowserMachineExecutor(args.context, input.executeOnMachine);
+    return { control, executeOnMachine,
+        refusal: control || executeOnMachine ? undefined : browserRuntimeActionDisabledResult('browser_control_unavailable') };
+}
+
 async function executeBrowserMachineAction(
     args: RuntimeActionExecuteArgs,
     parsedInput: unknown,
@@ -186,10 +202,18 @@ async function executeBrowserMachineAction(
     unavailableReason: BrowserRuntimeActionDisabledReason = 'browser_control_route_unavailable',
     control?: Pick<BrowserRuntimeControlAdapter, 'applyDaemonEvents'>,
 ): Promise<unknown> {
-    const target = args.context.externalActionTarget;
-    if (!executeOnMachine || target?.kind !== 'machine' || !target.machineId.trim()) {
-        return browserRuntimeActionDisabledResult(unavailableReason);
-    }
+    return await dispatchBrowserMachineAction(args, parsedInput, resolveBrowserMachineExecutor(args.context, executeOnMachine),
+        unavailableReason, control);
+}
+
+async function dispatchBrowserMachineAction(
+    args: RuntimeActionExecuteArgs,
+    parsedInput: unknown,
+    executeOnMachine: RuntimeActionExecute | undefined,
+    unavailableReason: BrowserRuntimeActionDisabledReason = 'browser_control_route_unavailable',
+    control?: Pick<BrowserRuntimeControlAdapter, 'applyDaemonEvents'>,
+): Promise<unknown> {
+    if (!executeOnMachine) return browserRuntimeActionDisabledResult(unavailableReason);
     const result = await executeOnMachine({ ...args, input: parsedInput });
     if (control?.applyDaemonEvents) {
         const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result);
@@ -364,9 +388,8 @@ async function executeBrowserControlAction(
     // A Machine-targeted open creates the daemon-owned Browser before any viewer exists.
     // Mounted in-app engines supply their control explicitly and retain their local policy owner.
     const machineTarget = args.context.externalActionTarget;
-    const scope = createServerAccountScope(resolveServerProfileScopeIdForIdentifier(args.context.serverId), args.context.runtimeAccountId);
-    const control = input.control ?? input.resolveControl?.(command.data, scope ?? undefined) ?? undefined;
-    const machineBrowserSessionId = input.executeOnMachine && machineTarget?.kind === 'machine' && machineTarget.machineId.trim()
+    const { control, executeOnMachine, refusal } = resolveBrowserCommandRoute(args, command.data, input);
+    const machineBrowserSessionId = executeOnMachine
         ? args.context.defaultSessionId?.trim() || command.data.browserSessionId : undefined;
     // The managed Browser runs on the service's own Machine: it reaches a localhost address without a preview.
     if (command.data.kind === 'openView' && control && command.data.target.kind === 'externalUrl'
@@ -385,23 +408,24 @@ async function executeBrowserControlAction(
         const open = control && machineBrowserSessionId
             ? { ...command.data, browserSessionId: machineBrowserSessionId }
             : command.data;
-        return await executeBrowserMachineAction(args, open, input.executeOnMachine,
+        return await dispatchBrowserMachineAction(args, open, executeOnMachine,
             'browser_control_route_unavailable', control);
     }
+    if (refusal) return refusal;
     if (!control) {
-        return await executeBrowserMachineAction(args, command.data, input.executeOnMachine, 'browser_control_unavailable');
+        return await dispatchBrowserMachineAction(args, command.data, executeOnMachine, 'browser_control_unavailable');
     }
 
     const state = control.readState();
     if (!state) {
-        return await executeBrowserMachineAction(args, command.data, input.executeOnMachine, 'browser_control_unavailable');
+        return await dispatchBrowserMachineAction(args, command.data, executeOnMachine, 'browser_control_unavailable');
     }
     const view = 'viewId' in command.data ? state.viewsById[command.data.viewId] : null;
     if (command.data.kind === 'openView' && !input.control && machineTarget?.kind === 'machine' && !view) {
-        return await executeBrowserMachineAction(args, command.data, input.executeOnMachine);
+        return await dispatchBrowserMachineAction(args, command.data, executeOnMachine);
     }
     if (command.data.kind !== 'openView' && 'viewId' in command.data && !view) {
-        return await executeBrowserMachineAction(args, command.data, input.executeOnMachine, 'browser_control_unavailable');
+        return await dispatchBrowserMachineAction(args, command.data, executeOnMachine, 'browser_control_unavailable');
     }
     if (command.data.kind === 'navigate' && command.data.navigationIntent !== 'target'
         && view?.browserSessionId === command.data.browserSessionId) {
@@ -430,7 +454,7 @@ async function executeBrowserControlAction(
     if (view?.browserSessionId === command.data.browserSessionId
         && isDaemonAuthoritativeBrowserView(view) && machineTarget?.kind === 'machine'
         && command.data.kind !== 'openView' && command.data.kind !== 'setTarget') {
-        return await executeBrowserMachineAction(args, command.data, input.executeOnMachine, 'browser_control_route_unavailable', control);
+        return await dispatchBrowserMachineAction(args, command.data, executeOnMachine, 'browser_control_route_unavailable', control);
     }
 
     let result = dispatchBrowserControlCommand(state, command.data, {
@@ -442,8 +466,8 @@ async function executeBrowserControlAction(
     if (managedOpen) {
         // The Machine's events materialize the streamed view. A sandbox refusal lets the person
         // recover that Browser. Other refusals of an automatic open can try the embedded engine.
-        const opened = await executeBrowserMachineAction({ ...args, actionId: 'browser.view.open' }, managedOpen.command,
-            input.executeOnMachine, 'browser_control_route_unavailable', control);
+        const opened = await dispatchBrowserMachineAction({ ...args, actionId: 'browser.view.open' }, managedOpen.command,
+            executeOnMachine, 'browser_control_route_unavailable', control);
         const dispatch = BrowserCommandDispatchResultV1Schema.safeParse(opened).data;
         const refusalCode = isActionExecuteFailure(opened) ? opened.errorCode
             : dispatch?.status === 'failed' ? dispatch.error.code : null;
@@ -572,10 +596,10 @@ async function executeBrowserAutomationAction(
 
 export function createBrowserRuntimeActionExecutor(
     input: CreateBrowserRuntimeActionExecutorInput = {},
-): RuntimeActionExecute {
+) {
     const fallback = input.fallback ?? createUnavailableRuntimeActionExecutor();
 
-    return async (args) => {
+    const execute: RuntimeActionExecute = async (args) => {
         if (!isBrowserRuntimeAction(args.actionId)) {
             return await fallback(args);
         }
@@ -647,4 +671,11 @@ export function createBrowserRuntimeActionExecutor(
                     : 'browser_action_unbacked';
         return await executeBrowserMachineAction(args, parsed.input, input.executeOnMachine, unavailableReason);
     };
+
+    return Object.assign(execute, {
+        readBrowserNavigationRefusal(args: RuntimeActionExecuteArgs) {
+            const command = BrowserCommandV1Schema.safeParse(args.input);
+            return command.success ? resolveBrowserCommandRoute(args, command.data, input).refusal : undefined;
+        },
+    });
 }

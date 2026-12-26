@@ -717,6 +717,7 @@ import { dispatchRuntimeAction } from './executor/dispatch.js';
 import { readBrowserFormBeforeInputApproval } from './executor/browser.js';
 import type { LockedArtifactDocumentV1 } from '../artifacts/artifactCollaborationActionsV1.js';
 import type { RuntimeActionExecute } from './executor/types.js';
+import { isBrowserNavigationActionId } from './actionIdsBrowser.js';
 import type { SessionConnectedServiceAuthSwitchRpcParams } from '../connect/sessionConnectedServiceAuthSwitch.js';
 
 import type { ActionExecuteResult, AdmittedClientActionContext, ActionExecutorContext, ActionExecutorDeps, ActionSessionAddress, ActionPreparedInvocation, ActionPrepareResult, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from './executor/types.js';
@@ -5760,6 +5761,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ctx.signal?.throwIfAborted();
         if (prepared?.ok && readRecord(prepared.result).status === 'unchanged') return prepared;
       }
+    }
+    // Approval replay consumes consent already given; dispatch binds its live Browser route.
+    if ((approvalRouting.required || approvalRouting.uiConfirmationRequired)
+      && !existingAdmission && options?.approvalReplay !== true && isBrowserNavigationActionId(actionId)) {
+      const refusal = deps.readBrowserNavigationRefusal?.({ actionId, input: admittedInput, context: ctx });
+      if (refusal) return refusal;
     }
     // The one approval builder: an approval request, the native confirmation, and a review this host carries back.
     const prepareCurrentApproval = (forCarriedReview = false) => prepareApprovalRequest({

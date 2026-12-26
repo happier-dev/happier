@@ -1,5 +1,5 @@
 import { SIMULATOR_INPUT_ACTION_IDS_V1, SIMULATOR_MUTATING_DEVICE_ACTION_IDS_V1, type RuntimeActionIdV1 } from './actionIds.js';
-import { BROWSER_EXTENSION_MUTATION_ACTION_IDS, BROWSER_PROFILE_MUTATION_ACTION_IDS } from './actionIdsBrowser.js';
+import { BROWSER_EXTENSION_MUTATION_ACTION_IDS, BROWSER_NAVIGATION_ACTION_IDS, BROWSER_PROFILE_MUTATION_ACTION_IDS } from './actionIdsBrowser.js';
 import { BROWSER_RECORDING_ACTION_IDS_V1, COMPUTER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
 
 // Side-effect danger SSOT: the actions whose `sideEffectClass` is `'danger'` (the highest
@@ -41,11 +41,7 @@ export const RUNTIME_DANGER_ACTION_IDS: ReadonlySet<RuntimeActionIdV1> = new Set
   'computer.input',
   'computer.secret.fill',
   ...RUNTIME_SIDE_EFFECT_DANGER_ACTION_IDS,
-  'browser.navigate',
-  'browser.reload',
-  'browser.goBack',
-  'browser.goForward',
-  'browser.stop',
+  ...BROWSER_NAVIGATION_ACTION_IDS,
   'browser.view.open',
   'browser.bridge.attachTab',
   'browser.workspace.open',

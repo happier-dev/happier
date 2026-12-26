@@ -402,6 +402,7 @@ import {
   BROWSER_EXTENSION_ACTION_IDS,
   BROWSER_PROFILE_ACTION_IDS,
   BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS,
+  BROWSER_NAVIGATION_ACTION_IDS,
 } from './actionIdsBrowser.js';
 export {
   BROWSER_BRIDGE_ACTION_IDS, BROWSER_BRIDGE_CONTROL_ACTION_IDS, BROWSER_BRIDGE_CONTEXT_ACTION_IDS,
@@ -1257,11 +1258,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'browser.view.focus',
     'browser.view.setViewport',
     'browser.target.set',
-    'browser.navigate',
-    'browser.reload',
-    'browser.goBack',
-    'browser.goForward',
-    'browser.stop',
+    ...BROWSER_NAVIGATION_ACTION_IDS,
   ],
   browser_diagnostics: [
     'browser.diagnostics.snapshot',

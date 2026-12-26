@@ -3464,6 +3464,7 @@ function deferActionPort<T>(create: () => T): () => T {
       const response = DaemonLocalServiceLauncherSnapshotResponseV1Schema.safeParse(raw);
       return response.success && response.data.startReview ? response.data.startReview : unavailable;
     },
+    readBrowserNavigationRefusal: runtimeActionExecute.readBrowserNavigationRefusal,
     runtimeActionExecute: async (args) => {
       const featureId = getActionRequiredServerFeatureId(args.actionId, args.context, args.input);
       if (featureId === 'browser.automation') {

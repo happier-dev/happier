@@ -2260,6 +2260,8 @@ export type ActionExecutorDeps = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<ActionExecuteResult>;
   runtimeActionExecute?: RuntimeActionExecute;
+  /** A known Browser route refusal settles before the navigation approval is prepared. */
+  readBrowserNavigationRefusal?: (args: RuntimeActionExecuteArgs) => ActionExecuteFailure | undefined;
   /** Admitted private host exchange; public operands and results contain selection metadata only. */
   browserProfileLoginsImport?: (args: Readonly<{ input: BrowserProfileLoginsImportV1;
     context: ActionExecutorContext }>) => Promise<BrowserProfileLoginsImportResultV1>;

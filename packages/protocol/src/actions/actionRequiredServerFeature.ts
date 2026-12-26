@@ -10,12 +10,8 @@ import { EPHEMERAL_RUNNER_ACTION_IDS_V1 } from '../ephemeralRunner/actionIdsV1.j
 import { isRemoteHostActionIdV1, isRemoteHostDeviceLocalActionIdV1 } from '../remoteHosts/remoteHostActionIdsV1.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import { isDeploymentActionIdV1, isDeploymentSuggestionActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
+import { isBrowserNavigationActionId } from './actionIdsBrowser.js';
 
-// The same navigation Action serves Agent automation and present-human UI
-// browsing. Trusted execution context distinguishes those capability tiers.
-const browserNavigationActionIds: ReadonlySet<string> = new Set([
-  'browser.navigate', 'browser.goBack', 'browser.goForward', 'browser.reload', 'browser.stop',
-]);
 const browserAutomationActionIds: ReadonlySet<string> = new Set(ACTION_ID_FAMILIES_V1.browser_automation);
 
 // These are the same owner-declared vocabularies used by the enum schemas.
@@ -122,7 +118,8 @@ export function getActionRequiredServerFeatureId(
   if (isRemoteHostActionIdV1(actionId)) return 'remoteHosts.management';
   if ((ACTION_ID_FAMILIES_V1.session_agent_transition as readonly string[]).includes(actionId)) return 'sessions.agentSwitching';
   const presentHumanUi = context?.surface === 'ui' && context.authority === 'present_user';
-  if (actionId === 'browser.bridge.attachTab' || browserAutomationActionIds.has(actionId) || (browserNavigationActionIds.has(actionId) && !presentHumanUi)) {
+  // The same navigation Action serves Agent automation and present-human browsing.
+  if (actionId === 'browser.bridge.attachTab' || browserAutomationActionIds.has(actionId) || (isBrowserNavigationActionId(actionId) && !presentHumanUi)) {
     return 'browser.automation';
   }
   if (actionId === 'artifact.public_link.join') return null;

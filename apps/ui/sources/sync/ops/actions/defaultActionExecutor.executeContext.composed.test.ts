@@ -751,6 +751,93 @@ describe('withDefaultActionExecuteContext', () => {
             .toMatchObject({ ok: false, errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_control_unavailable' });
     });
 
+    describe('Browser navigation with Ask first', () => {
+        const kinds = ['navigate', 'goBack', 'goForward', 'reload', 'stop'] as const;
+        const browserSessionId = 'ask-browser';
+        const viewId = 'ask-view';
+
+        async function setup() {
+            const serverId = await addHome({ currentAccount: true });
+            harness.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
+                actionsSettingsV1: { v: 1, actions: Object.fromEntries(kinds.map(kind => [
+                    `browser.${kind}`, { approvalRequiredSurfaces: ['ui'] },
+                ])) },
+            } } } });
+            const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
+            const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            primeServerFeaturesSnapshot({ serverId, snapshot: {
+                status: 'ready', features: FeaturesResponseSchema.parse({ features: { browser: {
+                    enabled: true, viewTargets: { enabled: true }, internal: { enabled: true }, automation: { enabled: true },
+                } } }),
+            } });
+            return { serverId, surface: 'ui', authority: 'account_automation' } as const;
+        }
+
+        it.each(kinds)('refuses %s before writing an approval when the view and Machine are absent', async kind => {
+            const context = await setup();
+            const result = await executorModule.createDefaultActionExecutor().execute(`browser.${kind}`, {
+                kind, commandId: kind, browserSessionId, viewId,
+                ...(kind === 'navigate' ? { url: 'https://example.test/' } : {}),
+            }, context);
+            expect(result).toMatchObject({
+                ok: false, errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_control_unavailable',
+            });
+            expect(harness.artifacts(context.serverId).list()).toEqual([]);
+        });
+
+        it('still asks for a Machine-targeted reload without a mounted view', async () => {
+            const context = await setup();
+            const result = await executorModule.createDefaultActionExecutor().execute('browser.reload', {
+                kind: 'reload', commandId: 'machine-reload', browserSessionId, viewId,
+            }, { ...context, externalActionTarget: { kind: 'machine', machineId: 'browser-machine' } });
+            expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+            expect(rpc.machine).not.toHaveBeenCalled();
+        });
+
+        it('asks for a mounted reload and executes the approved request once', async () => {
+            const context = await setup();
+            const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control');
+            const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
+            const target = { kind: 'externalUrl', targetId: 'website', url: 'https://example.test/' } as const;
+            let state = applyBrowserControlEvent(createBrowserControlState(), {
+                kind: 'viewOpened', eventId: 'mounted', browserSessionId, viewId, target, platform: 'ios',
+                currentUrl: target.url, adapterKind: 'externalUrl', engineKind: 'nativeWebView', occurredAt: 1,
+                adapterCapabilities: buildBrowserAdapterCapabilities({
+                    adapterKind: 'externalUrl', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['nativeWebView'],
+                }),
+            });
+            const abort = new AbortController();
+            const executor = executorModule.createDefaultActionExecutor({
+                hostActionApprovalLifetime: { actionId: 'browser.reload', signal: abort.signal, surface: 'ui' },
+                runtimeActions: { browserControl: {
+                    readState: () => state,
+                    applyDispatchResult: result => { state = result.state; },
+                } },
+            });
+            const generation = state.viewsById[viewId].navigationGeneration;
+            const pending = executor.execute('browser.reload', {
+                kind: 'reload', commandId: 'mounted-reload', browserSessionId, viewId,
+            }, { ...context, signal: abort.signal });
+            try {
+                await vi.waitFor(() => expect(harness.artifacts(context.serverId).list()).toHaveLength(1));
+                const artifactId = harness.artifacts(context.serverId).list()[0]!.id;
+                expect(storedApproval(context.serverId, artifactId).request).toMatchObject({
+                    approval: { flow: 'blocking' }, status: 'open',
+                });
+                expect(state.viewsById[viewId].navigationGeneration).toBe(generation);
+                const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+                    { ...context, authority: 'present_user' });
+                expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
+                await expect(pending).resolves.toMatchObject({ ok: true });
+                expect(harness.artifacts(context.serverId).list()).toHaveLength(1);
+                expect(state.viewsById[viewId].navigationGeneration).toBe(generation + 1);
+            } finally {
+                abort.abort();
+                await pending.catch(() => undefined);
+            }
+        });
+    });
+
     it('refuses preparation for another captured Account before creating an approval or machine effect', async () => {
         const serverId = await addHome();
         const { createDefaultActionExecutor } = await loadExecutor();

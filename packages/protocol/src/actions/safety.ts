@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { ACTION_ID_FAMILIES_V1, COMPUTER_RECORDING_ACTION_IDS_V1, SIMULATOR_INPUT_ACTION_IDS_V1, SIMULATOR_MUTATING_DEVICE_ACTION_IDS_V1, simulatorDeviceOperationKindForActionIdV1, type RuntimeActionIdV1 } from './actionIds.js';
+import { BROWSER_NAVIGATION_ACTION_IDS } from './actionIdsBrowser.js';
 import { RUNTIME_SIDE_EFFECT_DANGER_ACTION_IDS } from './danger.js';
 
 export { ActionSafetySchema, type ActionSafety } from './safetyVocabulary.js';
@@ -35,11 +36,7 @@ const RUNTIME_RECORDING_HOST_EFFECT_ACTION_IDS: ReadonlySet<RuntimeActionIdV1> =
 
 const RUNTIME_EXTERNAL_NAVIGATION_HOST_EFFECT_ACTION_IDS: ReadonlySet<RuntimeActionIdV1> = new Set<RuntimeActionIdV1>([
   'browser.workspace.open',
-  'browser.navigate',
-  'browser.reload',
-  'browser.goBack',
-  'browser.goForward',
-  'browser.stop',
+  ...BROWSER_NAVIGATION_ACTION_IDS,
   'browser.automation.navigate',
   'browser.automation.reload',
   'browser.automation.goBack',

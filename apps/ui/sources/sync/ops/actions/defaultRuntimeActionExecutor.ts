@@ -69,7 +69,7 @@ export function createDefaultRuntimeActionExecutor(
     input: CreateDefaultRuntimeActionExecutorInput = {},
     accountLifetime?: ServerAccountScopeLifetime,
     executeOnMachine?: RuntimeActionExecute,
-): RuntimeActionExecute {
+) {
     const fallback = createUnavailableRuntimeActionExecutor();
     // The daemon owns observability availability and scope; reuse the captured-Account
     // Machine Action transport and preserve its result for every member of the family.

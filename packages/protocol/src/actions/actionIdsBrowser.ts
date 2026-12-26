@@ -1,6 +1,13 @@
 import type { BrowserAutomationActionKindV1 } from '../browser/automation/kinds.js';
 import type { RuntimeActionIdV1 } from './actionIds.js';
 
+export const BROWSER_NAVIGATION_ACTION_IDS = [
+  'browser.navigate', 'browser.reload', 'browser.goBack', 'browser.goForward', 'browser.stop',
+] as const;
+export function isBrowserNavigationActionId(actionId: string): actionId is typeof BROWSER_NAVIGATION_ACTION_IDS[number] {
+  return (BROWSER_NAVIGATION_ACTION_IDS as readonly string[]).includes(actionId);
+}
+
 /** Browser mutation IDs are leaf data so admission can classify them during catalog loading. */
 export const BROWSER_PROFILE_MUTATION_ACTION_IDS = ['browser.profile.create', 'browser.profile.select', 'browser.profile.delete'] as const;
 export const BROWSER_PROFILE_ACTION_IDS = ['browser.profile.list', ...BROWSER_PROFILE_MUTATION_ACTION_IDS] as const;
@@ -111,7 +118,7 @@ export function readBrowserVoiceActionBindingV1(actionId: string):
  */
 const BROWSER_STEP_ACTION_IDS: ReadonlySet<string> = new Set([
   'browser.workspace.open', 'browser.view.open', 'browser.view.close', 'browser.view.focus', 'browser.view.setViewport',
-  'browser.target.set', 'browser.navigate', 'browser.reload', 'browser.goBack', 'browser.goForward', 'browser.stop',
+  'browser.target.set', ...BROWSER_NAVIGATION_ACTION_IDS,
   'browser.context.capturePage', 'browser.context.captureScreenshot', 'browser.context.captureSelectedElement',
   'browser.context.captureNetworkSummary', 'browser.context.captureConsoleSummary',
   'browser.automation.snapshot', 'browser.automation.semanticSnapshot', 'browser.automation.queryElements',
