@@ -186,6 +186,17 @@ export async function projectDiscussionAccountActorsInTx(tx: Tx, rows: readonly 
     };
 }
 
+/** Reactor identities are only needed by the demanded grant roster, not previews or message pages. */
+export async function loadDiscussionReactionActorIdsInTx(tx: Tx, discussionId: string): Promise<string[]> {
+    const rows = await tx.$queryRaw<{ actorId: string }[]>(sql.sql`
+        SELECT DISTINCT r.${name('actorId')} AS ${name('actorId')}
+        FROM ${name('DiscussionMessage')} m
+        JOIN ${name('MessageReaction')} r ON r.${name('targetId')} = m.${name('id')}
+            AND r.${name('targetKind')} = ${'discussion_message'}
+        WHERE m.${name('discussionId')} = ${discussionId}`);
+    return rows.map(({ actorId }) => actorId);
+}
+
 /**
  * Known actors use server-written authorship and canonically admitted producers inside the viewer's admitted Discussion;
  * message-content validity does not gate authorship, so this owner never reads historical bodies or ciphertext.

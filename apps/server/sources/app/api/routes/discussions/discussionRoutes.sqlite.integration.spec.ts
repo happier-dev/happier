@@ -2,6 +2,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import Fastify, { type FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 
+import { buildDiscussionMessageReactionsPathV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol";
 import { DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -906,6 +908,47 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             expect(older.statusCode).toBe(200);
             expect(older.json().hasMoreOlder).toBe(false);
         } finally {
+            await app.close();
+        }
+    });
+
+    it('names a Team-only reactor for an admitted reader of the Discussion', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reactor = await db.account.create({ data: { encryptionMode: 'plain', name: 'Mira' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain', firstName: 'Sena' } });
+        const team = await db.team.create({ data: { name: 'Reaction audience' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: reactor.id, role: 'member' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: outsider.id, role: 'member' } });
+        const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
+            creationLocalId: crypto.randomUUID(), titleContent: plainTitle('Planning'), participants: [],
+            firstMessage: { localId: crypto.randomUUID(), content: plainBody('Initial'), mentionedAccountIds: [] },
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const { discussion, firstMessage } = created.value;
+        await db.discussionGrant.create({ data: { principalKind: 'team', discussionId: discussion.id,
+            teamId: team.id, createdByAccountId: owner.id, accessLevel: 'edit' } });
+        const { app, actor } = createApp(reactor.id);
+        const previous = process.env.HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED;
+        process.env.HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED = '1';
+        try {
+            const reaction = { kind: 'unicode', emoji: '👍' } as const;
+            const target = { targetKind: 'discussion_message', targetId: firstMessage.id, actorId: reactor.id } as const;
+            const mutation = await app.inject({ method: 'PUT', url: buildDiscussionMessageReactionsPathV1(discussion.id, firstMessage.id),
+                payload: { operation: 'add', equalityToken: deriveMessageReactionEqualityTokenV1(target, reaction, null),
+                    encryptedPayload: { t: 'plain', v: reaction } } });
+            expect(mutation.statusCode, mutation.body).toBe(200);
+            actor.accountId = owner.id;
+            const url = DISCUSSION_HTTP_PATHS_V1.participants.replace(':discussionId', discussion.id);
+            const read = await app.inject({ method: 'GET', url });
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.json().accountActors).not.toContainEqual(expect.objectContaining({ accountId: outsider.id }));
+            expect(read.json().accountActors).toContainEqual(expect.objectContaining({
+                accountId: reactor.id, profile: expect.objectContaining({ name: 'Mira' }),
+            }));
+        } finally {
+            if (previous === undefined) delete process.env.HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED;
+            else process.env.HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED = previous;
             await app.close();
         }
     });

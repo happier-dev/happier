@@ -68,6 +68,31 @@ describe('Design collaboration', () => {
         expect(content.content.parts.map(readDiscussionMessageExpressionV1)).toEqual([sticker]);
     });
 
+    it.each(['studio', 'touch'] as const)('opens read-only reactor names in %s without hovering', async chrome => {
+        const work = createPricingWork();
+        const thread: DesignCommentThread = {
+            id: 't1', frameId: 'pricing-page', nodeId: layerIdByName(work, 'pricing-page', 'Start a Team'),
+            where: 'Pricing', resolved: false, parent: { messageId: 'm1' },
+            messages: [{ id: 'm1', author: { name: 'Jules', initials: 'J', color: '#888', agent: false }, text: 'Ready?', at: '10:14',
+                reactions: [{ actorId: 'mira', equalityToken: 'reaction-one', reaction: { kind: 'unicode', emoji: '👍' } }] }],
+        };
+        const editor = await mount({ work, chrome, comments: [thread], initialSelection: null },
+            { viewerAccountId: 'viewer', openThread: () => undefined, readPeople: async () => new Map([['mira', 'Mira']]) });
+        onTestFinished(editor.unmount);
+        await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        const who = editor.button('Who reacted');
+        expect(who).toBeDefined();
+        who!.focus();
+        expect(document.activeElement).toBe(who);
+        await act(async () => who!.click());
+        const dialog = editor.container.querySelector('[role="dialog"][aria-label="Who reacted"]');
+        expect(dialog?.textContent).toContain('Mira');
+        expect(editor.button('Add reaction')).toBeUndefined();
+        await act(async () => who!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+        expect(editor.container.querySelector('[role="dialog"][aria-label="Who reacted"]')).toBeNull();
+        expect(document.activeElement).toBe(who);
+    });
+
     it('removes my custom reaction when I reopen More and choose it again', async () => {
         const work = createPricingWork();
         const reaction = { kind: 'pack_asset', packId: 'team', assetId: 'ship', version: 'v1', label: 'Ship' } as const;

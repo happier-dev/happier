@@ -41,7 +41,7 @@ import { markDiscussionAudiencesChangedInTx, markDiscussionReadersChangedInTx, s
 import { attachDiscussionFollowSourceInTx, detachDiscussionFollowSourceInTx } from "@/app/session/follow/sessionFollowEdgeService";
 import { withdrawDiscussionInputRepliesInTx } from "@/app/session/messages/sessionMessageReply";
 import { admitDiscussionSecondOpinionSourceInTx, admitDiscussionSecondOpinionGrantInTx } from './secondOpinion';
-import { loadDiscussionKnownAccountActorFactsInTx, projectDiscussionAccountActorsInTx,
+import { loadDiscussionKnownAccountActorFactsInTx, loadDiscussionReactionActorIdsInTx, projectDiscussionAccountActorsInTx,
     type DiscussionAccountActorSubject } from './projection';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import { isManagedTaskDiscussionId, taskRowIdForDiscussion } from './taskDiscussionIdentity';
@@ -156,11 +156,20 @@ export async function listDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInp
         team: { select: { name: true } }, teamGroup: { select: { name: true, teamId: true } },
     } });
     const knownActors = await loadDiscussionKnownAccountActorFactsInTx(tx, [input.discussionId]);
+    const reactorIds = await loadDiscussionReactionActorIdsInTx(tx, input.discussionId);
+    const audience = new Set(context.audienceAccountIds ?? []);
+    const knownSubjects = knownActors.subjectsByDiscussion.get(input.discussionId) ?? [];
     const { accountGrants: accounts, teamGrants: teams, groupGrants: groups } = projectResourceGrantRows(storedGrants);
+    const knownAccounts = new Set([context.ownerAccountId, ...accounts.map(row => row.accountId)]);
+    for (const subject of knownSubjects) {
+        if (subject.serverId === undefined) knownAccounts.add(subject.accountId);
+    }
     const subjects: DiscussionAccountActorSubject[] = [
         { discussionId: input.discussionId, accountId: context.ownerAccountId },
         ...accounts.map(row => ({ discussionId: input.discussionId, accountId: row.accountId })),
-        ...(knownActors.subjectsByDiscussion.get(input.discussionId) ?? []),
+        ...knownSubjects,
+        ...reactorIds.filter(accountId => audience.has(accountId) && !knownAccounts.has(accountId))
+            .map(accountId => ({ discussionId: input.discussionId, accountId })),
     ];
     const projected = await projectDiscussionAccountActorsInTx(tx, [], subjects,
         new Map([[input.discussionId, context.audienceAccountIds ?? []]]));

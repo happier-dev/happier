@@ -376,6 +376,11 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
     if (!pills.length && !changeReaction) return null;
     const toggle = (reaction: (typeof pills)[number]['reaction']) =>
         changeReaction!(resolveMessageReactionToggle(pills, reaction).change);
+    const whoReacted = pills.length ? <ul className="who-reacted" aria-label={say('plugins.design.ui.whoReacted', 'Who reacted')}>{pills.map(({ key, reaction, actorIds }) => <li key={key}>
+        <span>{reaction.kind === 'unicode' ? reaction.emoji
+            : <DesignCommentPartView part={{ text: formatExpressionFallbackV1(reaction), expression: reaction }} expressionHost={expressionHost} />}</span>
+        {designReactors(actorIds, viewerAccountId, people)}
+    </li>)}</ul> : null;
     return (
         <div className="reactions" role="list" aria-label={say('plugins.design.ui.reactions', 'Reactions')}>
             {pills.map(({ key, reaction, count, mine, actorIds }) => {
@@ -415,14 +420,16 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
                                 });
                             }}><DesignIcon name="plus" size={14} /></button> : null}
                         </div>
-                        {pills.length ? <ul className="who-reacted" aria-label={say('plugins.design.ui.whoReacted', 'Who reacted')}>{pills.map(({ key, reaction, actorIds }) => <li key={key}>
-                            <span>{reaction.kind === 'unicode' ? reaction.emoji
-                                : <DesignCommentPartView part={{ text: formatExpressionFallbackV1(reaction), expression: reaction }} expressionHost={expressionHost} />}</span>
-                            {designReactors(actorIds, viewerAccountId, people)}
-                        </li>)}</ul> : null}
+                        {whoReacted}
                     </>}
                 </DesignMenu>
-            </div> : null}
+            </div> : <div role="listitem">
+                {/* Somebody who only reads has no reaction menu to find the names in. */}
+                <DesignMenu label={say('plugins.design.ui.whoReacted', 'Who reacted')} role="dialog" triggerClassName="react" menuClassName="dce-react"
+                    trigger={<DesignIcon name="chevD" size={14} />}>
+                    {() => whoReacted}
+                </DesignMenu>
+            </div>}
         </div>
     );
 }
