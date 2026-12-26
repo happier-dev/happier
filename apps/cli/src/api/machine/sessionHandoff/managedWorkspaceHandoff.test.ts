@@ -21,7 +21,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { registerMachineSessionHandoffRpcHandlers } from './handlers';
 import type { HandoffPayloadTransport } from './prepareTransport';
 
-const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: ['local-only.txt'], extraIncludePatterns: [] };
 const workspaceAction = { kind: 'copy_once' as const, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } };
 const features = FeaturesResponseSchema.parse({
   features: { sessions: { enabled: true, handoff: { enabled: true } }, machines: { enabled: true, transfer: { enabled: true } } },
@@ -45,8 +45,10 @@ describe('managed workspace handoff through real source and target owners', () =
       const originalA = await ownerA.materializeForFreshSpawn({ sessionCreationTag: 'source' });
       await ownerA.bind({ allocationId: originalA.allocationId, sessionId: 'session' });
       await writeFile(join(originalA.directory, 'notes.txt'), 'from A');
+      await writeFile(join(originalA.directory, 'local-only.txt'), 'stay on A');
 
-      const transfer = async (sourceRoot: string, targetRoot: string, sourcePath: string, operationId: string, directoryKind: 'managed' | 'path' = 'managed') => {
+      const transfer = async (sourceRoot: string, targetRoot: string, sourcePath: string, operationId: string,
+        directoryKind: 'managed' | 'path' = 'managed') => {
         const sourceMachine = new RpcHandlerManager({ scopePrefix: 'source', localMachineId: 'source', encryptionMode: 'plain', logger: () => {} });
         const targetMachine = new RpcHandlerManager({ scopePrefix: 'target', localMachineId: 'target', encryptionMode: 'plain', logger: () => {} });
         const managedDirectory = directoryKind === 'managed' ? { v: 1 as const, kind: directoryKind } : undefined;
@@ -161,8 +163,10 @@ describe('managed workspace handoff through real source and target owners', () =
           return '';
         }
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
-        expect(resumed).toMatchObject({ sessionId: 'session', directoryKind: 'managed' });
         const directory = resumed!.directory;
+        await expect(access(join(directory, 'local-only.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(result).toMatchObject({ result: { workspace: { kind: 'copied', operationId } } });
+        expect(resumed).toMatchObject({ sessionId: 'session', directoryKind: 'managed' });
         expect(directory.startsWith(join(targetRoot, 'session-directories'))).toBe(true);
         return directory;
       };

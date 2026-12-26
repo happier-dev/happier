@@ -84,8 +84,12 @@ export async function prepareStartedState(input: Readonly<{
       if (!source.ok) throw Object.assign(new Error('Managed handoff source directory is unavailable'), { code: source.errorCode });
       managedSeedStarted = true;
       const transferId = buildSessionHandoffWorkspaceSeedTransferId(callInput.handoffId);
+      const copy = callInput.request.workspaceAction;
+      const workspaceTransfer = copy?.kind === 'copy_once'
+        ? resolveWorkspaceSyncSeedTransfer(copy.contentPolicy, copy.exclusionCandidates)
+        : resolveWorkspaceSyncSeedTransfer({ selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] });
       const seed = await createWorkspaceSyncSeedExport({ operationId: transferId, activeServerDir, sourcePath: source.directory,
-        workspaceTransfer: resolveWorkspaceSyncSeedTransfer({ selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] }),
+        workspaceTransfer,
       });
       workspaceSeed = await input.sourceExportStore.writeWorkspaceSeedFiles({ handoffId: callInput.handoffId, transferId, seed });
     }

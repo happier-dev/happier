@@ -248,7 +248,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       : {};
     const sessionId = readNonEmptyString(rawInput.sessionId);
     const targetMachineId = readNonEmptyString(rawInput.targetMachineId);
-    let targetPath = readNonEmptyString(rawInput.targetPath);
+    const targetPath = readNonEmptyString(rawInput.targetPath);
     const operationId = readNonEmptyString(hostInput.operationId);
     if (!operationId || !sessionId || !targetMachineId) {
       return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
@@ -275,8 +275,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
     if (requester && (source.sourceMachineId !== requester.attribution.machineId || !await requester.isCurrent())) {
       return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
     }
-    const managedTarget = source.directoryKind === 'managed';
-    if (managedTarget) targetPath = null;
+    const managedTarget = source.directoryKind === 'managed' && !targetPath;
     const {
       sessionId: _untrustedSessionId,
       sourceMachineId: _untrustedSourceMachineId,
@@ -302,14 +301,18 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       ...(stateTransfer ? { stateTransfer } : {}),
     };
 
-    const parsedWorkspaceAction = managedTarget || rawInput.workspaceAction === undefined
+    const parsedWorkspaceAction = rawInput.workspaceAction === undefined
       ? null
       : HandoffWorkspaceActionV1Schema.safeParse(rawInput.workspaceAction);
     if (parsedWorkspaceAction && !parsedWorkspaceAction.success) {
       return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
     }
     const workspaceAction = parsedWorkspaceAction?.data;
-    if (workspaceAction?.kind === 'copy_once' && !targetPath) {
+    if (managedTarget && workspaceAction
+      && (workspaceAction.kind !== 'copy_once' || workspaceAction.contentPolicy.selection !== 'all_files')) {
+      return { ok: false, errorCode: 'invalid_input', error: 'A managed Session folder requires a one-time copy of its files.' };
+    }
+    if (workspaceAction?.kind === 'copy_once' && !managedTarget && !targetPath) {
       return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
     }
     if (workspaceAction) Object.assign(privateStartInput, { workspaceAction });
@@ -332,7 +335,8 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       || (targetReplacementApproval && !targetReplacementApprovalReceiptId && !installedPersonCopy)) {
       return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
     }
-    const daemonMaterializesEndpoints = workspaceAction?.kind === 'create_relationship' || workspaceAction?.kind === 'copy_once';
+    const daemonMaterializesEndpoints = !managedTarget
+      && (workspaceAction?.kind === 'create_relationship' || workspaceAction?.kind === 'copy_once');
     const daemonResolvesWorkspaceMembership = workspaceAction?.kind === 'relationship' || workspaceAction?.kind === 'linked_workspace';
     const directContentSelection = workspaceAction?.kind === 'copy_once' || workspaceAction?.kind === 'create_relationship'
       ? workspaceAction.contentPolicy.selection

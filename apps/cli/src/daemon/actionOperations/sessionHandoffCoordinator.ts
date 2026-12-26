@@ -275,10 +275,9 @@ export async function coordinateTrackedSessionHandoff(
   if (!source.ok) return source;
   cancellationSourceMachineId = source.sourceMachineId;
 
-  // Normalize the wire action once at the coordinator boundary.  The adapter
-  // receives this same canonical action; no legacy workspace-transfer shape is
-  // interpreted or forwarded.
-  const workspaceSyncAction = input.input.workspaceAction;
+  // The handoff seed copies managed folders. Workspace Sync owns copies between explicit paths.
+  const usesManagedSeed = input.input.targetDirectory?.kind === 'managed';
+  const workspaceSyncAction = usesManagedSeed ? undefined : input.input.workspaceAction;
 
   if (input.input.stateTransfer === 'existing') {
     if (workspaceSyncAction && workspaceSyncAction.kind !== 'none') {
@@ -583,12 +582,12 @@ export async function coordinateTrackedSessionHandoff(
   const [workspace, cleanupWarning] = await Promise.all([commitWorkspace(), cleanupSource()]);
   // Workspace cleanup debt belongs to the workspace outcome; the top-level
   // warning stays the source-cleanup owner so neither is reported as the other.
-  committedWorkspaceOutcome = buildWorkspaceOutcome(
-    workspace.committed,
-    workspace.failure
-      ? { code: workspace.failure.errorCode, message: workspace.failure.error }
-      : null,
-  );
+  committedWorkspaceOutcome = usesManagedSeed
+    ? { kind: 'copied', operationId: workspaceOperationId }
+    : buildWorkspaceOutcome(
+        workspace.committed,
+        workspace.failure ? { code: workspace.failure.errorCode, message: workspace.failure.error } : null,
+      );
 
   return {
     ok: true,
