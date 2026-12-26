@@ -369,6 +369,18 @@ function triggerSetContextPatch(context: WorkflowTriggerSetContextDraft) {
     };
 }
 
+/** An Account addition keeps the trigger set's place, or starts at the Workflow's authored place. */
+export function resolveWorkflowTriggerAddProject(
+    set: WorkflowTriggerSetV1 | null,
+    authoredProject: WorkflowRunsOnTargetV1 | null | undefined,
+    sessionScoped: boolean,
+): WorkflowRunsOnTargetV1 | undefined {
+    if (sessionScoped) return authoredProject ?? undefined;
+    const project = set?.project ?? authoredProject;
+    if (!project) throw Object.assign(new Error('trigger_project_required'), { code: 'trigger_project_required' });
+    return project;
+}
+
 /**
  * Writes the delta, one Action at a time: removals, then changes, then additions. Each write
  * carries the set revision the previous one returned. The first Account trigger defaults to the
@@ -445,18 +457,15 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
             environmentTriggerKind(add.trigger, params.scheduleEnvironment, params.shareDeployTrigger);
         for (const add of params.draft.adds) {
             if (params.isCurrent?.() === false) return { kind: 'stale', set };
-            const project = params.lifetimeSession === undefined
-                ? set?.project ?? context?.project ?? params.project
-                : context?.project;
-            if ((project === null || project === undefined) && params.lifetimeSession === undefined) {
-                throw Object.assign(new Error('trigger_project_required'), { code: 'trigger_project_required' });
-            }
+            const project = resolveWorkflowTriggerAddProject(set,
+                context?.project ?? (params.lifetimeSession === undefined ? params.project : undefined),
+                params.lifetimeSession !== undefined);
             const { deploymentEnvironment } = readEnvironmentScheduleAuthoring(params.scheduleEnvironment, sharedKind(add), set,
                 params.draft.adds.some(row => sharedKind(row) !== 'schedule'));
             const result = await params.writer.add({
                 workflow: params.workflow,
                 ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
-                ...(project === null || project === undefined ? {} : { project }),
+                ...(project === undefined ? {} : { project }),
                 ...(params.lifetimeSession === undefined ? {} : { lifetimeSession: params.lifetimeSession }),
                 trigger: add.trigger,
                 ...(set === null && context?.inputs !== undefined ? { inputs: { ...context.inputs } } : {}),

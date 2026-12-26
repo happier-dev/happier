@@ -19,9 +19,10 @@ import { useDeploymentAccountController } from '@/components/projects/deployment
 import { useDeploymentEnvironmentRecord } from '@/components/projects/deployments/useDeploymentReads';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { presentProjectSourceIssue } from '@/components/projects/sources/projectSourceIssue';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import type { addWorkflowTrigger, WorkflowTriggerWriteResult } from '@/sync/domains/workflows/workflowTriggerActions';
+import { useActiveServerAccountScope, useMachineListForServer } from '@/sync/domains/state/storage';
+import { listWorkflowTriggerSets, type addWorkflowTrigger, type WorkflowTriggerWriteResult } from '@/sync/domains/workflows/workflowTriggerActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
@@ -41,7 +42,10 @@ import { createSessionWorkflowSentenceIntent, type SessionWorkflowSentenceOption
 import { useProjectedWorkflowActionCatalog, useWorkflowActionCatalog, useWorkflowActionCatalogScope } from '../presentation/useWorkflowActionCatalog';
 import { useWorkflowCatalogProjection } from '../presentation/useWorkflowCatalogProjection';
 import { describeWorkflowOperationProblem } from '../presentation/workflowProblemPresentation';
+import { resolveContextualWorkflowProjectTarget } from '../screens/resolveContextualWorkflowTarget';
+import { useWorkflowEditorAccountMemory } from '../screens/useWorkflowEditorAccountMemory';
 import { useProjectedWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
+import { resolveWorkflowTriggerAddProject } from './workflowTriggerDraft';
 import { WORKFLOW_LINK_CATALOG_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { buildActionWorkflowTriggerStartOptions, buildResourceWorkflowTriggerStartOptions, type ResourceWorkflowTriggerStartOption, type WorkflowLinkTriggerStartOption } from './workflowTriggerStarts';
 
@@ -378,6 +382,11 @@ function useWorkflowLinkController(input: Readonly<{
     }, [subject]);
 
     const workflow = linkDraft ? parseWorkflowDefinitionRefV1(linkDraft.workflow) : null;
+    // Only the plugin Event link needs to discover the Workflow's place. The catalog Machine configures its watcher.
+    const pluginEventPlaceLifetime = demanded && project === undefined && subject?.kind === 'plugin'
+        && (input.catalogDemanded || linkDraft?.trigger.kind === 'pluginEvent') ? binding ?? null : null;
+    const placementMachines = useMachineListForServer(pluginEventPlaceLifetime?.scope.serverId ?? '');
+    const { recentMachinePaths, workflowProjectTargetsByDefinitionId } = useWorkflowEditorAccountMemory(pluginEventPlaceLifetime, { workspaceRefs: false });
     const needsAudience = workflow?.kind === 'artifact' && subject !== null;
     const warmAudience = needsAudience || (input.catalogDemanded === true && subject !== null);
     const machineId = subject?.kind === 'machine' ? subject.machineId : '';
@@ -467,9 +476,20 @@ function useWorkflowLinkController(input: Readonly<{
         if (!isCurrent()) return { ...scopeChanged(), shared: sharing.shared };
         try {
             if (!linkDraft) throw new WorkflowActionError({ message: 'source_unavailable', rawCode: 'source_unavailable' });
+            let executionProject: ReturnType<typeof resolveWorkflowTriggerAddProject> = project;
+            if (executionProject === undefined && linkDraft.lifetimeSession === undefined && linkDraft.trigger.kind === 'pluginEvent'
+                && linkDraft.trigger.subject?.kind === 'plugin') {
+                const sets = await listWorkflowTriggerSets({ workflow: linkDraft.workflow }, { accountLifetime: binding });
+                if (!isCurrent()) return { ...scopeChanged(), shared: sharing.shared };
+                const set = accountWorkflowTriggerSets(sets)[0] ?? null;
+                const authoredProject = workflowProjectTargetsByDefinitionId[linkDraft.workflow] ?? resolveContextualWorkflowProjectTarget({
+                    machines: placementMachines ?? [], scope: pluginEventPlaceLifetime?.scope, recentMachinePaths,
+                });
+                executionProject = resolveWorkflowTriggerAddProject(set, authoredProject, false);
+            }
             const targetMachineId = project?.machineId ?? catalogMachineId ?? null;
             const write = await editor.add(
-                { ...linkDraft, ...(project ? { project } : {}) },
+                { ...linkDraft, ...(executionProject ? { project: executionProject } : {}) },
                 binding,
                 targetMachineId ? { externalActionTarget: { kind: 'machine', machineId: targetMachineId } } : undefined,
             );
@@ -477,7 +497,8 @@ function useWorkflowLinkController(input: Readonly<{
         } catch (error) {
             return { ok: false, phase: 'link', shared: sharing.shared, error };
         }
-    }, [linkDraft, needsAudience, audience, reviewIssue, review.shareMissingAudience, editor.add, project, catalogMachineId, binding]);
+    }, [linkDraft, needsAudience, audience, reviewIssue, review.shareMissingAudience, editor.add, project, catalogMachineId, binding,
+        placementMachines, pluginEventPlaceLifetime, recentMachinePaths, workflowProjectTargetsByDefinitionId]);
     const missingAudience = workflow && (!needsAudience || audience?.length === 0) ? NO_SHARED_AUDIENCE : review.missingAudience;
     const audienceNames = machineSubject ? machineSharing.audienceNames : undefined;
     const link = React.useMemo<ResourceAutomationsSectionRead['link']>(() => ({ setOpen: input.setOpen, whenOptions, whenStatus, draft: linkDraft, setDraft,

@@ -1442,6 +1442,67 @@ describe('Account Workflow Library and settings', () => {
         expect(reads()).toEqual([]);
         await hook.unmount();
     });
+    it.each(['contextual project', 'remembered project', 'no project'] as const)('links a saved Workflow to a plugin ticket Event with %s', async mode => {
+        const { useResourceAutomationsSection } = await import('./useResourceAutomationsSection');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { formatWorkflowProblemMessage } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+        const definitionId = '00000000-0000-4000-8000-000000000209';
+        const eventRef = { pluginId: 'fixture.qa-c-r15-tickets', localId: 'ticket-changed' };
+        const subject = { kind: 'plugin', serverId, pluginId: eventRef.pluginId, subjectKindId: 'ticket',
+            identity: { ticketId: 'ticket-1' } } as const;
+        const execution = { machineId: mode === 'remembered project' ? 'remembered-machine' : 'm1',
+            directory: mode === 'remembered project' ? '/repo/tickets' : '~' };
+        if (mode !== 'no project') {
+            const machines = [project.machineId, ...(mode === 'remembered project' ? [execution.machineId] : [])].map(id => {
+                answerMachine(id);
+                return createMachineFixture({ id, active: true, activeAt: Date.now(),
+                    metadata: createMachineMetadataFixture({ homeDir: '/home/test' }) });
+            });
+            storage.getState().applyMachines(machines, true, { sourceServerId: serverId, sourceAccountId: 'account-a' });
+        }
+        if (mode === 'remembered project') {
+            storage.getState().applyAuthoringMemory({ workflowProjectTargetsByDefinitionId: { [definitionId]: execution } });
+        }
+        await createWorkflowDefinition({ definitionId, definition: { version: 1, inputs: [], defaults: {},
+            blocks: [{ id: 'read', name: 'Read own Machines', kind: 'action', actionId: 'machines.list', input: {} }] },
+            metadata: { title: 'Private ticket check' } });
+        home.answer(serverId, 'POST /v3/automations/query', { body: AutomationDefinitionListResponseSchema.parse({
+            automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0,
+        }) });
+        const hook = await renderHook(() => useResourceAutomationsSection({ subject, machineId: project.machineId }), {
+            wrapper: ({ children }) => <PluginSurfaceFocusEligibilityProvider active>{children}</PluginSurfaceFocusEligibilityProvider>,
+        });
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().read.status).toBe('ready'));
+            await act(async () => hook.getCurrent().link.setDraft({ workflow: definitionId, trigger: {
+                kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'ticket-1', sourceContractVersion: 1,
+                sourceConfig: { ticketId: 'ticket-1' }, displayLabel: 'Ticket changed', filter: null, maximumObservationAgeMs: null,
+                observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                    machineId: project.machineId, pluginId: eventRef.pluginId, materializationId: 'ticket-watcher',
+                } },
+            } }));
+            const result = await act(async () => hook.getCurrent().link.submit('accept'));
+            const creates = home.requests.filter(request => request.method === 'POST' && automationPath(request) === '/v3/automations');
+            if (mode === 'no project') {
+                expect(result).toMatchObject({ ok: false, phase: 'link' });
+                if (!result.ok && result.phase === 'link') {
+                    expect(formatWorkflowProblemMessage(result.error)).toBe(t('projects.noneOpenDescription'));
+                }
+                expect(creates).toHaveLength(0);
+                return;
+            }
+            if (!result.ok && result.phase === 'link') throw result.error;
+            expect(result).toMatchObject({ ok: true, write: { set: { project: execution } } });
+            expect(creates).toHaveLength(1);
+            expect(AutomationDefinitionCreateRequestSchema.parse(creates[0]!.input)).toMatchObject({
+                workflowDefinitionId: definitionId, assignments: [{ machineId: execution.machineId }],
+                triggers: [{ trigger: { kind: 'pluginEvent', subject, observationTransport: {
+                    watcherMaterializationRef: { machineId: project.machineId },
+                } } }],
+            });
+        } finally { await hook.unmount(); }
+    });
     it.each(['schedule', 'action', 'pluginEvent', 'backup', 'lifetimeSession'] as const)('links a built-in Workflow through the trigger owner without an Artifact grant review (%s)', async kind => {
         const { useResourceAutomationsSection } = await import('./useResourceAutomationsSection');
         const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
