@@ -20,12 +20,12 @@ export type HomeLeftBehindEndResult =
  */
 export async function endHomeLeftBehindProcesses(input: Readonly<{
     happierHomeDir: string;
-    markers: readonly Pick<DaemonSessionMarker, 'pid' | 'happySessionId' | 'processStartTimeMs' | 'createdAt'>[];
+    markers: readonly Pick<DaemonSessionMarker, 'pid' | 'happySessionId' | 'processStartTimeMs' | 'createdAt' | 'hostedCommandEnded'>[];
 }>): Promise<HomeLeftBehindEndResult> {
     const daemonScopeKey = resolveProcessOwnerScopeKey(input.happierHomeDir);
     const bootTimeMs = await readProcessOwnershipBootTimeMs();
     // Retained Session markers are the dead daemon's lifecycle witness for its runners.
-    const trackedSessions = input.markers.map(marker => ({ pid: marker.pid, happySessionId: marker.happySessionId,
+    const trackedSessions = input.markers.filter(marker => !marker.hostedCommandEnded).map(marker => ({ pid: marker.pid, happySessionId: marker.happySessionId,
         processStartTimeMs: marker.processStartTimeMs, ownerCreatedAtMs: marker.createdAt }));
     const ownership = createProcessOwnershipRuntime({ daemonScopeKey,
         listRoots: snapshot => ({ roots: listHappierProcessRoots({ snapshot, happierHomeDir: input.happierHomeDir,

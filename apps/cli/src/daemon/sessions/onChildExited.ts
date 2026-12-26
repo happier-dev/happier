@@ -490,7 +490,9 @@ export function createOnChildExited(params: Readonly<{
         // physical terminal-host evidence still keeps its original custody.
         if (finalPublisherUnavailable) shouldPreserveMarker = preserveTerminalHostMarker;
         if (publisherSettlement === 'pending') {
-          if (!await readRetainedPlainRunnerExitMarker(tracked)) return;
+          const hostedCommandEnded = typeof tracked.stopRequestedAtMs === 'number'
+            && exit.trackingKey === tracked.trackingKey && tracked.hostedSession?.hasReportedCommandEnd() === true;
+          if (!await readRetainedPlainRunnerExitMarker(tracked, hostedCommandEnded)) return;
           shouldPreserveMarker = true;
         }
       }

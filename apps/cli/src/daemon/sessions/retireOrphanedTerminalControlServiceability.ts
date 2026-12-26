@@ -27,7 +27,8 @@ export async function retireOrphanedTerminalControlServiceability<Context extend
   try {
     const publish = () => retireExactTerminalControlServiceability({
       credentials: context?.bootstrap.credentials ?? params.credentials, sessionId: marker.sessionId,
-      terminalMode: 'plain', expectedRunner: { pid: marker.pid, startTimeMs: marker.processStartTimeMs },
+      terminalMode: 'plain', expectedRunner: { pid: marker.pid, startTimeMs: marker.processStartTimeMs,
+        ...(marker.hostedCommandEnded ? { hostedSessionEndReported: Promise.resolve(true) } : {}) },
       ...(context ? { currentness: { verifyCurrent: () => context.isCurrent() } } : {}) });
     await (context ? runWithServerHttpBaseUrl(context.bootstrap.serverHttpBaseUrl, publish) : publish());
   } finally {

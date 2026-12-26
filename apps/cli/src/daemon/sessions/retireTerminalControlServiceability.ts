@@ -11,7 +11,7 @@ import { isPidPresent } from '@happier-dev/cli-common/process';
 import { readTerminalHostAttachmentState } from '@/terminal/attachment/terminalAttachmentInfo';
 import { logger } from '@/ui/logger';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
-import { readSessionMarker, type DaemonSessionMarker } from '../sessionRegistry';
+import { readSessionMarker, retainHostedCommandEnd, type DaemonSessionMarker } from '../sessionRegistry';
 import type { TrackedSession } from '../types';
 import { resolveTrackedSessionRunnerIdentity } from './sessionReportCorrelation';
 
@@ -26,18 +26,22 @@ export type TerminalControlServiceabilityRetirementTarget = Readonly<{ attachmen
     // null selects an unrecorded plain runner; a number selects a retained exit observation.
     | Readonly<{ attachmentId?: never; terminalMode: 'plain'; expectedRunner?: never; expectedPlainRetirement: number | null }>;
 
-/** The existing marker is the recovery obligation; a live or unrecorded runner cannot defer publication. */
-export async function readRetainedPlainRunnerExitMarker(tracked: TrackedSession): Promise<DaemonSessionMarker | null> {
+/** Home recovery needs the exact marker for either a departed runner or an ended hosted command. */
+export async function readRetainedPlainRunnerExitMarker(
+    tracked: TrackedSession, retainReportedHostedEnd = false,
+): Promise<DaemonSessionMarker | null> {
     const runner = resolveTrackedSessionRunnerIdentity(tracked);
     if (!runner) return null;
     const { pid, processStartTimeMs: startTimeMs } = runner;
-    if (!tracked.happySessionId || startTimeMs === undefined
-        || isPidPresent(pid) || (pid !== tracked.pid && isPidPresent(tracked.pid))) return null;
+    if (!tracked.happySessionId || startTimeMs === undefined) return null;
     const marker = await readSessionMarker(tracked.trackingKey);
     if (!marker || marker.pid !== pid || marker.startedBy !== tracked.startedBy || marker.happySessionId !== tracked.happySessionId
         || marker.processStartTimeMs !== startTimeMs) return null;
+    if (!retainReportedHostedEnd && !marker.hostedCommandEnded
+        && (isPidPresent(pid) || (pid !== tracked.pid && isPidPresent(tracked.pid)))) return null;
     const attachment = await readTerminalHostAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId: marker.happySessionId });
-    return attachment.status === 'absent' ? marker : null;
+    if (attachment.status !== 'absent') return null;
+    return retainReportedHostedEnd ? await retainHostedCommandEnd(marker) : marker;
 }
 
 export async function retireStoppedPlainRunnerControlServiceability(params: Readonly<{
@@ -54,6 +58,9 @@ export async function retireStoppedPlainRunnerControlServiceability(params: Read
         const hosted = params.trackedSession.hostedSession;
         if (hosted && params.trackedSession.happySessionId !== params.sessionId) {
             throw new Error('terminal_control_serviceability_retirement_runner_or_host_unresolved');
+        }
+        if (hosted && (await readRetainedPlainRunnerExitMarker(params.trackedSession))?.hostedCommandEnded) {
+            return 'deferred';
         }
         return await params.publishRetirement({ pid: runner.pid, startTimeMs,
             ...(hosted ? { hostedSessionEndReported: hosted.observed.then(() => hosted.hasReportedCommandEnd()) } : {}) });

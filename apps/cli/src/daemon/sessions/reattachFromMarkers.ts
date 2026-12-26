@@ -591,6 +591,7 @@ export type OrphanedDeadDaemonSession = Readonly<{
   activeTurnId?: string;
   processCommandHash?: string;
   processStartTimeMs?: number;
+  hostedCommandEnded?: true;
   recoveredLiveSession?: boolean;
   requesterWorkAttributionV1?: DaemonSessionMarker['requesterWorkAttributionV1'];
 }>;
@@ -600,6 +601,7 @@ function projectOrphanedDeadDaemonSession(marker: DaemonSessionMarker): Orphaned
     ...(marker.activeTurnId ? { activeTurnId: marker.activeTurnId } : {}),
     ...(marker.processCommandHash ? { processCommandHash: marker.processCommandHash } : {}),
     ...(marker.processStartTimeMs !== undefined ? { processStartTimeMs: marker.processStartTimeMs } : {}),
+    ...(marker.hostedCommandEnded ? { hostedCommandEnded: true } : {}),
     ...(marker.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: marker.requesterWorkAttributionV1 } : {}) };
 }
 
@@ -608,7 +610,7 @@ export async function readOrphanedDeadPlainRunnerMarkers(): Promise<readonly Orp
   const orphans: OrphanedDeadDaemonSession[] = [];
   for (const marker of await listSessionMarkers({ requireComplete: true })) {
     if ((marker.startedBy !== 'daemon' && marker.startedBy !== 'terminal')
-      || !normalizeSessionId(marker.happySessionId) || isPidPresent(marker.pid)) continue;
+      || !normalizeSessionId(marker.happySessionId) || (!marker.hostedCommandEnded && isPidPresent(marker.pid))) continue;
     const attachment = await readTerminalHostAttachmentState({ happyHomeDir: marker.happyHomeDir, sessionId: marker.happySessionId });
     if (attachment.status === 'absent') orphans.push(projectOrphanedDeadDaemonSession(marker));
   }
@@ -689,14 +691,14 @@ export async function reattachTrackedSessionsFromMarkers(params: Readonly<{
     const markers = await listSessionMarkers({ requireComplete: true });
     const aliveMarkers = [];
     for (const marker of markers) {
-      if (isPidPresent(marker.pid)) {
+      if (!marker.hostedCommandEnded && isPidPresent(marker.pid)) {
         aliveMarkers.push(marker);
       } else {
         const sessionId = normalizeSessionId(marker.happySessionId);
         const heldAgent = marker.heldAgentsV1?.find(agent => agent.role === 'primary');
         // The runner ended (its crash, or this daemon's predecessor's death) but its Agent is
         // still held: an adoptable Agent is a known state for the respawn owner, not a dead host.
-        if (heldAgent && marker.startedBy === 'daemon' && sessionId && await probeHeldAgent(heldAgent, { acceptExitedTail: true })) {
+        if (!marker.hostedCommandEnded && heldAgent && marker.startedBy === 'daemon' && sessionId && await probeHeldAgent(heldAgent, { acceptExitedTail: true })) {
           const restored = await restoreMarkerSpawnOptions({
             marker,
             ...(marker.processCommand ? { command: marker.processCommand } : {}),

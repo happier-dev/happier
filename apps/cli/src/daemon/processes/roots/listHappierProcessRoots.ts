@@ -55,12 +55,12 @@ export type HappierProcessRootsInput = Readonly<{
 
 /** Reattach's exact dead-marker witness supplies ended-owner facts without adopting a native PID. */
 export function reconstructEndedSessionProcessRoot(input: Readonly<{
-    marker: Pick<DaemonSessionMarker, 'pid' | 'happySessionId' | 'processStartTimeMs' | 'createdAt' | 'cwd' | 'requesterWorkAttributionV1' | 'scopedSessionRequester'>;
+    marker: Pick<DaemonSessionMarker, 'pid' | 'happySessionId' | 'processStartTimeMs' | 'createdAt' | 'cwd' | 'requesterWorkAttributionV1' | 'scopedSessionRequester' | 'hostedCommandEnded'>;
     session: Readonly<{ pid: number; sessionId: string; processStartTimeMs?: number; recoveredLiveSession?: boolean }>;
     endedAtMs: number;
 }>): HappierProcessRootSource | null {
     const { marker, session } = input;
-    if (session.recoveredLiveSession || session.processStartTimeMs === undefined || marker.pid !== session.pid
+    if (marker.hostedCommandEnded || session.recoveredLiveSession || session.processStartTimeMs === undefined || marker.pid !== session.pid
         || marker.happySessionId !== session.sessionId || marker.processStartTimeMs !== session.processStartTimeMs) return null;
     const requesterWorkAttributionV1 = marker.requesterWorkAttributionV1 ?? marker.scopedSessionRequester?.attribution;
     return { owner: { kind: 'session', sessionId: session.sessionId }, pid: session.pid,

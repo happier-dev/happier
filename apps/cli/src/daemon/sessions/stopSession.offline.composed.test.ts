@@ -10,6 +10,7 @@ import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSess
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { MachineSessionTerminalCaptureResponseV1Schema } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
+import { hostedSessionFixture } from '../testkit/hostedSession.testkit';
 import { readProcessIdentityByPid } from '../processIdentity';
 import { readSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import type { TrackedSession } from '../types';
@@ -23,13 +24,14 @@ import { retireExactTerminalControlServiceability, retireStoppedPlainRunnerContr
 import { reattachTrackedSessionsFromMarkers, readOrphanedDeadPlainRunnerMarkers } from './reattachFromMarkers';
 import { publishOrphanedStartupSessionEnds } from './publishOrphanedStartupSessionEnds';
 import { recoverStrandedTerminalControlServiceability } from './recoverStrandedTerminalControlServiceability';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { retireObservedSessionRunnerMetadata } from './plainRunnerRetirement';
+import { retireOrphanedTerminalControlServiceability } from './retireOrphanedTerminalControlServiceability';
 
 describe.skipIf(process.platform !== 'linux')('offline Stop through physical exit, marker custody and Home recovery', () => {
   it.each(['bound', 'missing-owned-host', 'mode-only', 'mode-only-offline', 'terminal-started-offline', 'missing-marker', 'live-child',
     'unreported-dead-runner', 'unreported-live-runner', 'never-ready', 'ready-retired',
-    'never-ready-e2ee', 'ready-retired-e2ee'] as const)('releases only durably recoverable dead custody: %s', async wiring => {
+    'never-ready-e2ee', 'ready-retired-e2ee', 'session-host-offline'] as const)('releases only durably recoverable dead custody: %s', async wiring => {
     await withConfiguredDaemonTestHome({ prefix: 'offline-stop-' }, async ({ homeDir }) => {
       const child = spawn(process.execPath, ['-e', "process.send('ready'); setInterval(() => {}, 1000)"],
         { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
@@ -49,12 +51,17 @@ describe.skipIf(process.platform !== 'linux')('offline Stop through physical exi
       if (nativeChild && !nativeIdentity) throw new Error('Owned native runner identity unavailable');
       const sessionId = `offline-stop-${wiring}`;
       const startedBy = wiring === 'terminal-started-offline' ? 'terminal' as const : 'daemon' as const;
-      const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(pid), pid, childProcess: child, startedBy, happySessionId: sessionId,
+      const hosted = wiring === 'session-host-offline';
+      const trackingKey = hosted ? mintSessionTrackingKey() : legacyPidSessionTrackingKey(pid);
+      const hostedExit = { reason: 'process-exited', code: 0, signal: null, trackingKey } as const;
+      const tracked: TrackedSession = { trackingKey, pid, ...(!hosted ? { childProcess: child } : {}), startedBy, happySessionId: sessionId,
         processStartTimeMs: identity.processStartTimeMs, processCommandHash: identity.processCommandHash,
         stopRequestedAtMs: Date.now(), spawnOptions: { directory: homeDir },
+        ...(hosted ? { hostedSession: { ...hostedSessionFixture({ hasReportedCommandEnd: () => true }),
+          readReportedExit: () => hostedExit } } : {}),
         ...(wiring === 'missing-owned-host' ? { hostedTerminal: { mode: 'tmux' as const },
           publishedTerminalControlServiceabilityAttachmentId: 'retired-owned-host' } : {}) };
-      if (wiring !== 'missing-marker') await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId: sessionId, startedBy,
+      if (wiring !== 'missing-marker') await writeSessionMarker({ trackingKey, pid, happySessionId: sessionId, startedBy,
         processStartTimeMs: identity.processStartTimeMs, processCommandHash: identity.processCommandHash });
       const modeOnly = wiring === 'mode-only' || wiring === 'mode-only-offline';
       const alreadyAbsent = wiring.startsWith('never-ready') || wiring.startsWith('ready-retired');
@@ -114,12 +121,20 @@ describe.skipIf(process.platform !== 'linux')('offline Stop through physical exi
         return { ...response, data: { success: true, metadataLayoutVersion: 1,
           sharedMetadata: { version: raw.metadataVersion }, agentState: { version: raw.agentStateVersion } } };
       });
+      let terminalClosed = false;
       const machine = {
         captureMachineSessionTerminal: async () => {
           if (!online) throw refusal();
-          return MachineSessionTerminalCaptureResponseV1Schema.parse({ v: 1, status: 'already_inactive', sessionId });
+          return MachineSessionTerminalCaptureResponseV1Schema.parse(hosted && !terminalClosed
+            ? { v: 1, status: 'captured', sessionId, authority: { kind: 'generation', publisherGeneration: '7' } }
+            : { v: 1, status: 'already_inactive', sessionId });
         },
-        finalizeMachineSessionTerminal: async () => { throw new Error('Already inactive must not be finalized again'); },
+        finalizeMachineSessionTerminal: async (target) => {
+          expect(hosted).toBe(true);
+          expect(target).toEqual({ sessionId, authority: { kind: 'generation', publisherGeneration: '7' } });
+          terminalClosed = true;
+          return { v: 1, status: 'closed', sessionId };
+        },
         enqueueDaemonTerminalExactTurnEnd: async () => { throw new Error('No turn identity must not invent a turn mutation'); },
       } satisfies Pick<ApiMachineClient, 'captureMachineSessionTerminal' | 'finalizeMachineSessionTerminal' | 'enqueueDaemonTerminalExactTurnEnd'>;
       const sessions = new Map([[tracked.trackingKey, tracked]]);
@@ -141,7 +156,7 @@ describe.skipIf(process.platform !== 'linux')('offline Stop through physical exi
         await waitForTrackedRunnerProcessesExit({ runners, timeoutMs: 0, pollIntervalMs: 0,
           onExitObserved });
       try {
-        if (wiring !== 'live-child') { child.kill('SIGTERM'); await exited; }
+        if (wiring !== 'live-child' && !hosted) { child.kill('SIGTERM'); await exited; }
         if (wiring === 'unreported-dead-runner') { nativeChild!.kill('SIGTERM'); await nativeExited; }
         if (alreadyAbsent) {
           // A never-ready launch need not publish its runner tuple. A READY
@@ -160,6 +175,7 @@ describe.skipIf(process.platform !== 'linux')('offline Stop through physical exi
             metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState });
         }
         const stop = createStopSession({ trackedSessionsByKey: sessions, areTrackedRunnersExited: observeExit,
+          onChildExited: onExit,
           waitForTrackedRunnersExit: async input => await observeExit(input, onExit)
             && input.runners.every(({ trackingKey }) => !sessions.has(trackingKey)),
           retireAbsentTerminalControlServiceability: ({ stoppedAt }) =>
@@ -177,7 +193,26 @@ describe.skipIf(process.platform !== 'linux')('offline Stop through physical exi
           // Refuse OS effect authority for the live-child sensitivity vector.
           retireUpstreamAuthorityBeforeProcessStop: wiring === 'live-child' ? async () => false : undefined });
         const result = StopSessionResultSchema.parse(await stop(sessionId));
-        if (alreadyAbsent) {
+        if (hosted) {
+          expect(result).toEqual({ status: 'stopped' });
+          expect(sessions.size).toBe(0);
+          expect((await readProcessIdentityByPid(pid))?.processStartTimeMs).toBe(identity.processStartTimeMs);
+          expect(await readSessionMarker(trackingKey)).toMatchObject({ happySessionId: sessionId });
+          expect(terminalClosed).toBe(false);
+          const restartedSessions = new Map();
+          const recovered = await reattachTrackedSessionsFromMarkers({ trackedSessionsByKey: restartedSessions });
+          expect(restartedSessions.size).toBe(0);
+          expect(recovered.orphanedDeadDaemonSessions).toEqual(await readOrphanedDeadPlainRunnerMarkers());
+          expect(recovered.orphanedDeadDaemonSessions).toEqual([expect.objectContaining({ sessionId, trackingKey })]);
+          online = true;
+          expect(await publishOrphanedStartupSessionEnds({ serverId: configuration.activeServerId, apiMachine: machine,
+            orphanedDeadDaemonSessions: recovered.orphanedDeadDaemonSessions,
+            retireTerminalControlServiceability: marker => retireOrphanedTerminalControlServiceability({ marker, credentials }),
+          })).toEqual([]);
+          expect(terminalClosed).toBe(true);
+          expect(retired).toBe(true);
+          expect(await readSessionMarker(trackingKey)).toBeNull();
+        } else if (alreadyAbsent) {
           expect(result).toEqual({ status: 'stopped' });
           expect(retirementResult).toBe('retired');
           expect(retired).toBe(true);

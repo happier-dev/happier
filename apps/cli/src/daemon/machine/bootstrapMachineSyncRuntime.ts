@@ -2711,8 +2711,8 @@ export async function bootstrapMachineSyncRuntime(
           const markers = await readOrphanedDeadPlainRunnerMarkers();
           const tracked = new Set([...params.readStartingTrackedSessions?.() ?? []].map(session => session.trackingKey));
           discovered = markers.filter(marker => !tracked.has(marker.trackingKey));
-          const knownPids = new Set(pendingOrphanedSessions.map(marker => marker.pid));
-          pendingOrphanedSessions = [...pendingOrphanedSessions, ...discovered.filter(marker => !knownPids.has(marker.pid))];
+          const knownKeys = new Set(pendingOrphanedSessions.map(marker => marker.trackingKey));
+          pendingOrphanedSessions = [...pendingOrphanedSessions, ...discovered.filter(marker => !knownKeys.has(marker.trackingKey))];
         }
         if (params.credentials) {
           await reconcileDaemonSessionStarting({

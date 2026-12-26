@@ -219,9 +219,12 @@ async function stopSessionViaMarkersBestEffort(params: Readonly<{
   expectedTerminalAttachmentId?: string;
 }>): Promise<StopSessionResult> {
   const { sessionId } = params;
-  const markers = (await listSessionMarkers()).filter((marker) => marker.happySessionId === sessionId);
+  const sessionMarkers = (await listSessionMarkers()).filter((marker) => marker.happySessionId === sessionId);
+  const markers = sessionMarkers.filter(marker => !marker.hostedCommandEnded);
   if (markers.length === 0) {
-    return { status: 'not_found' };
+    // An ended hosted command leaves a Home publication obligation, and no
+    // process for marker-based Stop to signal on behalf of this Session.
+    return sessionMarkers.length > 0 && !params.expectedTerminalAttachmentId ? { status: 'stopped' } : { status: 'not_found' };
   }
   const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({
     path: configuration.deviceLocalSecretKeyFile,
@@ -324,7 +327,7 @@ async function cleanupStoppedSessionMarkersBestEffort(sessionId: string): Promis
   const markers = await listSessionMarkers();
   await Promise.all(
     markers
-      .filter((marker) => marker.happySessionId === sessionId)
+      .filter((marker) => marker.happySessionId === sessionId && !marker.hostedCommandEnded)
       .map((marker) => removeSessionMarkerIfOwned({ trackingKey: marker.trackingKey, happySessionId: marker.happySessionId,
         processStartTimeMs: marker.processStartTimeMs, processCommandHash: marker.processCommandHash,
       }).catch((error: unknown) => {

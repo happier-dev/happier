@@ -50,7 +50,7 @@ describe('publishOrphanedStartupSessionEnds', () => {
     expect({ effects, retained }).toEqual({ effects: [], retained: [marker] });
   });
 
-  it('awaits exact terminal staging before releasing the orphan marker', async () => {
+  it.each([undefined, true] as const)('awaits exact terminal staging before releasing the orphan marker (hosted end=%s)', async hostedCommandEnded => {
     const calls: string[] = [];
     const apiMachine = {
       enqueueDaemonTerminalExactTurnEnd: vi.fn(async () => { calls.push('persisted'); }),
@@ -78,6 +78,7 @@ describe('publishOrphanedStartupSessionEnds', () => {
         trackingKey: legacyPidSessionTrackingKey(6480),
         pid: 6480,
         activeTurnId: 'turn-exact-1',
+        ...(hostedCommandEnded ? { hostedCommandEnded } : {}),
       }],
       now: () => 123456789,
       removeSessionMarkerFn,
@@ -87,8 +88,9 @@ describe('publishOrphanedStartupSessionEnds', () => {
       v: 1,
       sessionId: 'sess-orphaned-6480',
       mutationId: expect.stringMatching(/^daemon-observed-exit:/),
-      action: 'fail',
-      issue: expect.objectContaining({ code: 'session_host_lost' }),
+      ...(hostedCommandEnded ? { action: 'end_session' } : {
+        action: 'fail', issue: expect.objectContaining({ code: 'session_host_lost' }),
+      }),
       turnId: 'turn-exact-1',
       observedAt: 123456789,
     });

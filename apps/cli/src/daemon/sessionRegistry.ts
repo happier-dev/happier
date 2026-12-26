@@ -122,6 +122,9 @@ const DaemonSessionMarkerSchema = lazyZodSchema(() => z.object({
   processCommandHash: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
   // Canonical OS process-generation witness paired with the PID.
   processStartTimeMs: z.optional(z.number().check(z.int(), z.nonnegative())),
+  // The shared process can outlive this Session's command. Retain its exact
+  // exit proof while this marker still owes Home publication.
+  hostedCommandEnded: z.optional(z.literal(true)),
   // 0.2 predecessor marker witness. Read for adoption safety; new writes use
   // processStartTimeMs from the current process-identity owner.
   processInstanceFingerprint: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
@@ -325,7 +328,7 @@ export async function listStoppedScopedSessions(): Promise<StoppedScopedSession[
   const { kept, markers } = await readKeptScopedSessions();
   const running = new Set<string>();
   for (const marker of markers) {
-    if ((await verifySessionMarkerProcessLiveness(marker)).status !== 'verified_stopped') running.add(marker.happySessionId);
+    if (!marker.hostedCommandEnded && (await verifySessionMarkerProcessLiveness(marker)).status !== 'verified_stopped') running.add(marker.happySessionId);
   }
   return [...kept.values()].filter(({ sessionId }) => !running.has(sessionId));
 }
@@ -407,7 +410,8 @@ export async function readRequesterSessionPlacement(sessionId: string, accountId
   const requiresManagedTarget = !record.respawn || record.respawn.managedTargetPlacement !== undefined;
   const ownSessionRunsAsMember = !requiresManagedTarget && memberRequester
     && matchesSessionMemberPlacement(marker ? projectSessionMemberPlacement(marker) : stopped?.memberPlacement, memberRequester);
-  return { requiresManagedTarget, running: marker !== undefined, ...(ownSessionRunsAsMember ? { ownSessionRunsAsMember: true } : {}) };
+  return { requiresManagedTarget, running: marker !== undefined && !marker.hostedCommandEnded,
+    ...(ownSessionRunsAsMember ? { ownSessionRunsAsMember: true } : {}) };
 }
 
 async function readLatestSessionMarker(sessionId: string): Promise<DaemonSessionMarker | undefined> {
@@ -1498,7 +1502,7 @@ export async function promoteSessionMarkerPid(
   });
 }
 
-type SessionMarkerRead = Readonly<{ marker: DaemonSessionMarker; path: string }>;
+type SessionMarkerRead = Readonly<{ marker: DaemonSessionMarker; path: string; stored: Record<string, unknown> }>;
 
 async function readSessionMarkerWithPath(trackingKey: SessionTrackingKey,
   scope: SessionMarkerReadScope = configuration,
@@ -1506,10 +1510,10 @@ async function readSessionMarkerWithPath(trackingKey: SessionTrackingKey,
   for (const dir of daemonSessionMarkerDirs(scope)) {
     const filePath = join(dir, sessionMarkerFileName(trackingKey));
     try {
-      const raw = await readFile(filePath, 'utf-8');
-      const parsed = DaemonSessionMarkerStoredReadSchema.safeParse(JSON.parse(raw));
+      const stored = JSON.parse(await readFile(filePath, 'utf-8')) as Record<string, unknown>;
+      const parsed = DaemonSessionMarkerStoredReadSchema.safeParse(stored);
       if (parsed.success && parsed.data.happyHomeDir === scope.happyHomeDir) {
-        return { marker: withTrackingKey(parsed.data, trackingKey), path: filePath };
+        return { marker: withTrackingKey(parsed.data, trackingKey), path: filePath, stored };
       }
     } catch (e) {
       const err = e as NodeJS.ErrnoException;
@@ -1526,6 +1530,18 @@ export async function readSessionMarker(
   scope: SessionMarkerReadScope = configuration,
 ): Promise<DaemonSessionMarker | null> {
   return (await readSessionMarkerWithPath(trackingKey, scope))?.marker ?? null;
+}
+
+export async function retainHostedCommandEnd(marker: DaemonSessionMarker): Promise<DaemonSessionMarker | null> {
+  return await runWithSessionMarkerMutationLock(marker.trackingKey, async () => {
+    const read = await readSessionMarkerWithPath(marker.trackingKey);
+    if (!read || read.marker.pid !== marker.pid || read.marker.startedBy !== marker.startedBy
+        || read.marker.happySessionId !== marker.happySessionId
+        || read.marker.processStartTimeMs !== marker.processStartTimeMs) return null;
+    if (read.marker.hostedCommandEnded) return read.marker;
+    await writeJsonAtomic(read.path, { ...read.stored, hostedCommandEnded: true });
+    return { ...read.marker, hostedCommandEnded: true };
+  });
 }
 
 export async function markSessionMarkerConnectedServiceRestartIntent(params: Readonly<{

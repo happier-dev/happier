@@ -85,7 +85,7 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
           pid: marker.pid,
           ...(marker.activeTurnId ? { activeTurnId: marker.activeTurnId } : {}),
         },
-        hostLost: true,
+        hostLost: !marker.hostedCommandEnded,
         observedAt: now(),
         enqueueExactTurnEnd: (mutation) => params.apiMachine.enqueueDaemonTerminalExactTurnEnd(mutation),
         releaseMarkerEvidence: async ({ turnId }) => {
