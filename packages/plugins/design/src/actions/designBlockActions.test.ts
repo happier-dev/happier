@@ -458,6 +458,73 @@ it('publishes an edited placement back into its block, and other placements take
     expect(target.tree.nodes[target.rootId]).toMatchObject({ styles: { left: '400px', background: 'navy' } });
 });
 
+it.each(['updated placement', 'copied template'])('reopens the %s with the original picture available for Reset and Undo', async (journey) => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } = await import('../artifacts/designParameters.js');
+    const original = image;
+    const override = createDesignPackageAssetV1('image/png', Uint8Array.of(...image.bytes, 13, 10, 26, 10, 2));
+    const updated = createDesignPackageAssetV1('image/png', Uint8Array.of(...image.bytes, 3));
+    const publish = async (picture: typeof image) => {
+        const source = makeWork('<article><img data-design-param="hero" alt="Hero"><h2 data-design-param="headline">Default</h2></article>', picture.assetId);
+        source.parameters = [{ kind: 'image', key: 'hero', label: 'Hero' }, { kind: 'text', key: 'headline', label: 'Headline' }];
+        seed('source', source, encodeDesignPackageV1({ snapshot: JSON.stringify(source), assets: [picture] }));
+        await invoke(ids.put, { ref: ref('system'), expectedRevision: rows.get('system')!.revision, blockId: 'hero', title: 'Hero',
+            fromWork: { ref: ref('source'), frameId: 'frame', nodeId: source.frames.frame!.layerTree.roots[0]! } });
+    };
+    const edit = (id: string, frameId: string, operations: Parameters<typeof editDesignWorkLayers>[2], mutationId: string,
+        upload?: { mime: 'image/png'; data: string }) =>
+        designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref(id), expectedRevision: rows.get(id)!.revision, frameId,
+            expectedFrameRevision: readWork(id).frames[frameId]!.frameRevision, operations: [...operations], mutationId,
+            ...(upload ? { image: upload } : {}) }, context);
+    await publish(original);
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        frameId: 'frame', systemRef: ref('system'), blockId: 'hero' });
+    const first = readWork('target');
+    const rootId = first.frames.frame!.layerTree.roots[1]!;
+    const hero = first.parameters!.find(field => field.kind === 'image')!.key;
+    const headline = first.parameters!.find(field => field.kind === 'text')!.key;
+    const upload = { mime: 'image/png' as const, data: Buffer.from(override.bytes).toString('base64') };
+    await edit('target', 'frame', [
+        ...planDesignPlacementParameterEdit(first, 'frame', rootId, hero, { kind: 'base64', ...upload }).operations,
+        ...planDesignPlacementParameterEdit(first, 'frame', rootId, headline, 'Custom headline').operations,
+    ], 'local-edits', upload);
+
+    let id = 'target';
+    let frameId = 'frame';
+    let expected = updated;
+    if (journey === 'updated placement') {
+        await publish(updated);
+        await invoke(ids.refresh, { ref: ref(id), expectedRevision: rows.get(id)!.revision,
+            frameId, nodeId: rootId, systemRef: ref('system') });
+    } else {
+        expected = original;
+        id = 'empty';
+        seed(id, { ...makeWork('<p>Before</p>'), roots: [], nodes: {}, frames: {} });
+        const copied = await designActions[DESIGN_ACTION_IDS.frame].run({ ref: ref(id), expectedRevision: revision,
+            fromWork: { ref: ref('target') } }, context) as { frameIds: string[] };
+        frameId = copied.frameIds[0]!;
+    }
+
+    rows.delete('system');
+    const reopened = readWork(id);
+    const { freezePublishedDesignTemplateV1 } = await import('../artifacts/publishedDesignContentV1.js');
+    const frozen = decodeDesignPackageV1(freezePublishedDesignTemplateV1(reopened, decodeDesignPackageV1(rows.get(id)!.bytes!)));
+    expect([...frozen.assets.keys()]).toEqual([override.assetId]);
+    const assertPicture = (picture: typeof image) => {
+        const frame = readWork(id).frames[frameId]!;
+        expect(Object.values(frame.layerTree.nodes)).toEqual(expect.arrayContaining([
+            expect.objectContaining({ tag: 'img', assetId: picture.assetId }), { kind: 'text', text: 'Custom headline' },
+        ]));
+        expect(decodeDesignPackageV1(rows.get(id)!.bytes!).assets.get(picture.assetId)?.bytes).toEqual(picture.bytes);
+    };
+    assertPicture(override);
+    const { operations } = planDesignPlacementParameterReset(reopened, frameId, reopened.frames[frameId]!.layerTree.roots[1]!, hero);
+    const reset = await edit(id, frameId, operations, 'reset-hero') as { result: { inverse: Parameters<typeof editDesignWorkLayers>[2] } };
+    assertPicture(expected);
+    await edit(id, frameId, reset.result.inverse, 'undo-reset-hero');
+    assertPicture(override);
+});
+
 it('refreshes a placement, restores it with the inverse, and deletes the library block', async () => {
     const { rows, seed, invoke, readWork } = setup();
     seed('second', makeWork('<p>Before</p>'));

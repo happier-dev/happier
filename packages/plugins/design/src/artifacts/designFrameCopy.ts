@@ -4,7 +4,7 @@
  */
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
-import { designBlockParameterKey } from './designBlocks.js';
+import { designBlockParameterKey, designPlacementResetAssetIds } from './designBlocks.js';
 import { projectDesignFrameHandoff } from './designExport.js';
 import { collectDesignFontFaces } from './designFontClosure.js';
 import { DESIGN_TARGET_ATTRIBUTE } from './designMarkup.js';
@@ -101,6 +101,7 @@ export function copyDesignFrames(
             const declared = key === undefined ? undefined : sourceParameters.get(key);
             if (declared && parameters.get(declared.key)?.kind !== declared.kind) delete layer.attributes['data-design-param'];
         }
+        for (const id of designPlacementResetAssetIds(frame.layerTree)) assetIds.add(id);
         work.frames[frameId] = {
             ...frame, frameId, frameRevision: input.frameRevision,
             ...(viewport ? { viewportId: addViewport(viewport) } : {}),

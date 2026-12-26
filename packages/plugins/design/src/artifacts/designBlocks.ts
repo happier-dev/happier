@@ -168,6 +168,20 @@ export function readDesignBlockBaseline(root: DesignLayerV1) {
     catch { return undefined; }
 }
 
+/** Pictures that a placed field can restore even when its current picture is different. */
+export function* designPlacementResetAssetIds(tree: DesignLayerTreeV1) {
+    for (const root of Object.values(tree.nodes)) {
+        const baseline = readDesignBlockBaseline(root);
+        if (!baseline) continue;
+        for (const [id, original] of Object.entries(baseline.tree.nodes)) {
+            if (original.kind !== 'element' || original.tag !== 'img' || original.assetId === undefined) continue;
+            const key = designBlockParameterKey(original);
+            const current = tree.nodes[id];
+            if (key !== undefined && current?.kind === 'element' && designBlockParameterKey(current) === key) yield original.assetId;
+        }
+    }
+}
+
 /**
  * A placed copy, turned back into its block's own content so it can be saved there again: the block's layer ids and
  * parameter keys instead of this placement's, no library link, and the block's position rather than this copy's.

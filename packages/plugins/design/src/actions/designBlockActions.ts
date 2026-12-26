@@ -4,7 +4,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { collectDesignBlockLayer, designBlockParameters, detachDesignBlockInstance, placeDesignBlock, readDesignBlockProvenance, refreshDesignBlockInstance, releaseDesignBlockInstance, selectDesignBlockParameters } from '../artifacts/designBlocks.js';
+import { designPlacementResetAssetIds, collectDesignBlockLayer, designBlockParameters, detachDesignBlockInstance, placeDesignBlock, readDesignBlockProvenance, refreshDesignBlockInstance, releaseDesignBlockInstance, selectDesignBlockParameters } from '../artifacts/designBlocks.js';
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { designId, DesignLayerTreeV1Schema, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
 import { DesignParameterKeyV1Schema } from '../artifacts/designParameterSchema.js';
@@ -183,7 +183,7 @@ function prepareEditedWork(existingMedia: Parameters<typeof prepareDesignWorkMed
     const missing = new Set<string>();
     const inserted = operations.filter(edit => edit.op === 'insert_layers');
     for (const { layerTree } of inserted) {
-        for (const id of designBlockAssetIds(layerTree)) {
+        for (const id of [...designBlockAssetIds(layerTree), ...designPlacementResetAssetIds(layerTree)]) {
             if (!installed.has(id)) missing.add(id);
         }
     }
