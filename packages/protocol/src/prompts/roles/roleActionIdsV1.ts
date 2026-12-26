@@ -1,7 +1,8 @@
 export const ROLE_CREATE_ACTION_ID_V1 = 'roles.create';
+export const SESSION_ROLE_SET_ACTION_ID_V1 = 'session.role.set';
 
 export const ROLE_ACTION_IDS_V1 = [
-  'session.role.set',
+  SESSION_ROLE_SET_ACTION_ID_V1,
   'session.roles.override.set', 'session.roles.override.clear',
   'session.roles.add', 'session.roles.remove',
   'session.notes.set', 'session.roles.apply_to_reports',

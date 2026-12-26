@@ -239,7 +239,7 @@ export async function cmdSessionActionsExecute(
     const candidates = readFailureCandidates(actionRes.details);
     const isAmbiguousSpawn = hasSpawnNonce(actionRes.details);
     const failure = { ...actionRes, errorMessage: actionRes.error, ...(candidates ? { candidates } : {}) };
-    const projected = projectCliActionFailure(failure);
+    const projected = projectCliActionFailure(failure, undefined, { actionId });
     if (json) {
       await printJsonEnvelope({
         ok: false,

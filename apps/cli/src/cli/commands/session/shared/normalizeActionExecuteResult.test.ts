@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
@@ -56,6 +57,17 @@ it('names the refused Crew row Preset and suggests choosing another setup', () =
   expect(rendered).toContain('Release checks');
   expect(rendered).toContain('Choose another setup');
   expect(projectCliActionFailure(failure)).toMatchObject({ code: failure.errorCode, details: failure.details });
+});
+
+it('tells someone choosing a Role in a running Session how to use a later Role', () => {
+  const errorCode = 'role_target_unavailable';
+  const options = { actionId: SESSION_ROLE_SET_ACTION_ID_V1 };
+  const failure = normalizeActionExecuteResult({ ok: false, errorCode, error: errorCode }, options);
+  if (failure.ok) throw new Error('Expected a refusal');
+  expect(projectCliActionFailure(failure, undefined, options)).toMatchObject({
+    code: errorCode,
+    message: expect.stringMatching(/saved.*after.*start a new Session/i),
+  });
 });
 
 it.each([

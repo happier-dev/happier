@@ -16,6 +16,7 @@ import { ActionInputIssueSchema } from '@happier-dev/protocol/actions/executor/a
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE } from '@happier-dev/protocol/machines/machineAccessV1';
+import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describeKeyHandoffRefusal } from '@/cli/actions/teamArtifactCustodyText';
 import { configuration } from '@/configuration';
@@ -104,7 +105,9 @@ export function resolveActionFailureMessage(
   if (errorCode === 'session_model_not_saved') return 'The Session uses this model until it ends, but the choice isn’t saved. Only the owner of the Session can save it.';
   if (errorCode === 'session_role_not_saved') return 'Could not save the Role of this Session. Only its owner can, from the app or their own terminal.';
   if (errorCode === 'role_target_unavailable' && (!message || message === errorCode)) {
-    return 'The selected Role is no longer available. Choose another Role before starting.';
+    return options?.actionId === SESSION_ROLE_SET_ACTION_ID_V1
+      ? 'If you saved this Role after the Session began, start a new Session or choose another Role.'
+      : 'The selected Role is no longer available. Choose another Role before starting.';
   }
   if (errorCode === 'role_runs_as_mismatch' && (!message || message === errorCode)) {
     return 'This Role runs as a Session, so it can’t take a background task. Start a Session with it, or choose another Role.';
