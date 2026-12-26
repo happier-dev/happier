@@ -93,7 +93,10 @@ export async function prepareScmApproval({ deps, spec, input, context }: Readonl
     if (discarded.length && read.errorCode === SCM_OPERATION_ERROR_CODES.INVALID_PATH) {
       return refuseInWords(read.errorCode, 'Not every one of these files is in a folder you may change, so nothing was discarded.');
     }
-    return spoken ? read : null;
+    if (spoken) return read;
+    // A caller that may commit isn't always allowed to read first. The request itself still names its folder.
+    const folder = typeof operands.cwd === 'string' && /[\\/]/u.test(operands.cwd) ? checkoutName(operands.cwd) : null;
+    return folder && read.errorCode !== SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY ? { input, repository: { name: folder, branch: null } } : null;
   }
   const { snapshot, name } = read;
   const { head, upstream } = snapshot.branch;

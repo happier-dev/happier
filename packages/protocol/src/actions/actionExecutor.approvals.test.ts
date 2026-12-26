@@ -1684,6 +1684,23 @@ describe('createActionExecutor (approvals)', () => {
     }
   });
 
+  it.each([
+    ['names the request\u2019s own folder when the repository may not be read', { cwd: '/home/ada/field-guide' }, 'child_not_derived', { name: 'field-guide', branch: null }],
+    ['names nothing when the request has no folder of its own', { cwd: '.' }, 'child_not_derived', undefined],
+    ['names nothing when the folder is not a repository', { cwd: '/home/ada/field-guide' }, 'NOT_REPOSITORY', undefined],
+  ])('asks about a commit from the CLI and %s', async (_case, place, errorCode, scmRepository) => {
+    const actionId = 'scm.commit.create';
+    const asked: ApprovalRequest[] = [];
+    const executor = createExecutor({
+      approvalsCreate: async ({ request }) => { asked.push(request); return { artifactId: 'commit' }; },
+      scmActionExecute: async () => ({ ok: false, errorCode, error: errorCode }),
+    });
+    expect(await executor.execute(actionId, { ...place, message: 'Add a page', scope: { kind: 'all-pending' } }, { surface: 'cli', authority: 'account_automation',
+      serverId: 'server-1', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }) }))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect((asked[0]!.preview as { scmRepository?: unknown }).scmRepository).toEqual(scmRepository);
+  });
+
   it('approves a guest\u2019s commit after their turn with the name of the message that asked, and keeps no name in the Ask', async () => {
     const actionId = 'scm.commit.create';
     const input = { cwd: '/work', message: 'Guest change', scope: { kind: 'all-pending' as const } };
