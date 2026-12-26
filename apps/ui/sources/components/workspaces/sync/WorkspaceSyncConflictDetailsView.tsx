@@ -520,7 +520,8 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
             });
             if (!isCurrentRequest()) return;
             setOutcome(result);
-            refresh();
+            // Keep the reviewed comparison after a refusal. Inspect current versions can replace it.
+            if (result.endpoints.some((endpoint) => endpoint.status !== 'failed') || result.preserved?.length) refresh();
         } catch (error: unknown) {
             if (!isCurrentRequest()) return;
             const code = readWorkspaceSyncErrorCode(error);
@@ -732,9 +733,17 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                         </>
                     ) : null}
                     {visibleOutcome ? <View accessibilityLiveRegion="polite"><ItemGroup title={t('workspaceSync.review.result')}>
-                                {visibleOutcome.endpoints.map((endpoint) => <Item key={endpoint.workspaceRefId}
-                                    title={endpointLabel(endpoint.workspaceRefId)}
-                                    subtitle={[resultLabel(endpoint.status), 'errorCode' in endpoint ? endpoint.errorCode : null].filter(Boolean).join(' · ')} mode="info" />)}
+                                {visibleOutcome.endpoints.map((endpoint) => {
+                                    const failure = 'errorCode' in endpoint ? presentWorkspaceSyncFailure({ code: endpoint.errorCode }) : null;
+                                    return <React.Fragment key={endpoint.workspaceRefId}>
+                                        <Item title={endpointLabel(endpoint.workspaceRefId)} subtitle={resultLabel(endpoint.status)} mode="info" />
+                                        {failure ? <ConflictFailureNotice failure={{
+                                            ...failure,
+                                            message: failure.code === 'workspace_copy_not_owned'
+                                                ? t('workspaceSync.error.requesterAccessUnavailable') : failure.message,
+                                        }} testID={`workspace-sync-conflict-endpoint-${endpoint.workspaceRefId}-technical-details`} /> : null}
+                                    </React.Fragment>;
+                                })}
                                 {visibleOutcome.endpoints.flatMap((endpoint) => endpoint.status === 'recovery_needed' ? [
                                     <WorkspaceSyncRecoveryLocation key={`recovery:${endpoint.workspaceRefId}`}
                                         serverId={currentServerId}

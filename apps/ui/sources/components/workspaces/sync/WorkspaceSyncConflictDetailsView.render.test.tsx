@@ -499,6 +499,47 @@ describe('workspace conflict comparison', () => {
         await screen.unmount();
     });
 
+    it('keeps the reviewed comparison and explains a destination refusal after access is lowered', async () => {
+        let accessLowered = false;
+        machineRpc.mockImplementation(async (input: { method: string; payload: { path?: string; preview?: { workspaceRefId: string } } }) => {
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture([]);
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) {
+                return { status: 'page', relationshipId: 'link-1', totalCount: 1, nextCursor: null, conflicts: [conflict('first.txt')] };
+            }
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT) {
+                const reviewed = inspection(input.payload.path ?? 'first.txt', input.payload.preview?.workspaceRefId);
+                if (!accessLowered) return reviewed;
+                return { ...reviewed, endpoints: [reviewed.endpoints[0], { workspaceRefId: 'spoke',
+                    outcome: 'revoked', selections: [] }], versions: reviewed.versions.slice(0, 1), coverage: { complete: false } };
+            }
+            if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE && accessLowered) {
+                return { endpoints: [{ workspaceRefId: 'spoke', status: 'failed', errorCode: 'workspace_copy_not_owned' }] };
+            }
+            throw new Error(`Unexpected RPC ${input.method}`);
+        });
+        const screen = await renderScreen(<WorkspaceSyncConflictDetailsView resource={{
+            kind: 'workspaceSyncConflicts', hubWorkspaceRefId: 'hub', workspaceRefId: 'spoke',
+            controllerMachineId: 'machine-a', serverId: workspace.serverId, initialPath: 'first.txt',
+        }} />);
+        const useVersion = () => screen.find((node) => node.props.title === 'workspaceSync.review.useNamedVersion');
+        await vi.waitFor(() => {
+            expect(useVersion().props.disabled).toBe(false);
+            expect(screen.getTextContent()).toContain('one');
+            expect(screen.getTextContent()).toContain('two');
+        });
+        accessLowered = true;
+        confirmResolution.mockResolvedValueOnce(true);
+        await pressTestInstanceAsync(useVersion(), 'submit reviewed version');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('workspaceSync.review.result'));
+        const text = screen.getTextContent();
+        expect.soft(text).toContain('workspaceSync.error.requesterAccessUnavailable');
+        expect.soft(text).not.toContain('workspace_copy_not_owned');
+        expect.soft(text).toContain('one');
+        expect.soft(text).toContain('two');
+        expect(screen.find((node) => node.props.title === 'workspaceSync.review.inspectCurrentVersions')).toBeDefined();
+        await screen.unmount();
+    });
+
     it('keeps a failed review visible until an explicit successful reinspection permits a new choice', async () => {
         let holdReinspection = false;
         const reinspectionCompletion: { current?: (value: unknown) => void } = {};
