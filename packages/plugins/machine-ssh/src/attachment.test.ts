@@ -212,6 +212,17 @@ describe('SSH inspect and exec stderr contracts', () => {
             reason: 'provider_unavailable',
         });
 
+        for (const [stderr, code] of [
+            ['guest@offline-ssh: Permission denied (publickey,password).\n', 'ssh_password_authentication_failed'],
+            ['WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.\n', 'ssh_host_key_changed'],
+            ['Host key verification failed.\n', 'ssh_host_key_unverified'],
+        ]) {
+            await expect(handlers.get('inspect')!({ resource: { remoteHostId: 'offline-ssh' } }, makeContext(async () => ({
+                termination: { observed: { kind: 'exit', exitCode: 255 }, requestedBy: { kind: 'none' } },
+                stdout: Buffer.alloc(0), stderr: Buffer.from(stderr), stdoutTruncated: false, stderrTruncated: false,
+            })))).rejects.toMatchObject({ code });
+        }
+
         const timedOut = MachineProvisionerObservationV1Schema.parse(await handlers.get('inspect')!({ resource: { remoteHostId: 'offline-ssh' } }, makeContext(async () => ({
             termination: { observed: { kind: 'signal', signal: 'SIGKILL' }, requestedBy: { kind: 'timeout' } },
             stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), stdoutTruncated: false, stderrTruncated: false,

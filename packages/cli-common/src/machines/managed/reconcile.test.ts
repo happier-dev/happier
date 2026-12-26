@@ -200,6 +200,24 @@ function boundary(initial: ManagedMachineFullV1 = machine) {
 }
 
 describe('portable managed reconciliation', () => {
+    it('reports an unavailable observation for passive SSH sign-in refusal and surfaces it on Check now', async () => {
+        const enrolled = ManagedMachineFullV1Schema.parse({ ...machine, allocation: 'bound', resource, enrolledMachineId: 'guest',
+            observation: { observedAt: 1, availability: 'present', power: 'running' } });
+        const run = boundary(enrolled);
+        const refusal = new ManagedMachineControllerError('ssh_password_authentication_failed');
+        const input = {
+            ...run.input, action: 'machines.managed.inspect' as const, provisioner,
+            createNative: () => ({ ...run.input.createNative(run.read, () => undefined), invoke: async () => { throw refusal; } }),
+        };
+        await expect(reconcileManagedMachine(input)).rejects.toBe(refusal);
+        expect(run.read().observation?.power).toBe('running');
+        const observed = await reconcileManagedMachine({ ...input, observationOnly: true });
+        expect(observed.observation).toMatchObject({
+            availability: 'unavailable', power: 'unknown', reason: 'provider_unavailable', billing: provisioner.billing,
+        });
+        expect(observed.enrolledMachineId).toBe('guest');
+    });
+
     it.each(['native', 'ssh'] as const)('hands the scoped registration to %s bootstrap only', async kind => {
         const credentialRef = { kind: 'shared_resource', resourceId: 'bootstrap-key' } as const;
         const run = boundary({ ...machine, allocation: 'bound', resource,

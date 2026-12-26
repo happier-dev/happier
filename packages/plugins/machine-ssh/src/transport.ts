@@ -346,6 +346,7 @@ export async function inspectSsh(value: ReturnType<typeof ROLE_SCHEMAS.resourceI
                 result = await runOpenSshExecutable(context, executable, invocation, { timeoutMs: SSH_INSPECT_TIMEOUT_MS });
             }
             context.signal.throwIfAborted();
+            if (isOpenSshFailure(result.termination)) throwOpenSshSignInFailure(result, connection);
             if (result.termination.requestedBy.kind === 'none' && result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0) {
                 return { observedAt: context.invokedAtMs, availability: 'present', power: 'running', storage: 'unknown', billing: binding.billing };
             }

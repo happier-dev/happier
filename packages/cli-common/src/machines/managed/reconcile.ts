@@ -10,6 +10,7 @@ import { buildManagedConfigurationFactsV1, type ManagedConfigurationFactsV1 } fr
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { readSshCommandFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
 import type { ManagedNativeBootstrapIO } from '../../systemTasks/kinds/managedMachineEnrollment.js';
 import { createManagedNativeBootstrapIO } from './nativeBootstrap.js';
@@ -384,7 +385,14 @@ export async function inspectManagedMachine(input: Pick<ManagedMachineReconcilia
     if (!machine.resource) return machine;
     if (machine.submittedNativeEffect && !input.observationOnly) return await reconcileManagedBoundNativeIntent({ ...input, provisioner, resource: machine.resource,
         outstanding: machine.submittedNativeEffect });
-    const observation = ProviderObservationV1Schema.parse(await input.invoke('inspect', { resource: machine.resource.value }));
+    let observation: ProviderObservationV1;
+    try {
+        observation = ProviderObservationV1Schema.parse(await input.invoke('inspect', { resource: machine.resource.value }));
+    } catch (error) {
+        if (!input.observationOnly || !(error instanceof ManagedMachineControllerError) || !readSshCommandFailure(error.code)) throw error;
+        input.signal?.throwIfAborted();
+        observation = { observedAt: Date.now(), availability: 'unavailable', power: 'unknown', billing: provisioner?.billing, reason: 'provider_unavailable' };
+    }
     if (machine.enrolledMachineId && machine.observation?.reason?.startsWith('bootstrap.')
         && (!readManagedBootstrapRetryRefusalV1(machine.observation) || observation.power === 'running')
         && observation.availability === 'present' && !hasUnverifiedSshService(machine, provisioner)
