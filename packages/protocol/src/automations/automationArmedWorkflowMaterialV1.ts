@@ -43,6 +43,7 @@ import { ArmedWorkflowCopyV1Schema, listWorkflowActionIdsV1, type ArmedWorkflowV
 import { RequesterRolesV1Schema, type RequesterRolesV1 } from '../prompts/roles/requesterRolesV1.js';
 import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
 import type { HandedOverRunSignInsV1 } from './automationRunSignInsV1.js';
+import { RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../workflows/workflowRunSignInsV1.js';
 import { commitArmedActionsV1 } from './armedActionCommitmentV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1 } from './automationAccountCurrentnessV1.js';
@@ -161,7 +162,7 @@ export type KeptWorkflowSessionV1 = z.infer<typeof KeptWorkflowSessionV1Schema>;
 /**
  * The same start, kept on somebody else's computer the person has Full access to, for one schedule. That computer
  * can't open the person's Library, so the Workflow goes along, and so do the AI accounts its steps sign in with.
- * No Preset does.
+ * Its steps use only the Session Presets the person's device resolved at Save.
  */
 export const RetainedArmedWorkflowV1Schema = lazyZodSchema(() => {
   const { scopedPreset: _scopedPreset, hostedWakeCredential: _hostedWakeCredential, ...kept } = ArmedWorkflowRunMaterialV1Schema.shape;
@@ -170,6 +171,7 @@ export const RetainedArmedWorkflowV1Schema = lazyZodSchema(() => {
     workflowCopy: ArmedWorkflowCopyV1Schema,
     /** The accounts themselves, as the person's device read them when it saved this: nobody can hand them over when a start is due. */
     signIns: z.optional(WorkflowRunSignInsV1Schema),
+    launchProfiles: z.optional(z.array(RestrictedStartLaunchProfileV1Schema)),
     /** The Session the schedule belongs to. */
     session: z.optional(KeptWorkflowSessionV1Schema),
     /** Other Sessions its steps name. */
@@ -218,6 +220,7 @@ export type KeptWorkflowStartV1 = Readonly<{
   roles?: RequesterRolesV1;
   /** The accounts its steps sign in with and the own Agents they use, as they are now. */
   signIns?: WorkflowRunSignInsV1;
+  launchProfiles?: readonly RestrictedStartLaunchProfileV1[];
   /** Set when the schedule belongs to this Session. */
   session?: KeptWorkflowSessionV1;
   /** Other Sessions of the person on that computer that its steps name. */
@@ -225,9 +228,10 @@ export type KeptWorkflowStartV1 = Readonly<{
 }>;
 
 /** Reads, as the person, the accounts and own Agents a start's steps use, and which version of each that is. */
-export type ReadKeptWorkflowSignInsV1 = (start: Readonly<{ definition: KeptWorkflowStartV1['content'] } & Pick<KeptWorkflowStartV1, 'workflowCopy' | 'roles'>>) =>
-  Promise<Readonly<{ signIns?: WorkflowRunSignInsV1; accounts: NonNullable<ArmedWorkflowVersionsV1['accounts']>;
-    ownAgents?: ArmedWorkflowVersionsV1['ownAgents'] }>>;
+export type ReadKeptWorkflowSignInsV1 = (start: Readonly<{ definition: KeptWorkflowStartV1['content'] } & Pick<KeptWorkflowStartV1, 'workflowCopy' | 'roles'>>,
+  renewal: boolean) => Promise<Readonly<{ signIns?: WorkflowRunSignInsV1; accounts: NonNullable<ArmedWorkflowVersionsV1['accounts']>;
+    ownAgents?: ArmedWorkflowVersionsV1['ownAgents']; launchPresets?: ArmedWorkflowVersionsV1['launchPresets'];
+    launchProfiles?: KeptWorkflowStartV1['launchProfiles'] }>>;
 
 /** Adds what only the person's own sign-in can read, and seals it for that one computer. */
 export async function sealKeptWorkflowStartV1(input: Readonly<{
@@ -240,7 +244,7 @@ export async function sealKeptWorkflowStartV1(input: Readonly<{
   armingGrantId: string;
   randomBytes: (length: number) => Uint8Array;
 }>): Promise<string> {
-  const { start: { automationId, triggerId, templateVersion, content, workflowCopy, roles, signIns, session, namedSessions }, runKeyCensus } = input;
+  const { start: { automationId, triggerId, templateVersion, content, workflowCopy, roles, signIns, launchProfiles, session, namedSessions }, runKeyCensus } = input;
   const { installationXWingPublicKey, ...computer } = input.computer;
   const holder = { ...computer, automationId, triggerId };
   const seed = deriveArmedWorkflowRunKeySeedV1(input.contentRoot, holder);
@@ -250,7 +254,7 @@ export async function sealKeptWorkflowStartV1(input: Readonly<{
     installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url'), randomBytes: input.randomBytes,
     material: { v: 1, scope: { homeId: computer.homeId, accountId: computer.accountId, automationId, templateVersion,
       armingGrantId: input.armingGrantId }, definition: content, workflowCopy, ...(session ? { session } : {}), ...(namedSessions ? { namedSessions: [...namedSessions] } : {}),
-    ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), runKeySeed,
+    ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), ...(launchProfiles ? { launchProfiles: [...launchProfiles] } : {}), runKeySeed,
     launchFacts: projectArmedWorkflowLaunchFactsV1(input.settings),
     runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId, ownerAccountCurrentness: runKeyCensus.ownerAccountCurrentness,
       ownerWriteRecipient: runKeyCensus.ownerWriteRecipient } } });
@@ -636,7 +640,7 @@ const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
 }));
 
 export type RestrictedWorkflowFirstStart = Readonly<
-  Omit<z.infer<typeof scopedClaimPlaintextSchema>, 'runDataKey'> & { runDataKey: Uint8Array }
+  Omit<z.infer<typeof scopedClaimPlaintextSchema>, 'runDataKey'> & { runDataKey: Uint8Array; launchProfiles?: RestrictedStartLaunchProfileV1[] }
 >;
 
 /** Called only after the installed registration's origin and X-Wing box have verified. */
@@ -695,6 +699,7 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
       definition: material.definition, launchFacts: material.launchFacts,
       ...(material.workflowCopy ? { workflowCopy: material.workflowCopy } : {}),
       ...(material.roles ? { roles: material.roles } : {}),
+      ...('launchProfiles' in material && material.launchProfiles ? { launchProfiles: material.launchProfiles } : {}),
       // An arm held by Happier names its accounts only: a step that needs one stops until it was handed over for this Run.
       ...(material.signIns ? { signIns: { accounts: [], ...material.signIns } } : {}),
       triggerEvidence: trigger?.evidence ?? null, triggerDefinition: trigger?.triggerApproval ?? null,

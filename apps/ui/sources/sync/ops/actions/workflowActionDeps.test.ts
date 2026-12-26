@@ -3387,6 +3387,123 @@ describe('UI Workflow Action front door', () => {
         } finally { stop(); h.account.dispose(); }
     });
 
+    it('saves the encrypted requester’s Preset for a due start on another person’s computer', async () => {
+        const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true });
+        const { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+        const { PROFILE_TRANSFER_ROUTE_V1, sealProfileTransferContentV1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
+        const { AUTHORING_MEMORY_ROUTE_V1 } = await import('@happier-dev/protocol/account/authoringMemory');
+        const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        const { renewOutdatedTriggers } = await import('@/sync/domains/workflows/renewTriggersAfterKeyChange');
+        const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const profileId = 'guest-preset';
+        const keyRef = formatSharedSavedSecretRefV1('guest-preset-key');
+        const keyValue = 'synthetic-schedule-secret';
+        const keyEntry = SavedSecretCatalogEntryV1Schema.parse({ ref: keyRef, source: 'shared_resource', relationship: 'owner',
+            ownerAccountId: accountId, name: 'Schedule key', kind: 'apiKey', revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } });
+        const variable = (value: string) => ({ name: 'SCHEDULE_OWNER', value, isSecret: false });
+        const preset = (value: string) => ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, promptStack: [], secretBindings: { SCHEDULE_KEY: keyRef },
+            definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Shared id',
+                createdAt: 1, updatedAt: 2, extraEnvironmentVariables: [variable(value)],
+                envVarRequirements: [{ name: 'SCHEDULE_KEY', kind: 'secret', required: true }] } } });
+        const secret = new Uint8Array(32).fill(24);
+        const sealing = { mode: 'e2ee' as const, randomBytes: (length: number) => crypto.getRandomValues(new Uint8Array(length)),
+            material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) };
+        const transferControl = { status: 'present', revision: 1, content: sealProfileTransferContentV1({ ...sealing,
+            record: { v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [] } }) };
+        let revision = 1;
+        let value: string | null = 'guest-value';
+        let keyState: 'present' | 'unreadable' | 'deleted' = 'present';
+        let appClosed = false;
+        const home = runtimeFetch.getMockImplementation()!;
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const path = new URL(String(url)).pathname;
+            if (path === PROFILE_RECORD_READ_ROUTE_V1) {
+                expect(JSON.parse(String(init?.body)).id).toBe(profileId);
+                if (!appClosed && value === null) return json({ transferControl, row: { status: 'deleted', revision } });
+                return json({ transferControl, row: { status: 'present', revision, content: {
+                    t: 'encrypted', c: sealAccountScopedBlobCiphertext({ ...sealing, kind: 'account_profile_record',
+                        payload: preset(appClosed ? 'computer-owner-value' : value ?? '') }),
+                } } });
+            }
+            if (path === PROFILE_TRANSFER_ROUTE_V1) return json(transferControl);
+            if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return json({ status: 'ready', revision: 'absent' });
+            if (path === `${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`) return json({ status: 'absent' });
+            if (path === PROFILE_ROWS_ROUTE_V1) return json({ status: 'listed', rows: [{ id: profileId, revision, content: null }],
+                nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 'absent', transferControl });
+            if (path === '/v1/account/saved-secrets/resources') return json({ resources: keyState === 'deleted' ? [] : [keyEntry] });
+            if (path === '/v1/account/saved-secrets/resources/materials') return keyState === 'unreadable' ? new Response(null, { status: 503 }) : json({ resources: keyState === 'deleted' ? [] : [{ resourceId: 'guest-preset-key',
+                encryptionMode: 'plain', recipientEnvelope: null, storedContent: { t: 'plain', v: { v: 1, name: 'Schedule key',
+                    kind: 'apiKey', value: keyValue } }, entry: keyEntry }] });
+            return home(url, init);
+        });
+        machineRpc.mockResolvedValue({ ok: true });
+        try {
+            const added = await h.execute('workflow.trigger.add', {
+                target: { kind: 'inline', definition: { ...definition, defaults: { ...definition.defaults, profileId } } },
+                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
+            expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+            const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+            const { useArmedWorkflowRunClaimV1 } = await import('@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1');
+            const readDueStart = async () => {
+                const callsBefore = runtimeFetch.mock.calls.length;
+                appClosed = true;
+                try {
+                    const opened = openSessionRequesterBootstrapRpcRequestV1({ request: machineRpc.mock.calls.at(-1)![0].payload, machineId: 'machine-a',
+                        installationId: 'test-installation', installationXWing: installationXWingFixture(otherComputer.secretKey) });
+                    if (!opened || !('armedWorkflow' in opened) || !opened.armedWorkflow || !triggerId) throw new Error('Expected the kept Workflow');
+                    const material = await openRetainedArmedWorkflowV1({ sealedStart: opened.armedWorkflow, installationXWingSeed: otherComputerXWingSeed,
+                        holder: { homeId: h.account.serverIdentityId!, accountId, automationId, triggerId, machineId: 'machine-a',
+                            installationId: 'test-installation' } });
+                    if (!material) throw new Error('Expected to open the due Workflow on its computer');
+                    const due = await useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness: material.runKeyCensus.ownerAccountCurrentness,
+                        randomBytes: sealing.randomBytes, use: async start => start });
+                    expect(runtimeFetch.mock.calls.slice(callsBefore).filter(([url]) => new URL(String(url)).pathname === PROFILE_RECORD_READ_ROUTE_V1)).toEqual([]);
+                    return due;
+                } finally { appClosed = false; }
+            };
+            const sets = () => listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: h.account.accountLifetime, renewal: true });
+            expect(await readDueStart()).toMatchObject({ launchProfiles: [{ id: profileId, extraEnvironmentVariables: [variable('guest-value')] }],
+                signIns: { startEnvironments: [{ selection: { profileId }, values: { SCHEDULE_KEY: keyValue } }] } });
+            expect(JSON.stringify(machineRpc.mock.calls.at(-1)![0].payload)).not.toContain(keyValue);
+            revision = 2;
+            value = 'renewed-guest-value';
+            await renewOutdatedTriggers(await sets(), h.account.accountLifetime);
+            expect(await readDueStart()).toMatchObject({ launchProfiles: [{ id: profileId, extraEnvironmentVariables: [variable(value)] }] });
+            revision = 3;
+            keyState = 'unreadable';
+            await renewOutdatedTriggers(await sets(), h.account.accountLifetime);
+            expect(await readDueStart()).toMatchObject({ launchProfiles: [{ id: profileId }],
+                signIns: { startEnvironments: [{ selection: { profileId }, values: { SCHEDULE_KEY: keyValue } }] } });
+            keyState = 'deleted';
+            await renewOutdatedTriggers(await sets(), h.account.accountLifetime);
+            const dueWithoutKey = await readDueStart();
+            expect(dueWithoutKey).toMatchObject({ launchProfiles: [] });
+            expect(dueWithoutKey?.signIns?.startEnvironments).toBeUndefined();
+            expect(JSON.stringify(dueWithoutKey)).not.toContain(keyValue);
+            if (!dueWithoutKey?.definition.inlineDefinition) throw new Error('Expected the due Workflow’s inline definition');
+            const missingPreset = await materializeWorkflowAcceptedSnapshotV1({
+                definition: dueWithoutKey.definition.inlineDefinition,
+                admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('A missing Preset cannot be admitted'); } },
+                effects: {
+                    resolveTargetAvailability: async () => true,
+                    readLaunchProfile: async id => dueWithoutKey.launchProfiles?.find(profile => profile.id === id) ?? null,
+                },
+                context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: 'session',
+                    workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+                    origin: { kind: 'automation', automationId }, authorization: { principal: { kind: 'host' } } },
+            });
+            expect(missingPreset).toMatchObject({ ok: false, error: { code: 'target_unavailable', reason: 'profile_unavailable' } });
+            revision = 4;
+            value = null;
+            await renewOutdatedTriggers(await sets(), h.account.accountLifetime);
+            h.account.dispose();
+            expect(await readDueStart()).toMatchObject({ launchProfiles: [] });
+        } finally { h.account.dispose(); }
+    });
+
     it('gives another person’s computer the person’s own Agent with its saved key, again once that key changed, and takes a deleted Agent out', async () => {
         const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true });
         const { scope } = h.account.accountLifetime;

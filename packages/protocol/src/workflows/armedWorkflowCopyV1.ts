@@ -69,6 +69,14 @@ const KeptOwnAgentVersionV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type KeptOwnAgentVersionV1 = z.infer<typeof KeptOwnAgentVersionV1Schema>;
 
+/** The Preset and selected secret revisions. A null revision records a deletion. */
+const KeptLaunchPresetVersionV1Schema = lazyZodSchema(() => z.strictObject({
+  profileId: z.string().check(z.minLength(1)),
+  version: z.nullable(z.string()),
+  secrets: z.array(z.strictObject({ ref: z.string().check(z.minLength(1)), revision: z.nullable(z.number()) })),
+}));
+export type KeptLaunchPresetVersionV1 = z.infer<typeof KeptLaunchPresetVersionV1Schema>;
+
 /**
  * Which saved versions a sealed start holds and who can open it. It stays in the trigger's own encrypted content, so a
  * later save compares with what the person confirmed and not with what the Home says about it.
@@ -82,6 +90,8 @@ export const ArmedWorkflowVersionsV1Schema = lazyZodSchema(() => z.strictObject(
   }))),
   /** The same for the person's own Agents in it. */
   ownAgents: z.optional(z.array(KeptOwnAgentVersionV1Schema)),
+  /** Versions of the Session Presets and saved values selected on the person's device. */
+  launchPresets: z.optional(z.array(KeptLaunchPresetVersionV1Schema)),
   /** Digest of the Roles the person's device selected and sealed for this start. */
   rolesDigest: z.optional(z.string()),
   /** Steps that will fail on that computer, as the person's device saw it at the save. A step without a name shows its kind or Action. */
@@ -143,13 +153,23 @@ export type OwnAgentVersionSourceV1 = Readonly<{
   secretRevisions: ReadonlyMap<string, number>;
 }>;
 
+/** Use a complete catalog read. Only a missing row means deletion. */
+export function createKeptSavedSecretVersionSourceV1(secrets: readonly Readonly<{ ref?: string; revision?: number | null }>[]): ReadonlyMap<string, number> {
+  return new Map(secrets.flatMap(({ ref, revision }) => {
+    const parsed = ref && typeof revision === 'number' ? parseSavedSecretRefV1(ref) : null;
+    return parsed?.kind === 'shared_resource' && typeof revision === 'number' ? [[parsed.resourceId, revision] as const] : [];
+  }));
+}
+
+export function readKeptSavedSecretRevisionV1(secretRevisions: ReadonlyMap<string, number>, ref: string): number | null {
+  const parsed = parseSavedSecretRefV1(ref);
+  return parsed.kind === 'shared_resource' ? secretRevisions.get(parsed.resourceId) ?? null : null;
+}
+
 /** From the lists a device of this person shows: their own Agents and their saved keys. */
 export function createOwnAgentVersionSourceV1(definitions: readonly AcpCatalogDefinitionV1[],
   secrets: readonly Readonly<{ ref?: string; revision?: number | null }>[]): OwnAgentVersionSourceV1 {
-  return { definitions, secretRevisions: new Map(secrets.flatMap(({ ref, revision }) => {
-    const parsed = ref && typeof revision === 'number' ? parseSavedSecretRefV1(ref) : null;
-    return parsed?.kind === 'shared_resource' && typeof revision === 'number' ? [[parsed.resourceId, revision] as const] : [];
-  })) };
+  return { definitions, secretRevisions: createKeptSavedSecretVersionSourceV1(secrets) };
 }
 
 export function readKeptOwnAgentVersionV1(definitionId: string, { definitions, secretRevisions }: OwnAgentVersionSourceV1): KeptOwnAgentVersionV1 {

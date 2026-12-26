@@ -1,15 +1,19 @@
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { createWorkflowTriggerRenewalRequestV1, readHeldStartRenewalV1, readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
+import { createKeptSavedSecretVersionSourceV1, createWorkflowTriggerRenewalRequestV1, readHeldStartRenewalV1, readKeptAccountsStateV1, readKeptSavedSecretRevisionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { Modal } from '@/modal';
+import { readForeignRunLaunchProfile } from '@/sync/api/account/prepareForeignWorkflowLaunch';
+import { readSavedSecretCatalogMetadataInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
+import { observeProfileCatalog } from '@/sync/engine/settings/profileCatalogEngine';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readOwnAgentVersionSourceInContext } from '@/sync/ops/connectedAccounts/lendConnectedAccounts';
 import { createMachinePresetCollectionClient } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { doesPresetArmHoldCloudKeyV1, type ChangedCloudKeyV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
 import { getAcpCatalogSnapshot, subscribeAcpCatalogSnapshotForKey } from '@/sync/store/settings/acpCatalogSnapshot';
+import { getProfileCatalogSnapshot, subscribeProfileCatalogSnapshots } from '@/sync/store/settings/profileCatalogSnapshot';
 import { getSavedSecretCatalogSnapshot, subscribeSavedSecretCatalogSnapshots } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
@@ -44,11 +48,24 @@ async function renewTrigger(set: WorkflowTriggerSetV1, accountLifetime: ServerAc
  */
 export async function renewOutdatedTriggers(sets: readonly WorkflowTriggerSetV1[], accountLifetime: ServerAccountScopeLifetime): Promise<void> {
     const accounts = readOwnAccounts(accountLifetime.scope);
-    const own = await readOwnAgentsKept(sets, accountLifetime.scope).catch(() => null);
+    const [own, presets] = await Promise.all([
+        readOwnAgentsKept(sets, accountLifetime.scope).catch(() => null),
+        readPresetsKept(sets, accountLifetime.scope).catch(() => null),
+    ]);
     await Promise.all(sets.map(async set => {
         const key = `${accountLifetime.scope.serverId}:${set.automationId}`;
         const kept = accounts ? readKeptAccountsStateV1(set, accounts, own) : null;
-        const now = kept === 'outdated' ? JSON.stringify([readAccountVersions(accounts ?? []), own && [own.definitions.map(readAgentVersion), [...own.secretRevisions]]]) : null;
+        const presetChanges = set.context?.armedWorkflow?.launchPresets?.flatMap(({ profileId, version, secrets }) => {
+            const current = presets?.versions.get(profileId);
+            const changedSecrets = secrets.flatMap(({ ref, revision }) => {
+                if (!presets?.secretRevisions) return [];
+                const next = readKeptSavedSecretRevisionV1(presets.secretRevisions, ref);
+                return next === revision ? [] : [[ref, next]];
+            });
+            return (current !== undefined && current !== version) || changedSecrets.length ? [[profileId, current, changedSecrets]] : [];
+        }) ?? [];
+        const now = kept === 'outdated' || presetChanges.length ? JSON.stringify([readAccountVersions(accounts ?? []),
+            own && [own.definitions.map(readAgentVersion), [...own.secretRevisions]], presetChanges]) : null;
         const held = readHeldStartRenewalV1(set);
         const outdated = held !== null ? held === 'again' : set.armedWorkflowOutdated ? set.arming !== undefined || kept === 'current' || kept === 'outdated'
             : now !== null && renewedFor.get(key) !== now;
@@ -57,6 +74,26 @@ export async function renewOutdatedTriggers(sets: readonly WorkflowTriggerSetV1[
         await renewTrigger(set, accountLifetime).then(() => { if (now !== null) renewedFor.set(key, now); })
             .catch(() => undefined).finally(() => { renewing.delete(key); });
     }));
+}
+
+/** Ask the same scoped Preset reader as Save. An unreadable row is distinct from a deletion. */
+async function readPresetsKept(sets: readonly WorkflowTriggerSetV1[], scope: ServerAccountScope) {
+    const held = sets.flatMap(set => set.enabled ? set.context?.armedWorkflow?.launchPresets ?? [] : []);
+    if (!held.length) return null;
+    const account = await captureLazyActionAccountContext(scope.serverId);
+    try {
+        if (account.accountId !== scope.accountId) return null;
+        const [rows, secrets] = await Promise.all([
+            Promise.all([...new Set(held.map(({ profileId }) => profileId))].map(async id => [id, await readForeignRunLaunchProfile(account, id)] as const)),
+            held.some(({ secrets }) => secrets.length) ? readSavedSecretCatalogMetadataInContext(account) : null,
+        ]);
+        const versions = new Map<string, string | null>();
+        for (const [id, row] of rows) {
+            if (row.version !== null || row.missing) versions.set(id, row.version);
+        }
+        const secretRevisions = secrets?.ok ? createKeptSavedSecretVersionSourceV1(secrets.resources) : null;
+        return { versions, secretRevisions };
+    } finally { account.dispose(); }
 }
 
 /** This person's own Agents and saved keys, read only when a schedule on another person's computer holds one. */
@@ -104,6 +141,7 @@ export function observeAccountsKeptElsewhere({ scope, isCurrent }: ServerAccount
     let stopped = false;
     const changedAgents = createChangeCheck(() => getAcpCatalogSnapshot(scope)?.data?.definitions, readAgentVersion);
     const changedKeys = createChangeCheck(() => getSavedSecretCatalogSnapshot(scope)?.data, ({ ref, revision }) => [ref, revision]);
+    let seenPresets: ReturnType<typeof getProfileCatalogSnapshot> = null;
     // Full access to somebody's computer again: a schedule there may wait for its sign-in. The first look counts too.
     let fullAccess: ReadonlySet<string> = new Set();
     const changedAccess = () => {
@@ -128,15 +166,26 @@ export function observeAccountsKeptElsewhere({ scope, isCurrent }: ServerAccount
         const chose = chosen !== null && chosen !== choices;
         choices = chosen ?? choices;
         const changedOwn = [changedAgents(), changedKeys()].includes(true) && usesOthersComputer(scope);
-        if (![changedAccounts(), changedAccess()].includes(true) && !chose && !changedOwn) return;
+        const presetSnapshot = getProfileCatalogSnapshot(scope);
+        const changedPresets = presetSnapshot?.catalog.status === 'ready' && !presetSnapshot.stale && presetSnapshot !== seenPresets;
+        if (changedPresets) seenPresets = presetSnapshot;
+        if (![changedAccounts(), changedAccess()].includes(true) && !chose && !changedOwn && !changedPresets) return;
         running = true;
         void renewTriggersAfterWorkflowSave(scope).catch(() => undefined).finally(() => { running = false; if (isCurrent()) check(); });
     };
     const unsubscribe = getStorage().subscribe(check, { profileScope: true, profile: ['connectedAccountsV4'], machines: true,
         settingsScope: true, settings: ['actionsSettingsV1'] });
-    const unsubscribeOwn = [subscribeAcpCatalogSnapshotForKey(scope, check), subscribeSavedSecretCatalogSnapshots(check)];
+    const unsubscribeOwn = [subscribeAcpCatalogSnapshotForKey(scope, check), subscribeSavedSecretCatalogSnapshots(check),
+        subscribeProfileCatalogSnapshots(check)];
+    let releasePresets: (() => void) | undefined;
+    const observePresets = () => {
+        if (usesOthersComputer(scope)) releasePresets ??= observeProfileCatalog(scope);
+        else { releasePresets?.(); releasePresets = undefined; }
+    };
+    const unsubscribeMachines = getStorage().subscribe(observePresets, { machines: true });
+    observePresets();
     check();
-    return () => { stopped = true; for (const release of [unsubscribe, ...unsubscribeOwn]) release(); };
+    return () => { stopped = true; for (const release of [unsubscribe, unsubscribeMachines, ...unsubscribeOwn]) release(); releasePresets?.(); };
 }
 
 /** Reading the triggers finds the ones that hold something older, also a Workflow inside another one. */

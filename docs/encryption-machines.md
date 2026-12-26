@@ -1383,6 +1383,15 @@ goes in instead of the access, with the account's label, and stops the step that
 needs it. So does an access part that ran out before the step began
 (`access_only_expired`).
 
+For an encrypted Account's schedule on another person's persistent computer
+with Full access, App Save resolves the same Session Preset as Run now. The
+retained arm seals the scoped launch values and selected environment to the
+computer's installation. The encrypted trigger context records the Preset version
+and selected secret references and revisions for App renewal. At each due start,
+the installation seals the selected environment for that Run through the
+existing GUESTKEYS envelope. The due Run reads only its copy. Hosted arms
+continue to refuse steps that require a private Session Preset.
+
 In v0.3 development, the App also seals a Run key seed into each new encrypted
 arm for a computer to be made later. It derives the seed from the Account content
 root, Home, Account and Automation. The controller, Home escrow or private Broker

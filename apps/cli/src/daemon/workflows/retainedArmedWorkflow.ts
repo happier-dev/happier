@@ -1,6 +1,8 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import { openRetainedArmedWorkflowV1, useArmedWorkflowRunClaimV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 
 import type { StoredCredentials } from '@/persistence';
@@ -39,22 +41,33 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
   if (kept && claim.acceptedEnvelope !== undefined) return await input.run(claim, bindHeldRunKey(credentials, { runId, ...kept }));
   if (!automationId || !cause || (cause.kind === 'trigger' && cause.triggerId !== triggerId)) return saveRequired;
   const { accountId, machineId, installationId } = attribution;
-  const saved = await openRetainedArmedWorkflowV1({ sealedStart, installationXWingSeed,
+  const material = await openRetainedArmedWorkflowV1({ sealedStart, installationXWingSeed,
     holder: { homeId, accountId, automationId, triggerId, machineId, installationId } });
-  const material = saved?.signIns ? { ...saved, signIns: readKeptSignInsForStart(saved.signIns, Date.now()) } : saved;
+  const randomBytes = (length: number) => new Uint8Array(nodeRandomBytes(length));
   // The Session comes from the person's device; one that only the Home names is not theirs to write into.
   if (!material || (material.session?.id ?? null) !== (claim.scopeSessionId ?? null)) return saveRequired;
   // `null` when the person's Account key changed since they saved it: their device seals the next copy.
   return await useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness: claim.accountCurrentness,
-    randomBytes: length => new Uint8Array(nodeRandomBytes(length)),
+    randomBytes,
     use: async (opened): Promise<T | WorkflowClaimCoordinationResult> => {
       const [session, ...named] = await Promise.all([material.session, ...material.namedSessions ?? []].map(kept =>
         kept && openKeptWorkflowSession({ session: kept, home: input.home, place: { homeId, accountId, machineId, installationId } })));
       if (typeof session === 'string') return { state: 'failed', reason: session, admission: 'refused' };
       // A step whose Session is no longer here says so itself; the others go on.
       const sessions = [session, ...named].filter(opened => typeof opened === 'object');
-      const start = kept ? { ...opened, recipientKeyEnvelopes: opened.recipientKeyEnvelopes.map(envelope => ({ ...envelope,
-        encryptedDataKey: kept.birth.dataEncryptionKey })) } : opened;
+      let signIns = opened.signIns && readKeptSignInsForStart(opened.signIns, Date.now());
+      const keptEnvironment = kept?.birth.signIns?.startEnvironments;
+      if (signIns && typeof keptEnvironment === 'string') {
+        signIns = { ...signIns, startEnvironments: keptEnvironment };
+      } else if (signIns && Array.isArray(signIns.startEnvironments)) {
+        const recipient = await createXWingDraft11Recipient(installationXWingSeed);
+        try {
+          signIns = { ...signIns, startEnvironments: await sealWorkflowStartEnvironmentsV1({ environments: signIns.startEnvironments,
+            scope: { homeId, accountId, runId, installationId }, recipientXWingPublicKey: recipient.publicKey, randomBytes }) };
+        } finally { recipient.secretKey.fill(0); }
+      }
+      const start = { ...opened, signIns, ...(kept ? { recipientKeyEnvelopes: opened.recipientKeyEnvelopes.map(envelope => ({ ...envelope,
+        encryptedDataKey: kept.birth.dataEncryptionKey })) } : {}) };
       return await input.run(claim.acceptedEnvelope === undefined
         ? { ...claim, restrictedFirstStart: { ...start, retainedTriggerId: triggerId } } : claim,
       bindRestrictedStartToCredentials(credentials, runId, start, sessions.length > 0 ? sessions : undefined));

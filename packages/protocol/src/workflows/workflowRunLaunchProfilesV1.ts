@@ -56,6 +56,15 @@ export function readWorkflowRunLaunchSelectionsV1(input: Readonly<{
     : undefined;
   if (!root) return launches;
 
+  return readWorkflowDefinitionLaunchSelectionsV1({ root, inputs: input.request.inputs, read });
+}
+
+export function readWorkflowDefinitionLaunchSelectionsV1({ root, inputs, read }: Readonly<{
+  root: WorkflowDefinitionV1;
+  inputs?: Readonly<Record<string, JsonValue>>;
+  read: (ref: string) => WorkflowDefinitionV1 | undefined;
+}>): readonly WorkflowLaunchSelection[] {
+  const launches: WorkflowLaunchSelection[] = [];
   const add = (selection: WorkflowLaunchSelection) => {
     if (selection.profileId || selection.secretReferenceOverlay) launches.push(selection);
   };
@@ -103,6 +112,6 @@ export function readWorkflowRunLaunchSelectionsV1(input: Readonly<{
       }
     }
   };
-  visit(root, input.request.inputs ?? {}, new Set());
+  visit(root, inputs ?? {}, new Set());
   return launches;
 }

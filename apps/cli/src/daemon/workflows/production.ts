@@ -2846,7 +2846,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         created = await materializeWorkflowAcceptedSnapshotV1({
           definition: source.definition,
           ...host,
-          ...(restricted ? { sessionContentPlacement: 'restricted' as const, effects: { ...host.effects,
+          ...(restricted ? { sessionContentPlacement: restricted.launchProfiles ? 'unavailable' as const : 'restricted' as const, effects: { ...host.effects,
             readWorkflowDefinition: async ref => {
               const sourceKey = formatWorkflowDefinitionRefV1(ref);
               const child = restricted.workflowCopy?.children[sourceKey];

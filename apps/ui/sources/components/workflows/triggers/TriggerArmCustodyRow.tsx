@@ -194,8 +194,8 @@ const SETUP_REFUSAL_KEYS = {
 const subscribeToNothing = () => () => {};
 
 /** What the Home's own start would refuse in these steps, as a sentence that names the step; `null` when all can run. */
-function readStepRefusal(definition: TriggerStartDefinition | undefined): string | null {
-  const refusal = definition && readWorkflowSessionContentPlacementRefusalV1([definition], 'restricted');
+function readStepRefusal(definition: TriggerStartDefinition | undefined, placement: 'restricted' | 'unavailable' = 'restricted'): string | null {
+  const refusal = definition && readWorkflowSessionContentPlacementRefusalV1([definition], placement);
   if (!definition || !refusal) return null;
   const block = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).find(candidate => candidate.id === refusal.blockId);
   return [...(block ? [t('workflows.triggers.custody.stepCannotRun', { step: workflowBlockCardName(block) })] : []),
@@ -313,7 +313,7 @@ export function useTriggerPresetCustody(props: Readonly<{
   const encryptedElsewhere = requester !== null && account.status === 'ready' && account.mode === 'e2ee';
   // A computer that Happier starts holds no Account key. One started by the person's own computer usually may.
   const setupRefusal = kind === 'hosted-workflow' ? readHeldWorkflowSetupRefusalV1(preset?.setup) : undefined;
-  const readRefusal = () => kind !== 'hosted-workflow' ? encryptedElsewhere ? readStepRefusal(props.definitionSource?.get() ?? props.definition) : null
+  const readRefusal = () => kind !== 'hosted-workflow' ? encryptedElsewhere ? readStepRefusal(props.definitionSource?.get() ?? props.definition, 'unavailable') : null
     : setupRefusal ? t(SETUP_REFUSAL_KEYS[setupRefusal])
       : readStepRefusal(props.definitionSource?.get() ?? props.definition);
   const subscribe = props.definitionSource?.subscribe ?? subscribeToNothing;

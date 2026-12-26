@@ -1149,7 +1149,7 @@ if (trigger.kind === 'sessionLifecycle') {
       const { workflowCopy, versions: saved, definitions, roles, rolesDigest } = await readTriggerWorkflowCopy({ ...read, inputs: content.inputs, resolveWorkflow,
         readActionsSettings: params.readActionsSettings, readProviderConnections: params.readProviderConnections,
         readRequesterRoles: params.readRequesterRoles, signal });
-      const refusal = readWorkflowSessionContentPlacementRefusalV1(definitions, 'restricted');
+      const refusal = readWorkflowSessionContentPlacementRefusalV1(definitions, 'unavailable');
       if (refusal) unavailable(refusal.code, refusal);
       const holder = { kind: 'computer' as const, machineId: scope.machineId, ...computer };
       // Nobody pressed Save: only the very computer the person saved it for gets a newer copy, with a Workflow only they saved.
@@ -1165,13 +1165,19 @@ if (trigger.kind === 'sessionLifecycle') {
       const sessionsElsewhere = namedIds.filter(id => !namedSessions.some(named => named.id === id));
       const failingSteps = listStepsFailingWithoutAccountKeysV1(definitions, content.inputs, roles, sessionsElsewhere);
       const versions = { ...saved, ...(failingSteps.length > 0 ? { failingSteps } : {}) };
-      const { signIns, accounts, ownAgents = [] } = await readSignIns({ definition: content, workflowCopy, ...(roles ? { roles } : {}) });
+      const { signIns, accounts, ownAgents = [], launchPresets, launchProfiles } = await readSignIns(
+        { definition: content, workflowCopy, ...(roles ? { roles } : {}) }, params.automaticRenewal !== undefined);
+      if (launchProfiles === undefined) {
+        const presetRefusal = readWorkflowSessionContentPlacementRefusalV1(definitions, 'restricted');
+        if (presetRefusal) unavailable(presetRefusal.code, presetRefusal);
+        if (held?.launchPresets?.length) unavailable('automation_rearm_required');
+      }
       // A renewal saves it anyway, so the step stops and names a connection that is gone instead of using what was saved.
       const refusedProvider = params.automaticRenewal ? undefined : readRunProviderRefusalV1(signIns?.providers, definitions);
       if (refusedProvider) unavailable(refusedProvider.code, refusedProvider.blockId ? refusedProvider : undefined);
-      left({ ...versions, holder, ...(accounts.length > 0 ? { accounts } : {}), ...(ownAgents.length > 0 ? { ownAgents } : {}) });
+      left({ ...versions, holder, ...(accounts.length > 0 ? { accounts } : {}), ...(ownAgents.length > 0 ? { ownAgents } : {}), ...(launchPresets?.length ? { launchPresets } : {}) });
       return { automationId: scope.automationId, triggerId: scope.scopeId, templateVersion: kept.templateVersion, content, workflowCopy,
-        ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), ...(session ? { session } : {}),
+        ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), ...(launchProfiles ? { launchProfiles } : {}), ...(session ? { session } : {}),
         ...(namedSessions.length > 0 ? { namedSessions } : {}) };
     };
   };

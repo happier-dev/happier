@@ -57,7 +57,7 @@ export function bindHeldRunKey(credentials: StoredCredentials, { accountXWingPub
 
 /** The computer's own sign-in plus the Run key and the person's public key its sealed start brought, exactly as a guest's Run is held. */
 export function bindRestrictedStartToCredentials(credentials: StoredCredentials, runId: string,
-  start: Pick<RestrictedWorkflowFirstStart, 'runDataKey' | 'recipientKeyEnvelopes' | 'ownerWriteRecipient' | 'launchFacts' | 'roles' | 'signIns' | 'stepApprovalAccountMlDsa65Pk'>,
+  start: Pick<RestrictedWorkflowFirstStart, 'runDataKey' | 'recipientKeyEnvelopes' | 'ownerWriteRecipient' | 'launchFacts' | 'roles' | 'signIns' | 'launchProfiles' | 'stepApprovalAccountMlDsa65Pk'>,
   namedSessions?: NonNullable<StoredCredentials['heldWorkflowRun']>['birth']['namedSessions'],
 ): StoredCredentials {
   const owner = start.recipientKeyEnvelopes[0];
@@ -66,5 +66,6 @@ export function bindRestrictedStartToCredentials(credentials: StoredCredentials,
     ...(start.stepApprovalAccountMlDsa65Pk ? { stepApprovalAccountMlDsa65Pk: start.stepApprovalAccountMlDsa65Pk } : {}), birth: {
     runDataKey: encodeBase64(start.runDataKey), dataEncryptionKey: owner.encryptedDataKey, launchFacts: start.launchFacts,
     ...(start.roles ? { roles: start.roles } : {}),
+    ...(start.launchProfiles ? { launchProfiles: start.launchProfiles } : {}),
     ...(start.signIns ? { signIns: start.signIns } : {}), ...(namedSessions ? { namedSessions } : {}) } });
 }

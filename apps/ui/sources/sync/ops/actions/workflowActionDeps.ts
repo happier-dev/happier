@@ -310,8 +310,15 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         };
         const [start, settings, census, encryption] = await Promise.all([
             readKeptWorkflow({ accountId: access.custodian.accountId, installationId, installationXWingPublicKey },
-                start => readKeptWorkflowSignInsInContext(account, start,
-                    { machineId, custodianAccountId: access.custodian.accountId }, account.invocationSignal), readSessionKey), account.readSettings(),
+                async (start, renewal) => {
+                    const { prepareKeptWorkflowPresets } = await import('./prepareKeptWorkflowPresets');
+                    const { launchProfiles, launchPresets, startEnvironments } = await prepareKeptWorkflowPresets(account, start, renewal, account.invocationSignal);
+                    const kept = await readKeptWorkflowSignInsInContext(account, { ...start, launchProfiles },
+                        { machineId, custodianAccountId: access.custodian.accountId }, account.invocationSignal);
+                    return { ...kept, launchProfiles, launchPresets, ...(startEnvironments.length ? {
+                        signIns: { accounts: [], defaultsByAgentTargetKey: {}, ...kept.signIns, startEnvironments },
+                    } : {}) };
+                }, readSessionKey), account.readSettings(),
             runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null },
                 { signal: account.invocationSignal }),
             resolveEncryption(account.invocationSignal),

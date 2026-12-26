@@ -232,15 +232,16 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
 }
 
 /** The same for a saved start: read from the Workflow and the Workflows inside it, exactly as the start holds them. */
-export function readArmedWorkflowSignInNeedsV1({ definition, workflowCopy, roles }: Readonly<{
+export function readArmedWorkflowSignInNeedsV1({ definition, workflowCopy, roles, launchProfiles }: Readonly<{
   definition: Readonly<{ inlineDefinition?: WorkflowDefinitionV1; inputs?: unknown }>;
   workflowCopy?: ArmedWorkflowCopyV1;
   roles?: RequesterRolesV1;
+  launchProfiles?: readonly RestrictedStartLaunchProfileV1[];
 }>): Omit<ReturnType<typeof readWorkflowRunSignInNeedsV1>, 'roleIds'> {
   const own = workflowCopy?.target?.definition ?? definition.inlineDefinition;
   const source = [...(own ? [own] : []), ...Object.values(workflowCopy?.children ?? {}).map(child => child.definition)];
   const { agentTargets, connectedServices, providerConnectionIds } = readWorkflowRunSignInNeedsV1({
-    request: { source, inputs: definition.inputs }, savedSources: [], roles,
+    request: { source, inputs: definition.inputs }, savedSources: [], roles, launchProfiles,
   });
   return { agentTargets, connectedServices, providerConnectionIds };
 }

@@ -1,4 +1,4 @@
-import { projectRunStartEnvironmentSelectorV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { resolveExecutorActionsSettingsV1 } from '@/sync/domains/settings/actionsSettings';
@@ -97,7 +97,7 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
-import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedSessionStartV1, prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1, selectStartSkills, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedSessionStartV1, selectStartSkills, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
 import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
@@ -106,7 +106,8 @@ import { getAgentCore } from '@happier-dev/agents';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { readMcpServerCatalogInContext } from '@/sync/api/account/apiMcpServerCatalog';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
-import { ProfileRowOperationError, readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
+import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
+import { prepareForeignRunLaunch, type readForeignRunLaunchProfile } from '@/sync/api/account/prepareForeignWorkflowLaunch';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import type { CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
@@ -124,7 +125,7 @@ import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
-import { createSavedSecretComputerInContext, readSavedSecretContentsInContext, readSavedSecretReferenceInContext, readSavedSecretValuesInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { createSavedSecretComputerInContext, readSavedSecretReferenceInContext, readSavedSecretValuesInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@happier-dev/cli-common/connectedAccounts/sessionPurposeBindingProjection';
 import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/teamDirectMaterial';
 import { createPickedAccountStartReads } from '@/sync/ops/connectedAccounts/pickedAccountStartReads';
@@ -2447,40 +2448,4 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     // Managed placement can change the invocation's target and request identity.
     return await executeAndSaveOnDevice(transport, workflowPlacement ? undefined
         : { spawnInput: params.invocation?.surface === 'ui' ? preparedSpawnInput : undefined, machine: homeRead?.machine ?? undefined });
-}
-
-async function readForeignRunLaunchProfile(account: LazyActionAccountContext, profileId: string, signal?: AbortSignal) {
-    let reason: string | undefined;
-    const profile = await prepareRestrictedStartLaunchProfileV1(profileId, async id => {
-        try {
-            return await readSelectedProfileCatalogProfileInContext(account, id, { signal, onUnavailable: value => { reason = value; } });
-        } catch (error) {
-            if (!(error instanceof ProfileRowOperationError)) throw error;
-            reason = error.code;
-            return null;
-        }
-    });
-    return !profile.ok && reason ? { ...profile, details: { profileId, reason } } : profile;
-}
-
-async function prepareForeignRunLaunch(account: LazyActionAccountContext,
-    input: Parameters<typeof projectRunStartEnvironmentSelectorV1>[0], signal?: AbortSignal,
-    cache?: Map<string, ReturnType<typeof readForeignRunLaunchProfile>>, expectedSources?: RunStartChoiceV1['sources']) {
-    const { profileId } = input;
-    const read = profileId ? cache?.get(profileId) ?? readForeignRunLaunchProfile(account, profileId, signal) : undefined;
-    if (profileId && read) cache?.set(profileId, read);
-    const profile = await read;
-    if (profile && !profile.ok) return profile;
-    const prepared = await prepareRestrictedRunStartEnvironmentV1(input, profile, async ({ ref, revision }) => {
-        const opened = await readSavedSecretContentsInContext(account, [ref], signal,
-            expectedSources || revision === undefined ? undefined : { expectedRevision: revision });
-        const row = opened.ok ? opened.contents.get(ref) : undefined;
-        if (!row) return { reason: 'unavailable' };
-        // A Session's Saved Secret grant is also limited to secrets the requester owns.
-        if (row.entry.ownerAccountId !== account.accountId) return { reason: 'belongs_to_somebody_else' };
-        return row.content.v === 1 ? { value: row.content.value } : { reason: 'linked_to_vault' };
-    }, expectedSources);
-    if (!prepared.ok) return prepared;
-    return { ok: true as const, selection: projectRunStartEnvironmentSelectorV1(input), values: prepared.environment,
-        sources: prepared.sources, launchProfile: profile?.launchProfile };
 }

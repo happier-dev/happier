@@ -131,7 +131,8 @@ function readPresetStartLiterals(literals: readonly ProfileEnvironmentVariable[]
 export async function prepareRestrictedRunStartEnvironmentV1(input: StartEnvironmentInput,
   profile: PreparedLaunchProfile | undefined,
   read: (binding: SavedSecretReferenceV1) => Promise<{ value: string } | { reason: StartSecretRefusal }>,
-  expectedSources?: Readonly<Record<string, string | null>>) {
+  expectedSources?: Readonly<Record<string, string | null>>,
+  checkSavedSecrets?: (bindings: ReadonlyMap<string, SavedSecretReferenceV1>) => Promise<ActionExecuteFailure | null>) {
   const selected = selectExplicitStartSecrets(input);
   if (!selected.ok) return selected;
   const { bindings } = selected;
@@ -152,6 +153,10 @@ export async function prepareRestrictedRunStartEnvironmentV1(input: StartEnviron
         return refuseSavedSecret(name, 'unavailable');
       }
     }
+  }
+  if (checkSavedSecrets && bindings.size) {
+    const failure = await checkSavedSecrets(bindings);
+    if (failure) return failure;
   }
   const opened = new Map<string, Awaited<ReturnType<typeof read>>>();
   for (const [name, binding] of bindings) {

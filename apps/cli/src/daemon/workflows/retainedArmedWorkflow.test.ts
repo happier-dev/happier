@@ -7,6 +7,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { matchesArmedWorkflowRunKeyV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
+import { openWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { expect, it } from 'vitest';
 
@@ -46,8 +47,9 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
         payload: { v: 1 as const, values: { accessToken: 'lent', expiresAtMs: String(expiresAtMs) } } } });
     const current = account('current', Date.now() + 86_400_000);
     const ended = account('ended', Date.now() - 1);
+    const startEnvironments = [{ selection: { profileId: 'guest-preset' }, values: { PRESET_KEY: 'synthetic-preset-value' } }];
     const { contentRoot, material, armedWorkflow, automationCause: cause, accountXWingPublicKey: guestKey } =
-      await createRetainedArmedWorkflowFixture(holder, installationXWingSeed, { defaultsByAgentTargetKey: {}, accounts: [current, ended] });
+      await createRetainedArmedWorkflowFixture(holder, installationXWingSeed, { defaultsByAgentTargetKey: {}, accounts: [current, ended], startEnvironments });
     const usable = { defaultsByAgentTargetKey: {}, accounts: [current, { account: ended.account, content: { refusal: 'access_only_expired', label: 'ended' } }] };
     const credentials: StoredCredentials = { token: 'guest-token', encryption: null };
     const retained = await retainWorkflowRequesterCredentials({ happyHomeDir, scopeId: triggerId, automationId, attribution,
@@ -73,7 +75,14 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
     if (!('held' in first)) throw new Error('The due schedule did not start');
     expect(first.opened.restrictedFirstStart).toMatchObject({ definition: material.definition, retainedTriggerId: triggerId });
     expect(first.held).toMatchObject({ token: 'guest-token', encryption: null, accountXWingPublicKey: guestKey,
-      heldWorkflowRun: { runId, birth: { runDataKey: first.runKey, signIns: usable } } });
+      heldWorkflowRun: { runId, birth: { runDataKey: first.runKey, signIns: { ...usable, startEnvironments: expect.any(String) } } } });
+    const sealedContent = first.held.heldWorkflowRun?.birth.signIns?.startEnvironments;
+    if (typeof sealedContent !== 'string') throw new Error('Expected the sealed start environment');
+    const scope = { homeId, accountId: 'guest', runId, installationId: 'installation' };
+    expect(await openWorkflowStartEnvironmentsV1({ sealedContent, scope, recipientXWingSeed: installationXWingSeed })).toEqual(startEnvironments);
+    expect(await openWorkflowStartEnvironmentsV1({ sealedContent, scope: { ...scope, accountId: 'custodian' },
+      recipientXWingSeed: installationXWingSeed })).toBeNull();
+    expect(JSON.stringify(first.held)).not.toContain('synthetic-preset-value');
     expect(matchesArmedWorkflowRunKeyV1(contentRoot, { ...holder, runId },
       decodeBase64(first.runKey))).toBe(true);
     // Before its first saved snapshot the Run already has its own record; the same Run opens with the same key and seal.
@@ -97,7 +106,7 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
     expect(now.runKey).not.toBe(first.runKey);
     expect(matchesArmedWorkflowRunKeyV1(contentRoot, { ...holder, runId: now.opened.runId },
       decodeBase64(now.runKey))).toBe(true);
-    expect(now.held.heldWorkflowRun?.birth.signIns).toEqual(usable);
+    expect(now.held.heldWorkflowRun?.birth.signIns).toEqual({ ...usable, startEnvironments: expect.any(String) });
     const { runKeySeed: _runKeySeed, ...oldMaterial } = material;
     const oldStart = await sealMachineSecretGrantBoxV1({
       plaintext: new TextEncoder().encode(JSON.stringify(oldMaterial)),

@@ -1,0 +1,74 @@
+import type { RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
+import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
+import { prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1, refuseSavedSecret } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { readKeptSavedSecretRevisionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
+import { projectRunStartEnvironmentSelectorV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+
+import { ProfileRowOperationError, readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
+import { readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+
+export function readWorkflowPresetVersion(profile: AiLaunchProfile | null): string | null {
+    return profile ? JSON.stringify([profile.profileRecordRevision ?? profile.updatedAt, profile.revision ?? null]) : null;
+}
+
+export async function readForeignRunLaunchProfile(account: LazyActionAccountContext, profileId: string, signal?: AbortSignal) {
+    let reason: string | undefined;
+    let version: string | null = null;
+    const profile = await prepareRestrictedStartLaunchProfileV1(profileId, async id => {
+        try {
+            const selected = await readSelectedProfileCatalogProfileInContext(account, id, { signal, onUnavailable: value => { reason = value; } });
+            version = readWorkflowPresetVersion(selected);
+            return selected;
+        } catch (error) {
+            if (!(error instanceof ProfileRowOperationError)) throw error;
+            reason = error.code;
+            return null;
+        }
+    });
+    return { profile: !profile.ok && reason ? { ...profile, details: { profileId, reason } } : profile,
+        version, missing: reason === 'profile-not-found' || reason === 'disabled' };
+}
+
+export async function prepareForeignRunLaunch(account: LazyActionAccountContext,
+    input: Parameters<typeof projectRunStartEnvironmentSelectorV1>[0], signal?: AbortSignal,
+    cache?: Map<string, ReturnType<typeof readForeignRunLaunchProfile>>, expectedSources?: RunStartChoiceV1['sources'],
+    renewal?: {
+        readSecretRevisions: () => Promise<ReadonlyMap<string, number> | null>;
+        onUnavailable: (version: string | null, secretVersions?: ReadonlyMap<string, number | null>) => void;
+    }) {
+    const { profileId } = input;
+    const read = profileId ? cache?.get(profileId) ?? readForeignRunLaunchProfile(account, profileId, signal) : undefined;
+    if (profileId && read) cache?.set(profileId, read);
+    const resolved = await read;
+    if (resolved && !resolved.profile.ok) {
+        if (resolved.missing || resolved.version !== null) renewal?.onUnavailable(resolved.version);
+        return resolved.profile;
+    }
+    const profile = resolved?.profile;
+    const secretVersions = new Map<string, number>();
+    const prepared = await prepareRestrictedRunStartEnvironmentV1(input, profile, async ({ ref, revision }) => {
+        const opened = await readSavedSecretContentsInContext(account, [ref], signal,
+            expectedSources || revision === undefined ? undefined : { expectedRevision: revision });
+        const row = opened.ok ? opened.contents.get(ref) : undefined;
+        if (!row) return { reason: 'unavailable' };
+        // A Session's Saved Secret grant is also limited to secrets the requester owns.
+        if (row.entry.ownerAccountId !== account.accountId) return { reason: 'belongs_to_somebody_else' };
+        if (row.content.v !== 1) return { reason: 'linked_to_vault' };
+        secretVersions.set(ref, row.revision);
+        return { value: row.content.value };
+    }, expectedSources, renewal && (async bindings => {
+        const revisions = await renewal.readSecretRevisions();
+        for (const [name, { ref }] of bindings) {
+            if (!revisions) return refuseSavedSecret(name, 'unavailable');
+            if (readKeptSavedSecretRevisionV1(revisions, ref) !== null) continue;
+            renewal.onUnavailable(resolved?.version ?? null, new Map([...bindings.values()].map(({ ref }) =>
+                [ref, readKeptSavedSecretRevisionV1(revisions, ref)])));
+            return refuseSavedSecret(name, 'unavailable');
+        }
+        return null;
+    }));
+    if (!prepared.ok) return prepared;
+    return { ok: true as const, selection: projectRunStartEnvironmentSelectorV1(input), values: prepared.environment,
+        sources: prepared.sources, launchProfile: profile?.launchProfile, version: resolved?.version ?? null, secretVersions };
+}
