@@ -108,17 +108,21 @@ function inHeaderHost(children: React.ReactNode): React.ReactElement {
 const MACBOOK_ONLINE = { name: 'MacBook Pro', homeDir: null, reachability: 'reachable' as const };
 const MACBOOK_OFFLINE = { name: 'MacBook Pro', homeDir: null, reachability: 'unreachable' as const };
 
-it('lists a non-listening Session worker in Machine Services', async () => {
+it('offers Stop for a non-listening worker owned by a different Session in Machine Services', async () => {
     const inventoryState = applyLocalServiceInventorySnapshot(buildLocalServiceInventoryState({ rows: [] }), {
         v: 1, machineId: 'machine-a', generatedAt: 4_000, refreshState: 'idle', entries: [], diagnostics: [],
         backgroundPrograms: [{ id: 'bg:session-b:3011:start-123', sessionId: 'session-b',
             workspacePath: '/work', pid: 3011, command: 'node queue.js', label: 'Queue worker', status: 'running', ports: [] }],
     });
+    const stop = vi.fn(async () => undefined);
     const screen = await renderScreen(<DetectedLocalServicesPane
         inventoryState={inventoryState} launcherState={launcherStateWith([])} scope="machine"
-        machine={MACBOOK_ONLINE} testID="machine-programs" />);
+        sessionId="session-a" sourceMachineId="machine-a" serverId="home-a" machine={MACBOOK_ONLINE}
+        onTerminateDetectedService={stop} testID="machine-programs" />);
     expect(screen.getTextContent()).toContain('Queue worker');
     expect(screen.getTextContent()).toContain('PID 3011');
+    await act(async () => { screen.pressByTestId('session-program-stop-bg:session-b:3011:start-123'); });
+    expect(stop).toHaveBeenCalledWith({ kind: 'background_program', id: 'bg:session-b:3011:start-123', sessionId: 'session-b' });
 });
 
 it('renders the remote Services specimen with sharing instead of a private Open', async () => {

@@ -252,6 +252,7 @@ export function useDetectedLocalServiceTerminateAction(
         sessionId?: string | null;
         workspaceId?: string | null;
         serverId?: string | null;
+        scope?: 'workspace' | 'machine';
     }> & LocalServiceActionAdmission,
 ): ((target: LocalServiceLaunchTarget | SessionBackgroundStopTarget, options?: LocalServiceActionInvocationOptions) => Promise<unknown>) | undefined {
     const machineId = normalizeNonEmptyString(context.machineId);
@@ -266,7 +267,7 @@ export function useDetectedLocalServiceTerminateAction(
         }
         return async (target: LocalServiceLaunchTarget | SessionBackgroundStopTarget, options?: LocalServiceActionInvocationOptions) => {
             const background = 'kind' in target;
-            if (background ? !sessionId || target.sessionId !== sessionId
+            if (background ? (context.scope !== 'machine' && target.sessionId !== sessionId)
                 : target.source !== 'inventory_entry' || !target.actions.includes('terminate_detected')) {
                 return undefined;
             }
@@ -275,6 +276,7 @@ export function useDetectedLocalServiceTerminateAction(
                 return undefined;
             }
             const actionId = 'localServices.actions.terminateDetected';
+            const defaultSessionId = background ? target.sessionId : sessionId;
             return await runtimeActionExecute({
                 actionId,
                 input: buildDetectedLocalServiceTerminateRequest({
@@ -285,15 +287,15 @@ export function useDetectedLocalServiceTerminateAction(
                     workspaceId: workspaceId ?? (background ? undefined : target.workspaceId),
                 }),
                 context: {
-                    ...(sessionId ? { defaultSessionId: sessionId } : {}),
+                    ...(defaultSessionId ? { defaultSessionId } : {}),
                     ...(serverId ? { serverId } : {}),
-                    // The Session row's Stop press confirms this exact program. Explicit Account Ask still applies.
+                    // The program row's Stop press confirms this exact program. Explicit Account Ask still applies.
                     ...(background ? { presentUserConfirmation: { actionId } } : {}),
                     surface: 'ui',
                 },
             }, options);
         };
-    }, [machineId, runtimeActionExecute, serverId, sessionId, workspaceId]);
+    }, [context.scope, machineId, runtimeActionExecute, serverId, sessionId, workspaceId]);
 }
 
 /**

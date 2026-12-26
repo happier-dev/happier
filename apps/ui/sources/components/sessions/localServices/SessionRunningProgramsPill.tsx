@@ -336,7 +336,7 @@ export function SessionRunningProgramRow(props: ProgramRowProps): React.ReactEle
     } else if (typeof program.uptimeMs === 'number' && Number.isFinite(program.uptimeMs)) {
         metaParts.push(formatElapsedDuration(program.uptimeMs));
     }
-    const stopPending = props.stopOutcome === 'pending';
+    const stopPending = props.stopOutcome === 'pending' || runner.pendingId === 'stop';
     const stopFailure = stopPending ? null : props.stopOutcome;
     const failure = stopFailure ? {
         ...stopFailure,
@@ -446,7 +446,17 @@ export function SessionRunningProgramRow(props: ProgramRowProps): React.ReactEle
                                 disabled={actionsDisabled}
                                 leading={<Icon name="square" size={11} color={theme.colors.text.secondary} />}
                                 loading={stopPending}
-                                onPress={() => { void props.onStop?.(program); }}
+                                onPress={() => {
+                                    if (props.dismissStopFailure) {
+                                        void props.onStop?.(program);
+                                        return;
+                                    }
+                                    void runner.run({
+                                        id: 'stop',
+                                        failureTitle: t('localServices.actions.failureTitle.stop', { service: program.name }),
+                                        action: async () => props.onStop?.(program),
+                                    });
+                                }}
                             />
                         ) : null}
                     </View>

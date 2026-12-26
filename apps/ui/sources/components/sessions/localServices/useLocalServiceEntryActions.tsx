@@ -172,7 +172,7 @@ export function useLocalServiceEntryActions(
     return outcome;
   }, [executeLocalServiceAction, machineId, onRefresh, serverId, sessionId]);
   const onTerminateDetectedService =
-    useDetectedLocalServiceTerminateAction(bound);
+    useDetectedLocalServiceTerminateAction({ ...bound, scope });
   const onForgetDetectedService = useDetectedLocalServiceForgetAction(bound);
   const onCopyServiceUrl = useLocalServiceCopyUrlAction(bound);
   // Stop and Restart a managed lifetime through its exact occurrence; the result settles the row.

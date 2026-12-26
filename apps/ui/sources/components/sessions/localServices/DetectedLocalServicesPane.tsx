@@ -59,6 +59,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import type { LocalServicePublicPreviewActions } from './publicPreviewActions';
 import type { LocalServiceEntryHandlers } from './localServiceEntryActions';
+import type { LocalServiceEntryActionsWiring } from './useLocalServiceEntryActions';
 import { ServiceStatusDot } from './ServiceStatusDot';
 import { SessionRunningProgramRow } from './SessionRunningProgramsPill';
 import { matchBackgroundProgramsToInventoryRows, toBackgroundProgramItem } from './sessionBackgroundProgramPresentation';
@@ -71,7 +72,6 @@ import {
     type ServiceRowManagedControlHandler,
     type ServiceRowOpenHandler,
     type ServiceRowStartHandler,
-    type ServiceRowTerminateHandler,
 } from './ServiceRowView';
 import type { LocalServiceOpenApp } from './LocalServiceCaptureView';
 
@@ -452,7 +452,7 @@ type DetectedLocalServicesPaneProps = Readonly<{
     onChangeScope?: (scope: ServicesScope) => void;
     onStartLauncherTarget?: ServiceRowStartHandler;
     onClearLauncherHistory?: () => Promise<unknown>;
-    onTerminateDetectedService?: ServiceRowTerminateHandler;
+    onTerminateDetectedService?: LocalServiceEntryActionsWiring['handlers']['onTerminateDetectedService'];
     onForgetDetectedService?: ServiceRowForgetHandler;
     onStopManagedService?: ServiceRowManagedControlHandler;
     onRestartManagedService?: ServiceRowManagedControlHandler;
@@ -556,7 +556,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     const unlistedPrograms = React.useMemo(() => {
         if (scope !== 'machine' || !backgroundPrograms?.length) return [];
         const represented = new Set([...matchBackgroundProgramsToInventoryRows(backgroundPrograms, rows).values()]);
-        return backgroundPrograms.filter(program => !represented.has(program)).map(toBackgroundProgramItem);
+        return backgroundPrograms.filter(program => !represented.has(program));
     }, [backgroundPrograms, rows, scope]);
     const hasPrograms = unlistedPrograms.length > 0;
     const hasKnownRows = hasLauncherTargets || hasPrograms;
@@ -1000,7 +1000,11 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
                                     />
                                     <ItemGroup header="none" surface="none" selectableItemCountOverride={0}>
                                         {unlistedPrograms.map((program, index) => (
-                                            <SessionRunningProgramRow key={program.id} disconnected={offline} index={index} program={program} />
+                                            <SessionRunningProgramRow key={program.id} disconnected={offline} index={index}
+                                                program={toBackgroundProgramItem(program)}
+                                                onStop={props.onTerminateDetectedService ? () => props.onTerminateDetectedService?.({
+                                                    kind: 'background_program', id: program.id, sessionId: program.sessionId,
+                                                }) : undefined} />
                                         ))}
                                     </ItemGroup>
                                 </View>

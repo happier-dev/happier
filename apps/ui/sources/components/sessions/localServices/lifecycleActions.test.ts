@@ -73,6 +73,22 @@ describe('local service lifecycle action helpers', () => {
             target: { kind: 'inventory_entry', inventoryEntryId: 'bg:session-a:term-a:7711', machineId: 'machine-a', sessionId: 'session-a' } });
     });
 
+    it('uses the background program’s owning Session for Machine-scope Stop', async () => {
+        const requests: Parameters<RuntimeActionExecute>[0][] = [];
+        const surface = { machineId: 'machine-a', sessionId: 'session-a', serverId: 'home-a', scope: 'machine' } as const;
+        const hook = await renderHook(() => useDetectedLocalServiceTerminateAction({ ...surface, runtimeActionExecute: async request => {
+            requests.push(request);
+            return { status: 'succeeded' };
+        } }));
+        await hook.getCurrent()!({ kind: 'background_program', id: 'bg:session-b:term-b:7712', sessionId: 'session-b' });
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.context?.defaultSessionId).toBe('session-b');
+        expect(LocalServiceActionRequestV1Schema.parse(requests[0]!.input)).toMatchObject({
+            action: 'terminate_detected',
+            target: { kind: 'inventory_entry', inventoryEntryId: 'bg:session-b:term-b:7712', machineId: 'machine-a', sessionId: 'session-b' },
+        });
+    });
+
     it('stops a detected listener for the Session it belongs to, not for the one that is open', async () => {
         const requests: Parameters<RuntimeActionExecute>[0][] = [];
         const hook = await renderHook(() => useDetectedLocalServiceTerminateAction({ runtimeActionExecute: async request => {
