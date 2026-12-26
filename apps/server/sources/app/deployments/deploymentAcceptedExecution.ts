@@ -1,3 +1,4 @@
+import { activeWorkflowRunStates } from '@/app/workflows/workflowRunHeldByMachine';
 import { DeploymentAcceptedExecutionV1Schema,
     type DeploymentAcceptedExecutionV1 } from '@happier-dev/protocol';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -155,7 +156,7 @@ export async function readAcceptedDeploymentReceiptInTx(tx: Tx, binding: Accepte
     if (binding.workflowActionOrigin && binding.workflowActionOrigin.requestId !== binding.requestId) return null;
     const workflowRun = binding.workflowActionOrigin ? {
         id: binding.workflowActionOrigin.runId, accountId: binding.accountId,
-        state: { in: ['claimed', 'running', 'paused'] }, workflowCustodyState: 'pending',
+        state: { in: [...activeWorkflowRunStates, 'paused'] }, workflowCustodyState: 'pending',
         workflowAcceptedSnapshotEnvelope: { not: null },
     } satisfies Prisma.AutomationRunWhereInput : undefined;
     // An observer may spend captured installation custody on another requester's

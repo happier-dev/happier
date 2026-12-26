@@ -13189,12 +13189,12 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await f.verify()).toBeNull();
     });
 
-    it('retains admitted receipt custody while its Workflow is paused for approval, excluding cancellation', async () => {
+    it.each(['pause_requested', 'paused'] as const)('retains admitted receipt custody while its Workflow is %s, excluding cancellation', async state => {
         const f = await fixture('account', 'account', { workflowOrigin: true });
         const continuation = { deploymentId: f.receipt.id, actionOperationId: f.receipt.actionOperationId,
             environmentId: f.environment.id, installationId: f.controller.installationId };
         const runId = f.workflowActionOrigin!.runId;
-        await db.automationRun.update({ where: { id: runId }, data: { state: 'paused' } });
+        await db.automationRun.update({ where: { id: runId }, data: { state } });
         expect(await hasAcceptedDeploymentReceiptInTx(db, f.authorization.binding, continuation)).toBe(true);
         await db.automationRun.update({ where: { id: runId }, data: { state: 'cancelled' } });
         expect(await hasAcceptedDeploymentReceiptInTx(db, f.authorization.binding, continuation)).toBe(false);
