@@ -158,8 +158,9 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                 };
                 for (const artifactId of inventory.artifacts) await share(artifactId, role('artifact', artifactId));
                 for (const detail of inventory.environments) {
-                    if (detail.environment.deletedAtMs !== undefined) continue;
-                    const bindings = detail.content.bindings.filter(binding => binding.source.kind === 'secret').map(binding => {
+                    const { content } = detail;
+                    if (detail.environment.deletedAtMs !== undefined || !content) continue;
+                    const bindings = content.bindings.filter(binding => binding.source.kind === 'secret').map(binding => {
                         const source = binding.source;
                         if (source.kind !== 'secret') return binding;
                         const copy = copied.copies.find(copy => copy.sourceRef === source.ref && copy.sourceRevision === source.resourceRevision);
