@@ -380,7 +380,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   });
   let fonts = readFonts();
   let root: Root | null = createRoot(input.element);
-  type SaveRefusal = Readonly<{ cause: unknown }>;
+  type SaveWrite = (snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean) => Promise<void>;
+  type SaveRefusal = Readonly<{ cause: unknown; retry?: { writes: { write: SaveWrite; savesRestoredDraft: boolean }[] } }>;
   type RefuseSave = (cause: unknown) => void;
   let pending = Promise.resolve<SaveRefusal | undefined>(undefined);
   let backgroundRemoval: Promise<SaveRefusal | undefined> | undefined;
@@ -2930,7 +2931,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function enqueue(
-    write?: (snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean) => Promise<void>,
+    write?: SaveWrite,
     savesRestoredDraft = false,
     onFailure?: (error: unknown) => Promise<void>,
     retrying = false,
@@ -2942,8 +2943,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     let failure: SaveRefusal | undefined;
     const refuse: RefuseSave = cause => { failure ??= { cause }; };
     writes++;
-    const settled = previous.then(async () => {
+    const settled = previous.then(async prior => {
       if (!root || input.signal.aborted) return;
+      if (ongoing && prior?.retry && write && !onFailure) {
+        // The waiting edit was made against the optimistic scene. Its frame number
+        // can match the reopened scene even though the layers came from another writer.
+        prior.retry.writes.push({ write, savesRestoredDraft });
+        failure = prior;
+        return;
+      }
       if (repo?.failure) { refuse(repo.failure.cause); return; }
       if (!committed) await reopen();
       if (!savesRestoredDraft && restoredCheckoutDraft() && !await saveRestoredCheckoutDraft(draft, refuse)) return;
@@ -2956,9 +2964,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           : await failureText(error, say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.'), input.presentFailure, input.signal);
         if (!root || input.signal.aborted) return;
         // An explicit Retry can reapply the original operations to the reopened Work.
-        const retry = isPluginError(error) && write ? { label: say('plugins.design.ui.retry', 'Retry'), run: async () => {
+        const retryWrites = isPluginError(error) && write ? [{ write, savesRestoredDraft }] : undefined;
+        if (retryWrites) failure = { cause: error, retry: { writes: retryWrites } };
+        const retry = retryWrites ? { label: say('plugins.design.ui.retry', 'Retry'), run: async () => {
+          await pending;
+          if (!root || input.signal.aborted) return;
           input.onStatus('');
-          await enqueue(write, savesRestoredDraft, undefined, true);
+          await Promise.all(retryWrites.map(job => enqueue(job.write, job.savesRestoredDraft, undefined, true)));
         } } : undefined;
         if (retry) input.onStatus(message, retry);
         else input.onStatus(message);
@@ -2968,17 +2980,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const code = isPluginError(error) ? error.code : undefined;
       if (code === 'access_denied') canEdit = false;
       const fallback = code === 'access_denied' ? say('plugins.design.ui.thisCheckoutIsReadOnly', 'This checkout is read-only for this edit.') : say('plugins.design.ui.theEditCouldNotBe', 'The edit could not be saved to the checkout.');
-      const failure = {
+      const checkoutFailure = {
         cause: error,
         message: code === 'version_mismatch' ? say('plugins.design.ui.theCheckoutChangedBeforeThis', 'The checkout changed before this edit was saved.') : errorMessage(error, fallback),
       };
-      repo.failure = failure;
+      repo.failure = checkoutFailure;
       for (const entry of repo.pendingEdits) layerHistory.record(entry);
       repo.pendingEdits.clear();
       if (input.hostApi && isPluginError(error)) {
         void presentDesignActionFailure(input.hostApi, error, input.signal)?.then(presentation => {
-          if (root && !input.signal.aborted && repo.failure === failure) {
-            repo.failure = { ...failure, presentation };
+          if (root && !input.signal.aborted && repo.failure === checkoutFailure) {
+            repo.failure = { ...checkoutFailure, presentation };
             render();
           }
         }, () => {});

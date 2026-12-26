@@ -3421,8 +3421,8 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, locked = false, browseMedia, viewportId, infer }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
-        locked?: boolean; viewportId?: string; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
+    async function studio({ image, locked = false, browseMedia, viewportId, infer, beforeEdit }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
+        locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -3489,6 +3489,7 @@ describe('Studio editing commands', () => {
             if (id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value, artifactBoundary);
             if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
             if (rejectEdit) throw rejectEdit;
+            await beforeEdit?.();
             const action = designActions[DESIGN_ACTION_IDS.edit];
             if (pluginActionRequiresPresentUserIntent(action, 'ui', value, 'present_user') && !await confirm()) {
                 throw new PluginError({ code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, message: 'Declined.' });
@@ -3527,7 +3528,7 @@ describe('Studio editing commands', () => {
             editFromAnotherStudio: async (operations: unknown) => designActions[DESIGN_ACTION_IDS.edit].run({
                 ref: { serverId: 'home', artifactId: 'work' }, frameId, expectedRevision: head.revision,
                 expectedFrameRevision: head.work.frames[frameId]!.frameRevision, mutationId: 'other-studio', operations,
-            }, artifactBoundary),
+            }, { ...artifactBoundary, accountScope: { serverId: 'home', accountId: 'collaborator' } }),
             media: () => head.media, scene: () => head.work, called: () => executeAction.mock.calls.map(([id]) => id),
             conflict: (error?: Error) => { rejectEdit = error ?? new Error('The Design work changed.'); }, recover: () => { rejectEdit = undefined; }, writes: () => executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit) };
     }
@@ -3689,6 +3690,41 @@ describe('Studio editing commands', () => {
         } finally {
             await act(async () => inference.resolve());
         }
+    });
+
+    it('keeps waiting edits for Retry when another writer changed the same frame', async () => {
+        const first = Promise.withResolvers<void>();
+        const started = vi.fn();
+        const f = await studio({ beforeEdit: () => { started(); return first.promise; } });
+        const textId = f.nodes()[f.layerId]!.kind === 'element'
+            ? (f.nodes()[f.layerId] as { children: string[] }).children[0]!
+            : f.layerId;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const type = (text: string) => act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer().getAttribute('contenteditable')).toBe('plaintext-only');
+            layer().textContent = text;
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        try {
+            await type('Local A');
+            expect(started).toHaveBeenCalledOnce();
+            await type('Local B');
+            await f.editFromAnotherStudio([{ op: 'set_text', nodeId: textId, text: 'Collaborator' }]);
+        } finally {
+            await act(async () => first.resolve());
+        }
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Collaborator' });
+        expect(layer().textContent).toBe('Collaborator');
+        expect(f.persist).toHaveBeenCalledOnce();
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+
+        const retry = f.status.mock.lastCall![1] as { run(): Promise<void> };
+        await act(async () => retry.run());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local B' });
+        expect(f.persist).toHaveBeenCalledTimes(3);
+        expect(f.status).toHaveBeenLastCalledWith('');
     });
 
     it('reapplies a refused layer edit onto the saved changes from another Studio', async () => {
