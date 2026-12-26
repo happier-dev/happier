@@ -580,14 +580,20 @@ function mountReviewPanel(
     });
 }
 
-function appendOpenApp(slot: HTMLElement, appUrl: string | undefined): void {
+function appendOpenApp(slot: HTMLElement, appUrl: string | undefined, caption?: string): void {
     if (!appUrl) return;
     const open = slot.ownerDocument.createElement('a');
     open.href = appUrl;
     open.target = '_blank';
     open.rel = 'noopener noreferrer';
     open.textContent = 'Open Happier';
-    slot.append(open);
+    if (caption) {
+        const group = slot.ownerDocument.createElement('div');
+        const note = slot.ownerDocument.createElement('div');
+        note.textContent = caption;
+        group.append(open, note);
+        slot.append(group);
+    } else slot.append(open);
 }
 
 export function renderPublicShareViewer(root: HTMLElement, result: PublicShareViewerResult, action?: () => void, options: PublicShareViewerRenderOptions = {}): void {
@@ -599,7 +605,7 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
         title.textContent = result.title;
         if (result.messages) {
             const { head, slot } = renderPublicShareHeader(document, title, result);
-            appendOpenApp(slot, options.appUrl);
+            appendOpenApp(slot, options.appUrl, 'The shared Session stays open in this tab.');
             renderSessionMessages(root, result.messages, head, action, options);
             return;
         }
