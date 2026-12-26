@@ -18,6 +18,10 @@ describe('what an integration run builds first', () => {
     ])).toEqual(['@happier-dev/protocol'])
   })
 
+  it('prepares the bundled CLI before tests that inspect its build output', () => {
+    expect(resolveIntegrationBuild(['scripts/buildOutputs.spawnHooks.integration.test.ts'])).toBe('full')
+  })
+
   it('names only tests that exist', () => {
     expect(Object.keys(BUILT_FILES_READ_BY).filter(file => !existsSync(resolve(file)))).toEqual([])
   })

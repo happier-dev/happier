@@ -2,7 +2,7 @@ import { relative } from 'node:path'
 
 import type { TestProject } from 'vitest/node'
 
-import { setup } from './test-setup'
+import { setup, type CliTestBuildMode } from './test-setup'
 
 /**
  * Integration tests run from source. These few also read built files of the packages named here.
@@ -20,7 +20,8 @@ export const BUILT_FILES_READ_BY: Readonly<Record<string, readonly string[]>> = 
   'src/utils/protocolBugReportsRuntimeImport.integration.test.ts': ['@happier-dev/protocol'],
 }
 
-export function resolveIntegrationBuild(files: readonly string[]): readonly string[] {
+export function resolveIntegrationBuild(files: readonly string[]): CliTestBuildMode {
+  if (files.includes('scripts/buildOutputs.spawnHooks.integration.test.ts')) return 'full'
   return [...new Set(files.flatMap(file => BUILT_FILES_READ_BY[file] ?? []))]
 }
 
