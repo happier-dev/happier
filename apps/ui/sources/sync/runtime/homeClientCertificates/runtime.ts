@@ -46,10 +46,12 @@ const recoveryListeners = new Set<(change: CertificateConnectionChange) => void>
 let nativeClosureSubscription: Readonly<{ remove(): void }> | undefined;
 let unsubscribeCertificatePolicy: (() => void) | undefined;
 
-async function recoverClosedCertificateEndpoint(leaseId: string): Promise<void> {
-    if (await supervisor?.retireClosed(leaseId)) {
-        for (const listener of recoveryListeners) listener({ kind: 'endpoint_lost', leaseId });
-    }
+function publishCertificateEndpointLoss(leaseId: string): void {
+    for (const listener of recoveryListeners) listener({ kind: 'endpoint_lost', leaseId });
+}
+
+async function recoverClosedCertificateEndpoint(leaseId: string, publishRecovery = true): Promise<void> {
+    if (await supervisor?.retireClosed(leaseId) && publishRecovery) publishCertificateEndpointLoss(leaseId);
 }
 
 export function subscribeHomeClientCertificateEndpointRecovery(
@@ -78,12 +80,17 @@ export function subscribeHomeClientCertificateEndpointRecovery(
     };
 }
 
-/** A user Retry can pick up a repaired grant or system route without restarting the app. */
-export async function refreshHeldDesktopHomeClientCertificate(prepared: PreparedHomeCertificateEndpoint | null): Promise<void> {
-    if (!prepared?.endpoint.host || !supervisor) return;
+/** Refresh the held grant or system route. A manual Retry already owns focused recovery. */
+export async function refreshHeldDesktopHomeClientCertificate(
+    prepared: PreparedHomeCertificateEndpoint | null,
+    publishRecovery = false,
+): Promise<boolean> {
+    if (!prepared?.endpoint.host || !supervisor) return false;
     const { leaseId } = prepared.endpoint;
     const retired = await native?.retireUpstreamConnections?.([leaseId]);
-    if (Array.isArray(retired) && retired.includes(leaseId)) await supervisor.retireClosed(leaseId);
+    if (!Array.isArray(retired) || !retired.includes(leaseId)) return false;
+    await recoverClosedCertificateEndpoint(leaseId, publishRecovery);
+    return true;
 }
 
 export const homeClientCertificateEndpointActivity: NativeLoopbackTunnelRuntimeActivity = {
@@ -91,9 +98,7 @@ export const homeClientCertificateEndpointActivity: NativeLoopbackTunnelRuntimeA
     async markForeground() {
         if (!supervisor) return;
         const failedHandles = await supervisor.markForeground();
-        for (const handle of failedHandles) {
-            for (const listener of recoveryListeners) listener({ kind: 'endpoint_lost', leaseId: handle });
-        }
+        for (const handle of failedHandles) publishCertificateEndpointLoss(handle);
     },
 };
 

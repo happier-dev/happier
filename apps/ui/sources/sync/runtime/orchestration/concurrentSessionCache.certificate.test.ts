@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { answerDesktopHttpFetch, createDesktopHostInternals } from '@/dev/testkit/harness/desktopHttpHost';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -11,7 +12,9 @@ const GATEWAY = 'https://gateway.example.test:8443';
 const device = vi.hoisted(() => ({
     bindingId: 'approved' as string | null,
     expired: false,
-    lanes: new Map<string, string>(),
+    desktop: false,
+    certificate: 'approved',
+    lanes: new Map<string, { bindingId: string; certificate: string }>(),
     opened: 0,
     async prepareBinding(origin: string, attempt: string | null) {
         if (!origin.includes('gateway')) return { status: 'unbound' };
@@ -21,11 +24,20 @@ const device = vi.hoisted(() => ({
     },
     async startEndpoint(_origin: string, bindingId: string) {
         const handle = `lane-${device.opened += 1}`;
-        device.lanes.set(handle, bindingId);
+        device.lanes.set(handle, { bindingId, certificate: device.desktop ? device.certificate : bindingId });
+        if (device.desktop) return { handle, port: 49_161, host: true };
         return { handle, port: 0, capability: handle, direct: true };
     },
+    async retireUpstreamConnections(handles: readonly string[]) {
+        return handles.filter(handle => {
+            const lane = device.lanes.get(handle);
+            if (!lane || lane.certificate === device.certificate) return false;
+            device.lanes.delete(handle);
+            return true;
+        });
+    },
     async stopEndpoint(handle: string) { device.lanes.delete(handle); },
-    async isEndpointListening(_origin: string, bindingId: string) { return [...device.lanes.values()].includes(bindingId); },
+    async isEndpointListening(_origin: string, bindingId: string) { return [...device.lanes.values()].some(lane => lane.bindingId === bindingId); },
     async removeBinding() {
         const previousBindingId = device.bindingId;
         device.bindingId = null;
@@ -42,16 +54,17 @@ const device = vi.hoisted(() => ({
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({ homeClientCertificateNative: device }));
 
 let cleanup = async () => {};
-afterEach(async () => { await cleanup(); });
+afterEach(async () => { try { await cleanup(); } finally { vi.unstubAllGlobals(); } });
 
 it.each([
     { name: 'first added', bindingId: null, expired: false, removed: false },
     { name: 'replaced', bindingId: 'approved', expired: false, removed: false },
     { name: 'expired then replaced', bindingId: 'approved', expired: true, removed: false },
     { name: 'removed', bindingId: 'approved', expired: false, removed: true },
-])('reopens both HTTPS Homes behind one gateway when a certificate is $name', async ({ bindingId, expired, removed }) => {
+    { name: 'renewed under the same desktop reference before automatic reconnect', bindingId: 'approved', expired: false, removed: false, desktop: true },
+])('reopens both HTTPS Homes behind one gateway when a certificate is $name', async ({ bindingId, expired, removed, desktop = false }) => {
     process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = '1';
-    Object.assign(device, { bindingId, expired });
+    Object.assign(device, { bindingId, expired, desktop, certificate: 'approved' });
     device.lanes.clear();
     const network = await installSessionOpsNetworkBoundary();
     const focused = await network.addHome('https://focused.example.test', 'account-focused');
@@ -71,7 +84,7 @@ it.each([
     const first = await addBehindGateway('a');
     const second = await addBehindGateway('b');
     const other = await network.addHome('https://other.example.test', 'account-other');
-    await profiles.setActiveServerId(focused.id, { scope: 'device' });
+    await profiles.setActiveServerId(desktop ? first.id : focused.id, { scope: 'device' });
     await profiles.updateHomeViewState(state => ({
         ...state,
         groups: [{ id: 'main', name: 'Main', serverIds: [focused.id, first.id, second.id, other.id], presentation: 'grouped' }],
@@ -80,14 +93,17 @@ it.each([
     const requests: { address: string; path: string; certificate: string | null }[] = [];
     const certificateFor = (headers?: HeadersInit) => {
         const lane = new Headers(headers).get(ADMISSION);
-        return lane ? device.lanes.get(lane) ?? null : null;
+        return lane ? device.lanes.get(lane)?.certificate ?? null : null;
     };
-    const sockets: { address: string; certificate: string | null; disconnect: ReturnType<typeof vi.fn> }[] = [];
-    network.setSocketConfigurator(({ serverUrl, options, socket }) => {
+    const sockets: { address: string; certificate: string | null; disconnect: ReturnType<typeof vi.fn>;
+        trigger: (event: string, ...args: unknown[]) => void; connected: () => boolean }[] = [];
+    network.setSocketConfigurator(({ serverUrl, options, socket, trigger }) => {
         // Socket.IO receives the gateway root and the Home prefix in the Engine.IO path.
         const { path, extraHeaders } = options as typeof options & { path?: string; extraHeaders?: Record<string, string> };
         const prefix = path?.match(/^\/[ab](?=\/)/)?.[0] ?? '';
-        sockets.push({ address: serverUrl + prefix, certificate: certificateFor(extraHeaders), disconnect: socket.disconnect });
+        // The desktop transport registers for Manager close to finish a pending polling write.
+        if (desktop) Object.assign(socket.io, { on: () => socket.io });
+        sockets.push({ address: serverUrl + prefix, certificate: certificateFor(extraHeaders), disconnect: socket.disconnect, trigger, connected: () => socket.connected });
     });
     network.setHttpResponder(async (input, init) => {
         const url = new URL(String(input));
@@ -111,12 +127,23 @@ it.each([
         }
         return Response.json({}, { status: 404 });
     });
+    const host = createDesktopHostInternals(call => {
+        if (call.command === 'desktop_http_cancel') return null;
+        return answerDesktopHttpFetch(call, (url, init) => {
+            const { certificateLease } = call.args.clientConfig as { certificateLease: string };
+            const headers = new Headers(init?.headers);
+            headers.set(ADMISSION, certificateLease);
+            return network.request(url, { ...init, headers });
+        });
+    });
     const bridge = await loadSyncSingletonForTests();
+    const connection = desktop ? await import('./connectionManager') : null;
     const cache = await import('./concurrentSessionCache');
     const pool = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
     pool.setServerReachabilityNetworkAllowed(true);
     cleanup = async () => {
         cache.stopConcurrentSessionCacheSync();
+        await connection?.disconnectActiveServerConnection();
         await pool.resetServerReachabilitySupervisors();
         await network.dispose();
         bridge.dispose();
@@ -135,8 +162,44 @@ it.each([
         expect(dials.filter(dial => dial.address === address).map(dial => dial.certificate)).toEqual([certificate]);
     }
 
+    if (desktop) {
+        vi.stubGlobal('__TAURI_INTERNALS__', host.internals);
+        await connection?.switchConnectionToActiveServer();
+    }
     cache.startConcurrentSessionCacheSync();
     await vi.waitFor(() => expectConversation(other.serverUrl, null, requests, sockets), { timeout: 5_000 });
+    if (desktop) {
+        function connectedSocket(address: string) {
+            const dial = sockets.findLast(socket => socket.address === address);
+            expect(dial?.connected(), address).toBe(true);
+            return dial!;
+        }
+        const original = await vi.waitFor(() => [first, second, { address: other.serverUrl }].map(home => connectedSocket(home.address)));
+        const [initialLease] = device.lanes.keys();
+        expect(device.lanes.size).toBe(1);
+        original[1].trigger('disconnect', 'transport close');
+        await vi.waitFor(() => expect(connectedSocket(second.address)).not.toBe(original[1]));
+        expect(connectedSocket(first.address)).toBe(original[0]);
+        expect([...device.lanes.keys()]).toEqual([initialLease]);
+
+        for (const [dropped, certificate] of [[second, 'renewed'], [first, 'renewed-again']] as const) {
+            const previous = [first, second].map(home => connectedSocket(home.address));
+            const beforeReconnect = sockets.length;
+            const beforeRequests = requests.length;
+            device.certificate = certificate;
+            connectedSocket(dropped.address).trigger('disconnect', 'transport close');
+            await vi.waitFor(() => {
+                const reads = requests.slice(beforeRequests);
+                for (const [index, { address }] of [first, second].entries()) {
+                    expect(reads).toContainEqual({ address, path: '/v1/auth/ping', certificate });
+                    expect(connectedSocket(address)).not.toBe(previous[index]);
+                }
+            }, { timeout: 5_000 });
+            expect(sockets.slice(beforeReconnect).map(dial => dial.address).sort()).toEqual([first.address, second.address].sort());
+        }
+        expect(original[2].disconnect).not.toHaveBeenCalled();
+        return;
+    }
     if (expired) {
         await vi.waitFor(() => expect([first, second].map(home => cache.getConcurrentSessionListQueryHomeAvailability(home.id)))
             .toEqual(['offline', 'offline']), { timeout: 5_000 });

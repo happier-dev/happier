@@ -1890,6 +1890,7 @@ async function connectManagedServer(
             // start() consumes this transport immediately, before awaiting its dial.
             let initialTransport: ManagedConnectionTransport | null = createTransport();
             entry.socketSupervisor = createSocketConnectionSupervisor({
+                certificateEndpoint: irohLease.certificateEndpoint,
                 createTransport: () => {
                     const transport = initialTransport;
                     initialTransport = null;

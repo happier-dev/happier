@@ -1936,6 +1936,7 @@ class ApiSocket {
             // dial demand/backoff at the existing transport supervisor, so a
             // healthy ping cannot consume or reset a failed socket's retry.
             const supervisor = createSocketConnectionSupervisor({
+                certificateEndpoint: config.certificateEndpoint,
                 createTransport: () => {
                     this.ensureSocketTransport(true);
                     return this.socketTransport!;
