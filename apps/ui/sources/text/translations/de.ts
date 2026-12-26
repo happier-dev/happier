@@ -18935,7 +18935,7 @@ settingsSession: {
         sessionRunningLocally: 'Diese Session läuft lokal auf diesem Computer. Du kannst auf „remote“ wechseln, um sie aus der App zu steuern.',
         sessionRunningLocallyAndRemotely: 'Diese Session ist lokal angehängt und lässt sich weiterhin aus der App steuern.',
         switchingToRemote: 'Wechsel in den Remote-Modus…',
-        switchToRemote: 'Auf remote wechseln',
+        switchToRemote: 'Auf Remote wechseln',
         detachLocalTerminal: 'Terminal abhängen',
         directSessionTakeoverAvailable: 'Diese direkte Session ist auf deinem Rechner verfügbar. Übernimm sie in Happier, um sie hier zu steuern.',
         directSessionMachineOffline: 'Diese direkte Session ist gerade nicht verfügbar, weil der Rechner offline ist.',
