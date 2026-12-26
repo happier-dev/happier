@@ -76,14 +76,12 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
                         testID: 'session-list-query-action:browse_all_accessible',
                     }}
                 />
-            ) : props.kind === 'select_session' ? (
-                <EmptyState layout="line" title={t('sessionsList.queryNoMatchesTitle')} />
             ) : (
                 <SessionGettingStartedSummary
                     testID="sessions-empty-state-summary"
                     titleTestID="sessions-empty-state-title"
                     descriptionTestID="sessions-empty-state-description"
-                    kind={props.kind}
+                    kind={props.kind === 'select_session' ? 'create_session' : props.kind}
                     targetLabel={props.targetLabel}
                     surface={props.surface}
                 />

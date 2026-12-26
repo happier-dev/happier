@@ -231,14 +231,15 @@ describe('SessionsListEmptyState', () => {
         expect(showAll).toHaveBeenCalledTimes(1);
     });
 
-    it('describes the empty My work list without asking to select a Session', async () => {
+    it.each(['default', 'sidebar'] as const)('shows first-session guidance in the unnarrowed empty list on the %s surface', async (surface) => {
         const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
         const screen = await renderSessions(
-            <SessionsListEmptyState kind="select_session" targetLabel="leeroy-mbp" surface="sidebar" />,
+            <SessionsListEmptyState kind="select_session" targetLabel="Computer" surface={surface} />,
         );
         const texts = screen.findAllByType('Text' as never).map((node) => flattenTextValue(node.props.children));
 
-        expect(texts).toContain('sessionsList.queryNoMatchesTitle');
+        expect(texts).not.toContain('sessionsList.queryNoMatchesTitle');
+        expect(texts).toContain('sessionGettingStarted.title.createSession');
         expect(texts).not.toContain('sessionGettingStarted.title.selectSession');
         expect(texts).not.toContain('sessionGettingStarted.subtitle.selectSession');
         expect(screen.findByTestId('sessions-empty-state-new-session')).not.toBeNull();
