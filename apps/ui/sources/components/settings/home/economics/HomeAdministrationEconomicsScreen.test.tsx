@@ -544,6 +544,33 @@ describe('HomeAdministrationEconomicsScreen', () => {
     await waitForHomeGovernance(() => { expect(ids(screen)).toContain('home-economics-highest-cost-table'); });
   });
 
+  it('opens the existing period detail for an incomparable Account with no measured costs', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    harness.answer(home, ANALYSIS_PATH, { body: {
+      view: 'accounts', accounts: [], incomparableAccounts: 1,
+      incomparable: [{ accountId: 'uncovered-account', reason: 'missing_costs', paying: true }],
+    } });
+    harness.answer(home, '/v1/home/economics/period', { body: {
+      revenue: [{ ...JUNE.revenue[0], accountId: 'uncovered-account' }], costs: [], fixedCosts: [],
+    } });
+    const screen = await renderEconomics(home);
+    await press(screen, 'home-economics-tab:accounts');
+    await waitForHomeGovernance(() => {
+      expect(textUnder(screen.findByTestId('home-economics-account:uncovered-account')))
+        .toContain('homeGovernance.economics.incompleteTitle');
+    });
+    await press(screen, 'home-economics-account:uncovered-account');
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-account-header');
+      expect(ids(screen)).toContain('home-economics-account-statement');
+      expect(textUnder(screen.findByTestId('home-economics-account-incomplete')))
+        .toContain('homeGovernance.economics.incompleteTitle');
+    });
+    expect(harness.requestsFor('/v1/home/economics/period').at(-1)?.input)
+      .toEqual({ fromDay: '2027-06-01', toDay: '2027-06-15', accountId: 'uncovered-account' });
+  });
+
   it('leaves ranked margin blank when zero recorded costs have incomplete coverage', async () => {
     const home = await addHome();
     harness.answer(home, PERIOD_PATH, { body: JUNE });

@@ -12,6 +12,7 @@ import type { HomeAdministrationContext } from '@/components/settings/home/gover
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
+import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -78,6 +79,13 @@ export function HomeEconomicsAccounts(props: Readonly<{
         const above = ranked.filter((row) => row.lossCents > 0);
         const payingCost = paying.reduce((sum, row) => sum + row.costCents, 0);
         const payingNet = paying.reduce((sum, row) => sum + row.netRevenueCents, 0);
+        const comparison = analysis.read?.kind === 'ready' ? analysis.read.period : null;
+        const missing = comparison?.incomparable?.filter(row => row.reason === 'missing_costs').length ?? 0;
+        const otherCurrency = (comparison?.incomparableAccounts ?? 0) - missing;
+        const incomparableDetail = [
+            ...(missing > 0 ? [t('homeGovernance.economics.alertPartialCosts', { count: missing })] : []),
+            ...(otherCurrency > 0 ? [t('homeGovernance.economics.accountsIncomparable', { count: otherCurrency })] : []),
+        ].join(' · ');
         return [
             {
                 key: 'above-revenue', label: t('homeGovernance.economics.costAboveRevenue'),
@@ -96,9 +104,7 @@ export function HomeEconomicsAccounts(props: Readonly<{
             {
                 key: 'ranked', label: t('homeGovernance.economics.accountsCounted'),
                 value: getCachedNumberFormatter(locale).format(ranked.length),
-                detail: analysis.read?.kind === 'ready' && analysis.read.period.incomparableAccounts > 0
-                    ? t('homeGovernance.economics.accountsIncomparable', { count: analysis.read.period.incomparableAccounts })
-                    : t('homeGovernance.economics.accountsCountedDetail'),
+                detail: incomparableDetail || t('homeGovernance.economics.accountsCountedDetail'),
             },
         ];
     }, [analysis.read, locale, ranked]);
@@ -111,7 +117,8 @@ export function HomeEconomicsAccounts(props: Readonly<{
             </ItemGroup>
         );
     }
-    if (ranked.length === 0) {
+    const incomparable = analysis.read.period.incomparable ?? [];
+    if (ranked.length === 0 && incomparable.length === 0) {
         return (
             <ItemGroup testID="home-economics-accounts">
                 {notice}
@@ -168,6 +175,24 @@ export function HomeEconomicsAccounts(props: Readonly<{
                         label={t('homeGovernance.economics.highestCostTitle')} onOpen={onOpenAccount} />
                 )}
             </ItemGroup>
+            {incomparable.length > 0 ? (
+                <ItemGroup testID="home-economics-incomparable-accounts">
+                    {incomparable.filter(row => filter === 'all' || row.paying === (filter === 'paying')).map(row => {
+                        const person = accountName(viewerAccountId, row.accountId, row.profile);
+                        return (
+                            <Item key={row.accountId}
+                                testID={`home-economics-account:${row.accountId}`}
+                                title={person.name}
+                                subtitle={t(row.reason === 'missing_costs'
+                                    ? 'homeGovernance.economics.incompleteTitle'
+                                    : 'homeGovernance.economics.alertIncomparableBody')}
+                                icon={<Avatar id={row.accountId} size={AVATAR_PX} imageUrl={person.avatarUrl} />}
+                                showChevron
+                                onPress={() => onOpenAccount(row.accountId)} />
+                        );
+                    })}
+                </ItemGroup>
+            ) : null}
         </View>
     );
 }

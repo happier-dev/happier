@@ -107,12 +107,20 @@ const rankedAccount = z.strictObject({
     measuredMask: costTotals.measuredMask,
 });
 
+const incomparableAccount = z.strictObject({
+    accountId: z.string(),
+    profile: z.optional(AccountDisplayProfileV1Schema),
+    paying: z.boolean(),
+    reason: z.enum(['missing_costs', 'non_usd_revenue']),
+});
+
 /** Observed period facts. Costs and comparable Account losses are denominated in USD. */
 export const HomeEconomicsAnalysisV1Schema = z.discriminatedUnion('view', [
     z.strictObject({ view: z.literal('overview'), accountsWithPositiveRevenue: count }),
     z.strictObject({ view: z.literal('byPlan'), groups: z.array(byPlanGroup), subscriptions: z.optional(subscriptionMonths) }),
     z.strictObject({ view: z.literal('cohorts'), groups: z.array(cohortGroup) }),
-    z.strictObject({ view: z.literal('accounts'), accounts: z.array(rankedAccount), incomparableAccounts: count }),
+    z.strictObject({ view: z.literal('accounts'), accounts: z.array(rankedAccount), incomparableAccounts: count,
+        incomparable: z.optional(z.array(incomparableAccount)) }),
     z.strictObject({ view: z.literal('alerts'), accountsAboveRevenue: count, payingAccountsAboveRevenue: count,
         incomparableAccounts: count, accountsWithPartialCosts: count, feesEstimated: z.boolean() }),
 ]);

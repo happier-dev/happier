@@ -243,6 +243,8 @@ describe('owner Economics period read on SQLite', () => {
             { costCents: 5_000, netRevenueCents: 6_000, currency: 'usd' },
             { costCents: 9_000, netRevenueCents: 10_000, currency: 'chf' },
         ];
+        const uncovered = await db.account.create({ data: { publicKey: randomUUID(), name: 'Uncovered payer' } });
+        await settleOrder({ accountId: uncovered.id, day, currency: 'usd', grossCents: 500, feeCents: 50 });
         const feeHeavy = await db.account.create({ data: { publicKey: randomUUID() } });
         await settleOrder({ accountId: feeHeavy.id, day, currency: 'usd', grossCents: 100, feeCents: 100 });
         await db.accountDailyCostRollup.create({ data: {
@@ -279,7 +281,12 @@ describe('owner Economics period read on SQLite', () => {
         };
         try {
             expect(await analyze('accounts')).toMatchObject({
-                view: 'accounts', incomparableAccounts: 1,
+                view: 'accounts', incomparableAccounts: 2,
+                incomparable: expect.arrayContaining([
+                    { accountId: uncovered.id, paying: true, reason: 'missing_costs',
+                        profile: expect.objectContaining({ name: 'Uncovered payer' }) },
+                    expect.objectContaining({ accountId: accountIds[3], reason: 'non_usd_revenue' }),
+                ]),
                 accounts: [
                     { accountId: accountIds[0], costCents: 1_000, netRevenueCents: 750, lossCents: 250,
                         profile: { name: 'Ada Mercer' } },
@@ -290,7 +297,7 @@ describe('owner Economics period read on SQLite', () => {
                 ],
             });
             expect(await analyze('alerts')).toMatchObject({
-                view: 'alerts', accountsAboveRevenue: 2, payingAccountsAboveRevenue: 2, incomparableAccounts: 1,
+                view: 'alerts', accountsAboveRevenue: 2, payingAccountsAboveRevenue: 2, incomparableAccounts: 2,
             });
         } finally { await app.close(); }
     });

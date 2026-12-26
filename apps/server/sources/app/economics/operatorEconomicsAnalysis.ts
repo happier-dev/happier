@@ -29,9 +29,11 @@ type Subject = NonNullable<ReturnType<Subjects['get']>>;
 type Revenue = Omit<Subject['revenue'][number], 'product'>;
 type Product = NonNullable<Subject['revenue'][number]['product']>;
 type CostFacts = Pick<Subject, 'cost' | 'costsPartial'>;
-type RankedAccount = Extract<HomeEconomicsAnalysisV1, { view: 'accounts' }>['accounts'][number];
+type AccountAnalysis = Extract<HomeEconomicsAnalysisV1, { view: 'accounts' }>;
+type RankedAccount = AccountAnalysis['accounts'][number];
+type IncomparableAccount = NonNullable<AccountAnalysis['incomparable']>[number];
 
-function compareCostsToRevenue(subjects: Subjects, rankedAccounts?: RankedAccount[]) {
+function compareCostsToRevenue(subjects: Subjects, rankedAccounts?: RankedAccount[], incomparable?: IncomparableAccount[]) {
     let accountsAboveRevenue = 0;
     let payingAccountsAboveRevenue = 0;
     let incomparableAccounts = 0;
@@ -42,8 +44,10 @@ function compareCostsToRevenue(subjects: Subjects, rankedAccounts?: RankedAccoun
         feesEstimated ||= revenue.some(row => row.feeEstimated);
         if (!accountId) continue;
         if (subject.costsPartial) accountsWithPartialCosts += 1;
-        if (!cost || revenue.some(row => row.currency !== 'usd')) {
+        const nonUsd = revenue.some(row => row.currency !== 'usd');
+        if (!cost || nonUsd) {
             incomparableAccounts += 1;
+            incomparable?.push({ accountId, paying: subject.paying, reason: nonUsd ? 'non_usd_revenue' : 'missing_costs' });
             continue;
         }
         const netRevenue = revenue[0];
@@ -246,9 +250,11 @@ export async function readOperatorEconomicsAnalysisInTx(
             return { view, groups: await groupByCohort(tx, subjects, fromDay, toDay) };
         case 'accounts': {
             const accounts: RankedAccount[] = [];
-            const { incomparableAccounts } = compareCostsToRevenue(subjects, accounts);
+            const incomparable: IncomparableAccount[] = [];
+            const { incomparableAccounts } = compareCostsToRevenue(subjects, accounts, incomparable);
             accounts.sort((a, b) => b.lossCents - a.lossCents || a.accountId.localeCompare(b.accountId));
-            const orderedIds = accounts.map(account => account.accountId);
+            incomparable.sort((a, b) => a.accountId.localeCompare(b.accountId));
+            const orderedIds = [...accounts, ...incomparable].map(account => account.accountId);
             const profiles = new Map<string, NonNullable<RankedAccount['profile']>>();
             const supporterEnabled = isServerFeatureEnabledForRequest('supporter', env);
             for (const ids of portableQueryChunks({ values: orderedIds, bindingsPerValue: 1, fixedBindings: 0 })) {
@@ -259,13 +265,15 @@ export async function readOperatorEconomicsAnalysisInTx(
                 });
                 for (const row of rows) profiles.set(row.id, projectAccountDisplayProfileV1(row, supporterEnabled));
             }
+            const withProfile = <T extends { accountId: string }>(account: T) => {
+                const profile = profiles.get(account.accountId);
+                return profile ? { ...account, profile } : account;
+            };
             return {
                 view,
-                accounts: accounts.map(account => {
-                    const profile = profiles.get(account.accountId);
-                    return profile ? { ...account, profile } : account;
-                }),
+                accounts: accounts.map(withProfile),
                 incomparableAccounts,
+                ...(incomparable.length > 0 ? { incomparable: incomparable.map(withProfile) } : {}),
             };
         }
         case 'alerts':
