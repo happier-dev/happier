@@ -160,7 +160,11 @@ export function createNativeRuntimeProjectionForHost(input: Readonly<{
                 // Discovery has only constant non-secret lookup placeholders;
                 // actual binding values stay in the selected AM-9 file. Native
                 // Compose supplies explicit + env_file keys; discard all values.
-                const bytes = Buffer.from(JSON.stringify(model));
+                // Only what gives a service its variables is asked: Compose would
+                // refuse a placeholder in a port, a size or a count.
+                const bytes = Buffer.from(JSON.stringify({ services: Object.fromEntries(
+                    Object.entries(model.services).map(([name, service]) => [name, record(service)
+                        ? { environment: service.environment, env_file: service.env_file } : service])) }));
                 runtime.retainBytes(bytes);
                 const emptyEnvironmentFile = await runtime.emptyEnvironmentFile();
                 const profile = await prepareNativeComposeNormalizationProfileForHost({ command: runtime.host.command,

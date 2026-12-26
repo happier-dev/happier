@@ -454,4 +454,65 @@ describe('createNativeRuntimeProjectionForHost own-collector sampler preservatio
             }
         },
     );
+
+    it('reads which variables a service gets when a port or a memory limit is a variable too', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-candidate-projection-typed-'));
+        const redaction = createProviderRedactionLease({ values: [] });
+        try {
+            const files = { projectionFile: join(root, 'projection.json'), includeFile: join(root, 'include.json'),
+                interpolationFile: join(root, 'interpolation.env'), emptyEnvironmentFile: join(root, 'empty.env') };
+            const model = { services: { web: { image: 'nginx:1', environment: { GREETING: '${GREETING:?required}' },
+                env_file: ['web.env'], ports: ['127.0.0.1:${WEB_PORT}:80'], mem_limit: '${WEB_MEMORY}' } } };
+            const facts: NativeComposeTelemetryProjectionFact[] = [];
+            let selectedNames: readonly string[] = [];
+            const projection = createNativeRuntimeProjectionForHost({
+                kind: 'configuration',
+                source: { environmentId: 'env', environmentInstanceId: 'instance', deploymentId: 'deploy', machineId: 'machine',
+                    installationId: 'installation', rootPath: root, manifestFingerprint: 'manifest',
+                    async assertCurrent() {}, async commit() {}, async abort() {} },
+                composeArguments: ['compose', '--project-name', 'test'],
+                io: {
+                    resolveTool: async () => ({ executablePath: '/docker', version: '29.9.0' }),
+                    async run(request) {
+                        if (request.args.includes('--variables')) {
+                            return { exitCode: 0, stdout: JSON.stringify({ GREETING: {}, WEB_PORT: {}, WEB_MEMORY: {} }) };
+                        }
+                        // Compose 5.6 fills variables in first, then refuses a port or a size that isn't one.
+                        const asked = Buffer.from(request.stdin ?? new Uint8Array()).toString('utf8');
+                        if (asked.includes('${WEB_PORT}') && !/^[0-9]+$/u.test(request.env?.WEB_PORT ?? '')) {
+                            return { exitCode: 1, stdout: '', stderr: `invalid hostPort: ${request.env?.WEB_PORT}` };
+                        }
+                        if (asked.includes('${WEB_MEMORY}') && !/^[0-9]+[kmg]?$/u.test(request.env?.WEB_MEMORY ?? '')) {
+                            return { exitCode: 1, stdout: '', stderr: `invalid size: '${request.env?.WEB_MEMORY}'` };
+                        }
+                        const web = JSON.parse(asked).services.web;
+                        return { exitCode: 0, stdout: JSON.stringify({ services: { web: { environment: {
+                            ...web.environment, ...(web.env_file ? { FROM_FILE: 'yes' } : {}) } } } }) };
+                    },
+                },
+                assertCurrent: async () => {},
+                onTelemetryProjection: next => { facts.push(...next); },
+                model,
+                services: ['web'],
+                bindRuntimeEnvironment: true,
+            });
+            await projection.prepare({
+                host: { command: '/docker', args: [], prefix: [], cwd: root, env: { PATH: '/usr/bin' } },
+                environmentNames: ['GREETING', 'FROM_FILE', 'WEB_PORT', 'WEB_MEMORY'], telemetryEnvironmentNames: [], redaction,
+                assertCurrent: async () => {}, retainBytes() {},
+                emptyEnvironmentFile: async () => files.emptyEnvironmentFile, emptyValueAlias: async () => 'EMPTY_ALIAS',
+                files: async selected => { selectedNames = [...selected]; return files; },
+                admitNormalization: async request => ({ command: '/docker', args: request.args, cwd: root,
+                    env: request.env, stdin: request.stdin, async release() {} }),
+            });
+            expect([...facts[0]!.declaredEnvironmentNames!].sort()).toEqual(['FROM_FILE', 'GREETING']);
+            expect(selectedNames).toEqual(['GREETING', 'WEB_PORT', 'WEB_MEMORY']);
+            const deployed = JSON.parse(await readFile(files.projectionFile, 'utf8')).services.web;
+            expect(deployed).toMatchObject({ ports: ['127.0.0.1:${WEB_PORT}:80'], mem_limit: '${WEB_MEMORY}' });
+            expect(deployed.environment).toContain('FROM_FILE=${FROM_FILE}');
+        } finally {
+            redaction.close();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
 });
