@@ -39,7 +39,6 @@ import { classifyProviderLimitEvidence, parseProviderResetAt } from '@/daemon/co
 
 const ACP_ERROR_DIAGNOSTIC_MAX_BYTES = 16_384;
 
-/** Agents also use the sign-in code for refused settings. It counts only for a conversation or message. */
 type AcpRequestPurpose = 'open' | 'reopen' | 'prompt';
 
 function cloneErrorWithSanitizedData(
@@ -179,9 +178,10 @@ export class AcpAgentPeer {
         value: projectedDiagnostic,
       });
     }
-    // Some Agents send a limit with the same code, so its evidence comes first.
-    if (!failureCause && !authenticationSetupFailure && limitCategory === 'unknown'
-      && purpose && error instanceof RequestError && error.code === ACP_AUTH_REQUIRED) {
+    // Agents also use -32000 for ordinary failures. After startup it counts with ACP's own sign-in words only.
+    if ((purpose === 'open' || (purpose && /^Authentication required(?::|$)/.test(error instanceof Error ? error.message : '')))
+      && !projectedDiagnostic && !authenticationSetupFailure && limitCategory === 'unknown'
+      && error instanceof RequestError && error.code === ACP_AUTH_REQUIRED) {
       failureCause = { phase: 'authentication', failureReason: 'authentication_required',
         providerErrorCode: error.code, providerErrorMessage: safeError.message };
     }

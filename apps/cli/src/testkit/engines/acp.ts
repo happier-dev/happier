@@ -115,7 +115,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         }
       }
     }
-    const endTurn = (reply: { result: { stopReason: string } } | { error: { code: number; message: string; data?: { statusCode: number } } }) => {
+    const endTurn = (reply: { result: { stopReason: string } } | { error: { code: number; message: string; data?: object } }) => {
       const { socket, promptId, sessionId, turnId } = readLive();
       if (wire.journal === 'kimi') {
         const reason = 'error' in reply ? 'failed' : reply.result.stopReason === 'cancelled' ? 'cancelled' : 'completed';
@@ -414,6 +414,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             if (onStop) recordedStop = emit;
             else emit();
           },
+          refuseTurn(error) { endTurn({ error }); },
           async hitUsageLimit() { endTurn({ error: { code: -32000, message: 'You have reached your usage limit.', data: { statusCode: 429 } } }); },
         } }));
     } finally {

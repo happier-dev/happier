@@ -83,10 +83,29 @@ export const KIRO_ACP_RUNTIME_DEFINITION = Object.freeze({
   sessionUpdates: {
     project: () => null,
     projectTerminalEvidence(evidence) {
-      if (evidence.kind !== 'request_error' || !isRecord(evidence.data)
-        || !KIRO_USED_UP_ERRORS.has(evidence.data.errorType)) return null;
+      if (evidence.kind !== 'request_error' || !isRecord(evidence.data)) return null;
+      const { errorType } = evidence.data;
+      if (errorType !== 'InvalidModelError' && !KIRO_USED_UP_ERRORS.has(errorType)) return null;
+      const message = redactBugReportSensitiveText(evidence.message).slice(0, 1_000);
+      if (errorType === 'InvalidModelError') {
+        return {
+          code: 'acp_turn_failed',
+          severity: 'error',
+          message,
+          details: {
+            v: 1,
+            source: 'agent_status_error',
+            failureCause: {
+              phase: 'turn',
+              failureReason: 'model_selection_invalid',
+              providerErrorCode: errorType,
+              providerErrorMessage: message,
+            },
+          },
+        };
+      }
       return buildAgentProviderLimitDiagnostic({
-        message: redactBugReportSensitiveText(evidence.message).slice(0, 1_000),
+        message,
         limitCategory: 'usage_limit',
         quotaScope: 'account',
       });

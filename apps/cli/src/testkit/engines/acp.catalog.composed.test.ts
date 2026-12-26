@@ -1,4 +1,4 @@
-import { withKimiEngine, withQwenEngine, withKiroEngine, withAuggieEngine, withQuietAntigravityEngine, withQuietKimiEngine } from './acp';
+import { withKimiEngine, withQwenEngine, withKiroEngine, withAuggieEngine, withCodeBuddyEngine, withQuietAntigravityEngine, withQuietKimiEngine } from './acp';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -10,6 +10,34 @@ describeEngine('Kimi', withKimiEngine);
 describeEngine('Qwen', withQwenEngine);
 describeEngine('Kiro', withKiroEngine);
 describeEngine('Auggie', withAuggieEngine);
+
+it.each([
+  // CodeBuddy replies from the ACP runtime audit and its vendor error classifier.
+  ['CodeBuddy busy session', withCodeBuddyEngine, { code: -32000, message: 'Session is busy' },
+    { source: 'agent_session_error' }, 'Session is busy'],
+  ['CodeBuddy signed out', withCodeBuddyEngine, { code: -32000, message: 'Authentication required', data: { category: 'auth' } },
+    { source: 'auth_error', code: 'provider_endpoint_auth_required', failureCause: { failureReason: 'authentication_required' } }, 'Sign in to CodeBuddy'],
+  // Recorded reply of Kiro 2.27.0 to session/prompt.
+  ['Kiro invalid model', withKiroEngine, { code: -32000,
+    message: "The model 'not-a-kiro-model' is not available. Please select a different model and try again. (Request ID: 00000000-0000-4000-9000-000000000003)",
+    data: { errorType: 'InvalidModelError', retryErrorType: 'CLIENT_ERROR', requestId: '00000000-0000-4000-9000-000000000003' } },
+    { source: 'agent_status_error', failureCause: { failureReason: 'model_selection_invalid', providerErrorCode: 'InvalidModelError' } },
+    "The model 'not-a-kiro-model' is not available"],
+] as const)('shows the vendor refusal for %s', async (_case, withEngine, error, issue, reason) => {
+  await withEngine(async engine => {
+    const conversation = await openSession(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      engine.vendor.refuseTurn!(error);
+      expect(await conversation.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining(reason) });
+      const rows: unknown[] = JSON.parse(conversation.shown());
+      const failure = rows.find(row => Array.isArray(row) && row[1]?.type === 'turn_failed');
+      expect(failure?.[2]?.meta?.runtimeIssueV1).toMatchObject(issue);
+    } finally {
+      await conversation.dispose();
+    }
+  });
+});
 
 it.each([
   ['Kimi', 'Session', withQuietKimiEngine, openSession], ['Kimi', 'background Run', withQuietKimiEngine, startRun],

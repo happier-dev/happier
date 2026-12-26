@@ -375,13 +375,40 @@ describe('createAcpClientConnection', () => {
     expect(failure).not.toHaveProperty('authenticationSetupFailure');
   });
 
-  it.each([
-    ['sign-in', new RequestError(-32000, 'Please run /login'), 'auth_error'],
-    ['usage limit', new RequestError(-32000, 'You have reached your usage limit.', { statusCode: 429 }), 'usage_limit'],
-  ] as const)('reads the code of a refused message as a missing sign-in, but a limit first (%s)', (_name, error, source) => {
+  it('keeps the usage limit carried by an ACP prompt error', () => {
+    const error = new RequestError(-32000, 'You have reached your usage limit.', { statusCode: 429 });
     const peer = new AcpAgentPeer({} as unknown as ClientContext, new AbortController().signal);
     expect(createPublicAcpDiagnostic('acp_turn_failed', error.message, peer.normalizeRequestError(error, 'prompt')))
-      .toMatchObject({ details: { source, requestErrorCode: -32000 } });
+      .toMatchObject({ details: { source: 'usage_limit', requestErrorCode: -32000 } });
+  });
+
+  it.each(['Authentication required', 'Authentication required: Please run /login'])(
+    'offers the sign-in when a message is refused with the protocol\'s own words (%s)', message => {
+      const peer = new AcpAgentPeer({} as unknown as ClientContext, new AbortController().signal);
+      expect(createPublicAcpDiagnostic('acp_turn_failed', message,
+        peer.normalizeRequestError(new RequestError(-32000, message), 'prompt'))).toMatchObject({ details: { source: 'auth_error' } });
+    });
+
+  it.each(['loadSession', 'resumeSession'] as const)('preserves a CodeBuddy writer refusal on %s', async method => {
+    // CodeBuddy's writer-occupied reply from the ACP runtime audit.
+    const message = 'Session writer occupied';
+    const context = { request: async () => { throw new RequestError(-32000, message, { reason: 'writer_occupied' }); } };
+    const peer = new AcpAgentPeer(context as unknown as ClientContext, new AbortController().signal);
+    const error: unknown = await peer[method]({ sessionId: 's', cwd: '/tmp', mcpServers: [] }).catch(failure => failure);
+    expect(createPublicAcpDiagnostic('acp_start_failed', message, error)).toMatchObject({
+      message, details: { source: 'agent_session_error', requestErrorCode: -32000 },
+    });
+  });
+
+  it('keeps the protocol sign-in refusal on opening a session', async () => {
+    // Recorded reply of a signed-out Grok 1.0.70.
+    const message = 'Authentication required';
+    const context = { request: async () => { throw new RequestError(-32000, message, 'no auth method id provided'); } };
+    const peer = new AcpAgentPeer(context as unknown as ClientContext, new AbortController().signal);
+    const error: unknown = await peer.newSession({ cwd: '/tmp', mcpServers: [] }).catch(failure => failure);
+    expect(createPublicAcpDiagnostic('acp_start_failed', message, error)).toMatchObject({
+      details: { source: 'auth_error', failureCause: { failureReason: 'authentication_required' } },
+    });
   });
 
   it('leaves the same code alone when the Agent refuses one of its settings', async () => {
