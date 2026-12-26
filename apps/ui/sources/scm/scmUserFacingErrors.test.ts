@@ -7,7 +7,10 @@ import { getScmUserFacingError, isRecoverableGitIndexLockError } from './scmUser
 import { t } from '@/text';
 
 describe('getScmUserFacingError', () => {
-    it.each(['machine_manage_required', 'credential_scope_denied'])('presents %s as a permission refusal rather than backend unavailability', (actionErrorCode) => {
+    it.each([
+        ['machine_manage_required', 'toolView.actionOutcome.cause.machineManageRequired'],
+        ['credential_scope_denied', 'errors.permissionDenied'],
+    ] as const)('presents %s as a permission refusal rather than backend unavailability', (actionErrorCode, messageKey) => {
         const refusal = {
             success: false,
             errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE,
@@ -15,7 +18,7 @@ describe('getScmUserFacingError', () => {
             error: 'Source control command failed. Refresh repository status and try again.',
         };
         expect(getScmUserFacingError({ ...refusal, fallback: 'Failed operation' }))
-            .toBe(t('errors.permissionDenied'));
+            .toBe(t(messageKey));
     });
     it('explains a missing root without blaming the source control tool', () => {
         expect(getScmUserFacingError({ errorCode: ScmOperationErrorCodeSchema.parse('ROOT_NOT_FOUND'), fallback: 'Git unavailable' }))
