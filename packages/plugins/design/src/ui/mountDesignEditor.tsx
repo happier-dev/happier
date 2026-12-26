@@ -2514,6 +2514,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           {...(repo ? { collaboration: false as const, notice: <RepoDesignEditorNotice
             diagnostics={unconfirmedMarkup}
             failure={repo.failure}
+            hasDraft={work !== committed}
             refreshing={repo.refreshing}
             copying={copyingToHome}
             onRefresh={() => { void refreshRepo(); }}
@@ -2695,12 +2696,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       && !writes && work === committed && !restoredCheckoutDraft();
     if (!repo || !settled()) return;
     const { ref, basis } = repo;
-    const current = await readRepoDesignEditor(input.executeAction, ref, input.signal);
-    if (!settled() || repo.basis !== basis || pluginJsonValuesEqual(basis, current.repoSaveBasis)) return;
-    installRepoWork(current);
-    work = current.work;
-    observeLibraries();
-    render();
+    try {
+      const current = await readRepoDesignEditor(input.executeAction, ref, input.signal);
+      if (!settled() || repo.basis !== basis || pluginJsonValuesEqual(basis, current.repoSaveBasis)) return;
+      installRepoWork(current);
+      work = current.work;
+      observeLibraries();
+      render();
+    } catch (cause) {
+      const message = await failureText(cause, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'),
+        input.presentFailure, input.signal);
+      if (!settled() || repo.basis !== basis) return;
+      repo.failure = { cause, message };
+      render();
+    }
   }
 
   function installRepoWork(current: DesignRepoEditorOpened, acceptedFrameId?: string) {

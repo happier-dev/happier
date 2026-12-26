@@ -93,6 +93,7 @@ export type DesignRepoEditorFailure = Readonly<{
 export function RepoDesignEditorNotice(props: Readonly<{
   diagnostics?: readonly DesignRepoMarkupDiagnostic[];
   failure?: DesignRepoEditorFailure;
+  hasDraft: boolean;
   refreshing?: boolean;
   copying?: boolean;
   onRefresh(): void;
@@ -112,7 +113,7 @@ export function RepoDesignEditorNotice(props: Readonly<{
           <dt>{line.label}</dt><dd>{line.value}</dd>
         </div>)}</dl>
       </details> : null}
-      <p>{say('plugins.design.ui.yourDraftIsStillHere', 'Your draft is still here. Save a copy to keep it. Refresh loads the checkout version. Use Undo afterward to bring your draft back.')}</p>
+      {props.hasDraft ? <p>{say('plugins.design.ui.yourDraftIsStillHere', 'Your draft is still here. Save a copy to keep it. Refresh loads the checkout version. Use Undo afterward to bring your draft back.')}</p> : null}
     </div>
     <div className="dce-repo-notice-actions">
       {props.onCopy ? <button className="dce-btn secondary" type="button" disabled={props.copying || props.refreshing} onClick={props.onCopy}>

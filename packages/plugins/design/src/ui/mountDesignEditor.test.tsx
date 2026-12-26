@@ -634,6 +634,48 @@ describe('hosted Design editor mounted observation', () => {
         expect(statuses.at(-1)).toContain('caption');
     });
 
+    it('shows when the checkout is offline on return and recovers from Refresh', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const ref = { kind: 'repo', machineId: 'desk', workspaceId: 'site', path: '.happier/designs/pricing/work.json' } as const;
+        const work = createPricingWork();
+        const basis = (hash: string) => ({ manifestHash: hash.repeat(64), files: {} });
+        const offline = 'This design’s repository can’t be reached.';
+        let reconnect = false;
+        let comeBack: (() => void) | undefined;
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+        });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio', onStatus() {},
+            watchReturn: listener => { comeBack = listener; return () => {}; },
+            opened: { ref, work, title: 'Pricing', canEdit: true, diagnostics: [], repoSaveBasis: basis('a'),
+                breakpointProjection: { breakpoints: [1440, 390], personalBreakpoints: [] } },
+            async executeAction(id) {
+                if (id !== DESIGN_ACTION_IDS.read) throw new Error(id);
+                if (!reconnect) throw new PluginError({ code: 'source_unavailable', message: offline });
+                return { ref, title: 'Pricing', header: { title: 'Pricing', kind: work.kind }, work, diagnostics: [],
+                    breakpoints: [1440, 390], repoSaveBasis: basis('b') };
+            },
+        }); });
+        const badge = () => host.querySelector('.dce-checkout-status');
+        expect(badge()?.textContent).toContain('aaaaaaa');
+        await act(async () => comeBack?.());
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain(offline);
+        expect(badge()?.getAttribute('data-state')).toBe('unsaved');
+
+        reconnect = true;
+        await act(async () => [...host.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Refresh')!.click());
+        expect(host.querySelector('[role="alert"]')?.textContent ?? '').not.toContain(offline);
+        expect(badge()?.textContent).toContain('bbbbbbb');
+    });
+
     it('refreshes linked tokens in the open Studio and Code panel at the same frame revision', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
