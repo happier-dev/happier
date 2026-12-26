@@ -273,6 +273,8 @@ async function retainLocalGuestPayload({ repoDir, checkoutDir, commit, env, rete
   });
 }
 
+export const SOURCE_GUEST_TOOL_ARCHIVES = 'apps/cli/tools/archives';
+
 export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependencyRootDir, outputDir, targets, sourceCapture, env, signal, onTiming, retention, cargoTargetDir, commit }) {
   const reportTiming = (phase, target, started) => onTiming?.({
     phase, target: `${target.os}-${target.arch}`, elapsedMs: Math.round(performance.now() - started),
@@ -296,10 +298,10 @@ export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependen
   let loader;
   try {
     Object.assign(process.env, captureContext);
-    const archives = join(repoDir, 'apps/cli/tools/archives');
+    const archives = join(repoDir, SOURCE_GUEST_TOOL_ARCHIVES);
     if (!existsSync(archives)) {
       await mkdir(dirname(archives), { recursive: true });
-      await symlink(join(sourceRepoDir, 'apps/cli/tools/archives'), archives, process.platform === 'win32' ? 'junction' : 'dir');
+      await symlink(join(sourceRepoDir, SOURCE_GUEST_TOOL_ARCHIVES), archives, process.platform === 'win32' ? 'junction' : 'dir');
     }
     const { createCliSourceLoader } = await import(pathToFileURL(join(repoDir, 'packages/cli-common/cliSourceLoader.mjs')).href);
     loader = await createCliSourceLoader('source-runtime-guest-payload');

@@ -9,6 +9,9 @@ import {
   IROH_NATIVE_ROOT, PROCESS_CUSTODY_ROOT, isDaemonNativeBuildInput, sourceRuntimeCargoTarget, sourceRuntimeIrohInputDigest,
 } from '../../build/sourceRuntimeNativeInputs.mjs';
 
+import { sourceBuildNodeArgs } from '../../utils/proc/sourceBuildNodeArgs.mjs';
+import { sourceGuestPackageLaunch, sourceGuestPackageWorkerArgs, SOURCE_GUEST_PACKAGE_WORKER } from '../../build/source_guest_package.mjs';
+
 export { isDirectSourceRuntimeMode } from '../shared/runtime_mode.mjs';
 
 const SOURCE_FILE = /\.(?:[cm]?ts|tsx|[cm]?js)$/u;
@@ -53,7 +56,7 @@ export async function daemonPreparationInputsReach(repoDir, changed) {
 
 /** The launch record a bundled source runtime would supply, pointing at the checkout. Each
  * preparation is a new generation: the reload owner must restart for every admitted change. */
-export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBaseDir, serverComponent, dbProvider }) {
+export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBaseDir, serverComponent, dbProvider, env = {} }) {
   const nodeArgs = ['--conditions=happier-source', '--import',
     pathToFileURL(join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs')).href];
   const identity = `direct-${Date.now().toString(36)}-${(directGeneration += 1)}`;
@@ -67,6 +70,13 @@ export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBase
   }
   if (component !== 'server') throw new Error(`[direct-source] unsupported component: ${component}`);
   const serverDir = join(repoDir, 'apps/server');
+  const guestPackage = env.HAPPIER_DEV_GUEST_CLI_EXPORT === '1' ? sourceGuestPackageLaunch({
+    cwd: repoDir, env,
+    homeEnvModule: pathToFileURL(join(serverDir, 'sources/app/home/settings/startupHomeEnv.ts')).href,
+    args: sourceBuildNodeArgs({ repoDir, scriptPath: SOURCE_GUEST_PACKAGE_WORKER,
+      args: sourceGuestPackageWorkerArgs({ directStackBaseDir: stackBaseDir, sourceRepoDir: repoDir }) }),
+  }) : null;
+  if (guestPackage) nodeArgs.push('--import', guestPackage.preload);
   return { identity, launch: { identity, serverComponent, dbProvider, serverDir, nodeArgs,
     entrypoint: join(serverDir, 'sources', serverComponent === 'happier-server' ? 'main.ts' : 'main.light.ts'),
     // The loader's existing retained-transform contract (as for revision-tree Homes):
@@ -74,7 +84,7 @@ export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBase
     ...(loadedSource ? { loadedSource } : {}),
     // Only the light entry waits for its activation (apps/server flavors/light/activation.ts).
     loadsBeforeActivation: serverComponent !== 'happier-server',
-    env: { ...loadedSourceEnv, HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1',
+    env: { ...loadedSourceEnv, ...guestPackage?.env, HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1',
       HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: join(stackBaseDir, 'cache', 'direct-source-tsx') } } };
 }
 

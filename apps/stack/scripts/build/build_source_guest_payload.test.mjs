@@ -30,6 +30,8 @@ import cliDistBuildManifest from '../../../../packages/cli-common/cliDistBuildMa
 import { createCliSourceLoader } from '../../../../packages/cli-common/cliSourceLoader.mjs';
 import { CLI_BINARY_TARGETS, resolveCliToolsPlatformDir, resolveCurrentBinaryTarget } from '../../../../packages/cli-common/src/componentArtifacts/targets.ts';
 import { buildSourceGuestPayload, readSourceGuestPayloadArchiveImports, readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment } from './source_guest_payload.mjs';
+import { SOURCE_GUEST_PACKAGE_WORKER, sourceGuestPackageWorkerArgs } from './source_guest_package.mjs';
+import { sourceBuildNodeArgs } from '../utils/proc/sourceBuildNodeArgs.mjs';
 
 test('retained producer archives never enable a Home whose operator left export off', () => {
   const env = sourceGuestPayloadEnvironment({ root: '/retained/guest', identity: 'captured',
@@ -142,7 +144,7 @@ async function createGuestPayloadFixture(t, { admission = true } = {}) {
     exports.unpackTools = async ({toolsDir, platformDir}) => {
       const fs = require('node:fs'); const path = require('node:path');
       fs.mkdirSync(path.join(toolsDir, 'unpacked'), {recursive:true});
-      fs.writeFileSync(path.join(toolsDir, 'unpacked/rg'), 'fixture tool');
+      fs.copyFileSync(path.join(toolsDir, 'archives/.gitkeep'), path.join(toolsDir, 'unpacked/rg'));
       fs.writeFileSync(path.join(toolsDir, 'unpacked/.happier-tools-manifest.json'), JSON.stringify({platformDir,tools:{}}));
     };
   `);
@@ -171,6 +173,7 @@ async function createGuestPayloadFixture(t, { admission = true } = {}) {
       const liveEdit = ${JSON.stringify(fixture.path('edit-live-source'))};
       if (fs.existsSync(liveEdit)) {
         fs.writeFileSync(${JSON.stringify(join(cliDir, 'src/index.ts'))}, 'export const snapshot = "live";');
+        fs.writeFileSync(${JSON.stringify(join(cliDir, 'tools/archives/.gitkeep'))}, 'changed fixture tool archive');
         fs.unlinkSync(liveEdit);
       }
       const flag = args.includes('--outfile') ? '--outfile' : args.includes('-o') ? '-o' : '--output';
@@ -286,6 +289,44 @@ test('retained guest payloads skip CLI code preparation on warm single and multi
       }
     }
   });
+});
+
+test('a direct Home package reuses its sealed archive and publishes the capture after a checkout edit', compilerFixtureOptions, async t => {
+  const { fixture, repoDir, env } = await createGuestPayloadFixture(t, { admission: false });
+  if (process.platform !== 'win32') {
+    // A seat service can capture under a different umask from its checkout.
+    await chmod(join(repoDir, 'apps/cli/tools/archives'), (0o777 & ~process.umask()) ^ 0o040);
+  }
+  const args = sourceBuildNodeArgs({ repoDir: fileURLToPath(new URL('../../../..', import.meta.url)),
+    scriptPath: SOURCE_GUEST_PACKAGE_WORKER,
+    args: sourceGuestPackageWorkerArgs({ sourceRepoDir: repoDir, directStackBaseDir: fixture.path('stack') }) });
+  const build = async () => {
+    const started = performance.now();
+    const stdout = await runCapture(process.execPath, args, { cwd: repoDir,
+      env: { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' } });
+    const prefix = 'HSTACK_GUEST_PAYLOAD ';
+    const result = JSON.parse(String(stdout).split('\n').find(line => line.startsWith(prefix)).slice(prefix.length));
+    t.diagnostic(`direct guest package took ${((performance.now() - started) / 1000).toFixed(2)}s: ${result.timings.map(item => item.phase).join(', ')}`);
+    return result.payload;
+  };
+  const first = await build();
+  const next = await build();
+  assert.deepEqual(next.archives, first.archives);
+  assert.equal(next.identity, first.identity);
+  assert.equal((await readFile(next.archives[0].archivePath)).length > 0, true);
+
+  // The compiler process changes live source while the package uses its private copy.
+  await writeFile(join(repoDir, 'apps/cli/src/index.ts'), 'export const snapshot = "changed";');
+  await writeFile(fixture.path('edit-live-source'), '');
+  const captured = await build();
+  assert.notEqual(captured.identity, first.identity);
+  assert.equal((await import(pathToFileURL(join(captured.root, 'package-dist/index.mjs')))).snapshot, 'changed');
+  assert.equal(await readFile(join(captured.root, 'tools/unpacked/rg'), 'utf8'), 'fixture tool archive boundary');
+  assert.ok((await readFile(captured.archives[0].archivePath)).length);
+  const changed = await build();
+  assert.notEqual(changed.identity, captured.identity);
+  assert.equal((await import(pathToFileURL(join(changed.root, 'package-dist/index.mjs')))).snapshot, 'live');
+  assert.equal(await readFile(join(changed.root, 'tools/unpacked/rg'), 'utf8'), 'changed fixture tool archive');
 });
 
 test('guest payload retains host and target holders and includes native support in its identity', compilerFixtureOptions, async t => {

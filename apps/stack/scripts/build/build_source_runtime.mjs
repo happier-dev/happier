@@ -185,7 +185,7 @@ async function readSharedSourceInputManifest(sharedSourceInputs) {
   return manifest;
 }
 
-export async function captureSourceWebBuildInputs({ repoDir, outputDir, component = 'expo', signal, sharedSourceInputs, revision, includeGuestPayload = false, env = process.env, treesRoot = sourceRevisionTreesRoot(outputDir), requestBaseArchive, dependencyRootDir: selectedDependencyRoot }) {
+export async function captureSourceWebBuildInputs({ repoDir, outputDir, component = 'expo', signal, sharedSourceInputs, revision, includeGuestPayload = false, env = process.env, treesRoot = sourceRevisionTreesRoot(outputDir), requestBaseArchive, dependencyRootDir: selectedDependencyRoot, readAdditionalInputFiles }) {
   const installPins = [];
   try {
   repoDir = resolve(repoDir);
@@ -205,7 +205,8 @@ export async function captureSourceWebBuildInputs({ repoDir, outputDir, componen
       signal?.throwIfAborted();
       const files = sharedManifest ? sharedManifest.filesByComponent[component]
         : (await readSourceCaptureBuildInputs({ repoDir, component, descriptor })).files;
-      return [...new Set([...files, ...(guestInputs ? sharedManifest?.filesByComponent.daemon ?? guestInputs.files : [])])];
+      return [...new Set([...files, ...(guestInputs ? sharedManifest?.filesByComponent.daemon ?? guestInputs.files : []),
+        ...(readAdditionalInputFiles?.() ?? [])])];
     } });
   if (!descriptor && !sharedManifest && component === 'server') {
     capture.files = await filterCommittedMigrations({ repoDir, captureDir: outputDir, files: capture.files, env });

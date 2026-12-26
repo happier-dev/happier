@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { writeFileSync } from 'node:fs';
 import fs, { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { delimiter, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 import { directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
@@ -14,6 +16,7 @@ import { resolveStackRuntimeLaunchContext } from './resolveStackRuntimeLaunchCon
 import { createHappyCliReloadExecutor, prepareDevDaemonSourceRuntime } from '../../utils/dev/daemon.mjs';
 import { createDevServerReloadExecutor, preflightDevServerRestart } from '../../utils/dev/server.mjs';
 import { resolveDaemonCommandSpec } from '../../daemon.mjs';
+import { pickNextFreeTcpPort } from '../../utils/net/ports.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { resolveSourceRevisionCliRuntimeFlags } from '../../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 
@@ -117,6 +120,38 @@ test('direct mode prepares a Home restart from the checkout without building a s
       serverEnv: { ...serverEnv }, sourceRuntimeOptions: { repoDir: fixture.root, stackBaseDir: fixture.path('stack'),
         logger: { log() {} } } })).sourceRuntimeLaunchSpec.identity,
     'each preparation is a new generation, so the reload owner never skips a changed checkout');
+});
+
+test('an exporting direct Home serves while its guest package failure is logged', { timeout: 15_000 }, async t => {
+  const fixture = await createCheckout(t, 'hstack-direct-guest-');
+  const port = await pickNextFreeTcpPort(42_000);
+  await writeFile(fixture.path('apps/server/sources/main.light.ts'), `
+    import { createServer } from 'node:http';
+    createServer((_request, response) => {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ status: 'ok', service: 'happier-server' }));
+    }).listen(Number(process.env.PORT), '127.0.0.1', () => console.error('fixture listening'));
+  `);
+  const serverEnv = { ...process.env, PORT: String(port), HAPPIER_STACK_RUNTIME_MODE: 'direct',
+    HAPPIER_DEV_GUEST_CLI_EXPORT: '1', RUN_MIGRATIONS: '0' };
+  const { sourceRuntimeLaunchSpec: spec } = await preflightDevServerRestart({
+    serverDir: fixture.path('apps/server'), serverComponentName: 'happier-server-light', serverEnv,
+    sourceRuntimeOptions: { repoDir: fixture.root, stackBaseDir: fixture.path('stack'), logger: { log() {} } },
+  });
+  const home = spawn(spec.command, spec.args, { env: { ...serverEnv, ...spec.env }, stdio: ['ignore', 'ignore', 'pipe'] });
+  const exited = once(home, 'exit');
+  t.after(async () => { home.kill(); await exited; });
+  const lines = createInterface({ input: home.stderr });
+  const failures = [];
+  for await (const line of lines) {
+    if (line === 'fixture listening') {
+      assert.equal((await fetch(`http://127.0.0.1:${port}/health`)).status, 200);
+    }
+    if (line.startsWith('[guest-package] failed')) { failures.push(line); break; }
+    if (line === 'fixture listening' && !spec.env.HAPPIER_STACK_SOURCE_GUEST_PACKAGE) break;
+  }
+  assert.match(failures.join(''), /failed;.*(?:ENOENT|Cannot find)/u);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/health`)).status, 200);
 });
 
 test('stack daemon start in direct mode launches the checkout CLI instead of a selected or rebuilt bundle', async t => {

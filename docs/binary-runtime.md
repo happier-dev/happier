@@ -349,7 +349,9 @@ controller-local metadata only when Home has no advertised archive; without eith
 source it retains `guest_cli_identity_unavailable`.
 In 0.3 development, source-built Homes can opt in with
 `HAPPIER_DEV_GUEST_CLI_EXPORT=1` before source-runtime preparation. Preparation uses
-the existing CLI payload and SCP archive owners, retains one archive per produced
+the existing CLI payload and SCP archive owners. Direct and revision-tree Homes start
+serving before kicking off guest publication, and can reuse a finished archive when
+the guest build inputs are unchanged. The producer retains one archive per produced
 target with the server runtime, and advertises its exact SHA-256 and Home download
 path in `capabilities.guestCli.payloads`. A source Home can also retain an archive
 built by this same producer on another native host. For example, build Darwin

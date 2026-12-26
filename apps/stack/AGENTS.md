@@ -104,7 +104,9 @@ prefers load below one per CPU, then ranks by room. Use
 stopping to that worker. Use `start --only=home` for a standalone Home, with `--app=<origin>`
 when pairing it with an existing App. Use `start --only=app --home=<origin>` for a
 standalone App paired with an existing Home. Pass `--home-env=HAPPIER_FEATURE_NAME=VALUE`
-for each lane fixture setting. Paired beds start one Stack on one worker and use
+for each lane fixture setting. Add `--home-env=HAPPIER_DEV_GUEST_CLI_EXPORT=1` to offer
+guest packages from a Home seat. The Home starts first and its log reports when
+the archive is ready. Paired beds start one Stack on one worker and use
 its Tailscale Serve ingress for both routes. Each advertises the other's HTTPS origin.
 
 For an unpublished revision use `home|app --owner=<lane> <label> <full-commit-sha> <peer-origin>`.

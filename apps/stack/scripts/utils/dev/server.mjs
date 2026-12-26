@@ -689,7 +689,7 @@ async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentN
     // The checkout itself is the generation. No bundle build runs, so this start deploys the committed
     // migrations and refreshes the Prisma clients before the incumbent is replaced.
     const { launch } = resolveDirectSourceRuntimeLaunch({ repoDir: sourceRuntimeOptions.repoDir, component: 'server',
-      stackBaseDir: sourceRuntimeOptions.stackBaseDir, serverComponent: serverComponentName, dbProvider });
+      stackBaseDir: sourceRuntimeOptions.stackBaseDir, serverComponent: serverComponentName, dbProvider, env: serverEnv });
     const rendererPrep = publicRendererPrepPath(launch.serverDir);
     if (existsSync(rendererPrep)) {
       try {

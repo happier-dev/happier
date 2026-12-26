@@ -26,6 +26,11 @@ test('Home seat settings accept hostname and URL values but refuse shell syntax'
   }
 });
 
+test('Home seats accept the source guest package switch', () => {
+  const result = spawnSync('bash', [launcher, 'start', '--home-env=HAPPIER_DEV_GUEST_CLI_EXPORT=1'], { encoding: 'utf8' });
+  assert.match(result.stderr, /Use start --owner=LANE LABEL/u);
+});
+
 test('App seat placement prefers a roomy worker and preserves explicit targeting', t => {
   const root = mkdtempSync(join(tmpdir(), 'app-seat-placement-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

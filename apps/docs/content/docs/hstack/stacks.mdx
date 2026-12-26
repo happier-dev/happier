@@ -377,11 +377,11 @@ HAPPIER_DEV_GUEST_CLI_EXPORT=1
 ```
 
 Use the source-stack restart command above so preparation includes the server.
-On a source-tree stack, the Home starts first and then builds the CLI for the
+On a direct or revision-tree source stack, the Home starts first and then builds the CLI for the
 available native targets. New guests can't install from this Home until the server
 log shows `[guest-package] ready`; if it shows `[guest-package] failed`, fix the
 cause and reload. In a checkout with configured workers (`git config happier.workerConfig`)
-a worker builds it, never the Home's own computer. Other source stacks build the archives before they start, which
+a worker builds it. A restart can reuse a finished archive when its guest build inputs are unchanged. Other source stacks build the archives before they start, which
 can take longer than a server-only rebuild. A daemon-only reload or browser refresh does
 not enable an older running server. Changing the setting also requires a server
 restart; leaving it unset or setting it to `0` disables serving, even if retained

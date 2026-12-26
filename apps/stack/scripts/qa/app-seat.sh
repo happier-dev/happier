@@ -12,6 +12,7 @@ usage() {
     "       $0 [app|home] [--target=NAME] [--owner=LANE] LABEL FULL_COMMIT PEER_ORIGIN" \
     "       home also accepts --with-ui and peer origin self" \
     "       Home seats accept --home-env=HAPPIER_FEATURE_NAME=VALUE or --home-env=HAPPIER_PUBLIC_SERVER_URL=URL" \
+    "       Add --home-env=HAPPIER_DEV_GUEST_CLI_EXPORT=1 to offer guest packages" \
     "       $0 list --owner=LANE [--target=NAME]" \
     "       $0 stop --owner=LANE [--target=NAME] [--keep-checkout|--retire-legacy] LABEL" \
     "       $0 refresh --owner=LANE --target=NAME [--revision=FULL_COMMIT] LABEL" \
@@ -62,7 +63,7 @@ while (($#)); do
       setting=${1#*=}
       if [[ $setting == HAPPIER_PUBLIC_SERVER_URL=* ]]; then
         [[ ${setting#*=} =~ ^${http_origin}$ ]] || fail 'Pass the HTTP(S) public Home origin without a path'
-      else
+      elif [[ $setting != HAPPIER_DEV_GUEST_CLI_EXPORT=1 ]]; then
         # Hostnames and URLs are allowed; quotes, whitespace and shell syntax are not.
         [[ $setting =~ ^HAPPIER_FEATURE_[A-Z0-9_]+=[a-zA-Z0-9_.:/-]+$ ]] || fail 'Use --home-env=HAPPIER_FEATURE_NAME=VALUE or --home-env=HAPPIER_PUBLIC_SERVER_URL=URL'
       fi
