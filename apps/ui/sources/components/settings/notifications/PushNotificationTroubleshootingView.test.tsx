@@ -19,7 +19,7 @@ afterEach(standardCleanup);
 let home: string;
 let deleteDisabled = false;
 const answerPushTokens = (tokens: unknown[]) => harness.answer(home, '/v1/push-tokens', { body: { tokens } });
-async function renderSettingsView(node: React.ReactElement) {
+async function renderSettingsView(node: React.ReactElement, requireListApproval = false) {
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -31,7 +31,8 @@ async function renderSettingsView(node: React.ReactElement) {
         actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, ...(deleteDisabled
             ? { actions: { 'notifications.push.tokens.remove': { disabledSurfaces: ['ui'] } } }
             : { approvalWaivedSurfaces: {
-            'notifications.push.tokens.list': ['ui'], 'notifications.push.tokens.remove': ['ui'],
+            ...(requireListApproval ? {} : { 'notifications.push.tokens.list': ['ui'] }),
+            'notifications.push.tokens.remove': ['ui'],
             'notifications.push.register': ['ui'], 'notifications.push.test': ['ui'],
         } }) }) });
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(home), accountId: 'push-owner' };
@@ -154,6 +155,24 @@ describe('PushNotificationTroubleshootingView', () => {
         settingsValue = {
             notificationsSettingsV1: { v: 1, pushEnabled: true },
         };
+    });
+
+    it('leaves devices unqueried after dismissing approval and lets Refresh ask again', async () => {
+        answerPushTokens([]);
+        modalConfirmMock.mockResolvedValueOnce(false);
+        const { PushNotificationTroubleshootingView } = await import('./PushNotificationTroubleshootingView');
+        const screen = await renderSettingsView(<PushNotificationTroubleshootingView />, true);
+        await waitForHomeGovernance(() => {
+            expect(modalConfirmMock).toHaveBeenCalled();
+            expect(screen.findRowByTitle('common.loading')).toBeNull();
+        });
+        expect(harness.requestsFor('/v1/push-tokens')).toHaveLength(0);
+        expect(screen.findGroup('settingsNotifications.pushTroubleshooting.devices.title')).toBeNull();
+        expect(screen.findRow('settings-notifications-push-troubleshooting-test-remote')?.props.disabled).toBe(true);
+        expect(modalAlertMock).not.toHaveBeenCalled();
+        await act(async () => { screen.pressByTestId('settings-notifications-push-troubleshooting-refresh'); });
+        await waitForHomeGovernance(() => expect(screen.findRowByTitle('settingsNotifications.pushTroubleshooting.devices.emptyTitle')).toBeTruthy());
+        expect(modalConfirmMock).toHaveBeenCalledTimes(2);
     });
 
     it('keeps a failed initial token inventory distinct from a successful empty inventory and recovers on refresh', async () => {

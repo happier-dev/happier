@@ -55,7 +55,8 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
     const [permission, setPermission] = React.useState<PushPermissionOutcome | null>(null);
     const [tokenOutcome, setTokenOutcome] = React.useState<ExpoPushTokenOutcome | null>(null);
     const [currentToken, setCurrentToken] = React.useState<string | null>(null);
-    const [tokens, setTokens] = React.useState<PushTokenRegistrationDiagnostics[] | null>(null);
+    // Undefined until a read settles, null for a failed read without a previous inventory.
+    const [tokens, setTokens] = React.useState<PushTokenRegistrationDiagnostics[] | null>();
     const [loading, setLoading] = React.useState(true);
     const [deletingToken, setDeletingToken] = React.useState<string | null>(null);
 
@@ -77,7 +78,7 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
             // actionable state even when the notification runtime never answers.
             // Observe failures immediately even if Home retirement makes this result irrelevant;
             // native diagnostics still appear without waiting for the Home's HTTP response.
-            const tokenList = auth.credentials ? execution.execute('notifications.push.tokens.list', {}).then(
+            const tokenList = auth.credentials ? execution.executeForPresentation('notifications.push.tokens.list', {}).then(
                 response => ({ response }), (error: unknown) => ({ error }),
             ) : null;
             const [nextPermission, nextTokenOutcome] = await Promise.all([readPushPermission(), readExpoPushToken()]);
@@ -92,13 +93,16 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
                 const outcome = await tokenList;
                 if (!isMountedRef.current || !execution.isCurrent()) return;
                 if ('error' in outcome) throw outcome.error;
+                if (!outcome.response || (!outcome.response.ok && isActionApprovalDeclinedErrorCode(outcome.response.errorCode))) return;
                 if (!outcome.response.ok) throw new Error(outcome.response.error);
                 setTokens(NotificationConfigurationActionOutputSchemas['notifications.push.tokens.list'].parse(outcome.response.result).tokens);
             } else {
                 setTokens(null);
             }
         } catch {
-            if (showErrors && isMountedRef.current && execution.isCurrent()) {
+            if (!isMountedRef.current || !execution.isCurrent()) return;
+            setTokens(previous => previous ?? null);
+            if (showErrors) {
                 await Modal.alert(t('common.error'), t('settingsNotifications.pushTroubleshooting.loadError'));
             }
         } finally {
@@ -106,9 +110,9 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
                 setLoading(false);
             }
         }
-    }, [auth.credentials, execution.execute, execution.isCurrent]);
+    }, [auth.credentials, execution.executeForPresentation, execution.isCurrent]);
 
-    React.useEffect(() => { setTokens(null); setDeletingToken(null); }, [scope?.serverId, scope?.accountId]);
+    React.useEffect(() => { setTokens(undefined); setDeletingToken(null); }, [scope?.serverId, scope?.accountId]);
 
     React.useEffect(() => {
         void loadTroubleshootingState();
@@ -197,7 +201,7 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
     // The OS will not ask again: the only way forward is system settings.
     const permissionBlocked = Boolean(permissionState && !permissionState.granted && permissionState.status !== 'unsupported' && !permissionState.canAskAgain);
 
-    const devicesFooter = tokens === null ? undefined : t('settingsNotifications.pushTroubleshooting.devices.footer', {
+    const devicesFooter = tokens == null ? undefined : t('settingsNotifications.pushTroubleshooting.devices.footer', {
         count: String(tokens.length),
         serverUrl: scope ? (getServerProfileById(scope.serverId)?.serverUrl ?? '') : activeServer.serverUrl,
     });
@@ -281,16 +285,16 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
                         subtitle={t('settingsNotifications.pushTroubleshooting.remoteTest.subtitle')} subtitleLines={0}
                         rightElement={<RoundButton testID="settings-notifications-push-troubleshooting-test-remote"
                             title={t('common.send')} size="small" display="secondary"
-                            disabled={!auth.credentials || !isPushNotificationRuntimeSupported()}
+                            disabled={!auth.credentials || tokens === undefined || !isPushNotificationRuntimeSupported()}
                             action={testRemotePush} />} />
                 </SettingAnchor>
             </ItemGroup>
 
-            <ItemGroup
+            {tokens === undefined && !loading ? null : <ItemGroup
                 title={t('settingsNotifications.pushTroubleshooting.devices.title')}
                 description={devicesFooter}
             >
-                {tokens === null ? (
+                {tokens == null ? (
                     <Item
                         title={loading ? t('common.loading') : t('settingsNotifications.pushTroubleshooting.loadError')}
                         showChevron={false}
@@ -352,7 +356,7 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
                         );
                     })
                 )}
-            </ItemGroup>
+            </ItemGroup>}
         </ItemList>
     );
 });
