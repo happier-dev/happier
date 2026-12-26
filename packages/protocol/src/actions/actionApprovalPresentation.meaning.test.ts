@@ -105,6 +105,19 @@ describe('Action arguments read by meaning', () => {
     expect(readable).toEqual([{ label: 'Permission intent', value: 'read-only', depth: 0 }]);
   });
 
+  it('can review creation of a missing directory without an Agent override', () => {
+    const presentation = describeApprovalActionFields({
+      actionId: 'session.spawn_new',
+      actionArgs: {
+        executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
+        directory: { kind: 'path', path: '/work/new-folder' },
+      },
+    });
+
+    expect(visible(presentation.rows)).toContainEqual(expect.objectContaining({ path: 'directory', value: '/work/new-folder' }));
+    expect(presentation.rows.filter((row) => row.kind === 'unrepresentable')).toEqual([]);
+  });
+
   it('keeps a configuration that sets nothing in Technical details', () => {
     const presentation = describeApprovalActionFields({
       actionId: 'session.spawn_new',
