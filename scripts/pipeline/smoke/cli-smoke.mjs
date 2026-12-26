@@ -130,9 +130,8 @@ function npmPack(pkgDir, destDir, opts) {
       env: { ...process.env },
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'inherit'],
-      // The helper first publishes the artifact closure and then gives npm pack its own bounded
-      // ten-minute budget. The parent must cover both stages instead of pre-empting a healthy pack.
-      timeout: 20 * 60_000,
+      // The helper first rebuilds the packages it ships and then gives npm pack its own ten minutes.
+      // As with the build above, the caller's own job limit bounds the whole.
     }).trim();
     const { tgzPath } = resolvePackedTarball(raw, {
       cwd: pkgDir,
