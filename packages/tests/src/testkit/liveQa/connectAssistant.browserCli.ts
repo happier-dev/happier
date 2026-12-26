@@ -403,6 +403,7 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
                 const receipt = await request(`/v1/artifacts/${encodeURIComponent(approvalId)}`);
                 expect(receipt.status).toBe(200);
                 const stored = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent((await receipt.json()).body));
+                if (typeof stored.body !== 'string') throw new Error('The approval Artifact has no text body');
                 const settled = StoredApprovalRequestSchema.parse(JSON.parse(stored.body));
                 return { status: settled.status, knownProject: JSON.stringify(settled.execution?.result ?? null).includes(projectId) };
             }, { timeout: 60_000 }).toEqual({ status: 'executed', knownProject: true });
