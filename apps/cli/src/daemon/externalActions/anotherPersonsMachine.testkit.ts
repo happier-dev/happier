@@ -153,6 +153,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
           ...binding, custodianAccountId: custodianId, accountEncryptionMode: mode,
           machineId, installationId: installation.installationId,
           admittedMachineRole: 'manage', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
           ...(envelope.v === 2 && envelope.approvalDecisionAdmission ? { approvalDecisionAdmission: envelope.approvalDecisionAdmission } : {}),
         } });
         const invocation = projectExternalActionRequesterInvocationV1({ actionId: 'approval.request.decide',
@@ -217,7 +218,8 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
             createExecutor: admitted => createExternal(admitted.credentials, undefined, undefined, undefined, undefined, undefined, admitted),
           })),
         });
-        if (received.kind !== 'response') return { ok: false, errorCode: received.errorCode };
+        if (received.kind !== 'response') return { ok: false, errorCode: received.errorCode,
+          ...('failureCause' in received ? { failureCause: received.failureCause } : {}) };
         return envelope.v === 2 ? openExternalActionResponseV2({ envelope: received.response, binding, material, request: envelope })
           : ExternalActionResponseEnvelopeV1Schema.parse(received.response).execution;
       };

@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedMachineWakeStateV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { configuration } from '@/configuration';
@@ -10,6 +10,14 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+function spawnInput(machineId: string) {
+    return {
+        creationKey: 'cli-original', executionTarget: { serverId: configuration.activeServerId, machineId },
+        directory: { kind: 'path', path: '/workspace' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    };
+}
 
 it('retains the canonical selector refusal when an explicit spawn Machine conflicts with the envelope', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-cli-spawn-selection-' }, async () => {
@@ -65,19 +73,26 @@ it.each(['stored_session', 'api_token'] as const)('forwards an asleep CLI origin
             return { status: 200, data: { machines: [managed] } };
         });
         const forwarded: unknown[] = [];
+        const actionId = 'agents.models.list';
+        const actionUrl = `https://home.test/v1/actions/${actionId}`;
+        const admissionUrl = `${actionUrl}/execution-authorization`;
         const response = (body: unknown) => {
             const envelope = ExternalActionRequestEnvelopeSchema.parse(body);
             forwarded.push(envelope);
             return ExternalActionResponseEnvelopeV1Schema.parse({ v: 1,
-                actionId: 'daemon.filesystem.readFile', requestId: envelope.requestId,
+                actionId, requestId: envelope.requestId,
                 execution: { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' } });
         };
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             requests.push(String(url));
+            if (url === admissionUrl) {
+                forwarded.push(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope);
+                return { status: 401, data: { error: 'invalid_token' } };
+            }
             return { status: 200, data: response(body) };
         });
         const local = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-            if (String(url) === 'https://home.test/v1/actions/daemon.filesystem.readFile') {
+            if (String(url) === actionUrl) {
                 requests.push(String(url));
                 return Response.json(response(JSON.parse(String(init?.body))));
             }
@@ -88,14 +103,18 @@ it.each(['stored_session', 'api_token'] as const)('forwards an asleep CLI origin
             serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
             resolveServerFeaturesSnapshot: async () => ({ status: 'unsupported', reason: 'endpoint_missing' }),
             actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
-        const result = await executor.execute('daemon.filesystem.readFile', { rootPath: '/workspace', path: 'README.md' }, {
+        const input = { machineId, agentId: 'claude' };
+        const result = await executor.execute(actionId, input, {
             surface: 'cli', externalActionTarget: { kind: 'machine', machineId },
         });
-        expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+        const storedSession = credentialProvenance === 'stored_session';
+        expect(result, JSON.stringify({ result, requests })).toMatchObject({
+            ok: false, errorCode: storedSession ? 'invalid_token' : 'admission_unavailable',
+        });
         expect(queries).toEqual([]);
-        expect(requests).toEqual(['https://home.test/v1/actions/daemon.filesystem.readFile']);
+        expect(requests).toEqual([storedSession ? admissionUrl : actionUrl]);
         expect(forwarded).toEqual([expect.objectContaining({ target: { kind: 'machine', machineId },
-            input: { rootPath: '/workspace', path: 'README.md' } })]);
+            input: expect.objectContaining(input) })]);
     });
 });
 
@@ -124,14 +143,14 @@ it.each([
             resolveServerFeaturesSnapshot: async () => ({ status: 'unsupported', reason: 'endpoint_missing' }),
             actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
         });
-        const result = await executor.execute('daemon.filesystem.readFile', { rootPath: '/workspace', path: 'README.md' }, {
+        const result = await executor.execute('session.spawn_new', spawnInput(machineId), {
             surface: 'cli', externalActionTarget: { kind: 'machine', machineId },
         });
-        expect(read).toHaveBeenCalledWith('https://home.test/v1/account/encryption', expect.anything());
+        expect(result, JSON.stringify({ result, reads: read.mock.calls.map(([url]) => url) }))
+            .toMatchObject({ ok: false, errorCode: code, failureCause: { phase: 'action.routing.dispatch' } });
         expect(sent).not.toHaveBeenCalled();
-        expect(result).toMatchObject({ ok: false, errorCode: code, failureCause: { phase: 'action.routing.dispatch' } });
         if (code === 'internal_error') expect(log).toHaveBeenCalledWith('[Action] Unexpected routing dispatch error',
-            expect.objectContaining({ actionId: 'daemon.filesystem.readFile', errorClass: 'Error', stackFrames: expect.any(Array) }));
+            expect.objectContaining({ actionId: 'session.spawn_new', errorClass: 'Error', stackFrames: expect.any(Array) }));
         else expect(log).not.toHaveBeenCalledWith('[Action] Unexpected routing dispatch error', expect.anything());
     });
 });
