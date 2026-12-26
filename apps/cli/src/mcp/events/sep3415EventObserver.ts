@@ -388,6 +388,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
     listEvents,
 
     async pollEvents(params, signal) {
+      if (!signal?.aborted) watchEventList(true);
       await prepareArgumentHeaders(params.arguments, signal);
       const raw = await observeHeaderRefusal(client.request(
         {

@@ -573,6 +573,66 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it('L253: catches up on catalog changes when only the list watch fails during polling', async () => {
+    const attempts: Array<Parameters<OutboundMcpListen>[1]> = [];
+    const firstListen = Promise.withResolvers<Record<string, never>>();
+    const initial: McpEventDefinitionV1 = { name: 'task.updated', delivery: ['poll'] };
+    const added: McpEventDefinitionV1 = { name: 'task.created', delivery: ['poll'] };
+    let advertisedEvents = [initial];
+    const pollCursors: Array<string | null | undefined> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => advertisedEvents,
+      listen: async (_params, options) => {
+        attempts.push(options);
+        if (attempts.length === 1) return firstListen.promise;
+        await new Promise<void>(resolve => options.signal.addEventListener('abort', () => resolve(), { once: true }));
+        return {};
+      },
+      pollEvents: ({ cursor }) => {
+        pollCursors.push(cursor);
+        return cursor === 'first-poll'
+          ? { events: [], cursor, hasMore: false }
+          : { events: [{
+              eventId: 'first-task', name: initial.name, timestamp: '2026-12-09T12:00:00.000Z',
+              data: {}, cursor: 'first-poll',
+            }], cursor: 'first-poll', hasMore: false };
+      },
+    });
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const catalogs: number[] = [];
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore: createInMemoryCheckpointStore(),
+      admitOccurrence: async () => ({ kind: 'checkpointSafe' }),
+      onCatalogRefreshed: (_serverId, catalog) => { catalogs.push(catalog.length); },
+    });
+    try {
+      await manager.reconcileSubscriptions([{
+        serverId: 'tasks', subscriptionId: 'task-poll', eventName: initial.name, mode: 'poll', pollIntervalMs: 15,
+      }]);
+      await vi.waitFor(() => expect(pollCursors).toContain('first-poll'));
+      await attempts[0]!.onNotification({ method: 'notifications/events/list_changed', params: {} });
+      await vi.waitFor(() => expect(catalogs).toEqual([1]));
+
+      firstListen.reject(new Error('peer closed only the list watch'));
+      await firstListen.promise.catch(() => undefined);
+      const pollsBeforeDisconnect = pollCursors.length;
+      advertisedEvents = [initial, added];
+      await vi.waitFor(() => expect(pollCursors.length).toBeGreaterThan(pollsBeforeDisconnect));
+      expect(pollCursors.slice(pollsBeforeDisconnect)).toEqual(expect.arrayContaining(['first-poll']));
+      await vi.waitFor(() => expect(attempts).toHaveLength(2));
+      await attempts[1]!.onNotification({
+        method: 'notifications/subscriptions/acknowledged', params: { notifications: { eventsListChanged: true } },
+      });
+      await vi.waitFor(() => expect(catalogs).toEqual([1, 2]));
+      expect(attempts).toHaveLength(2);
+    } finally {
+      firstListen.resolve({});
+      await manager.dispose();
+      await pair.close();
+    }
+  });
+
   it('L205: reports the refused peer subscription without ever showing it as observing', async () => {
     const refusal = 'Provider requires repository access';
     const pair = await createStubSep3415McpPair({
