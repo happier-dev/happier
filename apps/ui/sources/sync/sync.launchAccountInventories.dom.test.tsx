@@ -326,7 +326,7 @@ describe('launch Account inventories', () => {
 
         finishLaunchCurtain();
         await launch.attentionRead();
-        await vi.waitFor(() => expect(sessionStore.writes.toSorted()).toEqual(legacyIds));
+        await vi.waitFor(() => expect([...sessionStore.writes].sort()).toEqual(legacyIds));
         expect(discovered[0]).toEqual(legacyIds);
         await dispose?.();
 
@@ -340,7 +340,7 @@ describe('launch Account inventories', () => {
         expect(certifiedProfilesRead).toBe(1);
         expect(returned.counts.get('/v2/sessions/metadata-upgrades') ?? 0).toBe(0);
         expect(discovered).toEqual([legacyIds]);
-        expect(sessionStore.writes.toSorted()).toEqual(legacyIds);
+        expect([...sessionStore.writes].sort()).toEqual(legacyIds);
         expect({ patchesBeforeUsable, discoveryBeforeUsable }).toEqual({ patchesBeforeUsable: [], discoveryBeforeUsable: 0 });
     });
 

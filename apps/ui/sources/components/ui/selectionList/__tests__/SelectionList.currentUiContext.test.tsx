@@ -55,8 +55,9 @@ describe('SelectionList mounted commands', () => {
         const draftAddress = commands()[0]!.id;
         const invoke = async (address: string, input?: PluginUiJsonValueV1) => {
             const resolved = reader.resolveCurrentUiCommand(address)!;
-            if (resolved.command.kind !== 'hostLocal') throw new Error('Expected local command');
-            await act(async () => { await resolved.command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' }, input }); });
+            const { command } = resolved;
+            if (command.kind !== 'hostLocal') throw new Error('Expected local command');
+            await act(async () => { await command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' }, input }); });
         };
         await invoke(draftAddress);
         await invoke(commands()[1]!.id);

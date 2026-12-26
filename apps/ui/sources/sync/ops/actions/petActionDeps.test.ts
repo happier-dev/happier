@@ -248,7 +248,7 @@ describe('pet Actions through their import and Account boundaries', () => {
         expect(JSON.stringify(posted)).not.toContain('codex-pets');
 
         const repeated = readPetImportOutcomeV1(await execute.execute(PET_IMPORT_ACTION_ID_V1, input, context));
-        if (imported.kind !== 'added') throw new Error('Expected the initial Copy to add a pet');
+        if (imported?.kind !== 'added') throw new Error('Expected the initial Copy to add a pet');
         expect(repeated).toEqual({ kind: 'added', pet: imported.pet, reused: true });
         expect(posted).toHaveLength(1);
         expect(stored).toHaveLength(1);

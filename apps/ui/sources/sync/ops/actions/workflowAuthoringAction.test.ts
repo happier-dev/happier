@@ -9,7 +9,7 @@ afterEach(async () => { await standardCleanup(); for (const dispose of disposers
 
 describe('mounted Workflow conversation Action', () => {
     it('shares UI/agent admission, checks the current draft, and retires without storing another draft', async () => {
-        const boundary = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workflow-action.test', accountId: 'account-a' }], route: request => createEmptyActionAutomationIndexHttpResponse(request.path) });
+        const boundary = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workflow-action.test', accountId: 'account-a' }], route: request => createEmptyActionAutomationIndexHttpResponse(request.path) ?? undefined });
         disposers.push(() => boundary.dispose());
         const [{ registerMountedWorkflowDraftOwner }, { createWorkflowEditorDraft }] = await Promise.all([
             import('./workflowAuthoringAction'), import('@/sync/domains/workflows/workflowEditorDraft'),
@@ -62,7 +62,7 @@ describe('mounted Workflow conversation Action', () => {
         const boundary = await serveActionHomes({ homes: [
             { key: 'owner', serverUrl: 'https://workflow-owner.test', accountId: 'account-a' },
             { key: 'other', serverUrl: 'https://workflow-other.test', accountId: 'account-b' },
-        ], route: request => createEmptyActionAutomationIndexHttpResponse(request.path) });
+        ], route: request => createEmptyActionAutomationIndexHttpResponse(request.path) ?? undefined });
         disposers.push(() => boundary.dispose());
         const [{ registerMountedWorkflowDraftOwner }, { createWorkflowEditorDraft }] = await Promise.all([
             import('./workflowAuthoringAction'), import('@/sync/domains/workflows/workflowEditorDraft'),

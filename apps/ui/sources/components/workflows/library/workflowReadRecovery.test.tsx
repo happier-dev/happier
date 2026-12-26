@@ -214,7 +214,7 @@ describe('Workflow sibling read recovery', () => {
             const onTestStep = vi.fn();
             function Overlay({ blockId }: Readonly<{ blockId: string }>) {
                 return <WorkflowStepIoOverlay draftStore={draftStore} blockId={blockId} editable compact initialTab="settings"
-                    anchorRef={React.useRef(null)} onChange={() => {}} onClose={() => {}} renderStepTab={null} settings={null}
+                    anchorRef={React.useRef(null)} onChange={() => {}} onClose={() => {}} renderStepTab={null} settings={null} onInsertPromptValue={() => {}}
                     runId={null} runChoices={[]} onSelectRun={() => {}} runDefinition={null} runHistory={useWorkflowRunInvocationHistory(null, null)}
                     runLifetime={null} debugCut={null} canSeedRun={false} pinScope={null} onTestStep={onTestStep} testIDPrefix="editor" />;
             }

@@ -654,7 +654,9 @@ describe('commitDaemonLaunchSession', () => {
               encryptionMode: mode, metadataLayoutVersion: 1, metadata: seal({ v: 1, title: 'Notes' }), ownerMetadata: encryptedBirth!.ownerMetadata,
               agentState: seal({ controlledByUser: true }), share: null }), accessKey: { machineEnvelope: sourceEnvelope }, restrictedRuntimeAdmission: { v: 1 } } };
             if (fixture === 'copy of an unreadable conversation') return { status: 503, data: { error: 'unavailable' } };
-            const before = Number(request.searchParams.get('beforeSeq') ?? config.params?.beforeSeq ?? Infinity);
+            const params = config.params;
+            const beforeSeq = params && typeof params === 'object' && 'beforeSeq' in params ? params.beforeSeq : undefined;
+            const before = Number(request.searchParams.get('beforeSeq') ?? beforeSeq ?? Infinity);
             const later = ['user', { type: 'text', text: 'Said after the chosen message' }] as const;
             return { status: 200, data: createReplayMessagesPage({ hasMore: false, messages: [...earlierMessages, later].map(([role, content], index) => ({
               id: `source-${index + 1}`, seq: index + 1, localId: null, sidechainId: null, messageRole: role, createdAt: index + 1, updatedAt: index + 1,
@@ -911,7 +913,8 @@ describe('commitDaemonLaunchSession', () => {
                 // The sign-in their device brings again is kept for a Session whose start had one, and only when its own key sealed it.
                 const home = { token, serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://home.test' };
                 const start = requester.start!;
-                const stopped = (sealsRequesterSignIn: true | undefined) => ({ sessionId, respawn: { version: 1, directory: '/repo' } as const,
+                const stopped = (sealsRequesterSignIn: true | undefined): Parameters<typeof renewScopedSessionSignIn>[1] => ({
+                  v: 1, sessionId, respawn: { version: 1, directory: '/repo' },
                   scopedSessionRequester: { ...requester, start: { ...start, binding: { ...start.binding, sealsRequesterSignIn } } } });
                 const keptAt = requesterSessionCredentialPath({ happyHomeDir: configuration.happyHomeDir, sessionId,
                   attribution: { ...requester.attribution, serverId: configuration.activeServerId } });

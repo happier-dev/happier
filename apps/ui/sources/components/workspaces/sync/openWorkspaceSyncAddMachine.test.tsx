@@ -341,8 +341,9 @@ describe('Project Add machine modal', () => {
         const invoke = async (title: string, input?: string) => {
             const row = reader.readCurrentUiContext()!.commands.find(command => command.title === title)!;
             const resolved = reader.resolveCurrentUiCommand(row.id)!;
-            if (resolved.command.kind !== 'hostLocal') throw new Error('expected_local');
-            await act(async () => { await resolved.command.invoke({ input, signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+            const { command } = resolved;
+            if (command.kind !== 'hostLocal') throw new Error('expected_local');
+            await act(async () => { await command.invoke({ input, signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
             return row.id;
         };
         await chooseTarget(screen);

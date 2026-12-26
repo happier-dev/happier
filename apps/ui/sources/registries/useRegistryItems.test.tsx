@@ -1186,7 +1186,7 @@ describe('registry item last-known reads through the Account and HTTP owners', (
                 expect(hook.getCurrent().status).toBe('ready');
                 expect(hook.getCurrent().sources).toContainEqual(expect.objectContaining({ id: sourceId }));
             });
-        } finally { await act(async () => { await replacement.rollback(); }); }
+        } finally { await act(async () => { await replacement?.rollback(); }); }
     });
     it('keeps a hidden registry list revision quiet for plugin source publications and reads the latest on resume', async () => {
         await setupHome('hidden-list-plugin-source-cost');

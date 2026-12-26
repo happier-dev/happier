@@ -128,6 +128,7 @@ describe('daemon own_conversation where Agents run as a separate user', () => {
       onHappySessionWebhook: async () => {},
       requestShutdown: () => {},
       resolveRequesterSessionRuntimeContext: async () => requesterRuntime as never,
+      releaseRequesterSessionRuntimeContext: async () => {},
       processEnv: {},
     });
 

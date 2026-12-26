@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { Modal } from '@/modal';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -76,8 +77,8 @@ describe('captured UI ACP Agent Actions', () => {
         let settingsReadsInFlight = 0;
         let catalogReadsInFlight = 0;
         let readsOverlapped = false;
-        const settingsAsked = Promise.withResolvers<void>();
-        const catalogAsked = Promise.withResolvers<void>();
+        const settingsAsked = createDeferred<void>();
+        const catalogAsked = createDeferred<void>();
         const waitForOtherRequest = (other: Promise<void>) =>
             Promise.race([other, new Promise(resolve => setTimeout(resolve, 1_000))]);
         setRuntimeFetch(async url => {

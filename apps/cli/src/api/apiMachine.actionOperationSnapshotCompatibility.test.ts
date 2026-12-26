@@ -21,6 +21,16 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKe
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
+function openPublishedSnapshot(
+  content: Parameters<typeof emitActionOperationSnapshotV1>[0]['content'],
+  material: Parameters<typeof openAccountScopedBlobCiphertext>[0]['material'],
+) {
+  if (content.t === 'waiting_changed') throw new Error('Expected a published snapshot');
+  return content.t === 'plain' ? content.v : openAccountScopedBlobCiphertext({
+    kind: 'action_operation_snapshot', material, ciphertext: content.c,
+  })?.value;
+}
+
 function snapshotHomeResponse(url: string, mode: 'plain' | 'e2ee', secret = new Uint8Array(32)) {
   if (!url.endsWith('/currentness')) return { status: 200, data: { mode, updatedAt: 1 } };
   const contentKeyFingerprint = mode === 'e2ee'
@@ -85,9 +95,7 @@ describe('Action operation snapshot producer compatibility', () => {
     await publisher(snapshot);
     expect(contents).toHaveLength(1);
     const content = contents[0]!;
-    const opened = content.t === 'plain' ? content.v : openAccountScopedBlobCiphertext({
-      kind: 'action_operation_snapshot', material, ciphertext: content.c,
-    })?.value;
+    const opened = openPublishedSnapshot(content, material);
     expect(ActionOperationSnapshotV1Schema.parse(opened)).toEqual(snapshot);
     // The older client drops this new domain while ordinary Actions retain V1 projection.
     expect(PredecessorSnapshotSchema.safeParse(opened).success).toBe(false);
@@ -118,9 +126,7 @@ describe('Action operation snapshot producer compatibility', () => {
     await publisher(running);
     await publisher(terminal);
     await expect(publisher.acknowledge(terminal)).resolves.toBe(true);
-    const opened = contents.map(content => content.t === 'plain' ? content.v : openAccountScopedBlobCiphertext({
-      kind: 'action_operation_snapshot', material, ciphertext: content.c,
-    })?.value);
+    const opened = contents.map(content => openPublishedSnapshot(content, material));
     expect(opened[0]).toEqual(projectActionOperationSnapshotForV1Reader(running));
     expect(ActionOperationSnapshotV1Schema.parse(opened[1])).toEqual(terminal);
     expect(ActionOperationSnapshotV1Schema.parse(opened[2])).toEqual(terminal);
@@ -161,9 +167,7 @@ describe('Action operation snapshot producer compatibility', () => {
     await vi.waitFor(() => expect(emitWithAck).toHaveBeenCalledOnce());
     const payload = emitWithAck.mock.calls[0]![1];
     const expected = projectActionOperationSnapshotForV1Reader(snapshot);
-    const opened = payload.content.t === 'plain' ? payload.content.v : openAccountScopedBlobCiphertext({
-      kind: 'action_operation_snapshot', material, ciphertext: payload.content.c,
-    })?.value;
+    const opened = openPublishedSnapshot(payload.content, material);
     expect(opened).toEqual(expected);
     expect(settled).toBe(false);
     acknowledge(true);
@@ -187,9 +191,7 @@ describe('Action operation snapshot producer compatibility', () => {
     await publisher(snapshot);
     expect(contents).toHaveLength(1);
     const content = contents[0]!;
-    const opened = content.t === 'plain' ? content.v : openAccountScopedBlobCiphertext({
-      kind: 'action_operation_snapshot', material, ciphertext: content.c,
-    })?.value;
+    const opened = openPublishedSnapshot(content, material);
     expect(ActionOperationSnapshotV1Schema.parse(opened)).toEqual(snapshot);
     // The actual supported predecessor reader closes unknown domain kinds.
     // Its UI opener safeParses and returns null, dropping only this new Action;

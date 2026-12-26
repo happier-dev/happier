@@ -42,6 +42,7 @@ import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionC
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import * as accountChanges from '@/api/observeAccountChanges';
 import { decryptWithDataKey } from '@/api/encryption';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
@@ -883,8 +884,9 @@ describe('prepareHeldWorkflowSessionStart', () => {
         const [artifactId] = home.artifacts.rows.keys();
         const request = artifactId ? await inHome(() => home.guest.approvalsGet({ artifactId })) : null;
         if (!artifactId || request?.v !== 2 || !('automaticChecks' in request) || request.automaticChecks?.phase !== 'override') throw new Error('not asked yet');
+        const currentRequest = ApprovalRequestV2Schema.parse(request);
         const now = Date.now();
-        return { artifactId, yes: { ...request, status: 'approved' as const, updatedAtMs: now, decision: { kind: 'approve' as const, decidedAtMs: now },
+        return { artifactId, yes: { ...currentRequest, status: 'approved' as const, updatedAtMs: now, decision: { kind: 'approve' as const, decidedAtMs: now },
           automaticChecks: { ...request.automaticChecks, phase: 'passed' as const } } };
       }, { timeout: 10_000 });
       expect(f.births).toHaveLength(0);
@@ -897,7 +899,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
       expect(JSON.stringify([row, f.births, f.home.grants, vi.mocked(axios.request).mock.calls])).not.toContain(questionKey);
       // After a restart the step has the same id, so it finds its open question instead of asking a second one.
       const { automaticChecks: _checks, ...repeated } = yes;
-      expect(await inHome(() => home.store(withWaitingRule(f)).approvalsCreate({ artifactId, request: { ...repeated, status: 'open', decision: undefined } })))
+      expect(await inHome(() => home.store(withWaitingRule(f)).approvalsCreate({ request: { ...repeated, status: 'open', decision: undefined } })))
         .toMatchObject({ artifactId, request: { status: 'open', automaticChecks: { phase: 'override' } } });
       expect(home.artifacts.rows.size).toBe(1);
 
@@ -907,7 +909,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
         // Everybody can seal a yes to the guest's public key. Only this question's key is out of their reach.
         const asked = home.artifacts.rows.get(artifactId)!;
         home.artifacts.rows.delete(artifactId);
-        await inHome(() => home.store(withWaitingRule(f, answers)).approvalsCreate({ request: yes, artifactId }));
+        await inHome(() => home.store(withWaitingRule(f, answers)).approvalsCreate({ request: yes }));
         home.artifacts.rows.set(artifactId, { ...home.artifacts.rows.get(artifactId)!, headerVersion: Number(asked.headerVersion) + 1, bodyVersion: Number(asked.bodyVersion) + 1 });
         // The guest's own devices don't take it for the question either.
         await expect(inHome(() => home.guest.approvalsGet({ artifactId }))).rejects.toThrow();

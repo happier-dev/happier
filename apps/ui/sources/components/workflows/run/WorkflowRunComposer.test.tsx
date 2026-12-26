@@ -429,7 +429,7 @@ describe('workflow composer admission', () => {
             React.useEffect(() => { startRef.current({ id: repoSource.workflow, name: 'Repo review', description: '', definition,
                 source: repoSource }); }, []);
             return start.composerProps ? <WorkflowRunComposer {...start.composerProps}
-                retainedRequest={{ runId: 'run-repo', input: { source: repoSource, inputs: {} }, project: { machineId: 'machine-1', directory: '/repo' }, unresolved: false }}
+                retainedRequest={{ runId: 'run-repo', input: { runId: 'run-repo', source: repoSource, inputs: {} }, project: { machineId: 'machine-1', directory: '/repo' }, unresolved: false }}
                 onRun={onRun} /> : null;
         }
         const screen = await renderScreen(<RepoStart />);

@@ -86,11 +86,13 @@ export async function createWorkflowRunListStorageFixture(params: Readonly<{
     const { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } = await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
     const { WorkflowRunRecipientCensusResponseV1Schema } = await import('@happier-dev/protocol/workflows/workflowRunKeyV1');
     const entries = await Promise.all(params.runs.map(async run => {
+        if (!run.machineId) throw new Error('The saved Workflow Run fixture requires a machine');
+        const machineId = run.machineId;
         const materialized = await materializeWorkflowAcceptedSnapshotV1({
             definition: params.definition, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
             context: { source: run.origin.kind === 'automation' ? { kind: 'automation', automationId: run.origin.automationId } : { kind: 'inline' },
-                inputs: {}, machineId: run.machineId, executionTarget: { kind: 'session' },
-                workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                inputs: {}, machineId, executionTarget: { kind: 'session' },
+                workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
                 ...(run.origin.kind === 'direct' ? { origin: run.origin } : { actionCaller: { kind: 'automationRun' as const,
                     runId: run.id, automationId: run.origin.automationId, cause: { kind: 'manual' as const, invokedAt: 1 } } }),
                 ...(params.metadata ? { metadata: params.metadata } : {}), authorization: { principal: { kind: 'host' } } },

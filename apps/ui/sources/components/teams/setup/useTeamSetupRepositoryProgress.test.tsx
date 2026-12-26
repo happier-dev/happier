@@ -69,8 +69,8 @@ function selectedBatch(): TeamSetupBatch {
     return { selection: { team: { serverId: query.serverId, teamId: 'team' }, lifetime,
         target: { serverId: query.serverId, homeId: 'home', machineId: query.machineId },
         repositories: [
-            { repositoryId: 'source', source: { id: 'source', revision: 2, name: 'Shared repository' }, requestId: 'selected-request' },
-            { repositoryId: 'next', source: { id: 'next', revision: 1, name: 'Next repository' }, requestId: 'next-request' },
+            { repositoryId: 'source', source: { id: 'source', revision: 2, name: 'Shared repository', owner: { kind: 'account', accountId: 'account-ada' } }, requestId: 'selected-request' },
+            { repositoryId: 'next', source: { id: 'next', revision: 1, name: 'Next repository', owner: { kind: 'account', accountId: 'account-ada' } }, requestId: 'next-request' },
         ] }, dispatched: new Set(['source']), running: true, completed: false, settlement: null };
 }
 function preparedResultFixture() {
@@ -174,7 +174,7 @@ describe('selected Team batch progress', () => {
         }
         daemonReply.mockReturnValue(new Promise(() => {}));
         const screen = await renderScreen(<App />);
-        const source = { id: query.sourceId, name: 'Shared repository', revision: 2 };
+        const source = { ...teamProjectSourceFixture({ id: query.sourceId, name: 'Shared repository', nameWithOwner: 'team/shared' }), revision: 2 };
         const plan = await controller.prepare({ target: { serverId: query.serverId, homeId, machineId: query.machineId },
             repositories: [{ id: source.id, input: { source: kind === 'source' ? { kind, id: source.id, revision: source.revision,
                 selector: { provider: { id: 'github', kind: 'github', baseUrl: 'https://github.com', displayName: 'GitHub' },

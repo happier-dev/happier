@@ -235,7 +235,7 @@ it.each(['manual', 'person-started', 'person-started-machine-placed', 'scheduled
   } } : scenario === 'missing-app' ? { primary: {
     manifest: { ...fixture.manifest, contributes: { ...fixture.manifest.contributes,
       actions: fixture.manifest.contributes?.actions?.map(action => action.id === echoAction.localId
-        && typeof action.execution === 'object' && 'target' in action.execution && action.execution.target === 'account'
+        && typeof action.execution === 'object' && action.execution !== null && 'target' in action.execution && action.execution.target === 'account'
         ? { ...action, execution: { ...action.execution, invokingUi: true,
           agentInvokingUi: { when: { op: 'eq', path: 'key', value: 'compose' } } } } : action),
     } },

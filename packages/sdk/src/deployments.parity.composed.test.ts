@@ -114,6 +114,7 @@ describe('Happier SDK Deployments & Readiness surface parity', () => {
           serverId: 'home-1',
           projectSourceId: 'source-1',
           target: { pluginId: 'happier.deploy.own-server', localId: 'own-server' },
+          credentialRef: { service: { pluginId: 'happier.deploy.own-server', localId: 'own-server' }, accountId: 'account-1' },
           fields: {},
         });
         expect(check).toMatchObject({ kind: 'ready', provider: { providerIdentity: { providerResourceId: 'prov-res-1' } } });

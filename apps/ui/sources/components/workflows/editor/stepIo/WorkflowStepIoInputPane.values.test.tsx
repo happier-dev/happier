@@ -15,6 +15,7 @@ import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protoco
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -151,7 +152,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     const screen = await renderScreen(<WorkflowStepIoOverlay draftStore={createWorkflowEditorReadable(edited)} blockId="consumer"
       editable compact initialTab="settings" anchorRef={{ current: null }} onChange={() => {}} onClose={() => {}}
       renderStepTab={null} settings={null} runId={runId} runChoices={[]} onSelectRun={() => {}}
-      runDefinition={definition} runHistory={{ invocations: [], pending: false, failure: null, attempt: 1,
+      runDefinition={definition} runHistory={{ pending: false, failure: null, attempt: 1,
         retry: () => {}, reportFailure: () => {} }} runLifetime={null} debugCut={null} canSeedRun={false}
       pinScope={null} testIDPrefix="editor" />);
     await screen.pressByTestIdAsync('editor-step-io-tabs:input');
@@ -232,16 +233,18 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       draftId: sourceArtifactId, name: 'Debug trigger values', definition,
     }));
     const payloadSchema = { type: 'object', properties: {
-      status: { type: 'string' as const, title: 'Current-only status' },
-    } };
+      status: { type: 'string', title: 'Current-only status' },
+    } } satisfies PluginJsonSchemaV2;
     const run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'input-values-account', origin: { kind: 'direct' } });
+    if (!run.machineId) throw new Error('Expected the recorded Machine for the Workflow Run');
+    const machineId = run.machineId;
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
       admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('unexpected_leaf_admission'); },
         eventOccurrence: { event, payload: { status: 'selected-frozen-status', summary: 'unreferenced-value' } } },
       effects: { resolveTargetAvailability: async () => true },
-      context: { source: { kind: 'inline' }, inputs: {}, machineId: run.machineId,
+      context: { source: { kind: 'inline' }, inputs: {}, machineId,
         executionTarget: { kind: 'session' },
-        workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
         origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
     });
     if (!accepted.ok) throw new Error(`trigger_fixture_failed:${accepted.error.code}`);

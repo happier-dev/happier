@@ -436,13 +436,15 @@ it('previews an Under Run only from server-proved descendant membership', async 
     } });
     const run = createWorkflowRunSummaryFixture({ id: 'descendant-run', ownerAccountId: 'alice', startedBy: 'user',
         origin: { kind: 'direct', originSessionId: 'leaf' } });
+    if (!run.machineId) throw new Error('Expected the recorded Machine for the Workflow Run');
+    const machineId = run.machineId;
     const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition: createWorkflowDefinitionFixture({
         blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Continue', references: [], attachments: [] } }],
     }),
         admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
-        context: { source: { kind: 'inline' }, inputs: {}, machineId: run.machineId, executionTarget: { kind: 'session' },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
             origin: { kind: 'direct', originSessionId: 'leaf' }, authorization: { principal: { kind: 'host' } },
-            workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } } } });
+            workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } } });
     if (!materialized.ok) throw new Error(`Invalid accepted fixture: ${materialized.error.code}`);
     const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'alice', runId: run.id }, acceptedSnapshot: materialized.snapshot }));

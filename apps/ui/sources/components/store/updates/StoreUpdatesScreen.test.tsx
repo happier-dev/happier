@@ -254,6 +254,7 @@ it('retains an extension update refusal cause and request reference behind Techn
     let requestId = '';
     account.home.answer(scope.serverId, '/v1/actions/browser.extensions.update', { select: body => {
         const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+        if (!request.requestId) throw new Error('Expected the update request ID');
         requestId = request.requestId;
         return { body: { v: 1, actionId: 'browser.extensions.update', requestId, execution: {
             ok: false, errorCode: 'action_failed', error: 'action_failed', effectAttempted: false,

@@ -1828,6 +1828,7 @@ describe.skipIf(runInstalledArtifactIntegration)(
       const streams: Array<Readonly<{ near: Socket; far: Socket }>> = [];
       const refusals: string[] = [];
       const openMachineCarrierTunnel = (async (request: WorkspaceSyncMachineTunnelOpenInput) => {
+        if (request.flow !== 'workspace_sync') throw new Error('Expected a workspace sync tunnel');
         const ingress = await target.acquireWorkspaceSyncMachineIngress({
           operationId: request.operationId, sourceMachineId: request.sourceMachineId, targetMachineId: request.targetMachineId,
         }).catch((error: unknown) => {

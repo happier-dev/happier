@@ -77,7 +77,7 @@ describe('Session settings attention standing default', () => {
     });
 
     it('describes the enabled default when every session is kept', async () => {
-        attentionPlacementMode = 'withinGroups';
+        attentionPlacementMode = 'top';
         attentionStandingDefault = true;
 
         const item = await renderStandingItem();

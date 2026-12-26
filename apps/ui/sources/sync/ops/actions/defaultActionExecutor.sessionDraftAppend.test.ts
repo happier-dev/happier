@@ -514,7 +514,7 @@ describe('Session draft append through the real Action executor', () => {
             const stop = registerSideChatActionOwner({
                 lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
                 presentation, isWindowPresented: () => true,
-                open: async () => ({ status: 'unavailable' }),
+                open: async () => ({ status: 'unavailable', reason: 'route_claim_unavailable' }),
                 openDraft: ({ draftId }) => { instanceId = draftId; return true; },
                 close: presentation.close,
             });
@@ -574,7 +574,7 @@ describe('Session draft append through the real Action executor', () => {
                 sourceMachineId: null, sourceSessionName: null, selectedMessages: [{ id: 'message', role: 'user', text: 'Selected words' }],
                 bulkCopyFormat: 'plain', template: '{{MESSAGES}}', roleLabels: { user: 'You', assistant: 'Assistant' },
                 chooseDestinationSessionId: async () => ({ kind: 'existingSession', sessionId: 'lead', serverId }),
-                appendToDraft: appendSessionDraftText, openNewSession: async () => false, navigateToSession: reveal })
+                appendToDraft: appendSessionDraftText, openNewSession: async () => false, openBulkComposer: vi.fn(), navigateToSession: reveal })
             : await sendDiscussionSelectionToSession({ sessionId: 'lead', serverId, selectedText: 'Selected words',
                 source: { kind: 'discussion', serverId, discussionId: 'discussion', messageIds: ['message'] },
                 template: '{{MESSAGES}}', sourceSessionName: null, appendToDraft: appendSessionDraftText,

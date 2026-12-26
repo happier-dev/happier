@@ -527,7 +527,7 @@ describe('machineRpcWithServerScope', () => {
         const { startSessionHandoff } = await import('@/sync/ops/sessionHandoffs');
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
         const pending = startSessionHandoff({ sessionId: 'session-1', sourceMachineId: MACHINE, targetMachineId: 'target-1',
-            serverId: homes!.homes.a!.id, sessionStorageMode: 'persisted', actionRequestId: 'move-1' });
+            serverId: homes!.homes.a!.id, targetSessionStorageMode: 'persisted', actionRequestId: 'move-1' });
         const settled = vi.fn();
         void pending.then(settled, settled);
         await vi.waitFor(() => expect({ settled: settled.mock.calls, sent: calls.map(call => call.method) })

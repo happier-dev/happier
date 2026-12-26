@@ -590,7 +590,7 @@ describe('WorkflowsColumn', () => {
         const reads = readCount();
         await presentCollectionFilterValues(screen.root, 'workflows-column-space-filter-open', 'view');
         const editor = () => readMountedCollectionFilter(screen.root, 'workflows-column-space-filter-open');
-        const options = editor().model.availableFields.find((field: { id: string }) => field.id === 'view').valueOptions;
+        const options = editor().model.availableFields.find((field: { id: string }) => field.id === 'view')?.valueOptions;
         expect(options).toEqual(expect.arrayContaining([
             expect.objectContaining({ value: 'triggered', count: 0 }), expect.objectContaining({ value: 'running', count: 1 }),
         ]));
@@ -2158,7 +2158,7 @@ describe('WorkflowsColumn', () => {
             runsHookSpy.mockClear();
             for (const nextPath of ['/workflows/10000000-0000-4000-8000-000000000071', '/workflows/10000000-0000-4000-8000-000000000072', '/settings']) {
                 routeState.pathname = nextPath;
-                await screen.update(<WorkflowsColumn />, { wrapper: TestAuth });
+                await screen.update(<WorkflowsColumn />);
             }
             expect(runsHookSpy).not.toHaveBeenCalled();
             await screen.unmount();

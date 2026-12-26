@@ -85,7 +85,7 @@ afterEach(async () => {
     }
     if (originalServerId) {
         try {
-            setActiveServerId(originalServerId);
+            await setActiveServerId(originalServerId);
         } catch {
             // ignore if original server is no longer present
         }
@@ -246,8 +246,8 @@ function createDeploymentNoticeArtifact(params: Readonly<{
 
 function createTriggerSetFixture(id: string, title: string): WorkflowTriggerSetV1 {
     return {
-        id,
-        title,
+        automationId: id,
+        name: title,
         enabled: true,
         revision: 1,
         health: 'available',
@@ -264,7 +264,7 @@ function createTriggerSetFixture(id: string, title: string): WorkflowTriggerSetV
 
 describe('unscoped useStorage & useProfile sweep wave 3 cost contracts', () => {
     it('scopes useFriendsIdentityReadiness to profile.username and profile.linkedProviders', async () => {
-        const server = upsertAndActivateServer({ serverUrl: 'https://wave3-friends.example.test', scope: 'tab' });
+        const server = await upsertAndActivateServer({ serverUrl: 'https://wave3-friends.example.test', scope: 'device' });
         createdServerIds.push(server.id);
         primeServerFeaturesSnapshot({
             serverId: server.id,
@@ -580,7 +580,7 @@ describe('unscoped useStorage & useProfile sweep wave 3 cost contracts', () => {
             renders += 1;
             return useWorkflowTriggerSets(request, undefined, { demanded: false });
         });
-        expect(hook.getCurrent().sets.map(set => set.id)).toEqual(['set-own']);
+        expect(hook.getCurrent().sets.map(set => set.automationId)).toEqual(['set-own']);
 
         renders = 0;
         let ownSetReads = 0;
@@ -617,7 +617,7 @@ describe('unscoped useStorage & useProfile sweep wave 3 cost contracts', () => {
             markChangedStorageKeys(nextById, prevById, ['set-own']);
             storage.setState({ workflowTriggerSetsById: nextById });
         });
-        expect(hook.getCurrent().sets[0]?.title).toBe('Own updated');
+        expect(hook.getCurrent().sets[0]?.name).toBe('Own updated');
         await hook.unmount();
     });
 

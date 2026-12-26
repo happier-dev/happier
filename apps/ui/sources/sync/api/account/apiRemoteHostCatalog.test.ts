@@ -204,7 +204,7 @@ describe('Remote host captured catalog mutation', () => {
         const resolveAccountEncryption = async () => ({ accountMode: 'plain' as const, encryption: null });
         const assertCurrent = () => {};
         const context: owner.RemoteHostAccountContext = {
-            ...scope, credentials, resolveAccountMode: async () => 'plain', resolveAccountEncryption, assertCurrent, request,
+            ...scope, credentials, resolveAccountMode: async (): Promise<'plain'> => 'plain', resolveAccountEncryption, assertCurrent, request,
             accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             mutateRawSettings: createAccountSettingsMutation({ scope, credentials, request, resolveAccountEncryption, assertCurrent,
                 endpointUrl: 'https://remote-host.test', scopeSignal: new AbortController().signal }),

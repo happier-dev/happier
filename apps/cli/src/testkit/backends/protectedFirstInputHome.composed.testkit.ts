@@ -13,6 +13,7 @@ import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatc
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
+import { io } from 'socket.io-client';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -484,7 +485,13 @@ export async function createProtectedFirstInputHomeHarness() {
                     initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({ sessionId, agentRuntimeApplicability: 'supported' })],
                     transport: { serverId: 'protected-first-input-home', serverUrl: 'https://first-input.example.test',
                         createAccountUpdatesSocket: () => createApiSessionSocketStub({ connected: true }),
-                        createSessionSocketTransport: () => ({ socket: transportSocket, transport: createSocketTransportAdapter(transportSocket) }) },
+                        createSessionSocketTransport: () => ({
+                            socket: Object.defineProperties(io({ autoConnect: false }), {
+                                ...Object.getOwnPropertyDescriptors(transportSocket),
+                                connected: { get: () => transportSocket.connected },
+                            }),
+                            transport: createSocketTransportAdapter(transportSocket),
+                        }) },
                 });
                 await vi.waitFor(() => expect(transportSocket.getHandler('session')).toBeTypeOf('function'));
                 await client.claimCurrentSessionPublisherAuthorityForStartup();

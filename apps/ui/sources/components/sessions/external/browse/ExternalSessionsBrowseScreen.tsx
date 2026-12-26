@@ -865,7 +865,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
      * is gone, away or locked; the list must say that rather than what its (unreachable) agents
      * would report.
      */
-    const browseScope = React.useMemo<ExternalSessionBrowseScope>(() => {
+    const browseScope = React.useMemo((): ExternalSessionBrowseScope => {
         if (lockScope) return { kind: 'ready' };
         switch (targetState.kind) {
             case 'unselected':

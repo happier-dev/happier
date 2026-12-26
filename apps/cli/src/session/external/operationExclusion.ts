@@ -251,12 +251,14 @@ async function readClaim(filePath: string): Promise<ExternalSessionOperationClai
     }
 }
 
+type WatchClaimChanges = (directory: string, options: { persistent: false; signal: AbortSignal }) => ReturnType<typeof watch>;
+
 async function waitForClaimRelease(input: Readonly<{
     watchDirectory: string;
     claimFilePath: string;
     active: ExternalSessionOperationClaimRecord;
     nowMs: () => number;
-    watchClaimChanges: typeof watch;
+    watchClaimChanges: WatchClaimChanges;
     signal?: AbortSignal;
     deadlineAtMs?: number;
 }>): Promise<ExternalSessionOperationConvergenceWaitResult> {
@@ -408,7 +410,7 @@ export function createExternalSessionOperationExclusion(input: Readonly<{
         ownerProcess: ExternalSessionOperationOwnerProcess,
     ) => Promise<ExternalSessionOperationOwnerProcessLiveness>;
     nowMs?: () => number;
-    watchClaimChanges?: typeof watch;
+    watchClaimChanges?: WatchClaimChanges;
 }>): ExternalSessionOperationExclusionOwner {
     const activeServerDir = readRequiredString(input.activeServerDir, 'activeServerDir');
     const ownerId = readRequiredString(input.ownerId, 'ownerId');

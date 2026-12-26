@@ -1000,6 +1000,7 @@ describe('workflow and step settings (round 1116b)', () => {
         const { WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
         const screen = await renderScreen(<WorkflowTriggerBlock
             testID="trigger"
+            enabled
             title="Before running a command"
             when={{ kind: 'action', phase: 'before', actionIds: ['machines.command.run'] }}
             incomplete={false}

@@ -46,7 +46,7 @@ async function createTranscriptHomeBoundary(sessionId: string) {
             if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
                 reply = commit(SessionTranscriptObservationInputSchema.parse(raw));
             } else if (event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1) {
-                reply = { ok: true, acks: SessionTranscriptObservationBatchInputV1Schema.parse(raw).observations.map(commit) };
+                reply = { ok: true, acks: SessionTranscriptObservationBatchInputV1Schema.parse(raw).observations.map(row => commit(SessionTranscriptObservationInputSchema.parse(row))) };
             } else {
                 throw new Error(`Unexpected Home event: ${event}`);
             }

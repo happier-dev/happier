@@ -90,8 +90,7 @@ describe('Runner pinned Execution Run snapshot', () => {
         // The intermediate endpoint check shares each retained source's authority observation.
         expect(processIdentity.mock.calls.length).toBeLessThanOrEqual(localId === 'claude' ? 4 : 6);
       }
-      const qualified = await resolve({ kind: 'builtInAgent', agentId: 'happier.agent.claude/claude' })
-        .catch((error: unknown) => error);
+      const qualified = await resolve({ kind: 'builtInAgent', agentId: 'happier.agent.claude/claude' });
       expect.soft(qualified).toHaveProperty('engineRegistry.contributions.agents', expect.arrayContaining([
         expect.objectContaining({ identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }),
       ]));

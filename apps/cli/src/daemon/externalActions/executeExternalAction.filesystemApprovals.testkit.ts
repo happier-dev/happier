@@ -15,7 +15,7 @@ import tweetnacl from 'tweetnacl';
 import * as syncClient from '@happier-dev/sync-client/socket/createHappierSocket';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
-import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, type ActionExecuteResult, type ActionId,
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, SignedRootActionIdSchema, type ActionExecuteResult, type ActionId,
   type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions';
 import { DeploymentChildRpcV1Schema, HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
 import { ManagedListInputV1Schema, ManagedListOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -1798,7 +1798,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       const execute = createDaemonSessionAccountActionExecutor({ machineId: target.machineId, serverId: 'srv_n2',
         serverHttpBaseUrl: params.serverHttpBaseUrl, token: credentials.token, credentials,
         readAccountEncryptionMode: async () => 'plain', createExecutor: () => ({
-          execute: owner.execute,
+          execute: (actionId, input, context) => owner.execute(SignedRootActionIdSchema.parse(actionId), input, context),
           prepare: async () => { throw new Error('This terminal request must reach the installed executor for approval'); },
         }),
         prepareExternalActionAuthorization: createDaemonSessionAccountActionAuthorizationPreparer({ credentials,

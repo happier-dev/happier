@@ -1754,12 +1754,13 @@ it('moves a pool on after a used-up limit when its accounts connected without a 
         if (!snapshot) return null;
         const { fetchedAtMs: fetchedAt, staleAfterMs } = snapshot;
         return { ref, sourceResolution: { source: { ref, bindingKind: 'account' }, recordId: snapshot.recordId,
-          providerAccountId: null, fetchedAt, staleAfterMs },
+          providerAccountId: snapshot.recordKey.accountSubjectId, fetchedAt, staleAfterMs },
           content: { t: 'plain', v: projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({ snapshot, ref }) },
           metadata: { fetchedAt, staleAfterMs, status: snapshot.state === 'not_loaded' ? 'unavailable' : 'ok' } };
       },
       writeProviderAccountUsage: async ({ write }) => {
-        if ('snapshot' in write && write.snapshot) stored.set(write.source.ref.accountId, write.snapshot);
+        const parsed = QualifiedProviderAccountUsageWriteV4Schema.parse(write);
+        if (parsed.snapshot) stored.set(parsed.source.ref.accountId, parsed.snapshot);
         return { success: true };
       } },
   });

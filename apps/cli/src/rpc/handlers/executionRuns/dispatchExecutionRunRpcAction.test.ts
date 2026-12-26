@@ -1541,7 +1541,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     // A Run's coded refusal says why, and the person reads that instead of the code.
     const refusedStart = vi.fn(async () => {
       throw markExecutionRunStartPreparationFailure(
-        createExecutionRunCodedError('review_import_unsupported', 'This reviewer cannot import saved results.'), 'execution_run_failed');
+        createExecutionRunCodedError('review_import_unsupported', 'This reviewer cannot import saved results.'), 'execution_run_profile_preparation_failed');
     });
     await expect(createAgentExecutionRunStartExecutor(refusedStart).execute(
       'execution.run.start', AGENT_EXECUTION_RUN_START_REQUEST, { surface: 'rpc' },

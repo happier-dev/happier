@@ -118,7 +118,7 @@ it("starts an E2EE guest's Session and its Run without the skills and tool serve
   // The guest's sign-in came with their start. Their Session's key and Account key are not with this daemon.
   sessionRead.mockImplementation(async input => {
     const row = await readPlainSession(input);
-    return row && { ...row, encryptionMode: 'e2ee' as const, metadata: 'c2VhbGVk', ownerMetadata: 'c2VhbGVk', dataEncryptionKey: 'c2VhbGVk' };
+    return row && { ...row, encryptionMode: 'e2ee' as const, metadata: 'c2VhbGVk', ownerMetadata: { t: 'encrypted', c: 'c2VhbGVk' }, dataEncryptionKey: 'c2VhbGVk' };
   });
   fixture.tracked.scopedSessionRequester = { attribution: requester.bootstrap.attribution, homeServerIdentityId: 'home' };
   const read = async (demand: Readonly<Record<string, unknown>>) => await fixture.dispatch({ kind: 'admitted_facts.read', demand })

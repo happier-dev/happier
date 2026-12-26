@@ -69,7 +69,7 @@ describe('Machine access through the real Action front door', () => {
             const serverId = home.homes.machine!.id;
             const result = await execute('machines.access.grant.set', {
                 serverId, machineId: 'machine', principal: { kind: 'account', accountId: 'bob' }, level: 'view',
-            }, { surface: 'ui', source: 'ui_button', serverId, expectedAccountId: 'alice' });
+            }, { surface: 'ui', serverId, expectedAccountId: 'alice' });
             expect(result).toMatchObject({ ok: false, errorCode: 'present_user_required' });
             expect(home.requests.filter(request => request.method === 'PUT').map(request => request.path))
                 .toEqual(['/v1/machines/machine/access']);

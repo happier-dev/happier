@@ -96,7 +96,7 @@ describe('installed Restricted Session birth', () => {
       }
       response = { ok: true, grants: [grant] };
       const opened = await read();
-      if (!opened || 'withheld' in opened) throw new Error('Expected the opened grants');
+      if (!opened || 'withheld' in opened || 'missing' in opened) throw new Error('Expected the opened grants');
       expect([...opened.values()]).toEqual([{ kind: 'savedSecret', value: 'session-only' }]);
       // The person changed the secret since, and their own device brought the new value for this Session.
       response = { ok: true, grants: [await sealRevision(9, 'changed since')] };
@@ -229,7 +229,7 @@ describe('installed Restricted Session birth', () => {
         authorizeRequest: request => createExternalActionAuthorizedRequestHeaders({ ...request, authorization,
           effectActionId: binding.actionId, target: signed.target, installationId: binding.installationId, privateKey: installation.secretKey }),
       });
-      if (!opened || 'withheld' in opened) throw new Error('Expected the opened grants');
+      if (!opened || 'withheld' in opened || 'missing' in opened) throw new Error('Expected the opened grants');
       const values = [...opened.values()].map(content => content.kind === 'connectedService' ? content.payload.values : null);
       expect(values).toEqual([
         { accessToken: 'claude-access', expiresAtMs, scopes: 'user:inference', subscriptionType: 'max', providerAccountId: 'claude-acct' },

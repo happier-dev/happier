@@ -466,7 +466,7 @@ describe('CLI workflow trigger Account codec', () => {
     const restore = installAxiosFastifyAdapter({ app, origin });
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'guest-encrypted-schedule-'));
     onTestFinished(async () => { restore(); await app.close(); await rm(happyHomeDir, { recursive: true, force: true }); });
-    const receiver = new RpcHandlerManager({ scopePrefix: row.id, encryptionMode: 'plain', logger: () => {}, authorizeRequest: async () => ({ allowed: true }) });
+    const receiver = new RpcHandlerManager({ scopePrefix: row.id, encryptionMode: 'plain', logger: () => {}, authorizeRequest: async () => ({ ok: true }) });
     registerSessionSpawnNewRpcHandlers({ rpcHandlerManager: receiver, requesterBootstrapBoundary: { serverId: 'owner-profile', serverHttpBaseUrl: origin,
       happyHomeDir, getObservedServerIdentityId: () => 'srv_home',
       readInstallation: async () => ({ machineId: row.id, identity: { installationId: 'installation', version: 1, createdAt: 1,
@@ -669,7 +669,7 @@ describe('CLI workflow trigger Account codec', () => {
         accountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint },
         automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: written.triggerId, triggerRevision: 1, triggerKind: 'schedule',
           occurrenceKey: Buffer.alloc(32, 9).toString('base64url'), occurredAt: 1000, evidence: { scheduledFor: 1000 } }) },
-      run: async (claim, credentials) => ({ start: claim.restrictedFirstStart, credentials }) });
+      run: async (claim: import('@/daemon/workflows/worker').WorkflowClaimForCoordination, credentials) => ({ start: claim.restrictedFirstStart, credentials }) });
     expect(started).toMatchObject({ start: { definition: { inlineDefinition: { blocks: [{ id: 'prompt' }] }, workspace: { directory: '/work' } }, signIns: { accounts: [{ account: claude }] } },
       credentials: { encryption: null, heldWorkflowRun: { runId } } });
 

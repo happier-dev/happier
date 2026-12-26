@@ -285,7 +285,7 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
             expect(parsed.existingSessionId).toBe('session-native-admission');
             const codexOptions = agentId === 'codex'
                 ? resolveCodexCliSessionExtraOptions({
-                    startingMode: parsed.startingMode, directory: parsed.directory, agentArgs: parsed.providerArgs,
+                    startingMode: parsed.startingMode, directory: parsed.directory,
                 }) : null;
             if (codexOptions && !codexOptions.ok) throw new Error(codexOptions.errorMessage);
             const binding = buildPluginSessionBindingInput({

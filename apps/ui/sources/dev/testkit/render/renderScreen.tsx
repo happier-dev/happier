@@ -272,7 +272,7 @@ type RenderScreenQueryHelpers = Readonly<{
     findHostByTestId: (testID: string) => ReactTestInstance | null;
     findAllHostsByTestId: (testID: string) => ReactTestInstance[];
     findAll: (predicate: (node: ReactTestInstance) => boolean) => ReactTestInstance[];
-    getTextContent: () => string;
+    getTextContent: (scope?: ReactTestInstance) => string;
     pressByTestId: (testID: string) => void;
     pressByTestIdAsync: (testID: string) => Promise<void>;
     changeTextByTestId: (testID: string, value: string) => void;
@@ -356,9 +356,9 @@ export async function renderScreen(
         findHostByTestId: (testID) => findAllHostsByTestId(getRoot(), testID).at(-1) ?? null,
         findAllHostsByTestId: (testID) => findAllHostsByTestId(getRoot(), testID),
         findAll: (predicate) => getRoot().findAll(predicate),
-        getTextContent: () => {
+        getTextContent: (scope = getRoot()) => {
             const parts: string[] = [];
-            collectTextContent(getRoot(), parts);
+            collectTextContent(scope, parts);
             return parts.join(' ');
         },
         pressByTestId: (testID) => {

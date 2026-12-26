@@ -19,6 +19,7 @@ export type RequestPluginDataExchange = { sent: readonly RequestPluginDataV1[]; 
 type NamingAction = Readonly<{ action: PluginContributionIdentityV1; input: Readonly<Record<string, JsonValue>> }>;
 type Person = Readonly<{ accountLifetime: ServerAccountScopeLifetime }>;
 type Names = Exclude<RequestPluginDataNamesV1, { result: unknown }>;
+type SentRow = NonNullable<RequestPluginDataV1['rows']>[number];
 
 /** The plugins' own App-side Actions that name what this work reads in the person's Account (`requestDataFor`). */
 function listNamingActions(scope: ServerAccountScope, work: RequestPluginWorkV1, rows?: ProjectRequestRowsV1, machineId?: string): NamingAction[] {
@@ -146,7 +147,7 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
             const [entries, sentRows, secrets] = await Promise.all([
                 Promise.all([...keys].map(async key => ({ key, entry: await kv.get(key) }))),
                 Promise.all([...addresses.values()].map(async address => {
-                    const row = await (await rows(address.collectionId, request.signal)).get(address.rowId, address.ownerAccountId);
+                    const row: SentRow['entry'] = await (await rows(address.collectionId, request.signal)).get(address.rowId, address.ownerAccountId);
                     return { ...address, entry: row && { revision: row.revision, value: row.value, ...('access' in row ? { access: row.access } : {}) } };
                 })),
                 refs.length ? request.readSavedSecrets(refs) : null,

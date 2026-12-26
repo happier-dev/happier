@@ -2,8 +2,9 @@ import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { resolveLinkedExternalSessionMetadataV1, type LinkedExternalSessionV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { SessionMetadataOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { ExternalSessionMetadataV1 } from '@/api/types';
 import { resolveSessionHandoffSourceAuthority } from '@/session/handoff/resolveSessionHandoffSourceAuthority';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -21,13 +22,14 @@ const qualifiedIdentity = { v: 1 as const, agent: { pluginId: 'happier.agent.cla
 
 /** Moves a conversation linked on `source` to `target`; the Home stand-in keeps what the move writes. */
 async function moveLinkedConversation(input: Readonly<{ launch: 'success' | 'error'; refuseWrites?: boolean }>) {
-  const metadata = createTestMetadata({ machineId: 'source', path: '/source', externalSessionV1: {
+  const externalSessionV1 = {
     v: 1, agentId: 'claude', machineId: 'source', remoteSessionId: 'native-session', qualifiedIdentity,
     source: { kind: 'claudeConfig', configDir: '/home/source/.claude', projectId: '-source' },
     linkData: { projectId: '-source' }, linkedAtMs: LINKED_AT_MS,
     followPolicyV1: { v: 1, policy: 'background_follow', updatedAtMs: 5 },
     followStatusV1: { v: 1, status: 'active', updatedAtMs: 6 },
-  } });
+  } satisfies ExternalSessionMetadataV1 & LinkedExternalSessionV1;
+  const metadata = createTestMetadata({ machineId: 'source', path: '/source', externalSessionV1 });
   const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
     credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata, agentState: null });
   let session = createSessionRecordFixture({ id: SESSION_ID, encryptionMode: 'plain', metadataLayoutVersion: 1, share: null,

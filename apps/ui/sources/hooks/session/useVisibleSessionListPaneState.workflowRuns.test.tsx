@@ -145,11 +145,13 @@ function installPageAnswer(targetServerId: string, featureServerId = targetServe
         const acceptedEnvelopesByRunId: Record<string, string> = {};
         const keyCensusByRunId: Record<string, ReturnType<typeof WorkflowRunRecipientCensusResponseV1Schema.parse>> = {};
         for (const run of page.runs) {
+            if (!run.machineId) throw new Error('Expected the recorded Machine for the Workflow Run');
+            const machineId = run.machineId;
             const materialized = await materializeWorkflowAcceptedSnapshotV1({
                 definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Continue', references: [], attachments: [] } }] }),
                 admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
-                context: { source: run.origin.kind === 'automation' ? { kind: 'automation', automationId: run.origin.automationId } : { kind: 'inline' }, inputs: {}, machineId: run.machineId, executionTarget: { kind: 'session' },
-                    workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                context: { source: run.origin.kind === 'automation' ? { kind: 'automation', automationId: run.origin.automationId } : { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+                    workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
                     ...(run.origin.kind === 'direct' ? { origin: run.origin } : {}), authorization: { principal: { kind: 'host' } },
                     ...(run.origin.kind === 'automation' ? { actionCaller: { kind: 'automationRun' as const, runId: run.id,
                         automationId: run.origin.automationId, cause: AutomationRunCauseSchema.parse(run.origin.cause) } } : {}) },

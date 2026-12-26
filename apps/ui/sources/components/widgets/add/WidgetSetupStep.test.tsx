@@ -184,9 +184,9 @@ describe('WidgetSetupStep discovery', () => {
         }).flatMap(section => section.entries);
         const setup = (id: string) => entries.find(entry => entry.id === `plugin-builtin:${id}`)!.setup!();
         const screen = await renderScreen(<>
-            <WidgetSetupStep setup={setup('usage_score')} onDone={() => {}} testID="public-score" />
-            <WidgetSetupStep setup={setup('usage_human_loop')} onDone={() => {}} testID="public-steering" />
-            <WidgetSetupStep setup={setup('usage_run_length')} onDone={() => {}} testID="public-run-length" />
+            <WidgetSetupStep phone={false} setup={setup('usage_score')} onDone={() => {}} testID="public-score" />
+            <WidgetSetupStep phone={false} setup={setup('usage_human_loop')} onDone={() => {}} testID="public-steering" />
+            <WidgetSetupStep phone={false} setup={setup('usage_run_length')} onDone={() => {}} testID="public-run-length" />
         </>);
 
         expect(screen.findByTestId('public-score.submit')?.props.disabled).toBe(true);

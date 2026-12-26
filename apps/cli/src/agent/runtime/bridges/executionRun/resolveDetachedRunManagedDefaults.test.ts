@@ -21,6 +21,7 @@ import * as persistence from '@/persistence';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
+import { resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
 import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
 import { resolveExecutionRunConnectedServicesSelection } from './runtime/connectedServicesEnv';
 import { createExecutionRunRuntime } from './runtime/create';
@@ -275,7 +276,10 @@ it('takes only the account an encrypted guest named, without asking for their ac
 it.each([['their own Agent', 'happier.agent.custom-acp', 'custom-acp', 'mine'], ['an Agent that can run without a sign-in', 'happier.agent.opencode', 'opencode', undefined]] as const)(
   'lets an encrypted guest start %s in the background without naming an account', async (_name, pluginId, localId, definitionId) => {
     const { start } = await createGuestRun();
-    await expect(start(undefined, { kind: 'agent', identity: { pluginId, localId }, ...(definitionId ? { definitionId } : {}) })).resolves.toBeTruthy();
+    const target = resolveExecutionRunRuntimeBackendTarget({ kind: 'agent', identity: { pluginId, localId },
+      ...(definitionId ? { definitionId } : {}) }, getResolvedContributionRegistry());
+    if (!target) throw new Error('The guest run fixture requires a routable Agent');
+    await expect(start(undefined, target)).resolves.toBeTruthy();
   });
 
 it('launches the locked organization model instead of the requester’s exact Team model', async () => {
