@@ -4,7 +4,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev
 import * as React from 'react';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectedMachineRecipeEntryV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { BotTemplateDraftV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -15,8 +15,8 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
-import { t } from '@/text';
 import { rememberLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
@@ -91,9 +91,24 @@ describe('template editor catalog demand', () => {
         network.setHttpResponder(async input => new URL(String(input)).pathname === ACP_CATALOG_ROWS_ROUTE_V1
             ? Response.json(accountCatalog) : null);
         const describe = RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE;
-        network.respond(describe, DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
-            protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {} },
+        const recipe = PluginProjectedMachineRecipeEntryV1Schema.parse({
+            id: 'com.example.tools/git', pluginId: 'com.example.tools', pluginVersion: '1.0.0',
+            definition: { id: 'git', revision: '1', title: { key: 'software.git.title', fallback: 'Git command line' }, software: true,
+                inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+                steps: [{ id: 'git', kind: 'package', manager: 'apt', packages: [{ name: 'git' }] }] },
+        });
+        const daemonProjection = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64),
+            projection: { v: 2, generation: 1, agentsById: {},
+                familiesById: { machineRecipes: { family: 'machineRecipes', entriesById: { [recipe.id]: recipe } } } },
         }));
+        network.setRpcAckResponder(async request => {
+            if (request.method !== describe) return { ok: false, error: 'Unexpected fixture RPC' };
+            const { sectionDemand, sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
+            return { ok: true, result: sectionRead
+                ? daemonProjection.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests)
+                : daemonProjection.describe(sectionDemand) };
+        });
         // This is an already admitted editor, independent of the cold Sync bootstrap.
         await setActiveServer({ serverId: home.id, scope: 'device' });
         storage.setState({ settingsScope: scope, profileScope: scope, settings: {
@@ -123,34 +138,42 @@ describe('template editor catalog demand', () => {
             </>;
         }
         const credentials = await TokenStorage.getCredentialsForServerUrl(home.serverUrl);
-        expect(credentials?.token).toBe(home.token);
+        expect(credentials?.token === home.token).toBe(true);
         const screen = await renderScreen(
             <InjectedAuthProvider credentials={credentials}>
                 <ListPresentationProvider value="page"><MountedTemplateControls /></ListPresentationProvider>
             </InjectedAuthProvider>,
         );
         const reads = () => network.requests.filter(request => request.method === describe);
+        const recipeDigest = daemonProjection.manifest.sections['familiesById.machineRecipes'];
+        expect(recipeDigest).toBeDefined();
+        const softwareReads = () => reads().filter(request => {
+            const { sectionDemand, sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
+            return sectionDemand?.includes('familiesById.machineRecipes') || (sectionRead && sectionRead.digest === recipeDigest);
+        });
         const pickers = () => screen.tree.root.findAllByType(AgentInputChipPickerPopover);
         expect(pickers()).toHaveLength(0);
-        expect(reads()).toHaveLength(0);
+        expect(softwareReads()).toEqual([]);
         expect(screen.getTextContent()).toContain('Release captain');
         expect(screen.getTextContent()).toContain('Codex');
 
         await screen.pressByTestIdAsync('bot-template-need-add');
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('botTemplates.needsCatalogEmpty')));
-        expect(reads()).toEqual([expect.objectContaining({
-            serverUrl: home.serverUrl, token: home.token, targetId: machine.id,
-        })]);
+        await vi.waitFor(() => expect(screen.tree.root.findAllByType(DropdownMenu)
+            .flatMap(menu => menu.props.items ?? [])).toContainEqual(
+                expect.objectContaining({ id: recipe.id, title: 'Git command line' }),
+            ));
+        expect(softwareReads().map(request => ({
+            serverUrl: request.serverUrl, authenticated: request.token === home.token, targetId: request.targetId,
+        }))).toEqual([{ serverUrl: home.serverUrl, authenticated: true, targetId: machine.id }]);
         await screen.pressByTestIdAsync('bot-template-need-add');
 
         await screen.pressByTestIdAsync('bot-template-agent-trigger');
         await vi.waitFor(() => expect(pickers()[0]?.props.options).toEqual(expect.arrayContaining([
             expect.objectContaining({ label: 'External reviewer' }),
         ])));
-        expect(network.httpRequests).toEqual(expect.arrayContaining([expect.objectContaining({
-            url: `${home.serverUrl}${ACP_CATALOG_ROWS_ROUTE_V1}`, token: `Bearer ${home.token}`, method: 'GET',
-        })]));
-        expect(reads()).toHaveLength(1);
+        expect(network.httpRequests.some(request => request.url === `${home.serverUrl}${ACP_CATALOG_ROWS_ROUTE_V1}`
+            && request.token === `Bearer ${home.token}` && request.method === 'GET')).toBe(true);
+        expect(softwareReads()).toHaveLength(1);
         await screen.unmount();
     });
 });
