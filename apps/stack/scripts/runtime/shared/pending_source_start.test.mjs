@@ -10,7 +10,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { beginPendingSourceStart, completeSourceRestart, isSourceRestartAwaitingReadiness, registerSourceRestartRunner, releasePendingSourceSelection, readPendingSourcePreparation, emitSourcePreparationPhase, parseSourcePreparationPhaseLine, SOURCE_START_SUPERSEDED_MARKER } from './pending_source_start.mjs';
 import { recordSourceSelectionRollback } from './source_selection_rollback.mjs';
-import { prepareSourceComponent } from '../../utils/dev/devReloadCoordinator.mjs';
 import { prepareSourceRuntimeReload } from '../launch/prepareSourceRuntimeReload.mjs';
 import { prepareDependencyConsumersForRefresh } from '../../utils/proc/dependency_consumers.mjs';
 import { fileURLToPath } from 'node:url';
@@ -97,54 +96,6 @@ test('source preparation can register after a failed install so its producer can
 
   start = await beginPendingSourceStart({ stackBaseDir, repoDir, env });
   assert.deepEqual(await readPendingSourcePreparation({ stackBaseDir }), { phase: 'preparing' });
-});
-
-test('failed source preparation releases refresh while its input watcher remains ready to retry', { timeout: 15000 }, async t => {
-  const fixture = await createTempFixture(t, { prefix: 'hstack-failed-source-preparation-' });
-  const repoDir = fixture.path('repo');
-  const stackBaseDir = fixture.path('stacks', 'preparing');
-  for (const project of ['cli', 'ui']) {
-    await mkdir(join(repoDir, 'apps', project, 'scripts'), { recursive: true });
-    await writeFile(join(repoDir, 'apps', project, 'package.json'), JSON.stringify({ name: `@fixture/${project}` }));
-  }
-  await mkdir(join(repoDir, 'packages'));
-  await mkdir(join(repoDir, 'node_modules'));
-  const source = join(repoDir, 'apps/cli/scripts/input.mjs');
-  await writeFile(source, 'export const ready = ;');
-  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root,
-    HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_STACK_ENV_FILE: '',
-    HAPPIER_STACK_PM_CACHE_BASE_DIR: fixture.path('cache'), HAPPIER_STACK_REPO_DIR: repoDir };
-  const start = await beginPendingSourceStart({ stackBaseDir, repoDir, env });
-  const abort = new AbortController();
-  let completion;
-  t.after(async () => { abort.abort(); await completion; await start.dispose(); });
-  await writeFile(join(stackBaseDir, 'env'), `HAPPIER_STACK_REPO_DIR=${repoDir}\n`);
-  await assert.doesNotReject(prepareDependencyConsumersForRefresh({ installDir: repoDir, env }),
-    'pending preparation remains observable without excluding dependency writers');
-  let failed;
-  const failure = new Promise(resolve => { failed = resolve; });
-  let attempts = 0;
-  completion = prepareSourceComponent({ repoDir, target: 'daemon', preparation: start, env, signal: abort.signal,
-    logger: { log() {}, warn() {}, error() { failed(); } },
-    async prepare() {
-      attempts++;
-      await start.setPhase({ phase: 'queued', component: 'daemon' });
-      const result = await runNodeCapture(['--check', source]);
-      if (result.code) throw Object.assign(new Error(result.stderr), { code: result.code });
-      return { ready: true };
-    },
-  }).then(result => ({ result }), error => ({ error }));
-  assert.equal(await Promise.race([failure.then(() => 'waiting-for-input'), completion]), 'waiting-for-input');
-  assert.equal(await readPendingSourcePreparation({ stackBaseDir }), null);
-  assert.equal(attempts, 1, 'a settled failure does not hot-retry');
-  let installs = 0;
-  const refresh = await withDependencyRefresh({ installDir: repoDir, force: true, env }, async () => { installs++; });
-  assert.equal(refresh.refreshed, true);
-  assert.equal(installs, 1, 'one refresh proceeds without waiting for an input correction');
-  await writeFile(source, 'export const ready = true;');
-  assert.deepEqual(await completion, { result: { ready: true } });
-  assert.equal(start.signal.aborted, false, 'failure does not retire or supersede the request');
-  assert.ok(attempts >= 2, 'the existing input watcher retries the same request, including dependency-input changes');
 });
 
 test('remote failed preparation is observable but not pending, and another active target still gates', async t => {

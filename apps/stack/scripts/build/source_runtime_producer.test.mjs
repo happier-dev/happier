@@ -216,7 +216,7 @@ test('source runtime results survive child writes to inherited stdout through bo
 
 test('QA requests adopt one producer capture across source movement and join an explicit newer request', { skip: process.platform !== 'linux' }, async t => {
   const { native, repoDir, entry, compilers, env, stacks } = await createProducerFixture(t);
-  const options = { repoDir, component: 'daemon', env, waitForSourceChanges: false };
+  const options = { repoDir, component: 'daemon', env };
   const first = await Promise.all(stacks.map(stackBaseDir => native.build({ ...options, stackBaseDir })));
   assert.equal(first[0].entrypoint, first[1].entrypoint);
   assert.deepEqual((await readFile(compilers, 'utf8')).trim().split('\n'), ['repo-producer'], 'only the repository producer may compile, once for concurrent consumers');
@@ -292,7 +292,7 @@ test('fresh controlled start replaces a retained daemon after dependency refresh
 
 test('completed adoption bypasses busy producer and fingerprint leases', { skip: process.platform !== 'linux' }, async t => {
   const { native, repoDir, compilers, env, stacks } = await createProducerFixture(t);
-  const options = { repoDir, component: 'daemon', env, stackBaseDir: stacks[0], waitForSourceChanges: false };
+  const options = { repoDir, component: 'daemon', env, stackBaseDir: stacks[0] };
   const first = await native.build(options);
   const record = JSON.parse(await readFile(resolve(first.runtimeDir, '../../source-bundle.json'), 'utf8'));
   const bundleRoot = join(dirname(stacks[0]), 'source-bundles');
@@ -614,7 +614,7 @@ for (const mode of ['fixed', 'old', 'still-broken']) {
       ${repair} export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS=[];`);
     let diagnostics = '';
     const stderrStream = new Writable({ write(chunk, _encoding, done) { diagnostics += chunk; done(); } });
-    const options = { repoDir, component: 'daemon', env, stackBaseDir: stacks[0], waitForSourceChanges: false, stderrStream };
+    const options = { repoDir, component: 'daemon', env, stackBaseDir: stacks[0], stderrStream };
     if (mode === 'fixed') {
       const built = await native.build(options);
       assert.equal((await import(pathToFileURL(built.entrypoint))).value, 42);
@@ -903,7 +903,7 @@ test('QA stacks run the committed revision plus only their declared overlay, bui
   const compiles = async () => (await readFile(compilers, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).length;
   // Another lane's half edit in the shared checkout.
   await writeFile(entry, 'export const value = "other-lane";');
-  const options = { repoDir, component: 'daemon', env, waitForSourceChanges: false };
+  const options = { repoDir, component: 'daemon', env };
   const { sourceRuntimeProducerBuildLockPath } = await import(pathToFileURL(native.runtimePath));
   const { promise: queued, resolve: reportQueued } = Promise.withResolvers();
   const writeStderr = process.stderr.write;

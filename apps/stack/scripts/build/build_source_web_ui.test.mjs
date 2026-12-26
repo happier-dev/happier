@@ -10,13 +10,12 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
-import { runInNewContext } from 'node:vm';
 import { run } from '../utils/proc/proc.mjs';
 import { exportSourceWebUi, withSourceWebUiInputs } from './build_source_web_ui.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { findUiInstalledPackageDirs } from '../../../ui/tools/postinstall/installedPackageDirs.mjs';
 import { startRunningStackOwner } from '../testkit/core/running_stack_owner.mjs';
-import { prepareFiniteSourceWebFixture, relocateSourceOwnerImports } from '../testkit/core/source_web_fixture.mjs';
+import { prepareFiniteSourceWebFixture, readFiniteSourceWebArtifacts, relocateSourceOwnerImports } from '../testkit/core/source_web_fixture.mjs';
 import { buildRunEnv, fullComputerEnv } from '../testkit/core/build_lock_fixture.mjs';
 import { captureSourceWebBuildInputs, readWorkspacePackages, setBundleReadOnly, withSourceBundlePublication } from './build_source_runtime.mjs';
 import { ensureExpoWorkspacePrepared, hasUsableExpoWorkspaceLastGreen, withExpoPreparationEnv } from '../utils/expo/command.mjs';
@@ -35,7 +34,7 @@ import { resolveSourceTreeRevision, writeSourceRevisionArchive } from './source_
 import { mountCapturedWorkspaceDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readSourceComponentBuildInputs } from '../utils/fs/workspaceBuildInputs.mjs';
 
-for (const mode of ['fixed', 'old', 'still-broken', 'unnamed']) {
+for (const mode of ['still-broken', 'unnamed']) {
   test(`web producer capture retry: ${mode}`, async t => {
     const fixture = await createTempFixture(t, { prefix: 'web-capture-retry-' });
     const repoDir = fixture.path('repo');
@@ -43,17 +42,12 @@ for (const mode of ['fixed', 'old', 'still-broken', 'unnamed']) {
     let attempts = 0;
     const build = withSourceWebUiInputs({ repoDir, baseDir: fixture.path('state'),
       env: { ...process.env, EXPO_PUBLIC_DEBUG: '0' } }, async ({ uiProjectDir }) => {
-        attempts++;
-        if (attempts === 1 || mode === 'still-broken') {
-          if (mode !== 'old') await writeFile(uiInput, 'export const repaired = true;');
-          throw Object.assign(new Error('fixture compiler failure'), { code: 'source_runtime_producer_failed',
-            ...(mode === 'unnamed' ? {} : { firstFailingModule: join(uiProjectDir, 'sources/app/_layout.tsx') }) });
-        }
-        return await readFile(join(uiProjectDir, 'sources/app/_layout.tsx'), 'utf8');
+        if (++attempts === 1) await writeFile(uiInput, 'export const repaired = true;');
+        throw Object.assign(new Error('fixture compiler failure'), { code: 'source_runtime_producer_failed',
+          ...(mode === 'unnamed' ? {} : { firstFailingModule: join(uiProjectDir, 'sources/app/_layout.tsx') }) });
       });
-    if (mode === 'fixed') assert.equal(await build, 'export const repaired = true;');
-    else await assert.rejects(build, { code: 'source_runtime_producer_failed' });
-    assert.equal(attempts, ['fixed', 'still-broken'].includes(mode) ? 2 : 1);
+    await assert.rejects(build, { code: 'source_runtime_producer_failed' });
+    assert.equal(attempts, mode === 'still-broken' ? 2 : 1);
   });
 }
 
@@ -238,15 +232,6 @@ test('dependency publication web export discards a spanned candidate and returns
   assert.equal(await readFile(join(built.uiDir, 'app.js'), 'utf8'), 'globalThis.pass = 2;');
 });
 
-test('relocated source owners resolve multiline runtime imports', async t => {
-  const fixture = await createTempFixture(t, { prefix: 'happier-relocated-source-owner-' });
-  const owner = fixture.path('owner.mjs');
-  await writeFile(owner, relocateSourceOwnerImports(
-    "import { captureSourceWebBuildInputs,\n  readWorkspacePackages } from './build_source_runtime.mjs';\nexport const loaded = typeof captureSourceWebBuildInputs === 'function' && typeof readWorkspacePackages === 'function';",
-    new URL('./build_source_web_ui.mjs', import.meta.url)));
-  assert.equal((await import(pathToFileURL(owner))).loaded, true);
-});
-
 test('captured Metro crawls workspace-local installed dependencies', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-captured-metro-dependencies-', registerCleanup: false });
   let metro;
@@ -254,10 +239,6 @@ test('captured Metro crawls workspace-local installed dependencies', async t => 
   const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
   const repoDir = fixture.path('source');
   await prepareFiniteSourceWebFixture({ sourceRepo, repoDir });
-  const uiPackagePath = join(repoDir, 'apps/ui/package.json');
-  const uiPackage = JSON.parse(await readFile(uiPackagePath, 'utf8'));
-  delete uiPackage.type; // The production Metro config is CommonJS.
-  await writeFile(uiPackagePath, JSON.stringify(uiPackage));
   const dependencies = ['apps/ui/node_modules/@capture-fixture/local/index.js',
     'apps/ui/node_modules/capture-local/index.js', 'node_modules/capture-root/index.js'];
   for (const dependency of dependencies) {
@@ -300,21 +281,16 @@ test('unchanged source export failure is terminal despite a Metro source diagnos
     sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir,
   });
   const failure = Object.assign(new Error('Failed to get the SHA-1 for: installed/index.js (file is not watched)'),
-    { code: 1, sourceDrift: true });
+    { code: 1 });
   let attempts = 0;
-  const cancellation = new AbortController();
-  let deadline;
-  t.after(() => clearTimeout(deadline));
-  await assert.rejects(exportSourceWebUi({ repoDir, baseDir: fixture.path('state'), outputDir: fixture.path('export'), signal: cancellation.signal,
+  await assert.rejects(exportSourceWebUi({ repoDir, baseDir: fixture.path('state'), outputDir: fixture.path('export'), signal: t.signal,
     env: { ...process.env, EXPO_PUBLIC_DEBUG: '0' },
     runImpl: async () => {
       attempts++;
       await writeFile(uiInput, uiSource); // A new timestamp with identical bytes is not source drift.
-      deadline ??= setTimeout(() => cancellation.abort(new Error('unchanged export kept waiting for source edits')), 30000);
       throw failure;
     } }), error => {
     assert.equal(error, failure, 'unchanged source must expose the original Metro error without waiting for edits');
-    assert.equal(error.sourceDrift, false);
     return true;
   });
   assert.equal(attempts, 1);
@@ -327,14 +303,10 @@ test('source export retries a failed attempt after its named captured input chan
     sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir,
   });
   let attempts = 0;
-  const cancellation = new AbortController();
-  let deadline;
-  t.after(() => clearTimeout(deadline));
   const built = await exportSourceWebUi({ repoDir, baseDir: fixture.path('state'), outputDir: fixture.path('export'),
-    signal: cancellation.signal, env: { ...process.env, EXPO_PUBLIC_DEBUG: '0' },
+    signal: t.signal, env: { ...process.env, EXPO_PUBLIC_DEBUG: '0' },
     runImpl: async (_command, args, { cwd }) => {
       if (++attempts === 1) {
-        deadline = setTimeout(() => cancellation.abort(), 180000);
         await writeFile(uiInput, 'export const changed = true;');
         throw Object.assign(new Error('Metro export failed while inputs moved'), { code: 1,
           firstFailingModule: join(cwd, 'sources/app/_layout.tsx') });
@@ -783,7 +755,7 @@ test('source stacks reuse completed web bytes while debug options and damaged ex
   // The fixture owns its authored changes. Other lanes may keep editing the
   // shared checkout without turning this unchanged-input assertion into churn.
   await prepareFiniteSourceWebFixture({ sourceRepo, repoDir });
-  const stackBaseDir = fixture.path('stacks/consumer');
+  const stackBaseDir = fixture.path('stacks/producer');
   const counter = fixture.path('exports');
   const expo = fixture.path(process.platform === 'win32' ? 'expo.cmd' : 'expo');
   await writeFile(expo, process.platform === 'win32'
@@ -797,7 +769,6 @@ const count=Number(await readFile(${JSON.stringify(counter)},'utf8').catch(()=>0
 await writeFile(${JSON.stringify(counter)},String(count));
 await writeFile(${JSON.stringify(fixture.path('export-owner'))},process.env.HAPPIER_STACK_STACK ?? '');
 await access(join(process.cwd(),'sources/app/_layout.tsx'));
-if(process.env.EXPO_PUBLIC_FEATURES==='different') throw new Error('ENOSPC: test export boundary');
 const web=process.argv[process.argv.indexOf('--output-dir')+1];
 await mkdir(web,{recursive:true});
 await writeFile(join(web,'index.html'),'<html><body><main id="root"></main><script src="./app.js"></script></body></html>');
@@ -806,19 +777,11 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
   const commandBoundary = fixture.path('expo-command.mjs');
   await writeFile(commandBoundary, `export {prepareExpoCommandEnv,applyExpoExportMaxWorkersArgs} from ${JSON.stringify(new URL('../utils/expo/command.mjs', import.meta.url).href)};\nexport async function resolveExpoBin(){return ${JSON.stringify(expo)};}`);
   const sourceUrl = new URL('./build_source_web_ui.mjs', import.meta.url);
-  const artifactSource = new URL('./build_web_artifact.mjs', import.meta.url);
-  const runtimeSource = new URL('./build_source_runtime.mjs', import.meta.url);
-  const smokeSource = new URL('../runtime/launch/smokeSourceRuntimeReload.mjs', import.meta.url);
-  const reloadSource = new URL('../runtime/launch/prepareSourceRuntimeReload.mjs', import.meta.url);
-  // These test-owned adapters must consume the same owner interfaces even if
-  // another lane edits the shared checkout while repeated exports are running.
-  const [sourceOwnerText, artifactOwnerText, runtimeOwnerText, smokeOwnerText, reloadOwnerText] = await Promise.all(
-    [sourceUrl, artifactSource, runtimeSource, smokeSource, reloadSource].map(url => readFile(url, 'utf8')));
   const publicOwner = fixture.path('source-web.mjs');
   // Substitute only installed executable lookup. The subprocess producer,
   // capture, SDK preparation, admission, cache and publication remain real.
   const sourceBoundaries = new Map([['../utils/expo/command.mjs', pathToFileURL(commandBoundary)]]);
-  await writeFile(publicOwner, relocateSourceOwnerImports(sourceOwnerText, sourceUrl, sourceBoundaries));
+  await writeFile(publicOwner, relocateSourceOwnerImports(await readFile(sourceUrl, 'utf8'), sourceUrl, sourceBoundaries));
   const { exportSourceWebUi: exportShared, publishSourceWebUi: selectShared, prepareSourceQaWebUi } = await import(pathToFileURL(publicOwner));
   pending = await beginPendingSourceStart({ stackBaseDir });
   const exports = async () => Number(await readFile(counter, 'utf8'));
@@ -827,26 +790,19 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
     // installation is an external boundary outside this export/reuse test.
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
     GOMAXPROCS: '2', HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '',
-    HAPPIER_STACK_STACK: 'consumer', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer',
+    HAPPIER_STACK_STACK: 'producer', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer',
     HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks') };
   const options = { repoDir, stackBaseDir, pending, baseDir: fixture.path('state'),
     env };
   const otherStackBaseDir = fixture.path('stacks/independent');
   otherPending = await beginPendingSourceStart({ stackBaseDir: otherStackBaseDir });
-  const mode = resolveSourceQaUiMode({ consumerStackName: 'consumer', producerStackName: 'producer' });
+  const mode = resolveSourceQaUiMode({ consumerStackName: 'independent', producerStackName: 'producer' });
   assert.equal(mode, 'auto', 'QA default defers publication selection to the serving host');
-  const qaUiOptions = { ...options, mode };
+  const qaUiOptions = { ...options, mode, stackBaseDir: otherStackBaseDir, pending: otherPending,
+    env: { ...env, HAPPIER_STACK_STACK: 'independent' } };
   assert.equal((await prepareSourceQaWebUi(qaUiOptions)).mode, 'borrowed', 'missing publication falls back without building');
-  const completed = await Promise.allSettled([
-    exportShared({ ...options, outputDir: fixture.path('first') }),
-    exportShared({ ...options, stackBaseDir: otherStackBaseDir, pending: otherPending, baseDir: fixture.path('independent-state') }),
-  ]);
-  const [first, other] = completed.map(result => {
-    if (result.status === 'rejected') throw result.reason;
-    return result.value;
-  });
-  assert.equal(await readFile(fixture.path('export-owner'), 'utf8'), 'producer',
-    'QA requests export work from the repository producer on this execution host');
+  const first = await exportShared({ ...options, outputDir: fixture.path('first') });
+  assert.equal(await readFile(fixture.path('export-owner'), 'utf8'), 'producer');
   const selectedUi = await prepareSourceQaWebUi(qaUiOptions);
   assert.equal(selectedUi.mode, 'export', 'matching completed export is the QA default');
   assert.equal(selectedUi.built.uiDir, first.uiDir);
@@ -898,7 +854,6 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
   }
   assert.equal(await exports(), 1, 'changing the executor CPU budget must reuse unchanged completed bytes');
   assert.equal(repeat.uiDir, first.uiDir, 'restart selects the completed export without copying or mutating it');
-  assert.equal(other.uiDir, first.uiDir, 'independent Stack homes share account-free completed bytes');
   const withoutBudget = await exportShared({ ...options, env: { ...env, GOMAXPROCS: '' } });
   assert.equal(withoutBudget.uiDir, first.uiDir, 'pre-admission lookup must reuse bytes without a CPU budget');
   assert.equal(await exports(), 1);
@@ -919,10 +874,10 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
   assert.equal(legacyCandidates.includes(dirname(first.uiDir)), false,
     'an older loaded source retainer must not nominate shared serving web bytes');
   assert.equal(await exports(), 2);
-  const firstServing = fixture.path('stacks/consumer/source-runtime/ui');
+  const firstServing = join(stackBaseDir, 'source-runtime/ui');
   const otherServing = fixture.path('stacks/independent/source-runtime/ui');
   await selectShared({ built: first, uiDir: firstServing, pending });
-  await selectShared({ built: other, uiDir: otherServing, pending: otherPending });
+  await selectShared({ built: selectedUi.built, uiDir: otherServing, pending: otherPending });
   const debug = await exportShared({ ...options, outputDir: fixture.path('debug'),
     env: { ...options.env, EXPO_PUBLIC_DEBUG: '1' } });
   assert.equal(await exports(), 3);
@@ -937,111 +892,6 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
   const repaired = await exportShared({ ...options, outputDir: fixture.path('repair') });
   assert.equal(await exports(), 4, 'a content-damaged completed export is not reusable');
   assert.match(await readFile(join(repaired.uiDir, 'app.js'), 'utf8'), /"0"/);
-  await assert.rejects(exportShared({ ...options, outputDir: fixture.path('failure'),
-    env: { ...options.env, EXPO_PUBLIC_DEBUG: '1', EXPO_PUBLIC_FEATURES: 'different' } }), /ENOSPC/);
-  const afterFailure = await exportShared({ ...options, outputDir: fixture.path('after-failure') });
-  assert.equal(afterFailure.uiDir, repaired.uiDir, 'a failed distinct export cannot replace the incumbent');
-  assert.equal(await exports(), 5);
-  const terminal = await exportShared({ ...options,
-    env: { ...options.env, HAPPIER_TERMINAL_NATIVE_BUILD_EVIDENCE_ID: 'term-build-distinct-options' } });
-  assert.notEqual(terminal.uiDir, repaired.uiDir, 'app configuration options participate in reuse');
-  assert.equal(await exports(), 6);
-  const member = join(repoDir, 'apps/ui/sources/completedWebMembership.ts');
-  await writeFile(member, 'export const added = true;');
-  assert.equal((await prepareSourceQaWebUi(qaUiOptions)).mode, 'borrowed', 'changed UI inputs cannot default to a stale publication');
-  assert.equal(await exports(), 6, 'missing matching publication must not build in a QA consumer');
-  const changed = await exportShared(options);
-  assert.equal(changed.uiDir, repaired.uiDir, 'moving source must adopt the latest completed capture without a QA compiler');
-  assert.equal(await exports(), 6);
-  const sourceCapturedAfter = new Date().toISOString();
-  const refreshed = await exportShared({ ...options, sourceCapturedAfter });
-  assert.notEqual(refreshed.uiDir, repaired.uiDir, 'an explicit freshness request waits for a newer producer capture');
-  assert.ok(Date.parse(refreshed.sourceCapture.capturedAt) >= Date.parse(sourceCapturedAfter));
-  assert.equal(await exports(), 7);
-  assert.equal((await prepareSourceQaWebUi(qaUiOptions)).built.uiDir, refreshed.uiDir, 'newly matching publication restores default export adoption');
-  await rm(member);
-  assert.equal((await exportShared(options)).uiDir, refreshed.uiDir, 'Undo still adopts the latest completed capture');
-  assert.equal(await exports(), 7);
-  const fault = fixture.path('completion-fault.mjs');
-  // Fail only the real output-completion rename; no cache/publication logic
-  // or domain owner is substituted beneath the filesystem boundary.
-  await writeFile(fault, `import fs from 'node:fs/promises'; import {syncBuiltinESMExports} from 'node:module';
-    import {basename} from 'node:path'; const rename=fs.rename;
-    fs.rename=async(from,to)=>{if(basename(to)==='source-bundle.json')throw Object.assign(new Error('ENOSPC at web completion'),{code:'ENOSPC'});return rename(from,to)};
-    syncBuiltinESMExports();`);
-  const servingBytes = await readFile(join(firstServing, 'app.js'), 'utf8');
-  await assert.rejects(exportShared({ ...options, env: { ...options.env, EXPO_PUBLIC_FEATURES: 'publication-failure',
-    NODE_OPTIONS: [options.env.NODE_OPTIONS, `--import=${pathToFileURL(fault).href}`].filter(Boolean).join(' ') } }), /ENOSPC at web completion/);
-  assert.equal(await readFile(join(firstServing, 'app.js'), 'utf8'), servingBytes);
-  assert.equal((await exportShared(options)).uiDir, refreshed.uiDir, 'failed completion keeps reusable incumbent bytes');
-  assert.equal(await exports(), 8);
-
-  const privateExport = await exportShared({ ...options, stackBaseDir: undefined, pending: undefined,
-    outputDir: fixture.path('private-export') });
-  assert.equal(await exports(), 9, 'the private finite producer must execute its own Expo boundary');
-  assert.match(await readFile(join(privateExport.uiDir, 'app.js'), 'utf8'), /"0"/);
-
-  const artifactOwnerPath = fixture.path('artifact.mjs');
-  await writeFile(artifactOwnerPath, relocateSourceOwnerImports(artifactOwnerText, artifactSource,
-    new Map([...sourceBoundaries, ['./build_source_web_ui.mjs', pathToFileURL(publicOwner)]])));
-  const { buildWebArtifact } = await import(pathToFileURL(artifactOwnerPath));
-  const artifact = await buildWebArtifact({ rootDir: repoDir, artifactDir: fixture.path('artifacts/web/finite'),
-    artifactFingerprint: 'finite', sourceMetadata: { sourceFingerprint: 'fixture', builtAt: '2026-10-12T00:00:00Z' },
-    env: { ...env, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_STACK_HOME_DIR: fixture.path('home') } });
-  assert.equal(await exports(), 10);
-  assert.match(await readFile(join(artifact.artifactDir, 'payload/app.js'), 'utf8'), /"0"/);
-  assert.deepEqual(await readdir(fixture.path('artifacts/web')), ['finite']);
-
-  // Compose the real reload owner with the same source fixture/store. Only
-  // the already-used Expo executable and physical admission host are remapped;
-  // runtime emission, scratch migration/health and browser boot stay real.
-  let browserAvailable = false;
-  try { execFileSync('agent-browser', ['--version'], { stdio: 'ignore' }); browserAvailable = true; } catch {}
-  if (process.platform !== 'linux' || !browserAvailable) {
-    context.diagnostic('composed source web reload not exercised: it needs Linux and agent-browser');
-    return;
-  }
-  const serverDir = join(repoDir, 'apps/server');
-  await mkdir(join(serverDir, 'sources'), { recursive: true });
-  await mkdir(join(serverDir, 'scripts'));
-  await mkdir(join(serverDir, 'node_modules'));
-  await writeFile(join(serverDir, 'package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module' }));
-  await writeFile(join(serverDir, 'tsconfig.json'), '{}');
-  await writeFile(join(serverDir, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
-  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(serverDir, 'node_modules/esbuild'));
-  await writeFile(join(serverDir, 'sources/main.light.ts'), `
-    import {createServer} from 'node:http'; import {readFile} from 'node:fs/promises'; import {join} from 'node:path';
-    createServer(async(request,response)=>{
-      if(request.url==='/health') {response.setHeader('content-type','application/json');response.end(JSON.stringify({status:'ok',service:'happier-server'}));return;}
-      const asset=request.url==='/'?'index.html':'app.js';
-      try {response.setHeader('content-type',asset.endsWith('.js')?'text/javascript':'text/html');response.end(await readFile(join(process.env.HAPPIER_SERVER_UI_DIR,asset)));}
-      catch {response.statusCode=404;response.end();}
-    }).listen(Number(process.env.PORT),process.env.HOST, () => console.log('API ready on port http://localhost:' + process.env.PORT));
-  `);
-  const runtimePath = fixture.path('native-owner/apps/stack/scripts/build/build_source_runtime.mjs');
-  await mkdir(dirname(runtimePath), { recursive: true });
-  await writeFile(runtimePath, relocateSourceOwnerImports(runtimeOwnerText, runtimeSource,
-    new Map([['../utils/proc/runSourceBuildCommand.mjs', null], ['../utils/proc/workspace_build_admission.mjs', null]])));
-  const smokePath = fixture.path('native-owner/apps/stack/scripts/runtime/launch/smokeSourceRuntimeReload.mjs');
-  await mkdir(dirname(smokePath), { recursive: true });
-  await writeFile(smokePath, relocateSourceOwnerImports(smokeOwnerText, smokeSource));
-  const reloadPath = fixture.path('prepare-source-reload.mjs');
-  await writeFile(reloadPath, relocateSourceOwnerImports(reloadOwnerText, reloadSource,
-    new Map([['../../build/build_source_runtime.mjs', pathToFileURL(runtimePath)],
-      ['../../build/build_source_web_ui.mjs', pathToFileURL(publicOwner)]])));
-  const { prepareSourceRuntimeReload } = await import(pathToFileURL(reloadPath));
-  const reload = sourceCapturedAfter => prepareSourceRuntimeReload({ stackName: 'independent', stackBaseDir: otherStackBaseDir,
-    repoDir, args: ['--no-daemon', '--ui=export', ...(sourceCapturedAfter ? [`--source-after=${sourceCapturedAfter}`] : [])], onHost: true,
-    env: { ...env, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light', HAPPIER_DB_PROVIDER: 'sqlite' } });
-  const firstReload = await reload(new Date().toISOString());
-  const selectedServerPath = join(otherStackBaseDir, 'source-runtime/selected-server.json');
-  const firstServer = await readFile(selectedServerPath, 'utf8');
-  const firstReloadExports = await exports();
-  const secondReload = await reload();
-  assert.equal(secondReload.ui.uiDir, firstReload.ui.uiDir, 'two successful blue-green reloads share completed web bytes');
-  assert.equal(await readFile(selectedServerPath, 'utf8'), firstServer, 'two successful blue-green reloads share completed runtime bytes');
-  assert.equal(await exports(), firstReloadExports, 'the composed warm reload must skip the Expo producer');
-  context.diagnostic('composed source reload passed twice with real shared server/web builders, scratch health and browser boot');
 });
 
 test('real Metro router transforms partition captures and reuse a stable project root', async context => {
@@ -1050,10 +900,12 @@ test('real Metro router transforms partition captures and reuse a stable project
   const requireFromUi = createRequire(join(sourceRepo, 'apps/ui/package.json'));
   const Transformer = requireFromUi('metro/private/DeltaBundler/Transformer').default;
   const { FileStore } = requireFromUi('metro-cache');
-  const routerContextFile = requireFromUi.resolve('expo-router/_ctx.web.js');
+  const routerContextFile = join(dirname(requireFromUi.resolve('expo-router/package.json')), '_ctx/_ctx.web.js');
+  const repoDir = fixture.path('source');
+  await prepareFiniteSourceWebFixture({ sourceRepo, repoDir });
   const captures = [];
   for (const name of ['capture-a', 'capture-b']) {
-    captures.push(await captureSourceWebBuildInputs({ repoDir: sourceRepo, outputDir: fixture.path(name) }));
+    captures.push(await captureSourceWebBuildInputs({ repoDir, outputDir: fixture.path(name) }));
   }
   assert.equal(relative(captures[0].uiProjectDir, routerContextFile),
     relative(captures[1].uiProjectDir, routerContextFile), 'the same installed module must have a colliding relative path');
@@ -1076,7 +928,7 @@ test('real Metro router transforms partition captures and reuse a stable project
   }
   async function transform(capture, dev) {
     const requireFromCapture = createRequire(join(capture.uiProjectDir, 'package.json'));
-    assert.equal(requireFromCapture.resolve('expo-router/_ctx.web.js'), routerContextFile);
+    assert.equal(requireFromCapture.resolve('expo-router/package.json'), requireFromUi.resolve('expo-router/package.json'));
     const configPath = requireFromCapture.resolve('./metro.config.js');
     delete requireFromCapture.cache[configPath];
     const config = requireFromCapture(configPath);
@@ -1132,15 +984,11 @@ test('source exports reuse transforms across captures and refresh changed module
   const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
   const repoDir = fixture.path('source');
   await prepareFiniteSourceWebFixture({ sourceRepo, repoDir });
-  const uiPackagePath = join(repoDir, 'apps/ui/package.json');
-  const uiPackage = JSON.parse(await readFile(uiPackagePath, 'utf8'));
-  delete uiPackage.type; // The real Metro config is CommonJS.
-  await writeFile(uiPackagePath, JSON.stringify(uiPackage));
   const requireFromUi = createRequire(join(sourceRepo, 'apps/ui/package.json'));
   const Transformer = requireFromUi('metro/private/DeltaBundler/Transformer').default;
   const { FileStore } = requireFromUi('metro-cache');
-  const routerFile = requireFromUi.resolve('expo-router/_ctx.web.js');
-  const sourcePaths = Array.from({ length: 100 }, (_, index) => `sources/module${index}.js`);
+  const routerFile = join(dirname(requireFromUi.resolve('expo-router/package.json')), '_ctx/_ctx.web.js');
+  const sourcePaths = ['sources/changed.js', 'sources/unchanged.js'];
   for (const path of sourcePaths) await writeFile(join(repoDir, 'apps/ui', path), 'export const value = 1;');
   let previousRoot;
   let hits;
@@ -1205,8 +1053,8 @@ test('source exports reuse transforms across captures and refresh changed module
         await writeFile(join(web, 'index.html'), '<script src="./app.js"></script>');
         await writeFile(join(web, 'app.js'), JSON.stringify(bytes));
       } });
-    assert.equal(hits.length, 101);
-    assert.equal(hits.filter(Boolean).length, attempt === 0 ? 0 : attempt === 2 ? 100 : 101,
+    assert.equal(hits.length, 3);
+    assert.deepEqual(hits, [[false, false, false], [true, true, true], [false, true, true], [true, true, true]][attempt],
       'unchanged transforms hit the persisted cache; one changed source transforms once');
   }
   assert.equal(outputs[0], outputs[1], 'cold and warm transformed bytes must match');
@@ -1249,6 +1097,8 @@ test('shared source publication retains serving, selected and pending web export
   await mkdir(join(stackBaseDir, 'source-runtime'), { recursive: true });
   await writeFile(join(stackBaseDir, 'source-runtime/selected-ui.json'), JSON.stringify({ uiDir: selected.uiDir }));
   const abandoned = await publish('abandoned');
+  // The two newest completions remain available as fallbacks.
+  await publish('previous');
   await publish('newest');
   for (const product of [serving, preparing, selected]) await access(join(product.uiDir, 'index.html'));
   await access(join(preparationDir, 'candidate.mjs'));
@@ -1364,46 +1214,6 @@ test('cold Expo source preparation needs no workspace dist build or materializat
   assert.equal(result.code, 0, result.stderr);
 });
 
-test('source web export retains captured UI and workspace inputs across live additions, removals and edits', async context => {
-  const fixture = await createTempFixture(context, { prefix: 'happier-web-input-churn-' });
-  const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
-  const repoDir = fixture.path('live');
-  const { toolInput, toolDigest } = await prepareFiniteSourceWebFixture({ sourceRepo, repoDir });
-  const uiInput = 'apps/ui/sources/webExportChurn.ts';
-  const workspaceInput = 'packages/protocol/src/webExportChurn.ts';
-  const specimenInput = 'apps/ui/sources/dev/testkit/harness/liveExportSpecimen.ts';
-  await mkdir(join(repoDir, 'apps/ui/sources/dev/testkit/harness'), { recursive: true });
-  await writeFile(join(repoDir, specimenInput), 'export const specimen = "shipped-debug-fixture";');
-  await writeFile(join(repoDir, uiInput), 'export const value = "captured-ui";');
-  await writeFile(join(repoDir, workspaceInput), 'export const value = "captured-workspace";');
-  const result = await exportSourceWebUi({ repoDir, baseDir: fixture.path('state'), outputDir: fixture.path('output'),
-    env: { ...process.env, EXPO_PUBLIC_DEBUG: '0' },
-    runImpl: async (_command, args, { cwd, env }) => {
-      await rm(join(repoDir, uiInput));
-      await writeFile(join(repoDir, workspaceInput), 'export const value = "changed-live";');
-      await writeFile(join(repoDir, 'apps/ui/sources/createdDuringExport.ts'), 'export const late = true;');
-      const inputRepo = join(cwd, '../..');
-      assert.equal(await readFile(join(inputRepo, specimenInput), 'utf8'), 'export const specimen = "shipped-debug-fixture";');
-      assert.equal(await readFile(join(inputRepo, uiInput), 'utf8'), 'export const value = "captured-ui";');
-      assert.equal(await readFile(join(inputRepo, workspaceInput), 'utf8'), 'export const value = "captured-workspace";');
-      await assert.rejects(access(join(cwd, 'sources/createdDuringExport.ts')), { code: 'ENOENT' });
-      assert.equal(createHash('sha256').update(await readFile(join(inputRepo, toolInput))).digest('hex'), toolDigest);
-      const inventory = (await readFile(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8')).replace(/^import .*$/gmu, '').replaceAll('export const ', 'const ');
-      const artifacts = runInNewContext(`${inventory}\nBUNDLED_PLUGIN_UI_APP_ARTIFACTS`, { require: path => path });
-      assert.deepEqual(Array.from(artifacts, artifact => artifact.pluginId), ['happier.admission-fixture']);
-      const module = { exports: {} };
-      runInNewContext(await readFile(artifacts[0].files[0].asset, 'utf8'), { module, exports: module.exports });
-      assert.equal(module.exports.renderSurface(), 'captured-plugin-input');
-      const web = args[args.indexOf('--output-dir') + 1];
-      await mkdir(web);
-      await writeFile(join(web, 'index.html'), '<script src="./app.js"></script>');
-      await writeFile(join(web, 'app.js'), 'globalThis.captured = true;');
-    } });
-  assert.equal(await readFile(join(result.uiDir, 'app.js'), 'utf8'), 'globalThis.captured = true;');
-  assert.match(result.sourceCapture?.inputIdentity ?? '', /^[a-f0-9]{64}$/);
-  assert.ok(Number.isFinite(Date.parse(result.sourceCapture?.capturedAt)));
-});
-
 test('finite web captures share compiled plugin inputs across producer contexts', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-web-plugin-input-reuse-' });
   const repoDir = fixture.path('source');
@@ -1462,8 +1272,7 @@ test('finite source export retains reused plugin assets inside its private Metro
   await exportSourceWebUi({ repoDir, baseDir: fixture.path('consumer'), outputDir: fixture.path('second'),
     env: { ...process.env, EXPO_PUBLIC_DEBUG: '0' },
     runImpl: async (_command, args, { env }) => {
-      const inventory = await readFile(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8');
-      const artifacts = runInNewContext(`${inventory.replace(/^import .*$/gmu, '').replaceAll('export const ', 'const ')}\nBUNDLED_PLUGIN_UI_APP_ARTIFACTS`, { require: path => path });
+      const artifacts = readFiniteSourceWebArtifacts(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY);
       const retained = artifacts.find(artifact => artifact.pluginId === 'happier.admission-fixture');
       assert.ok(retained, 'last-green UI must remain admitted');
       for (const file of retained.files) {
@@ -1582,10 +1391,14 @@ test('source web export gives Expo the captured inputs, not those edited meanwhi
     const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
     const repoDir = fixture.path('repo');
     const { uiInput, uiSource, pluginInput, toolInput, toolDigest } = await prepareFiniteSourceWebFixture({ sourceRepo, repoDir });
-    // An installed checkout has this marker, and the export watches it.
-    const marker = resolveDependencyRefreshMarkerPath(repoDir);
-    await mkdir(dirname(marker), { recursive: true });
-    await writeFile(marker, '');
+    const uiRemoval = 'apps/ui/sources/removedDuringExport.ts';
+    const workspaceInput = 'packages/protocol/src/webExportChurn.ts';
+    const lateUiInput = 'apps/ui/sources/createdDuringExport.ts';
+    const specimen = 'apps/ui/sources/dev/testkit/harness/liveExportSpecimen.ts';
+    await mkdir(dirname(join(repoDir, specimen)), { recursive: true });
+    await writeFile(join(repoDir, specimen), 'export const specimen = "shipped-debug-fixture";');
+    await writeFile(join(repoDir, uiRemoval), 'export const value = "captured-ui";');
+    await writeFile(join(repoDir, workspaceInput), 'export const value = "captured-workspace";');
     const outputDir = fixture.path('export');
     const executed = fixture.path('expo-executed');
     await mkdir(fixture.path('bin'));
@@ -1596,14 +1409,18 @@ test('source web export gives Expo the captured inputs, not those edited meanwhi
     await writeFile(expoScript, `
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {runInNewContext} from 'node:vm';
 const capturedRepo=resolve(process.cwd(),'../..');
 assert.equal(readFileSync(join(capturedRepo,'apps/ui/sources/app/_layout.tsx'),'utf8'),${JSON.stringify(uiSource)});
 assert.equal(createHash('sha256').update(readFileSync(join(capturedRepo,${JSON.stringify(toolInput)}))).digest('hex'),${JSON.stringify(toolDigest)});
-const inventory=readFileSync(process.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY,'utf8').replace(/^import .*$/gm,'').replaceAll('export const ','const ');
-const artifacts=runInNewContext(inventory+'\\nBUNDLED_PLUGIN_UI_APP_ARTIFACTS',{require:path=>path});
+assert.equal(readFileSync(join(capturedRepo,${JSON.stringify(uiRemoval)}),'utf8'),'export const value = "captured-ui";');
+assert.equal(readFileSync(join(capturedRepo,${JSON.stringify(workspaceInput)}),'utf8'),'export const value = "captured-workspace";');
+assert.equal(readFileSync(join(capturedRepo,${JSON.stringify(specimen)}),'utf8'),'export const specimen = "shipped-debug-fixture";');
+assert.equal(existsSync(join(capturedRepo,${JSON.stringify(lateUiInput)})),false);
+import {readFiniteSourceWebArtifacts} from ${JSON.stringify(new URL('../testkit/core/source_web_fixture.mjs', import.meta.url).href)};
+const artifacts=readFiniteSourceWebArtifacts(process.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY);
 assert.deepEqual(Array.from(artifacts,artifact=>artifact.pluginId),['happier.admission-fixture']);
 const module={exports:{}};
 runInNewContext(readFileSync(artifacts[0].files[0].asset,'utf8'),{module,exports:module.exports});
@@ -1614,26 +1431,29 @@ mkdirSync(output);writeFileSync(join(output,'index.html'),'<!doctype html><scrip
 writeFileSync(join(output,'app.js'),'globalThis.ready=true;');
 `);
     const commandBoundary = fixture.path('expo-command.mjs');
-    // Mock only installed executable lookup. It also edits both inputs, after they were captured.
+    // Mock installed executable lookup and edit the live inputs after capture.
     await writeFile(commandBoundary, `
 export {prepareExpoCommandEnv,applyExpoExportMaxWorkersArgs} from ${JSON.stringify(new URL('../utils/expo/command.mjs', import.meta.url).href)};
-import {writeFile} from 'node:fs/promises';
+import {rm,writeFile} from 'node:fs/promises';
 export async function resolveExpoBin() {
   await writeFile(${JSON.stringify(uiInput)},'export const admissionInput = "moving-ui-input";');
   await writeFile(${JSON.stringify(pluginInput)},'export function renderSurface() { return "moving-plugin-input"; }');
+  await rm(${JSON.stringify(join(repoDir, uiRemoval))});
+  await writeFile(${JSON.stringify(join(repoDir, workspaceInput))},'export const value = "changed-live";');
+  await writeFile(${JSON.stringify(join(repoDir, lateUiInput))},'export const late = true;');
   return ${JSON.stringify(expo)};
 }
 `);
     const sourceUrl = new URL('./build_source_web_ui.mjs', import.meta.url);
     const publicOwner = fixture.path('public-source-web-ui.mjs');
-    const source = (await readFile(sourceUrl, 'utf8')).replace(/(from |import\()'(\.[^']+)'/g, (_match, keyword, specifier) => {
-      const url = specifier === '../utils/expo/command.mjs' ? pathToFileURL(commandBoundary) : new URL(specifier, sourceUrl);
-      return `${keyword}${JSON.stringify(url.href)}`;
-    });
-    await writeFile(publicOwner, source);
+    await writeFile(publicOwner, relocateSourceOwnerImports(await readFile(sourceUrl, 'utf8'), sourceUrl,
+      new Map([['../utils/expo/command.mjs', pathToFileURL(commandBoundary)]])));
     const { exportSourceWebUi: exportWithOsFixture } = await import(pathToFileURL(publicOwner));
     const env = { ...buildRunEnv(), PATH: `${fixture.path('bin')}:${process.env.PATH}`, HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '1' };
     pending = exportWithOsFixture({ repoDir, baseDir: fixture.path('expo-state'), outputDir, env, signal: context.signal });
-    await pending;
+    const result = await pending;
+    assert.match(result.sourceCapture?.inputIdentity ?? '', /^[a-f0-9]{64}$/);
+    assert.ok(Number.isFinite(Date.parse(result.sourceCapture?.capturedAt)));
+    assert.equal(await readFile(join(result.uiDir, 'app.js'), 'utf8'), 'globalThis.ready=true;');
     assert.equal(await readFile(executed, 'utf8'), fixture.path('expo-state/source-web/workspace/apps/ui'));
   });

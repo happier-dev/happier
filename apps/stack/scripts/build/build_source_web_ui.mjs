@@ -97,23 +97,23 @@ export async function exportSourceWebUi({ repoDir, baseDir, outputDir, stackBase
     return built;
   }
   let createdOutput = false;
-  const built = await prepareSourceWebComponent({ repoDir, env, signal, preparation: pending, stackBaseDir,
-    prepare: async () => {
-      // This call's private partial export is never selected or served. A retry
-      // must rerun preparation in an empty directory, preserving EEXIST for a
-      // directory that predated this call.
-      if (createdOutput) removeOwnedDirectorySync(outputDir);
-      await mkdir(dirname(outputDir), { recursive: true });
-      await mkdir(outputDir);
-      createdOutput = true;
-      await pending?.setPhase({ phase: 'queued', component: 'ui' });
-      const built = await exportSourceWebUiOnce({ repoDir, baseDir, outputDir, env, signal, runImpl }).catch(async error => {
-          if (error.code === 'BUILD_INPUTS_CHANGED') removeOwnedDirectorySync(outputDir);
-          throw error;
-        });
-      if (!replaceUiDir) return built;
-      return await replaceSourceWebUi({ built, replaceUiDir, repoDir, env, signal });
-    } });
+  // This caller asked for one build. It gets the build's error; only inputs that moved meanwhile start it once more.
+  const built = await withSingleTrailingBuildPass({ run: async () => {
+    // This call's private partial export is never selected or served. A retry
+    // must rerun preparation in an empty directory, preserving EEXIST for a
+    // directory that predated this call.
+    if (createdOutput) removeOwnedDirectorySync(outputDir);
+    await mkdir(dirname(outputDir), { recursive: true });
+    await mkdir(outputDir);
+    createdOutput = true;
+    await pending?.setPhase({ phase: 'queued', component: 'ui' });
+    const built = await exportSourceWebUiOnce({ repoDir, baseDir, outputDir, env, signal, runImpl }).catch(async error => {
+      if (error.code === 'BUILD_INPUTS_CHANGED') removeOwnedDirectorySync(outputDir);
+      throw error;
+    });
+    if (!replaceUiDir) return built;
+    return await replaceSourceWebUi({ built, replaceUiDir, repoDir, env, signal });
+  } });
   await pending?.setPhase({ phase: 'prepared', component: 'ui' });
   return built;
 }
@@ -197,21 +197,6 @@ export function sourceWebRevisionCandidateKey({ repoDir, revisionKey, functional
 /** The export of one UI-input digest: later revisions with identical UI inputs reuse it. */
 function sourceWebUiInputCandidateKey({ repoDir, uiInputDigest }) {
   return `web-ui-${createHash('sha256').update(JSON.stringify([repoDir, uiInputDigest])).digest('hex')}`;
-}
-
-async function prepareSourceWebComponent({ repoDir, env, signal, prepare, preparation, stackBaseDir }) {
-  const { prepareSourceComponent } = await import('../utils/dev/devReloadCoordinator.mjs');
-  return await prepareSourceComponent({ repoDir, target: 'expo', env, signal, preparation, stackBaseDir, prepare: () => withSingleTrailingBuildPass({ run: async () => {
-    try {
-      return await prepare();
-    } catch (error) {
-      if (error.code === 'BUILD_INPUTS_CHANGED') throw error;
-      // The capture owner has already decided and exhausted any source retry.
-      // Do not start another episode from unrelated input edits or diagnostics.
-      error.sourceDrift = false;
-      throw error;
-    }
-  } }) });
 }
 
 async function webOutputDigests(directory, prefix = '') {

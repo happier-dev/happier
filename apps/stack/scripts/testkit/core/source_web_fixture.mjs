@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { runInNewContext } from 'node:vm';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { captureBuildInputFiles, mountCapturedWorkspaceDependencies } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readSourceComponentBuildInputs } from '../../utils/fs/workspaceBuildInputs.mjs';
@@ -17,6 +20,16 @@ export function relocateSourceOwnerImports(source, sourceUrl, replacements = new
   });
 }
 
+// Read the actual generated module. Metro's app-only alias is used by lazy
+// declaration readers, while the tests use the artifact paths directly.
+export function readFiniteSourceWebArtifacts(inventoryPath) {
+  const { transformSync } = createRequire(import.meta.url)('esbuild');
+  const { code } = transformSync(readFileSync(inventoryPath, 'utf8'), { format: 'cjs' });
+  const module = { exports: {} };
+  runInNewContext(code, { module, exports: module.exports, require: path => path.startsWith('@/') ? {} : path });
+  return module.exports.BUNDLED_PLUGIN_UI_APP_ARTIFACTS;
+}
+
 export async function prepareFiniteSourceWebFixture({ sourceRepo, repoDir }) {
   const { files, workspaceDirs } = await readSourceComponentBuildInputs({ repoDir: sourceRepo, component: 'expo' });
   // This fixture authors its own app below and has no native modules. Copy
@@ -31,9 +44,10 @@ export async function prepareFiniteSourceWebFixture({ sourceRepo, repoDir }) {
   const pluginName = '@happier-dev/plugins-admission-fixture';
   await writeFile(join(repoDir, 'apps/cli/package.json'), JSON.stringify({ name: '@happier-dev/cli',
     type: 'module', bundledDependencies: [pluginName] }));
-  await writeFile(join(repoDir, 'apps/ui/package.json'), JSON.stringify({ name: '@happier-dev/ui',
-    type: 'module', dependencies: { [pluginName]: '0.0.0' } }));
-  await rm(join(repoDir, 'apps/ui/sources/app'), { recursive: true, force: true });
+  const uiManifestPath = join(repoDir, 'apps/ui/package.json');
+  const { happierExpoRuntimeVersion } = JSON.parse(await readFile(uiManifestPath, 'utf8'));
+  await writeFile(uiManifestPath, JSON.stringify({ name: '@happier-dev/ui', happierExpoRuntimeVersion,
+    dependencies: { [pluginName]: '0.0.0' } }));
   await mkdir(join(repoDir, 'apps/ui/sources/app'), { recursive: true });
   const uiInput = join(repoDir, 'apps/ui/sources/app/_layout.tsx');
   const uiSource = 'export const admissionInput = "captured-ui-input";';

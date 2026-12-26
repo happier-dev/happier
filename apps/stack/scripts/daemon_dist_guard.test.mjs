@@ -208,8 +208,7 @@ async function prepareSelectedSourceCliFixture(rootDir, cliDir, stackBaseDir, { 
   const nativeRoot = join(rootDir, 'source-admission');
   await mkdir(nativeRoot);
   const native = await installSourceAdmissionFixture(nativeRoot);
-  return await native.build({ repoDir: rootDir, stackBaseDir, component: 'daemon', env: { ...native.env, ...dependencyEnv },
-    waitForSourceChanges: false });
+  return await native.build({ repoDir: rootDir, stackBaseDir, component: 'daemon', env: { ...native.env, ...dependencyEnv } });
 }
 
 test('source admission exposes an unchanged runnable prior dist as degraded when the current build fails', async (t) => {

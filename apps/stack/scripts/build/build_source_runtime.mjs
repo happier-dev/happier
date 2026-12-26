@@ -941,7 +941,8 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
       const observation = await reapHistoricalTempRoots(parent, '/proc', {
         candidateNames: legacy.filter(candidate => dirname(candidate.directory) === parent).map(candidate => basename(candidate.directory)),
         minimumAgeMs: null, dryRun: true,
-        retainCandidate: directory => { qualified.add(directory); return false; },
+        // The reaper names the real path; the candidates keep the name of their own parent.
+        retainCandidate: directory => { qualified.add(join(parent, basename(directory))); return false; },
       });
       if (observation.observationUnavailable) return { observationUnavailable: true, stacks: [] };
     }

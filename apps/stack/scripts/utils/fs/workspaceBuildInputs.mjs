@@ -306,7 +306,6 @@ async function collectSourceComponentBuildInputs({ repoDir, component, includeAu
       || (component === 'daemon' && path === 'apps/ui');
   }).map(([, owner]) => owner);
   const files = new Set();
-  const watchPaths = new Set();
   const ownerRoots = new Set(owners.map(({ root }) => root));
   const pluginUiTooling = component === 'daemon' ? readRelativeImportClosure(repoDir, SOURCE_PLUGIN_UI_COMPILER_TOOLING) : [];
   const pendingRoots = [repoDir, ...ownerRoots];
@@ -375,7 +374,7 @@ async function collectSourceComponentBuildInputs({ repoDir, component, includeAu
       files.add(relative(repoDir, resolve(root, input)).split(sep).join('/'));
       // The source resolver admits discovered workspace imports even before
       // manifests acquire their dependency projection. Capture those owners
-      // and their declared closure through this same inventory and watcher.
+      // and their declared closure through this same inventory.
       if (/\.[cm]?[jt]sx?$/.test(input)) {
         for (const specifier of cliDistBuildManifest.extractModuleSpecifiers(readFileSync(resolve(root, input), 'utf8'))) {
           const name = packageNameOfSpecifier(specifier);
@@ -390,10 +389,6 @@ async function collectSourceComponentBuildInputs({ repoDir, component, includeAu
         }
       }
     }
-    for (const input of resolveWorkspaceBuildInputWatchPaths(root, { ...options, inputPaths: inputs })) watchPaths.add(input);
-    // A daemon waiting on a missing compiler import can recover when the
-    // helper is created. The directory observation does not add capture bytes.
-    if (daemonUiInputs && existsSync(join(root, 'scripts'))) watchPaths.add(join(root, 'scripts'));
   }
   if (component === 'server') {
     // Follow transitive relative imports that cross out of the server's workspace
@@ -412,19 +407,17 @@ async function collectSourceComponentBuildInputs({ repoDir, component, includeAu
         const resolved = resolveRelativeSourceFile(repoDir, current, specifier);
         if (!resolved || files.has(resolved) || derivedBrowserBundles.has(resolved)) continue;
         files.add(resolved);
-        watchPaths.add(join(repoDir, resolved));
         if (/\.[cm]?[jt]sx?$/.test(resolved)) pendingRelative.push(resolved);
       }
     }
     if (preparesPublicRenderers && viewerInventory) {
       // The compiler knows which authored app inputs its browser aliases resolve
-      // to after TypeScript erases type imports. Include those in capture and reload.
+      // to after TypeScript erases type imports. Include those in the capture.
       const inputs = await readSourcePublicViewerInputs({ repoDir, viewerInventory });
       for (const input of inputs) {
         const path = relative(repoDir, input).split(sep).join('/');
         if (isAbsolute(path) || path.startsWith('../') || derivedBrowserBundles.has(path)) continue;
         files.add(path);
-        watchPaths.add(input);
       }
     }
     // These generated clients and their Prisma runtime are mutable build
@@ -435,17 +428,14 @@ async function collectSourceComponentBuildInputs({ repoDir, component, includeAu
       for (const path of readWorkspaceBuildInputs(root, { sourceRoots: [], additionalInputPaths: ['.'], stat: statSync })) {
         files.add(`${directory}/${path}`);
       }
-      if (existsSync(root)) watchPaths.add(root);
     }
   }
   for (const { root } of packages.values()) {
     const path = join(root, 'package.json');
     files.add(relative(repoDir, path).split(sep).join('/'));
-    watchPaths.add(path);
   }
   for (const path of pluginUiTooling) {
     files.add(path);
-    watchPaths.add(join(repoDir, path));
   }
   // The web export runs its UI and Stack Node scripts from the capture, and Metro
   // bundles each generated viewer loader target; hold what they reach by relative
@@ -459,23 +449,18 @@ async function collectSourceComponentBuildInputs({ repoDir, component, includeAu
     for (const path of readRelativeImportClosure(repoDir, tooling)) {
       if (derivedBrowserBundles.has(path)) continue;
       files.add(path);
-      watchPaths.add(join(repoDir, path));
     }
   }
   if (component === 'server' && existsSync(join(repoDir, 'apps/server/sources/app/account/profile/render/publicProfileFonts.ts'))) {
     const { readPublicProfileAssetFiles } = await import('../../../../server/scripts/buildPublicProfileRenderer.mjs');
     for (const { sourcePath } of await readPublicProfileAssetFiles({ projectDir: join(repoDir, 'apps/server') })) {
       files.add(relative(repoDir, sourcePath).split(sep).join('/'));
-      watchPaths.add(sourcePath);
-      watchPaths.add(dirname(sourcePath));
     }
   }
   for (const path of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
     if (existsSync(join(repoDir, path))) files.add(path);
-    watchPaths.add(join(repoDir, path));
   }
-  return { files: [...files].sort(), workspaceDirs: owners.map(({ root }) => relative(repoDir, root)),
-    watchPaths: [...watchPaths] };
+  return { files: [...files].sort(), workspaceDirs: owners.map(({ root }) => relative(repoDir, root)) };
 }
 
 export function isWorkspaceBuildSourcePath(path) {
@@ -660,21 +645,16 @@ export function resolveWorkspaceBuildInputWatchPaths(packageDir, {
   excludeGeneratedPluginManifest = true,
   excludeGeneratedPluginArtifacts = false,
   includeShippedFiles = false,
-  additionalInputPaths = [],
-  sourceRoots = SOURCE_ROOTS,
-  inputPaths,
 } = {}) {
-  const membershipRoots = [...sourceRoots, '.happier-plugin/ui/hosted-web', ...additionalInputPaths];
-  let observedInputs = inputPaths;
-  if (!observedInputs) {
-    try {
-      observedInputs = readWorkspaceBuildInputs(packageDir, { excludeGeneratedPluginManifest, excludeGeneratedPluginArtifacts, includeShippedFiles, includeDirectories: includeShippedFiles, additionalInputPaths, sourceRoots });
-    } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
-      // A partially edited manifest blocks build admission, not observation of
-      // the correction. Keep source roots and the manifest itself watched.
-      observedInputs = ['package.json'];
-    }
+  const membershipRoots = [...SOURCE_ROOTS, '.happier-plugin/ui/hosted-web'];
+  let observedInputs;
+  try {
+    observedInputs = readWorkspaceBuildInputs(packageDir, { excludeGeneratedPluginManifest, excludeGeneratedPluginArtifacts, includeShippedFiles, includeDirectories: includeShippedFiles });
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    // A partially edited manifest blocks build admission, not observation of
+    // the correction. Keep source roots and the manifest itself watched.
+    observedInputs = ['package.json'];
   }
   return [...new Set([
     ...membershipRoots.map((path) => join(packageDir, path)),

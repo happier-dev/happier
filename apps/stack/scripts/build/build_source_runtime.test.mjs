@@ -21,7 +21,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildSourceRuntimeBundle as buildSourceRuntimeBundleOwner, captureSourceWebBuildInputs, admitSourceRuntimeReload, setBundleReadOnly, withSourceBundlePublication } from './build_source_runtime.mjs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
 import { prepareSourceRuntimeReload } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
-import { prepareSourceComponent, resolveSourceComponentWatchPaths } from '../utils/dev/devReloadCoordinator.mjs';
 import { runSourceBuildCommand } from '../utils/proc/runSourceBuildCommand.mjs';
 import { applyServerHostDatabaseProviderEnv } from '../utils/server/apply_runtime_server_database_env.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
@@ -508,7 +507,7 @@ test('dependency drift preserves its refusal while removing read-only captured a
     const generation = 'changed-' + Date.now();
     writeFileSync(${JSON.stringify(generationPath)}, JSON.stringify({ generation, completedGeneration: generation }));
     export const ready = true;`);
-  await assert.rejects(native.build({ repoDir, outputDir, component: 'daemon', env, waitForSourceChanges: false }), { code: 'BUILD_INPUTS_CHANGED' });
+  await assert.rejects(native.build({ repoDir, outputDir, component: 'daemon', env }), { code: 'BUILD_INPUTS_CHANGED' });
   await assert.rejects(access(outputDir), { code: 'ENOENT' });
 });
 
@@ -518,8 +517,7 @@ test('source runtime reload rebuilds a dependency capture after published conten
   const repoDir = await createReloadDaemonRepo(fixture, 'export const ready = true;');
   const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
   const env = { ...process.env, ...native?.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') };
-  const options = { repoDir, stackBaseDir: fixture.path('stacks/consumer'), component: 'daemon', env,
-    waitForSourceChanges: false };
+  const options = { repoDir, stackBaseDir: fixture.path('stacks/consumer'), component: 'daemon', env };
   const build = native?.build ?? buildSourceRuntimeBundle;
   const first = await build(options);
   const generationPath = `${resolveDependencyRefreshLockPath(repoDir, env)}.generation`;
@@ -539,8 +537,7 @@ test('source runtime reload repairs an older selected dependency capture before 
   const repoDir = await createReloadDaemonRepo(fixture, 'export const ready = true;');
   const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
   const env = { ...process.env, ...native?.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') };
-  const options = { repoDir, stackBaseDir: fixture.path('stacks/consumer'), component: 'daemon', env,
-    waitForSourceChanges: false };
+  const options = { repoDir, stackBaseDir: fixture.path('stacks/consumer'), component: 'daemon', env };
   const build = native?.build ?? buildSourceRuntimeBundle;
   const first = await build(options);
   const outputDir = resolve(dirname(first.entrypoint), '../../..');
@@ -813,10 +810,8 @@ test('component capture includes newly discovered bundled plugins and their work
     const inputs = await readSourceComponentBuildInputs({ repoDir, component });
     assert.ok(inputs.files.includes('pnpm-lock.yaml'), 'capture includes dependency resolution');
     assert.ok(inputs.files.includes('pnpm-workspace.yaml'), 'capture includes package-manager policy');
-    assert.ok(inputs.watchPaths.includes(join(repoDir, 'pnpm-workspace.yaml')), 'policy changes invalidate the source runtime');
     assert.ok(inputs.files.includes('packages/plugins/new-plugin/src/index.ts'), component);
     assert.ok(inputs.files.includes('packages/plugin-support/src/index.ts'), 'plugin dependency closure');
-    assert.ok(inputs.watchPaths.includes(join(repoDir, 'packages/plugins/new-plugin/src')), 'watcher shares capture membership');
     assert.equal(inputs.files.includes('packages/plugins/reserved/src/index.ts'), false, 'reservation-only packages stay excluded');
     const captureDir = fixture.path(component);
     await captureBuildInputFiles({ sourceDir: repoDir, captureDir, readPaths: async () => inputs.files });
@@ -1094,6 +1089,11 @@ test('source edits refresh the inventory module consumed by a running Metro', as
   await writeFile(cliManifestPath, JSON.stringify({ ...cliManifest,
     bundledDependencies: ['@happier-dev/plugins-inspector', '@happier-dev/plugins-channels'] }));
   const uiPackageDir = join(repoRoot, 'apps/ui');
+  // The test runs Metro inside the source compiler's process. Its tsx
+  // hooks break the native-only Expo plugin's require(esm) interop.
+  const appConfig = join(uiPackageDir, 'app.config.js');
+  await writeFile(appConfig, (await readFile(appConfig, 'utf8'))
+    .replace(/\[\s*"react-native-enriched-markdown",\s*\{\s*enableMath: true\s*\}\s*\],/u, ''));
   const source = join(repoRoot, 'packages/plugins/inspector/src/ui/renderSurface.tsx');
   await writeFile(source, 'export function renderSurface() { return "live-before"; }\n');
   // Keep the current Channels collection definition real; only the fixture's
@@ -1829,7 +1829,8 @@ test('a starting Stack prepares its source runtime and reports the phase', {
   assert.ok(phases.some(value => value.phase === 'building' && value.component === 'server'));
 });
 
-test('source web capture rejects a missing installed package entry before plugin preparation or Metro', { timeout: 10_000 }, async t => {
+test('finite source web export returns a missing installed package entry before plugin preparation or Metro', { timeout: 10_000 }, async t => {
+  const { exportSourceWebUi } = await import('./build_source_web_ui.mjs');
   const fixture = await createTempFixture(t, { prefix: 'happier-source-web-package-gap-' });
   const repoDir = fixture.path('repo');
   const uiDir = join(repoDir, 'apps/ui');
@@ -1842,50 +1843,13 @@ test('source web capture rejects a missing installed package entry before plugin
   await writeFile(marker, '{}');
   await writeFile(join(uiDir, 'package.json'), JSON.stringify({ name: '@happier-dev/ui', dependencies: { react: '1.0.0' } }));
   await writeFile(join(reactDir, 'package.json'), JSON.stringify({ name: 'react', main: './index.js' }));
-  await assert.rejects(captureSourceWebBuildInputs({ repoDir, outputDir: fixture.path('broken') }), error => {
+  await assert.rejects(exportSourceWebUi({ repoDir, baseDir: fixture.path('state'),
+    outputDir: fixture.path('broken'), signal: t.signal,
+    runImpl: async () => assert.fail('Metro must not start with a missing installed entry') }), error => {
     assert.equal(error.code, 'HAPPIER_EXPO_DEPENDENCIES_NOT_READY');
     assert.match(error.message, /react/);
     return true;
   });
-  const abort = new AbortController();
-  let reportFailure;
-  const failed = new Promise(resolve => { reportFailure = resolve; });
-  let passes = 0;
-  const preparing = prepareSourceComponent({ repoDir, target: 'expo', signal: abort.signal,
-    env: { HAPPIER_STACK_DEV_RELOAD_POLL_MS: '50' },
-    logger: { log() {}, warn() {}, error() { reportFailure(); } },
-    prepare: () => captureSourceWebBuildInputs({ repoDir, outputDir: fixture.path(`recovery-${++passes}`) }),
-  });
-  t.after(async () => { abort.abort(); await preparing.catch(() => {}); });
-  await failed;
-  // A legitimate subpath-only package has no Node root export to validate.
-  const subpaths = join(uiDir, 'node_modules/subpath-only');
-  await mkdir(subpaths, { recursive: true });
-  await writeFile(join(subpaths, 'package.json'), JSON.stringify({ name: 'subpath-only', exports: { './feature': './feature.js' } }));
-  await writeFile(join(subpaths, 'feature.js'), 'module.exports = true;');
-  await writeFile(join(uiDir, 'package.json'), JSON.stringify({ name: '@happier-dev/ui', dependencies: { react: '1.0.0', 'subpath-only': '1.0.0' } }));
-  await writeFile(join(reactDir, 'index.js'), 'module.exports = { ready: true };');
-  await writeFile(marker, 'dependency refresh complete');
-  const captured = await preparing;
-  const fromCapture = createRequire(join(captured.uiProjectDir, 'package.json'));
-  assert.equal(fromCapture('react').ready, true);
-  assert.equal(await realpath(fromCapture.resolve('react')), await realpath(join(reactDir, 'index.js')));
-});
-
-test('source server recovery observes copied Prisma inputs and extended build configuration', async t => {
-  const fixture = await createTempFixture(t, { prefix: 'hstack-source-input-membership-' });
-  const repoDir = fixture.path('repo');
-  const server = join(repoDir, 'apps/server');
-  await mkdir(join(server, 'prisma/sqlite/migrations/change'), { recursive: true });
-  await installSourcePreparationInputs(repoDir, 'server');
-  await writeFile(join(repoDir, 'package.json'), '{}');
-  await writeFile(join(server, 'package.json'), JSON.stringify({ name: '@happier-dev/server' }));
-  await writeFile(join(server, 'tsconfig.json'), '{"extends":"../../tsconfig.base.json"}');
-  await writeFile(join(repoDir, 'tsconfig.base.json'), '{}');
-  await writeFile(join(server, 'prisma/sqlite/migrations/change/migration.sql'), 'select 1;');
-  const paths = await resolveSourceComponentWatchPaths({ repoDir, target: 'server' });
-  assert.ok(paths.includes(join(server, 'prisma')), 'recovery must observe additions to copied migration membership');
-  assert.ok(paths.includes(join(repoDir, 'tsconfig.base.json')), 'resolver configuration remains an input');
 });
 
 test('captured server runtime retains its generated Prisma support after capture retirement and regeneration', async t => {
@@ -3234,54 +3198,6 @@ test('source daemon owns its UI graph and bytes after checkout artifacts change'
 
 });
 
-test('finite source web preparation waits for source repair and preserves cancellation', { timeout: 30000 }, async context => {
-  const fixture = await createTempFixture(context, {prefix:'happier-source-start-drift-', registerCleanup:false});
-  context.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
-  const repoDir = fixture.path('repo');
-  await installSourcePreparationInputs(repoDir, 'expo');
-  const marker = resolveDependencyRefreshMarkerPath(repoDir);
-  await mkdir(dirname(marker));
-  await writeFile(marker, '{}');
-  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
-  const abort = new AbortController();
-  context.after(() => abort.abort());
-  // Simulate only Metro's external process boundary, including its real numeric
-  // exit/diagnostic shape. Its wait and input observation use the same owner.
-  const uiDir = join(repoDir, 'apps/ui');
-  await mkdir(join(uiDir, 'sources'), {recursive:true});
-  await mkdir(join(uiDir, 'assets'));
-  await mkdir(join(uiDir, 'public'));
-  await writeFile(join(uiDir, 'package.json'), JSON.stringify({name:'@happier-dev/ui'}));
-  const metro = fixture.path('metro.mjs');
-  const hero = join(uiDir, 'sources/HomeHero.tsx');
-  await writeFile(metro, `import {existsSync} from 'node:fs';
-    if (!existsSync(${JSON.stringify(hero)})) { console.error('Unable to resolve module ./HomeHero from HomeHub.tsx'); process.exit(1); }
-    console.log('exported');`);
-  let reportMetro;
-  const metroWaiting = new Promise(resolve => { reportMetro = resolve; });
-  const webOptions = {repoDir, target:'expo', signal:abort.signal,
-    logger:{log() {}, warn() {}, error() { reportMetro(); }},
-    prepare: () => (native?.runSourceCommand ?? runSourceBuildCommand)({repoDir, scriptPath:metro, signal:abort.signal,
-      ...(native ? {env:native.env} : {})})};
-  const web = prepareSourceComponent(webOptions);
-  const webCompletion = web.then(value => ({value}), error => ({error}));
-  context.after(async () => { abort.abort(); await webCompletion; });
-  const first = await Promise.race([metroWaiting.then(() => 'waiting'), webCompletion]);
-  assert.equal(first, 'waiting', first.error?.stack);
-  await writeFile(hero, 'export const HomeHero = true;');
-  assert.deepEqual(await webCompletion, {value:'exported\n'});
-  await writeFile(metro, 'console.error("Missing credentials"); process.exit(1);');
-  await assert.rejects(prepareSourceComponent(webOptions), /Source preparation failed \(exit 1\)/);
-  await writeFile(metro, 'console.error("Unable to resolve module @/components/missing from Sidebar.tsx"); process.exit(1);');
-  const cancellation = new AbortController();
-  const waitingOnCancel = new Promise(resolve => { reportMetro = resolve; });
-  const cancelled = prepareSourceComponent({...webOptions, signal:cancellation.signal});
-  const rejection = assert.rejects(cancelled, {name:'AbortError'});
-  await waitingOnCancel;
-  cancellation.abort();
-  await rejection;
-});
-
 test('native author input versions accept settled text and refuse changed bytes', async context => {
   const fixture = await createTempFixture(context, {prefix:'happier-native-author-input-'});
   const texts = ['export const marker = "ascii";\n', 'export const marker = "雪😀";\n',
@@ -3335,7 +3251,7 @@ test('source author JavaScript failure reaches the bundle caller with package an
     process.platform === 'win32' ? 'junction' : 'dir');
   await installSourcePreparationInputs(repoDir, 'daemon');
   for (const location of [{outputDir:fixture.path('output')},
-    {stackBaseDir:fixture.path('stacks/failure'),waitForSourceChanges:false}]) {
+    {stackBaseDir:fixture.path('stacks/failure')}]) {
     await assert.rejects(build({repoDir,...location,component:'daemon',env}), error => {
       // A named Stack receives it through its repository producer, which keeps the cause as its reason.
       assert.equal(location.stackBaseDir ? error.reason : error.code, 'WORKSPACE_PACKAGE_BUILD_FAILED');
@@ -4186,7 +4102,9 @@ test('Node source-light runs the canonical SQLite migration before startup witho
     `export {runSqliteMigrationDeploy} from ${JSON.stringify(canonicalDeploy)};`);
   await cp(canonicalMigrations, join(serverDir, 'prisma/sqlite/migrations'), {recursive:true});
   await installSourcePreparationInputs(fixture.path('repo'), 'server');
+  // The scratch sources borrow the real server installation through symlinks.
   const runtime = await buildSourceRuntimeBundle({repoDir:fixture.path('repo'), stackBaseDir:fixture.path('stacks/consumer'),
+    dependencyRootDir:fileURLToPath(new URL('../../../../', import.meta.url)),
     component:'server', serverComponent:'happier-server-light', dbProvider:'sqlite'});
   assert.equal(runtime.migration.mode, 'external', 'Node cannot perform the Bun-only in-process migration');
   const dataDir = fixture.path('retained-data');

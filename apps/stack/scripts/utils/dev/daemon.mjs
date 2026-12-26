@@ -77,7 +77,7 @@ export async function prepareDevDaemonSourceRuntime({
     activate = () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, signal });
   }
   built ??= await buildSourceRuntimeBundleImpl({ ...sourceRuntimeOptions, component: 'daemon', env,
-    devStartup: true, reuseSelected, waitForSourceChanges: false });
+    devStartup: true, reuseSelected });
   logger.log(`[local] daemon: ${built.lastGreen ? 'retained' : 'captured'} source generation ${built.identity} ready`);
   return {
     launch: { entrypoint: built.entrypoint, cliDir: built.cliDir, env: built.env ?? {} },

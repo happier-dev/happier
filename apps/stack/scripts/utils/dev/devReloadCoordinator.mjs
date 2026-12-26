@@ -1,7 +1,5 @@
 import { join, relative, resolve, sep } from 'node:path';
 import { existsSync } from 'node:fs';
-import { readSourceComponentBuildInputs } from '../fs/workspaceBuildInputs.mjs';
-import { resolveDevReloadPollIntervalMs } from './reloadPollInterval.mjs';
 import { inspectDependencyRefresh, resolveDependencyRefreshMarkerPath } from '../proc/dependency_refresh.mjs';
 import { readCurrentDependencyGeneration } from '../proc/dependency_generations.mjs';
 
@@ -76,9 +74,6 @@ export async function createDevDependencyReload({ repoDir, env = process.env, re
 export function isDevStartupSourceDrift(error, target) {
   if (error?.signal || error?.name === 'AbortError') return false;
   if (error?.trailingPassExhausted) return false;
-  // An incomplete installed entry is repaired by the existing dependency
-  // completion marker watched by source preparation, even without source edits.
-  if (target === 'expo' && error?.code === 'HAPPIER_EXPO_DEPENDENCIES_NOT_READY') return true;
   // Finite producers can compare the actual input bytes. Their negative
   // observation is stronger than a compiler/Metro diagnostic heuristic.
   if (error?.sourceDrift === false) return false;
@@ -108,34 +103,6 @@ export function isDevStartupSourceDrift(error, target) {
         '[local] build completed but expected staged outputs are still missing for ',
       ].some((diagnostic) => String(error?.message ?? '').startsWith(diagnostic))
     ));
-}
-
-/** Source preparation and reload observe the same component inputs. */
-export async function resolveSourceComponentWatchPaths({ repoDir, target,
-  projectDir = join(repoDir, 'apps', target === 'expo' ? 'ui' : target === 'daemon' ? 'cli' : 'server') }) {
-  return [...(await readSourceComponentBuildInputs({ repoDir, component: target })).watchPaths,
-    resolveDependencyRefreshMarkerPath(repoDir)];
-}
-
-export async function prepareSourceComponent({ repoDir, target, prepare, preparation, stackBaseDir, waitForSourceChanges = true,
-  signal, env = process.env, logger = console }) {
-  const paths = waitForSourceChanges ? await resolveSourceComponentWatchPaths({ repoDir, target }) : [];
-  const component = target === 'expo' ? 'ui' : target;
-  return await prepareDevComponent({
-    enabled: waitForSourceChanges, target, descriptors: [{ id: `source:${target}`, target, paths }],
-    async prepare() {
-      await preparation?.setPhase({ phase: 'preparing', component });
-      try { return await prepare(); }
-      catch (error) {
-        const { diagnoseSourceReloadFailure, recordSourceReloadRefusal } = await import('../../runtime/shared/source_reload_refusal.mjs');
-        await diagnoseSourceReloadFailure(error, { component: target, repoDir, env, signal });
-        await recordSourceReloadRefusal({ stackBaseDir, error, env });
-        if (!signal?.aborted) await preparation?.setPhase({ phase: 'failed', component });
-        throw error;
-      }
-    },
-    signal, logger, pollIntervalMs: resolveDevReloadPollIntervalMs(env),
-  });
 }
 
 export async function prepareDevComponent({

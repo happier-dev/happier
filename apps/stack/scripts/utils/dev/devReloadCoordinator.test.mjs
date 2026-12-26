@@ -19,7 +19,6 @@ import {
   createDevDependencyReload,
   isDevStartupSourceDrift,
   prepareDevComponent,
-  prepareSourceComponent,
   requestInitialDevRefreshes,
   startDevReloadCoordinator,
 } from './devReloadCoordinator.mjs';
@@ -80,15 +79,11 @@ test('dependency publication exhausted trailing pass is terminal for source star
   assert.equal(isDevStartupSourceDrift(error, 'daemon'), false);
 });
 
-test('failure diagnostic publication cannot replace the compiler refusal', async t => {
-  const fixture = await createTempFixture(t, { prefix: 'hstack-refusal-publication-' });
-  const stackBaseDir = fixture.path('not-a-directory');
-  await fs.writeFile(stackBaseDir, 'obstructed diagnostic output');
-  const original = Object.assign(new Error('compiler module failed'), { firstFailingModule: fixture.path('authored-module.ts') });
-  await assert.rejects(prepareSourceComponent({ repoDir: fixture.root, stackBaseDir, target: 'daemon',
-    waitForSourceChanges: false,
-    // The compiler is a system boundary; the real preparation/refusal owners remain active.
-    prepare: async () => { throw original; } }), error => error === original);
+test('native preparation does not mistake Go configuration or OS errors for source drift', () => {
+  for (const message of ['go: cannot find GOROOT directory', 'go.mod:3: unknown directive: broken',
+    './main.go:2:1: permission denied', 'listen EADDRINUSE']) {
+    assert.equal(isDevStartupSourceDrift({ code: 1, message }, 'daemon'), false);
+  }
 });
 
 test('development input changes refresh installed dependencies before source builds through the reload owner', async t => {
@@ -180,65 +175,6 @@ test('no-watch startup refresh uses the reload owner without installing source w
   assert.equal(builds, 1);
   assert.match(failures.join('\n'), /daemon reload build failed/);
   assert.match(failures.join('\n'), /email-transports-protocol/);
-});
-
-test('source daemon preparation observes corrections to its UI compiler inputs', { timeout: 10000 }, async t => {
-  const activeWatchers = new Set();
-  const originalWatch = fsSync.watch;
-  t.mock.method(fsSync, 'watch', (...args) => {
-    const native = originalWatch(...args);
-    activeWatchers.add(native);
-    native.once('close', () => activeWatchers.delete(native));
-    return native;
-  });
-  syncBuiltinESMExports();
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  const fixture = await createTempFixture(t, { prefix: 'hstack-daemon-ui-inputs-', registerCleanup: false });
-  const repoDir = fixture.path('repo');
-  const uiDir = join(repoDir, 'apps/ui');
-  const compiler = join(uiDir, 'scripts/prepareSourcePluginUiArtifacts.mjs');
-  const uiPackage = join(uiDir, 'package.json');
-  await fs.mkdir(join(uiDir, 'scripts'), { recursive: true });
-  await fs.mkdir(join(repoDir, 'apps/cli'), { recursive: true });
-  await fs.mkdir(join(repoDir, 'packages'));
-  await fs.writeFile(join(repoDir, 'apps/cli/package.json'), JSON.stringify({ name: '@happier-dev/cli' }));
-  // An installed checkout has these; the reload watches them too.
-  await fs.mkdir(join(repoDir, 'node_modules'));
-  for (const path of ['pnpm-lock.yaml', 'pnpm-workspace.yaml', 'node_modules/.happier-stack-dependencies-ready']) {
-    await fs.writeFile(join(repoDir, path), '');
-  }
-  await fs.writeFile(compiler, 'export const ready = ;');
-  await fs.writeFile(uiPackage, JSON.stringify({ name: '@happier-dev/ui', version: 'broken' }));
-  const abort = new AbortController();
-  let completion;
-  t.after(async () => { abort.abort(); await completion; await fs.rm(fixture.root, { recursive: true, force: true }); });
-  let reportFailure;
-  const failure = () => new Promise(resolve => { reportFailure = resolve; });
-  let failed = failure();
-  const preparing = prepareSourceComponent({ repoDir, target: 'daemon', signal: abort.signal,
-    logger: { log() {}, warn() {}, error() { reportFailure(); } },
-    async prepare() {
-      // The compiler process is the system boundary. Keep input discovery,
-      // source-drift admission and the actual filesystem watcher real.
-      await run(process.execPath, ['--check', compiler], { captureFailureDiagnostic: true, stdio: 'ignore' });
-      await run(process.execPath, ['--input-type=module', '-e',
-        'import {readFileSync} from "node:fs"; if (JSON.parse(readFileSync(process.argv[1], "utf8")).version !== "0.0.0") { console.error("compiler.ts(1,1): error TS2307: UI compiler package mismatch"); process.exit(1); }', uiPackage], { captureFailureDiagnostic: true, stdio: 'ignore' });
-      return { ready: true };
-    },
-  });
-  completion = preparing.then(result => ({ result }), error => ({ error }));
-  // A preparation that ends early shows its own error here instead of a timeout.
-  await Promise.race([failed, preparing]);
-  assert.ok(activeWatchers.size > 0, 'pending daemon preparation owns native observations');
-  t.diagnostic('Observed compiler-process failure; correcting only its UI script input');
-  failed = failure();
-  await fs.writeFile(compiler, 'export const ready = true;');
-  await failed;
-  t.diagnostic('Observed package-input failure after script recovery; correcting only the UI package input');
-  await fs.writeFile(uiPackage, JSON.stringify({ name: '@happier-dev/ui', version: '0.0.0' }));
-  assert.deepEqual(await completion, { result: { ready: true } });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(activeWatchers.size, 0, 'a successful daemon snapshot retains no native watcher');
 });
 
 test('wrapped and unwrapped compiler exits recover, but environment and configuration exits fail fast', async () => {

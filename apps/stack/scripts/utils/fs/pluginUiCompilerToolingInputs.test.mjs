@@ -50,10 +50,6 @@ test('daemon capture follows the relative imports of the Plugin UI compiler tool
   assert.ok(expoOnly.every(path => expo.files.includes(path)), 'Expo still captures both inputs');
   for (const path of [codec, data, typed])
     assert.ok(inputs.files.includes(path), `${path} is captured`);
-  assert.ok(
-    inputs.watchPaths.includes(fixture.path(codec)),
-    'helper edits invalidate the daemon capture',
-  );
   const captureDir = fixture.path('capture');
   await captureBuildInputFiles({
     sourceDir: fixture.root,

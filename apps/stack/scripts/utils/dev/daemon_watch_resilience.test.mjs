@@ -291,9 +291,9 @@ test('dev daemon source generation is the Stack source-runtime daemon bundle, re
   const consumed = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: current.launch });
   assert.equal(consumed.entrypoint, '/b/index.mjs');
   assert.equal(consumed.cliDir, '/b/cli');
-  assert.deepEqual(requests.map((r) => [r.component, r.repoDir, r.stackBaseDir, r.reuseSelected, r.waitForSourceChanges]), [
-    ['daemon', '/repo', '/stacks/dev', true, false],
-    ['daemon', '/repo', '/stacks/dev', false, false],
+  assert.deepEqual(requests.map((r) => [r.component, r.repoDir, r.stackBaseDir, r.reuseSelected]), [
+    ['daemon', '/repo', '/stacks/dev', true],
+    ['daemon', '/repo', '/stacks/dev', false],
   ]);
 });
 

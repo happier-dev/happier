@@ -714,7 +714,7 @@ async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentN
     activate = () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, signal });
   } else {
     built = await buildSourceRuntimeBundle({ ...sourceRuntimeOptions, component: 'server', serverComponent: serverComponentName,
-      dbProvider, env: serverEnv, devStartup: true, reuseSelected, waitForSourceChanges: reuseSelected === 'if-available' });
+      dbProvider, env: serverEnv, devStartup: true, reuseSelected });
   }
   if (preparedIdentity && (built.serverComponent !== serverComponentName || built.dbProvider !== dbProvider)) {
     throw Object.assign(new Error('[local] selected server source changed after restart preparation'),

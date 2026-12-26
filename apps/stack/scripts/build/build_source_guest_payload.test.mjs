@@ -363,7 +363,7 @@ test('source Home registers a Mac-native archive alongside its own payload witho
   if (target.os !== 'linux') return t.skip('Linux Home registration of a Mac-native archive');
   const build = native?.build ?? buildSourceRuntimeBundle;
   const options = { repoDir, stackBaseDir: fixture.path('stacks/guest'), component: 'daemon',
-    waitForSourceChanges: false, env: { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' } };
+    env: { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' } };
   const ordinary = await build(options);
   assert.deepEqual(ordinary.guestPayload.archives.map(archive => archive.target), [{ os: target.os, arch: target.arch }]);
   // Bytes received from the native Mac compiler/archive process are an external
@@ -432,8 +432,7 @@ test('guest payload and daemon retain the same captured source after live edits 
     }
   `);
   const build = native?.build ?? buildSourceRuntimeBundle;
-  const options = { repoDir, stackBaseDir: fixture.path('stacks/guest'), component: 'daemon', env: { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' },
-    waitForSourceChanges: false };
+  const options = { repoDir, stackBaseDir: fixture.path('stacks/guest'), component: 'daemon', env: { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' } };
   const unexported = await build({ ...options, env });
   assert.equal(unexported.guestPayload.archives, undefined);
   const ordinary = await build({ ...options, stackBaseDir: fixture.path('stacks/export-consumer'),

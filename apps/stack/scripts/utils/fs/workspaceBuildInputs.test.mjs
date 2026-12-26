@@ -324,10 +324,9 @@ test('server capture includes a declared viewer outside the package dependency c
     await writeFile(fixture.path(path), content);
   }
 
-  const { files, watchPaths } = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'server' });
+  const { files } = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'server' });
   assert.ok(files.includes(viewer));
   assert.ok(files.includes('packages/plugins/design/src/render/implementation.ts'));
-  assert.ok(watchPaths.includes(fixture.path(viewer)));
 });
 
 test('source web capture holds the bundled viewer manifests and entries its loader generator reads', async t => {
@@ -347,11 +346,10 @@ test('source web capture holds the bundled viewer manifests and entries its load
     await writeFile(fixture.path(path), content);
   }
 
-  const { files, watchPaths } = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'expo' });
+  const { files } = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'expo' });
   assert.ok(files.includes(manifest), 'the generator enumerates viewers from the bundled manifests');
   assert.ok(files.includes(viewer), 'Metro bundles each generated loader target');
   assert.ok(files.includes('packages/plugins/design/src/render/implementation.ts'));
-  assert.ok(watchPaths.includes(fixture.path(viewer)));
 });
 
 test('component inventory follows undeclared source imports without admitting unrelated packages', async t => {
@@ -375,10 +373,9 @@ test('component inventory follows undeclared source imports without admitting un
   assert.equal(inputs.files.includes('packages/unrelated/src/index.ts'), false);
   assert.equal(inputs.files.includes('packages/added/src/ignored.test.ts'), false);
   assert.ok(inputs.workspaceDirs.includes('packages/added'));
-  assert.ok(inputs.watchPaths.includes(fixture.path('packages/added/src')));
 });
 
-test('source build inputs capture and watch pnpm dependency resolution and policy', async t => {
+test('source build inputs capture pnpm dependency resolution and policy', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-pnpm-build-inputs-' });
   await writeFile(fixture.path('package.json'), '{}');
   for (const name of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
@@ -387,7 +384,6 @@ test('source build inputs capture and watch pnpm dependency resolution and polic
   const inputs = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'server' });
   for (const name of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
     assert.ok(inputs.files.includes(name), `${name} must be captured`);
-    assert.ok(inputs.watchPaths.includes(join(fixture.root, name)), `${name} must be watched`);
   }
 });
 
@@ -402,7 +398,6 @@ test('daemon capture retains the SEA Node pin and invalidates its identity on ve
   await captureBuildInputFiles({ sourceDir: repoDir, captureDir, readPaths: () => inputs.files });
   // The SEA producer reads this path relative to the captured repo, not the live checkout.
   assert.equal(await readFile(join(captureDir, '.node-version'), 'utf8'), '24.22.1\n');
-  assert.ok(inputs.watchPaths.includes(join(repoDir, '.node-version')));
   const identity = await readBuildInputIdentity({ sourceDir: repoDir, files: inputs.files });
   await writeFile(join(repoDir, '.node-version'), '24.22.2\n');
   assert.notEqual(await readBuildInputIdentity({ sourceDir: repoDir, files: inputs.files }), identity);
@@ -413,7 +408,7 @@ test('daemon capture retains the SEA Node pin and invalidates its identity on ve
   }
 });
 
-test('source component tooling captures and watches the CLI test preparation policy', async t => {
+test('source component tooling captures the CLI test preparation policy', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-tool-policy-inputs-' });
   await writeFile(fixture.path('package.json'), '{}');
   const policy = 'apps/cli/scripts/vitestPreparation.mjs';
@@ -422,7 +417,6 @@ test('source component tooling captures and watches the CLI test preparation pol
   for (const component of ['expo', 'server', 'daemon']) {
     const inputs = await readSourceComponentBuildInputs({ repoDir: fixture.root, component });
     assert.ok(inputs.files.includes(policy), `${component} tooling imports the CLI test preparation policy`);
-    assert.ok(inputs.watchPaths.includes(fixture.path(policy)), `${component} observes policy edits`);
   }
 });
 
@@ -444,7 +438,6 @@ test('every component capture carries the canonical server Prisma layout that St
     await captureBuildInputFiles({ sourceDir: repoDir, captureDir, readPaths: async () => inputs.files });
     const captured = await import(pathToFileURL(join(captureDir, layout)));
     assert.equal(typeof captured.resolveServerPrismaInstallLayout, 'function');
-    assert.ok(inputs.watchPaths.includes(join(repoDir, layout)), `${component} observes layout edits`);
   }
 });
 
@@ -458,7 +451,6 @@ test('daemon input identity includes the source producer that supplies its guest
   const before = await readBuildInputIdentity({ sourceDir: fixture.root, files: inputs.files });
   await writeFile(fixture.path(producer), 'export const metadata = "next";');
   assert.notEqual(await readBuildInputIdentity({ sourceDir: fixture.root, files: inputs.files }), before);
-  assert.ok(inputs.watchPaths.includes(fixture.path(producer)));
 });
 
 test('workspace observation retains manifest corrections while build input admission rejects malformed JSON', async t => {
@@ -497,7 +489,6 @@ test('source web inputs retain dependency patches required by the captured UI pr
   await writeFile(fixture.path(patch), 'authored patch');
   const inputs = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'expo' });
   assert.ok(inputs.files.includes(patch), 'the captured patch declaration must have its authored patch bytes');
-  assert.ok(inputs.watchPaths.includes(fixture.path('patches')), 'new patch membership must invalidate preparation');
   const identity = await readBuildInputIdentity({ sourceDir: fixture.root, files: inputs.files });
   await writeFile(fixture.path(patch), 'changed authored patch');
   assert.notEqual(await readBuildInputIdentity({ sourceDir: fixture.root, files: inputs.files }), identity);
@@ -528,15 +519,14 @@ test('source UI input capture excludes prepared inventories while retaining thei
 test('source UI preparation captures compiler dependencies and invalidates reuse when they change', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-ui-declaration-inputs-' });
   await writeFile(fixture.path('package.json'), '{}');
-  for (const [owner, watchRoot] of [
-    ['apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs', 'apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs'],
-    ['scripts/workspaces/sourcePluginUiBuildOptions.mjs', 'scripts'],
+  for (const owner of [
+    'apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs',
+    'scripts/workspaces/sourcePluginUiBuildOptions.mjs',
   ]) {
     await mkdir(dirname(fixture.path(owner)), { recursive: true });
     await writeFile(fixture.path(owner), 'export const input = true;\n');
     const capture = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'expo' });
     assert.ok(capture.files.includes(owner), `finite source UI captures ${owner}`);
-    assert.ok(capture.watchPaths.includes(join(fixture.root, watchRoot)), `source UI observes ${owner} through ${watchRoot}`);
     const compiler = await readSourcePluginUiBuildInputs({ repoDir: fixture.root, compiler: true });
     assert.ok(compiler.includes(owner), `${owner} participates in the compiler input identity`);
     const identity = await readBuildInputIdentity({ sourceDir: fixture.root, files: compiler });
@@ -623,11 +613,10 @@ test('server capture follows transitive relative imports from captured scripts a
     await mkdir(dirname(fixture.path(path)), { recursive: true });
     await writeFile(fixture.path(path), contents);
   }
-  const { files, watchPaths } = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'server' });
+  const { files } = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'server' });
   assert.ok(files.includes('apps/cli/src/shared/format.mjs'), 'direct relative import must be captured');
   assert.ok(files.includes('apps/cli/src/shared/leaf.mjs'), 'transitive relative import must be captured');
   assert.equal(files.includes('apps/cli/src/unrelated.mjs'), false, 'unrelated sibling must not be pulled in');
-  assert.ok(watchPaths.includes(fixture.path('apps/cli/src/shared/format.mjs')));
 });
 
 test('source web capture follows relative imports of its build scripts outside the UI package closure', async t => {
@@ -644,15 +633,14 @@ test('source web capture follows relative imports of its build scripts outside t
     await mkdir(dirname(fixture.path(path)), { recursive: true });
     await writeFile(fixture.path(path), contents);
   }
-  const { files, watchPaths } = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'expo' });
+  const { files } = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'expo' });
   assert.ok(files.includes('apps/cli/src/projection/assetFormat.mjs'), 'the collector\'s relative import must be captured');
   assert.equal(files.includes('apps/cli/src/unrelated.mjs'), false, 'unrelated CLI source must not be pulled in');
-  assert.ok(watchPaths.includes(fixture.path('apps/cli/src/projection/assetFormat.mjs')));
 });
 
 test('server capture includes every transitive import and manifest needed by buildPublicShareViewer', async () => {
   const repoDir = new URL('../../../../../', import.meta.url).pathname;
-  const { files, watchPaths } = await readSourceComponentBuildInputs({ repoDir, component: 'server' });
+  const { files } = await readSourceComponentBuildInputs({ repoDir, component: 'server' });
   for (const required of [
     'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs',
     'apps/cli/assets/bundled-plugin-manifests/design.json',
@@ -669,7 +657,6 @@ test('server capture includes every transitive import and manifest needed by bui
     'apps/ui/sources/sync/domains/workflows/workflowBlockLabel.ts',
   ]) {
     assert.ok(files.includes(required), `server capture must include ${required}`);
-    assert.ok(watchPaths.includes(join(repoDir, required)), `server reload must watch ${required}`);
   }
   for (const appOnly of [
     'apps/ui/sources/components/ui/avatar/AvatarBrutalist.tsx',
@@ -679,6 +666,5 @@ test('server capture includes every transitive import and manifest needed by bui
     'apps/ui/sources/text/index.ts',
   ]) {
     assert.ok(!files.includes(appOnly), `server capture must skip app-only source ${appOnly}`);
-    assert.ok(!watchPaths.includes(join(repoDir, appOnly)), `server reload must skip app-only source ${appOnly}`);
   }
 });
