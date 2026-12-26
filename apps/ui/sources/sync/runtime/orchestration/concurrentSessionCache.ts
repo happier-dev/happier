@@ -948,9 +948,10 @@ async function refreshServerSnapshot(
     }
 }
 
-function retireConcurrentSession(entry: ManagedConcurrentServer, sessionId: string): void {
+function retireConcurrentSession(entry: ManagedConcurrentServer, sessionId: string, authoritativeDeletion = false): void {
     if (!isManagedServerActive(entry)) return;
     getSyncSingleton().retireLocalSession(sessionId, entry.id, {
+        authoritativeDeletion,
         accountScope: createServerAccountScope(entry.id, readCredentialAccountId(entry.credentials)),
     });
     entry.sessionDataKeys.delete(sessionId);
@@ -1740,7 +1741,7 @@ async function connectManagedServer(
                             const sessionId = update.data.body.t === 'delete-session'
                                 ? update.data.body.sid
                                 : update.data.body.sessionId;
-                            retireConcurrentSession(entry, sessionId);
+                            retireConcurrentSession(entry, sessionId, update.data.body.t === 'delete-session');
                             return;
                         }
                         if (update.success && update.data.body.t === 'update-session'

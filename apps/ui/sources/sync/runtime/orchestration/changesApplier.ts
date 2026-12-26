@@ -76,6 +76,7 @@ export async function applyPlannedChangeActions(params: {
     };
     /** One batched read for the page's Runs; a read per Run multiplies Account traffic by the Run count. */
     refreshWorkflowRuns?: (runIds: readonly string[]) => Promise<boolean | void>;
+    retireDeletedSession?: (sessionId: string) => void;
     refreshSessionOrganization?: (plan: Exclude<PlannedChangeActions['sessionOrganization'], { mode: 'none' }>) => Promise<void>;
     applyAuthoritativeSessionOrganizationDeletions?: (
         plan: Exclude<PlannedChangeActions['sessionOrganization'], { mode: 'none' }>,
@@ -147,6 +148,15 @@ export async function applyPlannedChangeActions(params: {
             processedChanges: 0,
             blockedChanges: 0,
         };
+    }
+
+    // Settle deleted Sessions before any projection or transcript can enqueue work for them.
+    const { deletedSessionIds } = planned;
+    const isRetiredSessionChange = (change: ApiChangeEntry) =>
+        (change.kind === 'session' || change.kind === 'share') && deletedSessionIds?.has(change.entityId);
+    if (deletedSessionIds) {
+        if (!params.retireDeletedSession) return retiredResult();
+        for (const sessionId of deletedSessionIds) params.retireDeletedSession(sessionId);
     }
 
     // Fence pre-change material through its canonical loader before publishing
@@ -474,6 +484,7 @@ export async function applyPlannedChangeActions(params: {
 
     const pendingSessionIds = new Set<string>();
     for (const change of planned.changes) {
+        if (isRetiredSessionChange(change)) continue;
         const classification = classifyChangeForCheckpoint(change, {
             isSessionMessagesLoaded: params.isSessionMessagesLoaded,
         });
@@ -581,6 +592,11 @@ export async function applyPlannedChangeActions(params: {
     let processedChanges = 0;
 
     for (const change of planned.changes) {
+        if (isRetiredSessionChange(change)) {
+            safeAdvanceCursor = String(change.cursor);
+            processedChanges += 1;
+            continue;
+        }
         const classification = classifyChangeForCheckpoint(change, {
             isSessionMessagesLoaded: params.isSessionMessagesLoaded,
         });

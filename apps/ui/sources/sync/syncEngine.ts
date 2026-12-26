@@ -10147,8 +10147,25 @@ class Sync {
               // ignore
           }
 
+          const recoveryServerId = recoveryTarget?.serverId;
+          const observedSessionIds = new Set(recoveryServerId
+              ? storage.getState().ordinarySessionListMembershipByServerId[recoveryServerId]
+              : undefined);
           const transcripts = await runTasksWithLimit(
               activeTranscriptSessionIds.map((sessionId) => async () => {
+                  if (!isCurrent()) return { status: 'stopped' } as const;
+                  const session = storage.getState().sessions[sessionId];
+                  if (!session) return { status: 'completed' } as const;
+                  if (recoveryServerId && areServerProfileIdentifiersEquivalent(session.serverId, recoveryServerId)
+                      && !observedSessionIds.has(sessionId)) {
+                      // An omitted row may be archived, paged out, or no longer accessible.
+                      // Let the exact route settle availability without a deletion marker.
+                      const route = await this.ensureSessionVisibleForMessageRoute(sessionId, {
+                          serverId: recoveryServerId, fresh: true, hydrateMessages: false, signal: opts.signal,
+                      });
+                      if (!isCurrent()) return { status: 'stopped' } as const;
+                      if (route.kind === 'missing' && route.cause === 'not_found') return { status: 'completed' } as const;
+                  }
                   const outcome = await invalidateBounded(this.getOrCreateMessagesSync(sessionId), this.syncTuning.invalidateSyncAwaitTimeoutMs);
                   if (isCurrent() && outcome.status === 'completed') scmStatusSync.invalidate(sessionId);
                   return outcome;
@@ -15256,13 +15273,14 @@ class Sync {
       public retireLocalSession(
           sessionId: string,
           serverId?: string | null,
-          options?: Readonly<{ observedBySessionList?: true; accountScope?: ServerAccountScope | null }>,
+          options?: Readonly<{ observedBySessionList?: true; accountScope?: ServerAccountScope | null; authoritativeDeletion?: boolean }>,
       ): void {
           const normalizedServerId = String(serverId ?? '').trim() || null;
           handleDeleteSessionSocketUpdate({
               sessionId,
               serverId: normalizedServerId,
               accountScope: options?.accountScope,
+              authoritativeDeletion: options?.authoritativeDeletion,
               // The socket teardown is addressed by the same Home this retirement is:
               // without it the socket falls back to the active Home and clears the
               // wrong addresses.
@@ -15274,7 +15292,7 @@ class Sync {
               invalidateSessionHydration: options?.observedBySessionList
                   ? this.invalidateSessionByIdHydration
                   : this.invalidateDeletedSessionHydration,
-              resetSessionTranscriptState: (targetSessionId) => this.releaseSessionTranscriptState(targetSessionId, true),
+              resetSessionTranscriptState: (targetSessionId) => this.releaseSessionTranscriptState(targetSessionId, true, options?.accountScope),
               deleteSession: (targetSessionId, targetServerId) => storage.getState().deleteSession(targetSessionId, targetServerId),
               removeSessionEncryption: (targetSessionId) => this.readSessionContentReader(this.encryption,
                   normalizedServerId ?? getActiveServerSnapshot().serverId)?.removeSessionEncryption(targetSessionId),
@@ -15284,7 +15302,9 @@ class Sync {
           });
       }
 
-      private releaseSessionTranscriptState(sessionId: string, retired = false): void {
+      private releaseSessionTranscriptState(
+          sessionId: string, retired = false, accountScope?: ServerAccountScope | null,
+      ): void {
           const queue = this.messagesSync.get(sessionId);
           this.messagesSync.delete(sessionId);
           queue?.stop();
@@ -15293,7 +15313,7 @@ class Sync {
           for (const read of reads ?? []) read.abort();
           this.sessionViewport.delete(sessionId);
           if (retired && !this.embedSessionScope && !isEmbedWindowContext()) {
-              deletePersistedSessionViewport(sessionId, getActiveServerAccountScope());
+              deletePersistedSessionViewport(sessionId, accountScope === undefined ? getActiveServerAccountScope() : accountScope);
           }
           this.resetSessionTranscriptState(sessionId, { release: true });
       }
@@ -15665,6 +15685,7 @@ class Sync {
                         this.markTranscriptsRevisedDuringOutage(readRevisedSessionIds(scopedPlan));
                         const applied = await applyPlannedChangeActions({
                             planned: scopedPlan, credentials, shouldContinue,
+                            retireDeletedSession: (sessionId) => this.retireLocalSession(sessionId, scope.endpointUrl, { accountScope: null, authoritativeDeletion: true }),
                             isSessionMessagesLoaded: (sid) => storage.getState().sessionMessages[sid]?.isLoaded === true,
                             getSessionMaterializedMaxSeq: (sid) => this.sessionMaterializedMaxSeqById[sid] ?? 0,
                             invalidate: { sessions: () => this.refreshEmbedSessionSnapshot(), sessionRows: () => this.refreshEmbedSessionSnapshot() },
@@ -15702,6 +15723,14 @@ class Sync {
                         planned,
                         shouldContinue,
                         credentials,
+                        retireDeletedSession: (sessionId) => {
+                            if (!sessionRecordChangeScope || sessionRecordChangeScope.accountId !== opts.accountId
+                                || !areServerProfileIdentifiersEquivalent(transportTarget.serverId, sessionRecordChangeScope.serverId)
+                                || this.serverScopeGeneration !== scopeGeneration || !isAppliedTransportCurrent()) {
+                                throw new StaleServerGenerationError();
+                            }
+                            this.retireLocalSession(sessionId, plannedServerId, { accountScope: sessionRecordChangeScope, authoritativeDeletion: true });
+                        },
                         isSessionMessagesLoaded: (sessionId) => storage.getState().sessionMessages[sessionId]?.isLoaded === true,
                         shouldCatchUpSessionMessages: (sessionId) =>
                             resolveSessionLiveConsumption(sessionId).isFullContentConsumer,

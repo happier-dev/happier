@@ -287,7 +287,7 @@ export function createHomeDomainActionExecutorForScope(
             ...(signal ? { signal } : {}),
             ...(retiredSessionId ? { projectCurrentAccountResult: (settled: HomeDomainResult<unknown, string>) => {
                 if (settled.ok || settled.failure.code === 'session_absent') {
-                    getSyncSingleton().retireLocalSession(retiredSessionId, scope.serverId, { accountScope: scope });
+                    getSyncSingleton().retireLocalSession(retiredSessionId, scope.serverId, { accountScope: scope, authoritativeDeletion: settled.ok });
                 }
             } } : {}),
         });

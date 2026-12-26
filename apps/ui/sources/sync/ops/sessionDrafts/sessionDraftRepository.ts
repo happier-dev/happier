@@ -2939,6 +2939,12 @@ export class SessionDraftRepository {
         this.exactMaterialized.delete(this.replicaListenerKey(scope, { kind: 'session', sessionId }));
     }
 
+    retireDeletedSessionDraft(scope: SessionDraftRepositoryScope, sessionId: string): void {
+        const address = { kind: 'session', sessionId } as const;
+        this.forgetHeldSessionDraft(scope, sessionId);
+        this.deleteReplica(scope, address, { authoritativeRemoval: true });
+    }
+
     /**
      * `held` is a revisit's demand (a Session shown again): a replica this runtime already read stays
      * current, because socket wakes and the changes catch-up materialize every newer revision.
@@ -3633,6 +3639,7 @@ export const purgeSessionDraftPresentation = singleton.purgeSessionDraftPresenta
 export const flushSessionDraft = singleton.flushSessionDraft.bind(singleton);
 export const retryPendingSessionDrafts = singleton.retryPendingSessionDrafts.bind(singleton);
 export const resolveSessionDraftConflict = singleton.resolveSessionDraftConflict.bind(singleton);
+export const retireDeletedSessionDraft = singleton.retireDeletedSessionDraft.bind(singleton);
 export const forgetHeldSessionDraft = singleton.forgetHeldSessionDraft.bind(singleton);
 export const materializeExactSessionDraft = singleton.materializeExact.bind(singleton);
 export const materializeExactSessionDraftWithScopedRuntime = singleton.materializeExactWithScopedRuntime.bind(singleton);

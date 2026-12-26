@@ -1211,6 +1211,7 @@ describe('planSyncActionsFromChanges', () => {
         })], { isSessionListMember: () => true });
         expect(planned.invalidate.sessions).toBe(false);
         expect(planned.sessionRowRefreshIds).toEqual(['session-1']);
+        expect(planned.deletedSessionIds).toBeUndefined();
         expect(plannedChangesAffectSessionListQuery(planned)).toBe('structural');
     });
 
@@ -1223,9 +1224,15 @@ describe('planSyncActionsFromChanges', () => {
         expect(unlisted.invalidate.sessions).toBe(false);
         expect(unlisted.sessionRowRefreshIds).toEqual(['unlisted']);
         expect(plannedChangesAffectSessionListQuery(unlisted)).toBe('structural');
-        const cases = [
+        const deleted = planSyncActionsFromChanges([
             buildChange({ cursor: 3, kind: 'session', entityId: 'listed-deleted', hint: { v: 1, lifecycle: 'deleted' } }),
-            buildChange({ cursor: 4, kind: 'share', entityId: 'listed-shared' }),
+        ], { isSessionListMember: (sessionId) => listed.has(sessionId) });
+        expect(deleted.deletedSessionIds).toEqual(new Set(['listed-deleted']));
+        expect(deleted.invalidate.sessions).toBe(false);
+        expect(deleted.sessionRowRefreshIds).toEqual([]);
+        expect(plannedChangesAffectSessionListQuery(deleted)).toBe(true);
+        const cases = [
+            buildChange({ cursor: 4, kind: 'share', entityId: 'listed-shared', hint: { v: 1, lifecycle: 'deleted' } }),
             buildChange({ cursor: 5, kind: 'session', entityId: 'listed-responsible', hint: { responsibleAccountId: null, responsibleAccount: null } }),
             buildChange({ cursor: 6, kind: 'session', entityId: 'listed-shared',
                 hint: { metadataVersion: 2, workflowOriginUnchangedSinceCursor: 5, futureAccessFact: true } }),
@@ -1234,6 +1241,7 @@ describe('planSyncActionsFromChanges', () => {
             const planned = planSyncActionsFromChanges([change], { isSessionListMember: (sessionId) => listed.has(sessionId) });
             expect(planned.invalidate.sessions, change.entityId).toBe(true);
             expect(planned.sessionRowRefreshIds, change.entityId).toEqual([]);
+            expect(planned.deletedSessionIds, change.entityId).toBeUndefined();
             expect(plannedChangesAffectSessionListQuery(planned), change.entityId).toBe(true);
         }
         // Without list knowledge every Session write stays a conservative list refresh.

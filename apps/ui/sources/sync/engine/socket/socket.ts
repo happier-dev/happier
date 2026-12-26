@@ -1654,6 +1654,7 @@ export async function handleUpdateContainer(params: {
         handleDeleteSessionSocketUpdate({
             sessionId: updateData.body.sid,
             serverId: projectionServerId,
+            authoritativeDeletion: true,
             accountScope: params.credentials ? homeAccountCredentialScope(projectionServerId, params.credentials.token) : undefined,
             dropSocketSessionWork: (sessionId, retireActiveCarrier) => dropSocketSessionWork(sessionId, projectionServerId, retireActiveCarrier),
             invalidateSessionHydration,

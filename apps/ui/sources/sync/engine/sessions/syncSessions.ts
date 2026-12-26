@@ -29,7 +29,7 @@ import { shouldRetireSessionCarrierForServer } from '@/sync/store/domains/sessio
 import { classifySessionTupleApplyCurrentness } from '@/sync/domains/session/sessionTupleApplyCurrentness';
 import { retireSessionListQueryAddress } from '@/sync/domains/session/listing/sessionListQueryInvalidation';
 import { retireSideChatSession } from '@/sync/domains/session/sideChatDeviceState';
-import { forgetHeldSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { forgetHeldSessionDraft, retireDeletedSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readRollbackEligibleTurnStarts } from '@/sync/domains/session/rollback/rollbackEligibleTurnStarts';
@@ -441,6 +441,7 @@ export function handleDeleteSessionSocketUpdate(params: {
     sessionId: string;
     serverId: string | null;
     accountScope?: ServerAccountScope | null;
+    authoritativeDeletion?: boolean;
     /**
      * Socket owns its queued/coalesced work; callers inject its per-session teardown.
      * `retireActiveCarrier` tells it whether this deletion owns the carrier those
@@ -501,7 +502,8 @@ export function handleDeleteSessionSocketUpdate(params: {
     const retiredScope = params.accountScope === undefined ? storage.getState().sessionLocalStateScope : params.accountScope;
     if (retiredScope && (!serverId || areServerProfileIdentifiersEquivalent(retiredScope.serverId, serverId))) {
         retireSideChatSession(retiredScope, sessionId);
-        forgetHeldSessionDraft(retiredScope, sessionId);
+        if (params.authoritativeDeletion) retireDeletedSessionDraft(retiredScope, sessionId);
+        else forgetHeldSessionDraft(retiredScope, sessionId);
     }
 
     if (retireActiveCarrier) {

@@ -24,6 +24,7 @@ import {
     MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1,
     isAccountCurrentnessChangeV1,
     readAccountSettingsVersionChangeV1,
+    readAuthoritativeSessionDeletionChangeV1,
     isMachineProjectionChangeKindV1,
     SessionOrganizationChangeHintSchema,
     readSessionFolderAssignmentChangeSessionIdV1,
@@ -178,6 +179,7 @@ export type PlannedChangeActions = {
     afterCursor?: number;
     workflowRunIdsToRefresh: string[];
     sessionIdsToCatchUp: string[];
+    deletedSessionIds?: ReadonlySet<string>;
     /**
      * Listed Sessions whose change can only have altered their own row. They are
      * refreshed by id; only `invalidate.sessions` re-reads which Sessions are listed.
@@ -595,6 +597,12 @@ export function planSyncActionsFromChanges(
     changes: ApiChangeEntry[],
     context?: SessionChangePlanningContext,
 ): PlannedChangeActions {
+    let deletedSessionIds: Set<string> | undefined;
+    for (const change of changes) {
+        if (change.kind !== 'session') continue;
+        const deletion = readAuthoritativeSessionDeletionChangeV1(change);
+        if (deletion) (deletedSessionIds ??= new Set()).add(deletion.sessionId);
+    }
     const sessionIds = new Set<string>();
     const sessionRowRefreshIds = new Set<string>();
     const sessionTranscriptRepairs = new Map<string, {
@@ -713,6 +721,7 @@ export function planSyncActionsFromChanges(
         }
 
         if (isSessionSystemRecordChangeKind(kind)) {
+            if (deletedSessionIds?.has(change.entityId)) continue;
             if (kind === 'session' && hasSessionFolderAssignmentHint(change)) {
                 if (typeof change.entityId === 'string' && change.entityId.length > 0) {
                     sessionFolderAssignmentSessionIds.add(change.entityId);
@@ -1016,8 +1025,9 @@ export function planSyncActionsFromChanges(
         ...(managedMachineInventoryAffect || unsupportedChanges.length || managedMachineChangedIds.size === 0 ? {} : { managedMachineChangedIds: [...managedMachineChangedIds] }),
         ...(context?.afterCursor !== undefined ? { afterCursor: context.afterCursor } : {}),
         workflowRunIdsToRefresh: [...workflowRunIdsToRefresh].sort(),
+        ...(deletedSessionIds ? { deletedSessionIds } : {}),
         sessionIdsToCatchUp: Array.from(sessionIds).sort(),
-        sessionRowRefreshIds: invalidateSessions ? [] : Array.from(sessionRowRefreshIds).sort(),
+        sessionRowRefreshIds: invalidateSessions ? [] : [...sessionRowRefreshIds].filter(id => !deletedSessionIds?.has(id)).sort(),
         sessionTranscriptRepairs: Array.from(sessionTranscriptRepairs.entries())
             .map(([sessionId, repair]) => {
                 const messageUpdatedAts = Object.fromEntries([...repair.messageUpdatedAts]
@@ -1549,7 +1559,7 @@ export function plannedChangesAffectUsageAccounting(planned: PlannedChangeAction
 }
 
 function plannedChangesAffectEverySessionListQuery(planned: PlannedChangeActions): boolean {
-    if (planned.invalidate.sessions) return true;
+    if (planned.invalidate.sessions || planned.deletedSessionIds?.size) return true;
     if (
         planned.sessionOrganization.mode === 'snapshot'
         && planned.sessionOrganization.includeTags
