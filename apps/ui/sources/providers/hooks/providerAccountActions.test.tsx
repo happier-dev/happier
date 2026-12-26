@@ -671,6 +671,56 @@ describe('Account Provider UI actions without a machine', () => {
         expect(hook.getCurrent().editingModel).toBeNull();
     });
 
+    it('shows a saved manual model on reopen alongside the failed Account vendor list', async () => {
+        const { serverId } = await account.restore({ machines: [], waivedActions: ['providers.connections.create_custom'] });
+        const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+        const restoreFetch = pushRuntimeFetchOverlay(next => async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.origin === 'https://models.example.test') throw new TypeError('Failed to fetch');
+            return next(input, init);
+        });
+        try {
+            const [{ useProviderConnectionMutation }, { useProviderActionClient }, { useProviderConnectionModelsSection },
+                { ProviderConnectionModelsScreen }] = await Promise.all([
+                import('./useProviderConnectionMutation'), import('@/providers/actions/useProviderActionClient'),
+                import('@/components/settings/providers/models/useProviderConnectionModelsSection'),
+                import('@/components/settings/providers/models/ProviderConnectionModelsScreen'),
+            ]);
+            const template = customTemplate();
+            const author = await renderHook(() => ({
+                ready: useProviderActionClient(serverId).ready,
+                mutation: useProviderConnectionMutation({ resolveTarget: () => null, serverId, refresh: async () => {} }),
+            }));
+            await waitForHomeGovernance(() => expect(author.getCurrent().ready).toBe(true));
+            await act(async () => {
+                const created = await author.getCurrent().mutation.run({ action: 'createCustom', connectionId: accountConnectionId,
+                    template, savedSecretId: null, enable: true, manualModels: [] });
+                expect(created?.status).toBe('success');
+            });
+            await author.unmount();
+
+            const editor = await renderHook(() => useProviderConnectionModelsSection({ declarationContext: { kind: 'account' },
+                enabled: true, connectionId: accountConnectionId, machineId: null, serverId,
+                connection: { providerName: 'Account source', displayName: 'Account source', role: 'named',
+                    displayNameMode: 'custom', probeCapability: 'catalog', manualModelPolicy: template.catalog.manualModelPolicy },
+                resolveCurrentTarget: () => null,
+            }));
+            await waitForHomeGovernance(() => expect(editor.getCurrent().error?.code).toBe('provider_endpoint_unreachable'));
+            await act(async () => { editor.getCurrent().onManualModelTextChange('my-offline-model'); });
+            await act(async () => { expect(await editor.getCurrent().manualDraft.save()).toBe(true); });
+            expect(account.readCatalogRow()?.content).toMatchObject({
+                t: 'plain', v: { manualModelsByConnectionId: { [accountConnectionId]: [{ id: 'my-offline-model' }] } },
+            });
+            await editor.unmount();
+
+            const reopened = await renderScreen(<ProviderConnectionModelsScreen connectionId={accountConnectionId} />);
+            await waitForHomeGovernance(() => expect(reopened.findByTestId('provider-error:provider_endpoint_unreachable')).not.toBeNull());
+            await waitForHomeGovernance(() => expect(reopened.getTextContent()).toContain('my-offline-model'));
+        } finally {
+            restoreFetch();
+        }
+    });
+
     it('preserves a manual-model draft after a no-machine revision conflict', async () => {
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: 'pc_account', source: { kind: 'custom', template: customTemplate() },

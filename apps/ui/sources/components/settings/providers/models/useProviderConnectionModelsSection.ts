@@ -1,4 +1,4 @@
-import type { ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import { readAccountProviderDeclaration, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -6,6 +6,7 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
 import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
+import { projectAccountProviderConnectionModelsV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
 import { projectProviderModelGenerationSettings } from '@happier-dev/protocol/models/descriptor';
 import { parseProviderModelContextWindow } from '../ProviderModelContextWindowField';
 import type { ProviderReasoningEffortLevelV1 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -68,10 +69,6 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     const { mutateProviderModelSettings, probeProviderConnection, unloadProviderModel, pendingApproval, accountScope: { resolution } } = useProviderActionClient(serverId ?? [], input.initiatingLifetime);
     const addressedScope = input.initiatingLifetime !== null && resolution.kind === 'bound' ? resolution.scope : null;
     const catalog = useProviderConnectionModels({ enabled, active: input.active, machineId, serverId, connectionId });
-    const catalogCount = useProviderConnectionCatalogCount({
-        serverId, declarationContext: input.declarationContext, connectionId, enabled: enabled && input.active !== false,
-        models: catalog.models, retainedModelCount: connection?.runtime?.modelCount,
-    });
     const [showHidden, setShowHidden] = React.useState(false);
     const [editorOpen, setEditorOpen] = React.useState(input.startAdding === true);
     const [manualModelText, setManualModelText] = React.useState('');
@@ -84,12 +81,31 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     const [generationModelId, setGenerationModelId] = React.useState<string | null>(input.startEditingGenerationOf ?? null);
     const [outputAllowanceText, setOutputAllowanceText] = React.useState<string | null>(null);
     const declaredConnectionId = ProviderConnectionIdSchema.safeParse(connectionId);
-    const [savedConnection, declaredManualModels] = useProviderCatalogSelection(
+    const showSavedCatalog = input.declarationContext.kind === 'account' && machineId === null && catalog.error !== null;
+    const [savedConnection, declaredManualModels, savedVisibility] = useProviderCatalogSelection(
         useShallow((snapshot: ProviderCatalogSnapshot | null) => [
             readProviderCatalogConnection(snapshot?.scope, connectionId),
             declaredConnectionId.success
                 ? readOwnRecordValue(snapshot?.data?.manualModelsByConnectionId, declaredConnectionId.data) : undefined,
+            showSavedCatalog ? snapshot?.data?.modelVisibilityByRef : undefined,
         ] as const), addressedScope, { enabled: enabled && input.active !== false });
+    // The vendor read and the saved Account inventory can succeed or fail independently.
+    const models = React.useMemo(() => {
+        if (!savedConnection || !savedVisibility) return catalog.models;
+        const source = savedConnection.source.kind === 'custom' ? savedConnection.source.template
+            : readAccountProviderDeclaration(savedConnection.source.contributionKey, input.declarationContext)?.definition;
+        return source ? projectAccountProviderConnectionModelsV1({
+            connection: savedConnection, source,
+            catalog: {
+                manualModelsByConnectionId: declaredManualModels ? { [savedConnection.id]: declaredManualModels } : {},
+                modelVisibilityByRef: savedVisibility,
+            },
+        }) : catalog.models;
+    }, [catalog.models, declaredManualModels, input.declarationContext, savedConnection, savedVisibility]);
+    const catalogCount = useProviderConnectionCatalogCount({
+        serverId, declarationContext: input.declarationContext, connectionId, enabled: enabled && input.active !== false,
+        models, retainedModelCount: connection?.runtime?.modelCount,
+    });
     // The Account's declaration and saved revision remain available when a vendor catalog cannot be read.
     const manualModelPolicy = input.declarationContext.kind === 'account' && addressedScope && savedConnection
         ? connection?.manualModelPolicy ?? catalog.manualModelPolicy : catalog.manualModelPolicy;
@@ -162,7 +178,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         connectionRole: connection.role,
         connectionDisplayNameMode: connection.displayNameMode,
         modelLoadAction: catalog.modelLoadAction ?? 'descriptor_absent',
-        rows: catalog.models.map((model) => ({
+        rows: models.map((model) => ({
             ref: { modelId: model.id },
             descriptor: {
                 id: model.id,
@@ -187,7 +203,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         })),
     }] : [], [
         catalog.modelLoadAction,
-        catalog.models,
+        models,
         connection?.displayName,
         connection?.displayNameMode,
         connection?.providerName,
@@ -369,7 +385,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     const addManualModels = React.useCallback(async (contextWindowTokens?: number): Promise<boolean> => {
         if (!accountStillCurrent() || connectionRevision === null || savingManualModels) return false;
         const parsed = parseProviderManualModelInput(manualModelText, {
-            existingIds: new Set([...catalog.models.map(model => model.id), ...(declaredManualModels?.map(model => model.id) ?? [])]),
+            existingIds: new Set([...models.map(model => model.id), ...(declaredManualModels?.map(model => model.id) ?? [])]),
         });
         if (parsed.accepted.length === 0 && parsed.rejected.length === 0) {
             setEditorError(t('settingsProviders.models.noNewModels'));
@@ -409,7 +425,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         } finally {
             if (accountStillCurrent()) setSavingManualModels(false);
         }
-    }, [accountStillCurrent, connectionRevision, catalog.models, connectionId, declaredManualModels, machineId, manualEffortLevels, manualModelText, runModelSettingsMutation, savingManualModels]);
+    }, [accountStillCurrent, connectionRevision, connectionId, declaredManualModels, machineId, manualEffortLevels, manualModelText, models, runModelSettingsMutation, savingManualModels]);
 
     const editingModel = editingModelId === null ? null
         : declaredManualModels?.find((model) => model.id === editingModelId) ?? null;
@@ -444,7 +460,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     // Generation settings: the output allowance a model may write per reply. The saved value is the
     // connection's own explicit setting (never a default), read from the Account catalog.
     const generationModel = generationModelId === null ? null
-        : catalog.models.find((model) => model.id === generationModelId) ?? null;
+        : models.find((model) => model.id === generationModelId) ?? null;
     const generationDescriptor = generationModel?.descriptor;
     const usesEditorOutputAllowance = Boolean(generationDescriptor?.inlineCompletion || generationDescriptor?.nextEdit);
     const reportedReplyAllowance = usesEditorOutputAllowance ? undefined : generationDescriptor?.maxOutputTokens;
@@ -567,7 +583,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         groups,
         pendingApproval: generationSettings.pendingApproval ?? pendingApproval ?? catalog.pendingApproval ?? modelLoad.pendingApproval,
         initialLoading: catalog.loading,
-        modelCount: catalog.models.length,
+        modelCount: models.length,
         catalogCount,
         manualModelPolicy,
         error: displayError,

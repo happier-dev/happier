@@ -38,7 +38,7 @@ export type AccountProviderModelProjectionInputV1 = Readonly<{
 }>;
 
 type AccountConnectionCatalogInputV1 = Readonly<{
-  catalog: ProviderConnectionsCatalogV1;
+  catalog: Pick<ProviderConnectionsCatalogV1, 'manualModelsByConnectionId' | 'modelVisibilityByRef'>;
   connection: ProviderConnectionV1;
   source: ProviderContributionV1 | CustomProviderTemplateV1;
   probeState?: ProviderCatalogTransitionStateV1;
