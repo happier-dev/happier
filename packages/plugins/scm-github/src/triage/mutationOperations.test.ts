@@ -2484,7 +2484,7 @@ describe('GitHub pull-request review publication', () => {
     expect(writes(stub).map(write => readRecordedJsonBody(write))).toEqual([expect.objectContaining({ event })]);
   });
 
-  it('preserves a marker-confirmed comment when a 4xx response leaves the verdict uncertain', async () => {
+  it('preserves a marker-confirmed comment when a 4xx response refuses the verdict', async () => {
     const stub = transportFor({
       reads: [pullRequestBody(), pullRequestBody()],
       write: json({ message: 'Validation Failed' }, 422),
@@ -2500,7 +2500,7 @@ describe('GitHub pull-request review publication', () => {
     expect(result.publication.entries[0]?.outcome).toEqual({
       kind: 'published', externalRef: '992',
     });
-    expect(result.publication.verdict).toMatchObject({ outcome: { kind: 'uncertain' } });
+    expect(result.publication.verdict).toMatchObject({ outcome: { kind: 'failed', code: 'github_unprocessable' } });
     expect(result.failure?.code).toBe('github_unprocessable');
     expect(writes(stub)).toHaveLength(1);
   });
@@ -2539,6 +2539,7 @@ describe('GitHub pull-request review publication', () => {
     expect(result.kind).toBe('settled');
     if (result.kind !== 'settled') throw new Error(`expected settled, got ${result.kind}`);
     expect(result.failure?.code).toBe('github_server_error');
+    expect(result.publication.verdict).toMatchObject({ outcome: { kind: 'uncertain' } });
     expect(result.observation?.kind).toBe('present');
     expect(writes(stub)).toHaveLength(1);
   });

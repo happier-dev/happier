@@ -25,7 +25,6 @@ import {
   stripAgentCoAuthorTrailers,
   type TriageReviewPublicationHeadAnchorV1,
 } from '@happier-dev/triage-sources/runtime';
-import { GITHUB_RESPONSE_FAILURE_CODE } from '../../observations/githubResponseFailure.js';
 import { decodeGithubJsonResponse, type GithubApiResponseV1 } from '../../observations/githubApiClient.js';
 
 import { sendGithubRestRequest as send } from './http.js';
@@ -551,8 +550,9 @@ export async function publishGithubPullRequestReview(
   const reconcile = async (
     dispatchFailure?: TriageSourceFailureV1,
     responseReview?: Readonly<{ providerId: string; body: string }>,
+    refused = false,
   ): Promise<GithubPullRequestReviewPublicationOutcomeV1> => {
-    const unconfirmedDispatch = dispatchFailure?.code === GITHUB_RESPONSE_FAILURE_CODE.reviewOwnPullRequest
+    const unconfirmedDispatch = refused && dispatchFailure !== undefined
       ? { kind: 'failed' as const, code: dispatchFailure.code }
       : { kind: 'uncertain' as const };
     const hasUnconfirmedPriorEntries = claim.instructions.entries.some(
@@ -703,10 +703,10 @@ export async function publishGithubPullRequestReview(
   if (written !== null && !written.ok) {
     return await reconcile(written.failure);
   }
-  const responseFailure = written !== null && !isGithubSuccessStatus(written.response.status)
-    ? toTriageFailure(classifyGithubResponseFailure(written.response, dependencies.now()))
-    : undefined;
-  if (responseFailure !== undefined) return await reconcile(responseFailure);
+  if (written !== null && !isGithubSuccessStatus(written.response.status)) {
+    return await reconcile(toTriageFailure(classifyGithubResponseFailure(written.response, dependencies.now())),
+      undefined, !isGithubWriteResponseAmbiguous(written.response));
+  }
   const responseReview = written !== null
     ? publicationRestResponseRecord(written.response, verdictMarker) : undefined;
   let answerFailure: TriageSourceFailureV1 | undefined;
