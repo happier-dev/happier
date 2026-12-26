@@ -4,6 +4,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SurfaceStateCard, type SurfaceStateAction, type SurfaceStateSize } from '@/components/ui/surfaces/SurfaceStateCard';
 import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import type { ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { openAddHome } from '@/components/homes/add/openAddHome';
 
@@ -80,7 +81,9 @@ export function UnboundSessionHomeScopeCard(props: Readonly<{
     testIDPrefix: string;
 }>): React.ReactElement {
     const router = useRouter();
-    const openHomes = React.useCallback(() => openAddHome(router), [router]);
+    const { serverId } = props;
+    // Home connection starts at this Home, so nobody types an address the device already knows.
+    const signIn = React.useCallback(() => openAddHome(router, { address: getServerProfileById(serverId)?.serverUrl }), [router, serverId]);
 
     if (props.resolution.kind === 'resolving') {
         return (
@@ -112,8 +115,8 @@ export function UnboundSessionHomeScopeCard(props: Readonly<{
             kind="unavailable"
             size={props.size}
             title={homeScopeTitle(t('homeGovernance.signedOutTitle'), props.homeLabel)}
-            reason={t('homeGovernance.signedOutBody')}
-            action={{ label: t('server.addServerTitle'), onPress: openHomes }}
+            reason={t('session.accountSignedOut.detail')}
+            action={{ label: t('session.accountSignedOut.action'), onPress: signIn }}
             accessibilitySemantics="status"
         />
     );

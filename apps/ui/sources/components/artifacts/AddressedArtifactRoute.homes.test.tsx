@@ -254,6 +254,12 @@ describe('A link naming a Home', () => {
     const { t } = await import('@/text');
     expect(await settledText(page)).toContain(t('homeGovernance.signedOutTitle'));
     expect(page.getTextContent()).not.toContain('on current-home');
+    // The way back in starts at this very Home, whose address the device already has.
+    const { Modal } = await import('@/modal');
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('add-home');
+    await page.pressByTestIdAsync('addressed-artifact-signed-out-action');
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ initialAddress: other.url }) }));
+    show.mockRestore();
 
     await act(async () => { await TokenStorage.setCredentialsForServerUrl(other.url, { serverId }, other.fixture.credentials); });
     await vi.waitFor(() => expect(page.getTextContent()).toContain('Written on other-home'), WAIT);
