@@ -6305,13 +6305,11 @@ export async function startDaemonSessionControlRuntime(
   const pendingTurnBegins = new Set<Readonly<{ sessionId: string }>>();
   const readSessionRunnerLiveWork = async (tracked: TrackedSession, signal: AbortSignal) => {
     const sessionId = resolveCanonicalTrackedSessionId(tracked.trackingKey);
-    return await withSessionProcessContext(sessionId || null, async requester =>
-      await readTrackedSessionInputLiveWorkRequired({
-        tracked, credentials: params.credentials, custodianAccountId: params.externalActionAccountId ?? null,
-        serverId: params.serverId, machineId: params.machineId, serverHttpBaseUrl: params.serverBaseUrl,
-        ...(requester ? { requesterBootstrap: requester.bootstrap } : {}),
-        isTrackedCurrent: () => isCurrentTrackedSession(params.trackedSessionsByKey, tracked), signal,
-      }), undefined, signal);
+    return await readTrackedSessionInputLiveWorkRequired({
+      tracked, credentials: params.credentials, custodianAccountId: params.externalActionAccountId ?? null,
+      serverId: params.serverId, machineId: params.machineId, serverHttpBaseUrl: params.serverBaseUrl,
+      isTrackedCurrent: () => isCurrentTrackedSession(params.trackedSessionsByKey, tracked), signal,
+    }, read => withSessionProcessContext(sessionId || null, requester => read(requester?.bootstrap), undefined, signal));
   };
   const readSessionRunnerNativeRuntimeActivity = async (sessionId: string): Promise<'active' | 'settled' | 'unknown'> => {
     const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
@@ -10606,8 +10604,7 @@ export async function startDaemonSessionControlRuntime(
         happyHomeDir: configuration.happyHomeDir,
         activeServerDir: configuration.activeServerDir,
         readSessions: () => params.trackedSessionsByKey.values(),
-        // The runner pushes its own live work; withdrawal retires the requester authority a
-        // fresh runner read or a requester-scoped Stop wrapper would need (live finding 11-20).
+        // The runner pushes its own live work and can answer a local read when a report is missing.
         readLiveWorkItems: async () => (await sessionLiveWorkProducer.read('changed')).items,
         subscribeLiveWork: (sessionId, listener) => sessionLiveWorkProducer.subscribe(listener, sessionId),
         isRequesterAccessCurrent: async (tracked, signal) =>

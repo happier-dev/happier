@@ -15,6 +15,11 @@ import { readCurrentSessionEligibility } from '../guard/sessionEligibility';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { captureProcessBirthWitness } from '@/daemon/processIdentity';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { readLocalSessionLiveWork, registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
+import * as processCustody from '@/subprocess/supervision/processCustody';
+import { hasFinishedItsWork } from '../sessions/requesterSessionAccessLossEnd';
 
 let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
 beforeAll(async () => { runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
@@ -157,6 +162,57 @@ describe('requester-qualified live Session network observation', () => {
       .toEqual({ session: 'unknown', input: 'unknown' });
     expect(reads).not.toHaveBeenCalled();
     expect(rpcTokens.length).toBe(callsBefore);
+  });
+
+  it('settles a withdrawn guest’s turn from the exact runner after an activity notification without a report', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'guest-work-' }, async () => {
+      vi.spyOn(processCustody, 'resolveProcessCustodyPeerIdentityExecutable').mockReturnValue('fixture-peer-identity');
+      vi.spyOn(processCustody, 'observeLocalIpcPeerIdentity').mockResolvedValue({ pid: process.pid, uid: process.getuid?.() ?? null });
+      const daemonBirth = await captureProcessBirthWitness(process.pid);
+      expect(daemonBirth).not.toBeNull();
+      const sessionId = 'guest-session';
+      const attribution = { accountId: 'guest', serverId: 'home', machineId: 'machine', installationId: 'installation' };
+      const tracked: TrackedSession = { happySessionId: sessionId, trackingKey: legacyPidSessionTrackingKey(process.pid),
+        pid: process.pid, startedBy: 'daemon', requesterWorkAttributionV1: attribution };
+      let inputState: 'active' | 'settled' = 'active';
+      let localReads = 0;
+      const retire = await registerLocalSessionRpcTarget({
+        sessionId, credentialToken: 'guest-runner', rpcCalls: false, registerTranscriptSecrets: () => {},
+        handleRequest: async () => { throw new Error('Unexpected Session RPC'); },
+        cancelRequest: () => {}, readTrustedCaller: async () => daemonBirth,
+        readLiveWork: async () => { localReads += 1; return { session: 'settled', input: inputState, agents: 'settled' }; },
+      });
+      const home = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Guest sign-in has been withdrawn'));
+      const source = createSessionLiveWorkProducer({ readSessions: () => [tracked],
+        readActivity: () => readTrackedSessionInputLiveWork({ tracked, credentials: { token: 'owner', encryption: null },
+          custodianAccountId: 'owner', serverId: 'home', machineId: 'machine',
+          serverHttpBaseUrl: 'https://home.test', isTrackedCurrent: () => true }) });
+      try {
+        expect(await readLocalSessionLiveWork({ sessionId, expectedHostPid: process.pid })).toMatchObject({ input: 'active' });
+        // Load the initial inventory before measuring the passive push path.
+        expect(hasFinishedItsWork((await source.read('changed')).items, tracked)).toBe(false);
+        localReads = 0;
+        source.notifySessionChanged(sessionId, { runnerPid: process.pid, revision: 1,
+          activity: { session: 'settled', input: 'active', agents: 'settled' } });
+        expect(hasFinishedItsWork((await source.read('changed')).items, tracked)).toBe(false);
+        expect(localReads).toBe(0);
+        inputState = 'settled';
+        source.notifySessionChanged(sessionId, { runnerPid: process.pid, revision: 2,
+          activity: { session: 'settled', input: 'settled', agents: 'settled' } });
+        source.notifySessionChanged(sessionId);
+        expect(hasFinishedItsWork((await source.read('changed')).items, tracked)).toBe(true);
+        expect(localReads).toBe(1);
+
+        // A report from a different host cannot settle this tracked runner.
+        tracked.sessionRunnerPid = process.pid + 1;
+        source.notifySessionChanged(sessionId);
+        expect(hasFinishedItsWork((await source.read('changed')).items, tracked)).toBe(false);
+        expect(localReads).toBe(1);
+        expect(home).not.toHaveBeenCalled();
+      } finally {
+        await retire();
+      }
+    });
   });
 
   const createIdleRunnerFixture = (pending: () => Readonly<{ pendingCount: number; pendingVersion: number }>) => {
