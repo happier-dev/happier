@@ -6,12 +6,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { createLocalServiceInventoryRoutes } from '@/daemon/local/services/inventory/routes';
 import { createLocalServiceInventoryRegistry } from '@/daemon/local/services/inventory/registry';
 import { createLocalServicePreviewRegistry } from '@/daemon/local/services/preview/registry';
 import { createLocalServiceLauncherFeed } from '@/daemon/local/services/launch/feed';
@@ -90,9 +92,17 @@ describe("Services ingress admission of a guest's own Session", () => {
         }),
     });
     const seen: (RpcHandlerContext['requesterSessionBootstrap'] | null)[] = [];
+    const inventoryRegistry = createLocalServiceInventoryRegistry();
+    const ownProgram = { id: 'guest-worker', sessionId: 'guest-session', workspacePath: '/guest',
+      pid: 4102, label: 'Guest worker', command: 'guest-worker', status: 'running' as const, ports: [] };
+    inventoryRegistry.replaceSnapshot({ v: 1, machineId: 'machine_1', generatedAt: 1_000,
+      refreshState: 'idle', entries: [], diagnostics: [], backgroundPrograms: [ownProgram,
+        { ...ownProgram, id: 'owner-worker', sessionId: 'owner-session', workspacePath: '/owner', pid: 8502 },
+        { ...ownProgram, id: 'owner-worker-two', sessionId: 'owner-session', workspacePath: '/owner', pid: 8503 },
+      ] });
     const feed = createLocalServiceLauncherFeed({
       machineId: 'machine_1',
-      inventoryRegistry: createLocalServiceInventoryRegistry(),
+      inventoryRegistry,
       previewRegistry: createLocalServicePreviewRegistry(),
     });
     registerDaemonLocalServicesMachineRpcHandlers(rpc, {
@@ -100,6 +110,7 @@ describe("Services ingress admission of a guest's own Session", () => {
       serverId: 'home-a',
       accountId: 'custodian',
       sessionAccounts,
+      localServicesInventory: createLocalServiceInventoryRoutes({ registry: inventoryRegistry }),
       localServicesLauncher: createLocalServiceLauncherRoutes({
         feed,
         resolveStartTarget: async () =>
@@ -140,8 +151,24 @@ describe("Services ingress admission of a guest's own Session", () => {
           encryptionMode: 'plain',
         },
       });
-    return { start, seen, releases };
+    const summary = (sessionId: string) => rpc.handleRequest({
+      method: `machine_1:${RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH}`,
+      params: { machineId: 'machine_1', sessionProgramSummary: { sessionId } },
+      machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'custodian', machineId: 'machine_1',
+        installationId: 'installation_1', role: 'use', encryptionMode: 'plain' },
+    });
+    return { start, seen, releases, summary };
   };
+
+  it('lets an admitted guest read the program summary only for their own Session', async () => {
+    const { summary } = setup();
+    await expect(summary('owner-session')).resolves.toMatchObject({
+      error: 'requester_credentials_unavailable', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+    });
+    await expect(summary('guest-session')).resolves.toEqual({
+      protocolVersion: 1, changed: true, summary: { runningCount: 1, ports: [] },
+    });
+  });
 
   it.each(['use', 'manage'] as const)(
     "lends a %s guest their own Session's custody once and releases it",

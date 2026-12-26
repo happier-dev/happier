@@ -55,13 +55,14 @@ export type DaemonLocalServicesMachineRpcRoutes = Pick<DaemonLocalServicePreview
 
 type LocalServiceStartReview = Awaited<ReturnType<NonNullable<LocalServiceLauncherRoutes['prepareStartApproval']>>>;
 
-/** The Session a Services call names: an Action's own `sessionId` or invoking Session, a launcher read's or
- * watch's Session scope, or its Start review's request. */
+/** The Session a Services call names: an Action's own `sessionId` or invoking Session, the program
+ * summary's or launcher's Session scope, or a Start review's request. */
 function readServiceCallSessionId(raw: unknown): string | undefined {
     const targeted = TargetedActionRpcRequestV1Schema.safeParse(raw);
     if (targeted.success) return readDefaultSessionIdFromRpcInput(targeted.data.input) ?? targeted.data.defaultSessionId;
     const field = (value: unknown, key: string): unknown => value && typeof value === 'object' ? Reflect.get(value, key) : undefined;
-    return readDefaultSessionIdFromRpcInput(field(field(raw, 'launcherProjection'), 'request'))
+    return readDefaultSessionIdFromRpcInput(field(raw, 'sessionProgramSummary'))
+        ?? readDefaultSessionIdFromRpcInput(field(field(raw, 'launcherProjection'), 'request'))
         ?? readDefaultSessionIdFromRpcInput(field(field(raw, 'startReview'), 'request'))
         ?? readDefaultSessionIdFromRpcInput(raw);
 }
@@ -220,7 +221,9 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
                 async (raw: unknown, context): Promise<DaemonLocalServiceInventoryWatchResponseV1 | DaemonLocalServiceInventoryLauncherWatchResponseV1 | DaemonLocalServiceSessionProgramSummaryWatchResponseV1> => {
                     const request = DaemonLocalServiceInventoryWatchRequestV1Schema.parse(raw);
                     if (request.sessionProgramSummary) {
-                        await assertRequesterRead(context);
+                        await assertLocalServiceReadCustody({
+                            accountId: options.accountId, machineId: options.machineId ?? '', context,
+                        }, { sessionProgramSummaryId: request.sessionProgramSummary.sessionId });
                         if (request.machineId !== options.machineId) throw new Error('Local service inventory Machine target does not match');
                         const watch = requireInventoryRoutes(options).watchSessionProgramSummary;
                         if (!watch) throw new Error('Local service Session summary is unavailable');

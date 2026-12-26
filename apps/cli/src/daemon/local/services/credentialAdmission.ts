@@ -42,7 +42,7 @@ type LocalServiceCredentialScope = Readonly<{
 export async function assertLocalServiceReadCustody(
     input: LocalServiceCredentialScope,
     /** Read-only scope; credential-bearing callers retain the strict default. */
-    readScope?: 'requester_managed_services' | 'machine_inventory',
+    readScope?: 'requester_managed_services' | 'machine_inventory' | Readonly<{ sessionProgramSummaryId: string }>,
 ): Promise<string | undefined> {
     const context = input.context;
     // Local calls use the daemon's own credentials. Transport authority is host-private.
@@ -56,13 +56,17 @@ export async function assertLocalServiceReadCustody(
     // they read only as that requester (the reader pins it to that Session), never the Machine view.
     const ownSession = !!admission && context.requesterSessionBootstrap?.attribution.accountId === admission.actorAccountId;
     const guest = !!admission && admission.actorAccountId !== input.accountId && !privateMove;
-    const requesterOnly = guest && (readScope === 'requester_managed_services' || ownSession && readScope !== 'machine_inventory');
+    const summarySessionId = typeof readScope === 'object' ? readScope.sessionProgramSummaryId : undefined;
+    const requesterOnly = guest && (summarySessionId === undefined
+        ? readScope === 'requester_managed_services' || ownSession && readScope !== 'machine_inventory'
+        : context.ownSessionReadId === summarySessionId
+            || ownSession && context.requesterSessionBootstrap?.getBoundSessionId() === summarySessionId);
     if (!input.accountId || !admission || admission.machineId !== input.machineId || context.signal.aborted
         || !context.verifyMachineAdmissionCurrent) {
         throw new Error('requester_credentials_unavailable');
     }
     if (guest && !requesterOnly) {
-        if (readScope === 'machine_inventory') {
+        if (readScope === 'machine_inventory' || summarySessionId !== undefined) {
             throw new RpcError('requester_credentials_unavailable', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
         }
         throw new RpcError('requester_credentials_unavailable', CUSTODIAN_ONLY);
