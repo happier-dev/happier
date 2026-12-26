@@ -627,7 +627,7 @@ export function createExtensionController(chromeApi) {
       targetId,
       sessionId,
       ownerSessionId,
-      ...(typeof viewId === 'string' && viewId.trim() ? { viewId: viewId.trim() } : {}),
+      viewId: (typeof viewId === 'string' && viewId.trim()) || `ext-view-${crypto.randomUUID()}`,
       ...(captureSessionId ? { captureSessionId } : {}),
       sessionLabel: sessionLabel || 'session',
       groupId,

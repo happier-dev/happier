@@ -397,6 +397,49 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     }
   });
 
+  it('keeps the identity of unnamed attached tabs through new Native Messaging connections', async () => {
+    const accountId = 'browser-owner';
+    const browserSessionId = 'browser-session';
+    const mock = createMockChrome();
+    for (const id of [77, 78]) mock.tabs.set(id, { id, url: `https://example.test/${id}`, title: 'Page', groupId: -1, windowId: 1 });
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: accountId });
+    const broker = createBrowserDaemonControlBroker();
+    const unregister = broker.registerAdapter(adapter);
+    const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    const requester = { actorAccountId: accountId, custodianAccountId: accountId };
+    const context = { authenticatedLocalRootCustody: {
+      accountId, machineId: 'browser-machine', installationId: 'browser-installation', serverIdentityId: 'browser-home',
+    } };
+    const connect = (id: string) => {
+      mock.nativePort.postMessage.mockImplementation(frame => bridge.handleIncomingBridgeMessage(frame, id));
+      return bridge.attachBridgeWriter(mock.emitNativeMessage, { id, close: mock.emitNativeDisconnect });
+    };
+    let disconnect = connect('first');
+    const viewIds = () => broker.listViews(browserSessionId, { requester }).map(view => view.viewId).sort();
+    try {
+      await controller.init();
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      for (const tabId of [77, 78]) {
+        await expect(actions.execute('browser.bridge.attachTab', { browserSessionId, tabId }, context))
+          .resolves.toMatchObject({ status: 'attached' });
+      }
+      const original = viewIds();
+      expect(original).toHaveLength(2);
+      for (const id of ['second', 'third']) {
+        disconnect();
+        disconnect = connect(id);
+        await mock.sendPopupMessage({ kind: 'popup_connect' });
+        expect(viewIds()).toEqual(original);
+        expect(original.every(viewId => broker.ownsView({ browserSessionId, viewId }))).toBe(true);
+      }
+    } finally {
+      controller.disconnect(); disconnect(); actions.dispose(); unregister(); adapter.dispose(); bridge.dispose();
+    }
+  });
+
   it('reports the live tab group to Browser status and restores it on native reconnect', async () => {
     const accountId = 'browser-owner';
     const sessionId = 'design-session';
