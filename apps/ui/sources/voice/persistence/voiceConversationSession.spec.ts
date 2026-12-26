@@ -1010,8 +1010,15 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     const destinations: unknown[] = [];
     await expect(executeVoiceAttemptRecovery({ recoveryAction: snapshot.errorRecoveryAction ?? null,
       setupIncomplete: false, context, navigate: href => { destinations.push(href); } })).resolves.toBe(true);
-    expect(destinations).toEqual([code === 'provider_incompatible_with_agent'
-      ? '/(app)/settings/providers' : `/(app)/settings/providers/${ref.providerConnectionId}`]);
+    const providersPath = '/(app)/settings/providers';
+    const connectionPath = `${providersPath}/${ref.providerConnectionId}`;
+    const recoveryPaths = {
+      provider_compatibility_unverified: `${connectionPath}/models`,
+      provider_materialization_failed: connectionPath,
+      provider_incompatible_with_agent: providersPath,
+      provider_credential_transport_unavailable: connectionPath,
+    };
+    expect(destinations).toEqual([recoveryPaths[code]]);
     voiceConversationRuntimeMachine.reset();
   });
 

@@ -58,6 +58,7 @@ const APPROVED_CONSUMERS = [
     // whether finite Machine transfer is available. These consumers must not
     // acquire the endpoint or import the heavy browser carrier runtime.
     'components/projects/files/WorkspaceRepositoryTreeBrowserView.tsx',
+    'components/sessions/files/readSessionFileUploadAvailability.ts',
     'components/sessions/files/useSessionFileTransferAvailability.ts',
 ];
 

@@ -4,7 +4,6 @@ import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { SessionPendingActionSetResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 
 /**
@@ -38,7 +37,8 @@ export async function submitPendingActivationRequest(input: Readonly<{
     requireActionSuccess(result);
     if (!lifetime.isCurrent()) return false;
     if (action === 'process_when_online' && SessionPendingActionSetResultV1Schema.safeParse(result.result).data?.didUpdate === false) {
-        Modal.alert(t('session.pendingActivation.queued.title'), t('session.pendingActivation.queued.body'));
+        const { Modal } = await import('@/modal');
+        if (lifetime.isCurrent()) Modal.alert(t('session.pendingActivation.queued.title'), t('session.pendingActivation.queued.body'));
         return false;
     }
     return true;

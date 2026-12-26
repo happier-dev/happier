@@ -409,7 +409,7 @@ describe('executeSessionComposerResolution', () => {
     expect(handled).toBe(true);
     expect(setMessage).toHaveBeenCalledWith('');
     expect(setMessage).toHaveBeenCalledWith('/h.review Review this.');
-    expect(modalAlert).toHaveBeenCalledWith('Error', 'backend_unavailable');
+    expect(modalAlert).toHaveBeenCalledWith('Error', 'Failed to start execution run');
   });
 
   it('defaults subagents.delegate.start permissionMode to workspace_write when executing', async () => {
