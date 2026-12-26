@@ -1,0 +1,31 @@
+{
+  "agent": "Droid",
+  "cli": "1.40.0",
+  "madeWith": "Isolated Factory Droid ACP with QA model gpt-6-luna.",
+  "name": "shows an interrupted tool turn",
+  "input": "Use your shell tool to run exactly: printf running; sleep 40. Run it immediately in the foreground.",
+  "steps": [
+    {
+      "frames": [
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"session_info_update","title":"Run shell command with sleep","updatedAt":"2026-12-26T10:18:48.153Z"}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"usage_update","used":12835,"size":250000}}},
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call","toolCallId":"recorded-1_1","title":"printf running; sleep 40","kind":"execute","name":"Execute","status":"pending","rawInput":{"command":"printf running; sleep 40","riskLevel":"low","summary":"Print running and wait briefly","timeout":60}}}},
+        {"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"$conversation","options":[{"optionId":"proceed_once","name":"Allow","kind":"allow_once"},{"optionId":"cancel","name":"No, cancel","kind":"reject_once"}],"toolCall":{"toolCallId":"recorded-1_1","title":"printf running; sleep 40","kind":"execute","name":"Execute","rawInput":{"command":"printf running; sleep 40","riskLevel":"low","summary":"Print running and wait briefly","timeout":60}}}}
+      ],
+      "approve": true
+    },
+    {
+      "frames": [
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-1_1","name":"Execute","status":"in_progress","rawOutput":"running","content":[{"type":"content","content":{"type":"text","text":"running"}}]}}}
+      ]
+    },
+    {
+      "frames": [
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"$conversation","update":{"sessionUpdate":"tool_call_update","toolCallId":"recorded-1_1","name":"Execute","status":"failed","rawOutput":"Error: Tool execution cancelled by user","content":[{"type":"content","content":{"type":"text","text":"Error: Tool execution cancelled by user"}}]}}},
+        {"jsonrpc":"2.0","id":"$prompt","result":{"stopReason":"cancelled"}}
+      ],
+      "status": "cancelled",
+      "onStop": true
+    }
+  ]
+}
