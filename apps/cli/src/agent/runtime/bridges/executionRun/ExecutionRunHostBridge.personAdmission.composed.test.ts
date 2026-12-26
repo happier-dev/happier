@@ -375,7 +375,13 @@ it.each([
         const outcome = await Promise.race([ended.then(() => 'ended'),
             new Promise(resolve => { setTimeout(resolve, 10_000, 'still waiting for Home'); })]);
         expect(outcome).toBe('ended');
-        expect(bridge.getPublic(runId)).toMatchObject({ status: 'cancelled' });
+        if (end === 'daemon end') {
+            expect(bridge.getPublic(runId)).toMatchObject({
+                status: 'failed', error: { code: 'execution_run_host_lost' },
+            });
+        } else {
+            expect(bridge.getPublic(runId)).toMatchObject({ status: 'cancelled' });
+        }
         expect(JSON.stringify(transcript)).toContain('Answer Home has confirmed.');
         expect(JSON.stringify(transcript)).not.toContain('Answer behind the unconfirmed message.');
     } });
@@ -496,7 +502,13 @@ it.each([
                 new Promise(resolve => { setTimeout(resolve, 10_000, 'still waiting for Home'); })]);
             expect(outcome).toBe('ended');
             expect(bridge.getPublic(runId)?.status).not.toBe('running');
-            expect(bridge.getPublic(runId)?.error).toBeUndefined();
+            if (end === 'daemon end') {
+                expect(bridge.getPublic(runId)).toMatchObject({
+                    status: 'failed', error: { code: 'execution_run_host_lost' },
+                });
+            } else {
+                expect(bridge.getPublic(runId)?.error).toBeUndefined();
+            }
 
             homeAnswers.resolve();
             if (run === 'kept') {

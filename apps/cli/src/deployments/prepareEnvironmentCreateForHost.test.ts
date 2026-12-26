@@ -19,6 +19,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { buildItemSharesKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -911,6 +912,9 @@ describe('authored Environment creation through protected preparation and the ex
             if (path === '/v1/account/encryption/currentness') return { status: 200,
                 data: currentness };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
+            if (path === `/v1/kv/${encodeURIComponent(buildItemSharesKvKeyV1('artifact'))}`) {
+                return { status: 404, data: { error: 'not_found' } };
+            }
             const id = decodeURIComponent(path.split('/')[3]!);
             const artifact = artifacts.get(id);
             if (!artifact) throw new Error('Only newly prepared Team Artifacts may be opened');
