@@ -7,6 +7,7 @@ import test from 'node:test';
 import ts from 'typescript';
 
 import { resolveTypeScriptCliInvocation } from '../../workspaces/resolveTypeScriptCliInvocation.mjs';
+import { resolveTypecheckCacheDirectory } from '../../workspaces/workspaceSourceTypecheck.mjs';
 
 const uiDir = resolve('apps/ui');
 function readProject(name, packageDir = uiDir) {
@@ -104,10 +105,21 @@ function assertProjectCoverage(packageDir, sourceNames, testNames = ['tsconfig.t
       counts.set(file, (counts.get(file) ?? 0) + 1);
     }
     const plumbing = new Set(['configFilePath', 'composite', 'noEmit', 'emitDeclarationOnly',
-      'rootDir', 'outDir', 'tsBuildInfoFile', 'disableSourceOfProjectReferenceRedirect']);
+      'rootDir', 'outDir', 'tsBuildInfoFile', 'disableSourceOfProjectReferenceRedirect',
+      // The generated config rebases app paths and adds workspace resolution.
+      'paths', 'pathsBasePath', 'typeRoots', 'customConditions']);
     const strictOptions = (options) => Object.fromEntries(Object.entries(options)
       .filter(([key]) => !plumbing.has(key)));
     assert.deepEqual(strictOptions(project.options), strictOptions(original.options));
+    assert.deepEqual(ts.getEffectiveTypeRoots(project.options, ts.sys), ts.getEffectiveTypeRoots(original.options, ts.sys));
+    for (const [alias, paths] of Object.entries(original.options.paths ?? {})) {
+      if (alias.startsWith('@happier-dev/')) continue;
+      assert.deepEqual(project.options.paths?.[alias]?.map(path => resolve(project.options.pathsBasePath, path)),
+        paths.map(path => resolve(original.options.pathsBasePath, path)), alias);
+    }
+    for (const condition of original.options.customConditions ?? []) {
+      assert.ok(project.options.customConditions?.includes(condition), condition);
+    }
   }
   assert.deepEqual([...counts.keys()].sort(), [...expectedRoots].sort());
   for (const [file, count] of counts) {
@@ -129,7 +141,7 @@ function assertProjectCoverage(packageDir, sourceNames, testNames = ['tsconfig.t
 }
 
 test('UI projects preserve every original root across complementary test partitions', async () => {
-  const { prepareUiTypecheckProjects } = await import('../../../apps/ui/scripts/deriveTypecheckProjects.mjs');
+  const { prepareUiTypecheckProjects, uiTypedRoutesDeclaration } = await import('../../../apps/ui/scripts/deriveTypecheckProjects.mjs');
   const pkg = JSON.parse(readFileSync(join(uiDir, 'package.json'), 'utf8'));
   const args = pkg.scripts['typecheck:source:finite'].trim().split(/\s+/u);
   const projects = args.filter((arg, index) => ['--project', '-p'].includes(args[index - 1]));
@@ -139,10 +151,10 @@ test('UI projects preserve every original root across complementary test partiti
   const inventory = await prepareUiTypecheckProjects(projects.map(project => ({ project })), uiDir);
   const derivedSources = inventory.slice(0, sources.length).map(({ configPath }) => relative(uiDir, configPath));
   const derivedTests = inventory.slice(sources.length).map(({ configPath }) => relative(uiDir, configPath));
-  const routeDeclaration = join(uiDir, 'node_modules/.cache/tsc/router.d.ts');
-  assertProjectCoverage(uiDir, derivedSources, derivedTests, [], new Map([
-    [join(uiDir, '.expo/types/router.d.ts'), routeDeclaration],
-  ]));
+  const routes = uiTypedRoutesDeclaration(uiDir);
+  const routeDeclaration = routes && join(resolveTypecheckCacheDirectory(uiDir), 'router.d.ts');
+  const declarationOverrides = routes ? new Map([[routes.path, routeDeclaration]]) : new Map();
+  assertProjectCoverage(uiDir, derivedSources, derivedTests, [], declarationOverrides);
   const baseline = readProject('tsconfig.test.json');
   const groups = derivedTests.map((name) => readProject(name));
   const isTest = (file) => /\.(?:test|spec)\.tsx?$/u.test(file);
