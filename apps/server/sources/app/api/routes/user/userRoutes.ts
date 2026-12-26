@@ -99,7 +99,7 @@ export async function userRoutes(app: Fastify) {
 
         const dbProvider = getActiveDbProvider();
         const username =
-            dbProvider === "sqlite"
+            dbProvider === "sqlite" || dbProvider === "mysql"
                 ? { startsWith: query }
                 : { startsWith: query, mode: 'insensitive' as const };
 
