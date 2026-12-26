@@ -2561,11 +2561,12 @@ export async function startDaemonSessionControlRuntime(
     return input.accountContext ? await readGroup(input.accountContext)
       : await withSessionAccountContext(input.sessionId ?? null, readGroup, undefined, input.signal);
   };
+  const reattachedRunnersWithSettledPools = new WeakSet<TrackedSession>();
   // A retained runner can finish preparation before reattachment has held input.
   // Read its current binding, with the accepted spawn selection as the pre-registration witness.
   // A refusal returns the input to preparation so the existing pool owner can drain and apply.
   const isReattachedRunnerPoolCurrent = async (tracked: TrackedSession, sessionId: string, signal?: AbortSignal): Promise<boolean> => {
-    if (params.resolveQualifiedConnectedAccountV4Support?.() !== 'advertised') return true;
+    if (reattachedRunnersWithSettledPools.has(tracked) || params.resolveQualifiedConnectedAccountV4Support?.() !== 'advertised') return true;
     const target = connectedServiceRuntimeRegistry.getSessionTarget(tracked.pid, sessionId, tracked.trackingKey);
     const groups = target
       ? target.activeBindings.flatMap(binding => binding.groupId && binding.groupGeneration !== null
@@ -12196,6 +12197,9 @@ export async function startDaemonSessionControlRuntime(
         }
         // The retained runner can claim queued input while Home is still answering
         // the catch-up read. Hold its known group scopes before consulting Home.
+        const reattachedRunner = holdReattachedInput
+          ? trackedSessionOnProcess(params.trackedSessionsByKey, target.pid, sessionId)
+          : undefined;
         const reattachedAdmissions = holdReattachedInput ? await Promise.all(target.activeBindings.flatMap(binding => {
           if (!binding.groupId || binding.groupGeneration === null || !qualifiedPoolChanges?.has(binding.serviceId)) return [];
           return [enforceGenerationProviderInputAdmissions(
@@ -12351,6 +12355,13 @@ export async function startDaemonSessionControlRuntime(
             pendingProviderInputAdmissionsByEpochId.delete(admission.epochId);
           }
           if (enforcedProviderInputAdmissions.get(key) === admission) enforcedProviderInputAdmissions.delete(key);
+        }
+        // Once catch-up covers this retained runner's qualified pools, future moves own their admission holds.
+        if (reattachedRunner && qualifiedGroups.size > 0 && !signal?.aborted &&
+          resolveCurrentRuntimeGenerationTarget(target)?.pid === reattachedRunner.pid &&
+          target.activeBindings.every(binding => !binding.groupId || binding.groupGeneration === null ||
+            !parseQualifiedPluginContributionKey(binding.serviceId) || qualifiedGroups.has(binding.serviceId))) {
+          reattachedRunnersWithSettledPools.add(reattachedRunner);
         }
         if (reconcileDirectCredentialProjection) {
           const currentAfterApplication = resolveCurrentRuntimeGenerationTarget(target);

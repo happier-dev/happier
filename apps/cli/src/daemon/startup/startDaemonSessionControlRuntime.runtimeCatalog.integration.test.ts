@@ -19431,13 +19431,13 @@ describe('startDaemonSessionControlRuntime', () => {
             scenario === 'second move after reattachment' ? accounts.activatePurposeBindings : undefined);
         onTestFinished(() => runtime.stopControlServer());
         try {
-            if (claimed) {
+            const authorizeRetainedTurn = async (inputId: string, seq: number) => {
                 const dispatch = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].agentRuntimeDaemonServices!.dispatch;
-                const result = await dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                return await dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
                     v: 1, context: { token: 'e'.repeat(43), sessionId },
                     operation: {
-                        kind: 'turn.admission.authorize', requestId: 'offline-input', keepsGitName: true,
-                        witness: { turnId: 'offline-turn', inputId: claimed.message, userMessageSeq: 1, userMessageSeqs: [1] },
+                        kind: 'turn.admission.authorize', requestId: `input-${seq}`, keepsGitName: true,
+                        witness: { turnId: `turn-${seq}`, inputId, userMessageSeq: seq, userMessageSeqs: [seq] },
                     },
                 }), {
                     sessionId, trackedSession: tracked,
@@ -19451,6 +19451,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     invocationContext: { cwd: home, environment: {}, providerBindingActive: false },
                     isCurrent: async () => true,
                 });
+            };
+            if (claimed) {
+                const result = await authorizeRetainedTurn(claimed.message, 1);
                 if (result.ok && result.result.kind === 'turn.admission' && result.result.status === 'admitted') {
                     vendor(accountA, claimed.message);
                 }
@@ -19494,6 +19497,16 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect(await settlement).toBeNull();
                     expect(vendor.mock.calls).toEqual([[accountA, 'birch']]);
                     expect(spawn).not.toHaveBeenCalled();
+                    expect(await authorizeRetainedTurn('birch', 1)).toMatchObject({
+                        ok: true, result: { kind: 'turn.admission', status: 'admitted' },
+                    });
+                    const poolReads = () => homeRead.mock.calls.filter(([url]) =>
+                        new URL(String(url)).pathname === '/v4/connect/qualified/group').length;
+                    const readsAfterFirstTurn = poolReads();
+                    expect(await authorizeRetainedTurn('elm', 2)).toMatchObject({
+                        ok: true, result: { kind: 'turn.admission', status: 'admitted' },
+                    });
+                    expect(poolReads() - readsAfterFirstTurn).toBe(0);
                     console.info('Unchanged pool resumed queued input after Home reply in', Math.round(performance.now() - releasedAt), 'ms');
                     return;
                 }
