@@ -56,7 +56,10 @@ const prAdmissionReviewCopy = {
     prAdmissionMigrationBlocked: 'Approve or stop the pending pull request workflow before changing Account encryption. After approval, wait for the run to start.',
     prAdmissionConsequence: 'Happier pins its checkout to this commit. Custom steps that fetch the pull request choose what to fetch.',
 };
-const pullRequestHeadUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.pull_request_head_unavailable.text;
+const defaultWorkflowProblemCopy = {
+    pullRequestHeadUnavailable: WORKFLOW_OPERATION_PROBLEM_COPY_V1.pull_request_head_unavailable.text,
+    automationAssignmentRequired: 'This schedule has no computer assigned, so choose a computer for the schedule before turning it on.',
+};
 const credentialNotCurrent: string = readWorkflowOperationProblemCopyV1('run_access_denied', { reason: 'credential_not_current' }).text;
 
 const anomalyConditionCopy = {
@@ -157,8 +160,7 @@ export type WorkflowTranslatedLocale = Omit<typeof en, 'bi' | 'condition' | 'inp
     bi: Pick<typeof biCopy, DigestCopyKey> & Partial<Omit<typeof biCopy, DigestCopyKey>>;
     condition: Omit<typeof en.condition, keyof typeof anomalyConditionCopy> & Partial<typeof anomalyConditionCopy>;
     review: Omit<typeof en.review, keyof typeof prAdmissionReviewCopy> & Partial<typeof prAdmissionReviewCopy>;
-    problem: Omit<typeof en.problem, 'preExecution' | 'pullRequestHeadUnavailable'> & {
-        pullRequestHeadUnavailable?: string;
+    problem: Omit<typeof en.problem, 'preExecution' | keyof typeof defaultWorkflowProblemCopy> & Partial<typeof defaultWorkflowProblemCopy> & {
         preExecution?: Readonly<Partial<Record<keyof typeof preExecutionProblemCopy, string>>>;
     };
     input: Omit<typeof en.input, keyof typeof workflowReferenceScopeTranslations | keyof typeof workflowValueReferenceTranslations.en>
@@ -177,7 +179,7 @@ export function translated(
         condition: { ...anomalyConditionCopy, ...value.condition },
         input: { ...workflowReferenceScopeTranslations, ...valueReferences, ...value.input },
         review: { ...prAdmissionReviewCopy, ...value.review },
-        problem: { pullRequestHeadUnavailable, ...value.problem, preExecution: { ...preExecutionProblemCopy, ...value.problem.preExecution } },
+        problem: { ...defaultWorkflowProblemCopy, ...value.problem, preExecution: { ...preExecutionProblemCopy, ...value.problem.preExecution } },
     };
 }
 
@@ -1283,7 +1285,7 @@ export const en = {
      * person.
      */
     problem: {
-        pullRequestHeadUnavailable,
+        ...defaultWorkflowProblemCopy,
         preExecution: preExecutionProblemCopy,
         sessionReplyTimedOut: 'The agent didn’t reply in time.',
         commandFailed: 'The command failed.',
@@ -1320,7 +1322,6 @@ export const en = {
         generic: 'Happier could not finish that workflow request. Your work is unaffected.',
         needsRepair: 'This workflow has settings that need repairing before it can run.',
         triggerPlacementMismatch: 'This Workflow already has triggers with a different placement. Choose the same placement, or change the existing triggers first.',
-        automationAssignmentRequired: 'This schedule has no computer assigned, so choose a computer for the schedule before turning it on.',
         targetUnavailable: 'The machine or agent needed here isn’t available right now.',
         requesterMachineAccessReduced: 'Your access to this computer was reduced while the Workflow was running, so the Run stopped.',
         requesterCustodyUnavailable: 'This computer didn’t have your sign-in, so nothing started. A schedule says what it needs. Work you started yourself, start again.',
