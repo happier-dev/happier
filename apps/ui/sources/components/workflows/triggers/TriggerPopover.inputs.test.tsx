@@ -129,6 +129,14 @@ const DAILY_TRIGGER = { kind: 'schedule' as const, enabled: true,
     schedule: { kind: 'cron' as const, scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'Europe/Zurich' } };
 
 describe('Run a workflow trigger inputs', () => {
+    it('discloses the Always-On event charge when saving a hosted Data View result', async () => {
+        const { HostedDataViewScheduleFields, initialHostedScheduleDelivery } = await import('./HostedDataViewScheduleFields');
+        const screen = await renderScreen(<HostedDataViewScheduleFields
+            lifetime={null} artifactId="view-1" draft={initialHostedScheduleDelivery} onChange={() => {}} />);
+        expect(screen.getTextContent()).toContain('workflows.bi.scheduledMeter');
+        expect(screen.findByTestId('workflows-column-new-trigger-destination')).toBeNull();
+    });
+
     it.each(['decision', 'approval', 'blocked', 'decision-or-blocked'] as const)('saves and reopens the Session attachment attention filter (%s), then removes it with Any', async (attentionKind) => {
         const { AccountTriggerEditorPopover } = await import('./AccountTriggersSection');
         const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');

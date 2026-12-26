@@ -88,9 +88,9 @@ export function HostedDataViewScheduleFields({ lifetime, artifactId, draft, onCh
     };
     return <>
         <FieldSelect testID={`${fieldId}-result`} title={t('workflows.bi.scheduledResult')}
-            subtitle={outcome === 'read' ? undefined : [
-                ...(outcome === 'digest' ? [t('workflows.bi.scheduledDigestDisclosure')] : []), t('workflows.bi.scheduledMeter'),
-            ].join(' ')}
+            subtitle={outcome === 'digest'
+                ? `${t('workflows.bi.scheduledDigestDisclosure')} ${t('workflows.bi.scheduledMeter')}`
+                : t('workflows.bi.scheduledMeter')}
             items={Object.entries(resultLabels).map(([id, label]) => ({ id, title: t(label) }))}
             selectedId={outcome} onSelect={id => {
                 if (id === 'read' || id === 'alert' || id === 'digest') onChange({ ...draft, outcome: id, condition: null });
