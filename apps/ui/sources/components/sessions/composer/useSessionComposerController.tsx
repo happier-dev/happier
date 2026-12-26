@@ -2471,11 +2471,13 @@ export function useSessionComposerController({
         t,
     ]);
     const machineCliVersion = sessionMachineRecord?.metadata?.happyCliVersion;
+    const sessionCliVersion = staleSessionRunnerPresentation === null ? ownerMetadata?.version : undefined;
+    const cliVersionMachineLabel = sessionMachineRecord ? getMachineSentenceName(sessionMachineRecord) : ownerMetadata?.host;
     const cliVersionNotice = React.useMemo(() => resolveSessionCliVersionNotice({
-        version: staleSessionRunnerPresentation === null ? ownerMetadata?.version : undefined,
+        version: sessionCliVersion,
         machineVersion: machineCliVersion,
-        machineLabel: sessionMachineRecord ? getMachineSentenceName(sessionMachineRecord) : ownerMetadata?.host,
-    }), [machineCliVersion, ownerMetadata?.host, ownerMetadata?.version, sessionMachineRecord, staleSessionRunnerPresentation]);
+        machineLabel: cliVersionMachineLabel,
+    }), [cliVersionMachineLabel, machineCliVersion, sessionCliVersion]);
     const cliVersionBanner = useComposerBannerCollapse('cliVersionOutdated');
     const writeCliUpdateCommand = useClipboardWrite(sessionRouteServerId || null, { enabled: cliVersionNotice !== null && !cliVersionBanner.collapsed });
     const cliVersionBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => (cliVersionNotice ? [{

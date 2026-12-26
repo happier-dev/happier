@@ -80,6 +80,7 @@ vi.mock('@/text', async () => {
   return (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key, params) => {
     const locale = getPreferredLanguage();
     if (key === 'agentStart.pane.replyTo') return `${key}:${String((params as { agent?: string } | undefined)?.agent)}`;
+    if (key === 'sessionPages.info.cliNoticeTitle') return `${key}:${String(params?.machine)}`;
     return locale === 'en' ? key : `${locale}:${key}`;
   } });
 });
@@ -1431,8 +1432,10 @@ describe('SessionView composer typing', () => {
     });
     storage.getState().applyMachines([
       createMachineFixture({ id: firstMachineId, activeAt: Date.now(),
+        metadata: { ...createMachineFixture().metadata!, displayName: 'First Machine' },
         access: createPlainMachineRowFixture({ id: firstMachineId, accountId: 'account-a' }).access }),
       createMachineFixture({ id: secondMachineId, activeAt: Date.now(),
+        metadata: { ...createMachineFixture().metadata!, displayName: 'Second Machine' },
         access: createPlainMachineRowFixture({ id: secondMachineId, accountId: 'account-a' }).access }),
     ], true, { sourceServerId: runtime.serverId });
     const scope = runtime.accountScope;
@@ -1463,6 +1466,9 @@ describe('SessionView composer typing', () => {
       }));
       expect(readModelDetail().props).toMatchObject({ agentId: 'codex', selectedModelId: 'producer-first-model' });
       const initial = readProducerProps();
+      const initialBadges = initial.statusBadges ?? [];
+      const initialCliBadge = initialBadges.find(badge => badge.testID === 'session-cliVersion-status-badge');
+      expect(initialCliBadge?.label).toBe('sessionPages.info.cliNoticeTitle:First Machine');
       const rendersBefore = shellRenders.mock.calls.length;
       await screen.update(surfaceElement(composer => host(composer)));
       expect(shellRenders.mock.calls.length).toBeGreaterThan(rendersBefore);
@@ -1478,7 +1484,7 @@ describe('SessionView composer typing', () => {
       await renderer.act(async () => {
         storage.getState().applyMachines([{ ...machineBeforeDetail,
           metadataVersion: machineBeforeDetail.metadataVersion + 1,
-          metadata: { ...machineBeforeDetail.metadata!, happyCliVersion: 'producer-detail-update' },
+          metadata: { ...machineBeforeDetail.metadata!, happyHomeDir: '/producer-detail-update/.happier' },
         }], false, {
           sourceServerId: runtime.serverId,
         });
@@ -1507,8 +1513,13 @@ describe('SessionView composer typing', () => {
       }));
       expect(readProducerProps().composerFileScope).toMatchObject({ machineId: secondMachineId });
       expect(readModelDetail().props.discovery(settingsDefaults).selectedMachineId).toBe(secondMachineId);
-      expect(readProducerProps().statusBadges).toEqual(initial.statusBadges);
-      expect(readProducerProps().statusBadges).toBe(initial.statusBadges);
+      const nextBadges = readProducerProps().statusBadges;
+      expect(nextBadges).toEqual(initialBadges.map(badge => badge === initialCliBadge ? {
+        ...badge, label: 'sessionPages.info.cliNoticeTitle:Second Machine', icon: expect.any(Function),
+      } : badge));
+      for (const [index, badge] of initialBadges.entries()) {
+        if (badge !== initialCliBadge) expect(nextBadges?.[index]).toBe(badge);
+      }
 
       await renderer.act(async () => {
         publishSessionOwnerMetadata(({ modelSelectionIntentV1: _previousModel, ...metadata }) => ({ ...metadata, flavor: 'claude' }));
