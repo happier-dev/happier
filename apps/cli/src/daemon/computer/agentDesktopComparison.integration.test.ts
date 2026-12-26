@@ -1,3 +1,4 @@
+// Desktop release QA runs this file on Linux with HAPPIER_TEST_AGENT_DESKTOP_EXECUTABLE, HAPPIER_TEST_NATIVE_EXECUTABLE and HAPPIER_TEST_WINDOW_MANAGER_EXPECTED set for the comparison fixture.
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';

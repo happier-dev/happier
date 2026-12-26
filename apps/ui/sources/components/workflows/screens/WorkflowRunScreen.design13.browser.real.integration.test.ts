@@ -1,3 +1,4 @@
+// App design QA runs this file with a managed Chromium and RUN_DESIGN13_CAPTURE_DIR set to a writable capture directory.
 import { chromium, type Page } from 'playwright';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';

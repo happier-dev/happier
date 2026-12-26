@@ -1,3 +1,4 @@
+// Kimi integration release QA runs this file on Unix with HAPPIER_TEST_KIMI_BIN set to the official Kimi executable.
 import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { openFiniteConversationFixture } from '../../../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';

@@ -1,3 +1,4 @@
+// App performance maintainers run this file with HAPPIER_MEASURE_PLUGIN_UI_LOAD=1 to measure loading the synthetic Plugin UI artifact.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { webcrypto } from 'node:crypto';

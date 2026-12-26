@@ -1,3 +1,4 @@
+// Database release QA runs this file with HAPPIER_SQLITE_TEST_ARTIFACT_DIR pointing to capture inputs for the original OCI and a working Docker installation.
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';

@@ -1,3 +1,4 @@
+// CLI release QA runs this file with FX19_FLOX_PATH pointing to the installed Flox executable on a shell-capable test host.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

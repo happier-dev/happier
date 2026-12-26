@@ -1,3 +1,4 @@
+// Server performance maintainers run this file with HAPPIER_MEASURE_USAGE_WAL=1 using the disposable PostgreSQL DB contract runner.
 import { randomUUID } from 'node:crypto';
 import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { afterAll, expect, it } from 'vitest';

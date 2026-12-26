@@ -1,3 +1,4 @@
+// CLI release QA runs this file on Linux with HAPPIER_M11_FIXTURE_ROOT pointing to the disposable PKCS#11 and nginx fixture.
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createServer, type Server as HttpsServer } from 'node:https';

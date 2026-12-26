@@ -1,3 +1,4 @@
+// CLI performance maintainers run this file with HAPPIER_R230_PROFILE=1 to measure native transcript index reuse.
 import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

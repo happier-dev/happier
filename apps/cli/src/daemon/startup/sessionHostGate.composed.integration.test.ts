@@ -1,3 +1,4 @@
+// CLI release QA runs this file with HAPPIER_RUN_SESSION_HOST_GATE=1 and the HAPPIER_SESSION_HOST_GATE_* inputs for the selected runtime, install and versions.
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';

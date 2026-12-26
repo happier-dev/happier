@@ -1,3 +1,4 @@
+// Voice release QA runs this file with HAPPIER_PARAKEET_V3_REAL=1 and the compatible native inference runtime and model pack manifest.
 import { copyFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

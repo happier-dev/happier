@@ -1,3 +1,4 @@
+// CLI performance maintainers run this file with HAPPIER_PROJECTION_BENCHMARK=1 for the contribution projection or =handler for the runtime handler.
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { Session } from 'node:inspector/promises';
 import { mkdtemp, writeFile } from 'node:fs/promises';

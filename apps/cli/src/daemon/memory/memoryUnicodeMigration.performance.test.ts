@@ -1,3 +1,4 @@
+// CLI performance maintainers run this file with HAPPIER_RUN_MEMORY_MIGRATION_PERFORMANCE=1 to measure Unicode term rebuilding on generated rows.
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

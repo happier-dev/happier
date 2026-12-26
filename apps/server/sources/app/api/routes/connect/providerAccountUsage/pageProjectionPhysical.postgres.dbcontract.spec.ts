@@ -1,3 +1,4 @@
+// Server performance maintainers run this file with HAPPIER_MEASURE_USAGE_WAL=1 using the disposable PostgreSQL DB contract runner.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';

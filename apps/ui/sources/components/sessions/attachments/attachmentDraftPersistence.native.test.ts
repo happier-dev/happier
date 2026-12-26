@@ -1,3 +1,4 @@
+// App release QA runs this file with the native SecureStore SDK installed and HAPPIER_UI_TEST_NATIVE_PLATFORM set to ios or android.
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
 import { installQuickBase64Boundary } from '@/dev/testkit/mocks/quickBase64';

@@ -1,3 +1,4 @@
+// Server performance maintainers run this file with HAPPIER_PEP1_MEASURE=1 and HAPPIER_PEP1_MEASURE_OUTPUT set to a writable result path.
 import {
     admitAccountWritePolicy,
     AccountEncryptionMigrateAutomationsDirectiveSchema,

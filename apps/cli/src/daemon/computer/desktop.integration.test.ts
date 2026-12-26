@@ -1,3 +1,4 @@
+// Desktop release QA runs this file on Linux with HAPPIER_TEST_NATIVE_EXECUTABLE and HAPPIER_TEST_NATIVE_ACCESSIBILITY_FIXTURE set to the built binaries.
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { access, mkdtemp, rm, symlink } from 'node:fs/promises';

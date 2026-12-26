@@ -1,3 +1,4 @@
+// App design QA runs this file with a managed Chromium and OVERLAY_MOTION_CAPTURE_DIR set to a writable capture directory.
 /** @vitest-environment jsdom */
 import * as React from 'react';
 import { act } from 'react';

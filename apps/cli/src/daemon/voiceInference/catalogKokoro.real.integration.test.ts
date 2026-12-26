@@ -1,3 +1,4 @@
+// Voice release QA runs this file with the compatible native inference runtime and HAPPIER_F34_REAL_KOKORO=1 to fetch and exercise the published Kokoro model.
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';

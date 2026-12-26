@@ -1,3 +1,4 @@
+// OpenCode integration maintainers run this file with HAPPIER_MCP_REAL_VENDOR=1 and a native OpenCode CLI on PATH or in HAPPIER_MCP_OPENCODE_BIN.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';

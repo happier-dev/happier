@@ -1,3 +1,4 @@
+// Terminal integration maintainers run this file on Unix with the installed Agent Manager and tmux and HAPPIER_CLI_AGENT_MANAGER_INTEGRATION=1.
 import { access, mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

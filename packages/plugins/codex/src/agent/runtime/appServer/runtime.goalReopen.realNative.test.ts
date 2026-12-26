@@ -1,3 +1,4 @@
+// Codex integration release QA runs this file on Unix with HAPPIER_CODEX_NATIVE_TEST_BIN set to a native Codex CLI and with a disposable provider setup.
 import { admitTestExecSpawn, prepareTestNativeSocketDirectory } from './client.test-support';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';

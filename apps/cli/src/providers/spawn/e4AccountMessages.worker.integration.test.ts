@@ -1,3 +1,4 @@
+// CLI release QA runs this in the E4 development worker with HAPPIER_DEV_TARGET_EXECUTION=1, HAPPIER_E4_WORKER=1 and HAPPIER_E4_CLAUDE_BIN set to the absolute Claude binary.
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';

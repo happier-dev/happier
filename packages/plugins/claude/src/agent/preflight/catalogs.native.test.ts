@@ -1,3 +1,4 @@
+// Claude integration release QA runs this file with HAPPIER_TEST_NATIVE_CLAUDE_PATH set to the native Claude CLI.
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';

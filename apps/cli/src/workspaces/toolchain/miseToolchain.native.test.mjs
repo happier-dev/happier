@@ -1,3 +1,4 @@
+// CLI release QA runs this file with node --test and B3_NATIVE_MISE_PATH set to the checksum-verified Mise 2026.10.4 executable.
 import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

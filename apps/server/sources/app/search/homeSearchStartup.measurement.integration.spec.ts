@@ -1,3 +1,4 @@
+// Server performance maintainers run this file with HAPPIER_HOME_SEARCH_MEASURE=1 and HAPPIER_HOME_SEARCH_MEASURE_OUTPUT set to a writable result path.
 import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';

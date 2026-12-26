@@ -1,3 +1,4 @@
+// CLI release QA runs this file on a Linux worker with an alternate UID and HAPPIER_RUN_REAL_UID_INTEGRATION=1.
 import { execFileSync } from 'node:child_process';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';

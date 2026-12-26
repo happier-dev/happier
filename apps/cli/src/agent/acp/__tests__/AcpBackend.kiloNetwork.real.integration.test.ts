@@ -1,3 +1,4 @@
+// Kilo integration release QA runs this file with HAPPIER_TEST_KILO_EXECUTABLE set to the official Kilo executable.
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';

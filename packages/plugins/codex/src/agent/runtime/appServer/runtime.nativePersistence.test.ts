@@ -1,3 +1,4 @@
+// Codex integration release QA runs this file on Unix with HAPPIER_CODEX_NATIVE_TEST_BIN set to the native Codex CLI.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';

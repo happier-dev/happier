@@ -1,3 +1,4 @@
+// Terminal release QA runs this file with HAPPIER_LINUX_SCOPE_LIVE_TEST=1 on a Linux fixture worker with a working user systemd session.
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

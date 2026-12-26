@@ -1,3 +1,4 @@
+// CLI release QA runs this file with node --test on native Windows to exercise file replacement on the real filesystem.
 // Run with native Windows Node (not WSL Node), beside the current writer source.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

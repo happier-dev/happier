@@ -1,3 +1,4 @@
+// Devin release QA runs this file with a disposable Devin login, HAPPIER_E2E_PROVIDER_DEVIN=1 and the Devin executable on PATH or in HAPPIER_E2E_PROVIDER_DEVIN_BIN.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';

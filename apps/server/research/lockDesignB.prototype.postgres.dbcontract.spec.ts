@@ -1,3 +1,4 @@
+// Server maintainers run this research file with the disposable PostgreSQL DB contract runner to compare candidate lock designs.
 // Research only: candidate falsification and synthetic critical-section comparison.
 // No production owner is replaced; run only with the disposable Docker DB runner.
 import { randomUUID } from 'node:crypto';

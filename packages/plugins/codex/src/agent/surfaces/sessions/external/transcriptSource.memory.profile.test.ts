@@ -1,3 +1,4 @@
+// Codex integration maintainers run this file in a fresh Vitest process with CODEX_TRANSCRIPT_MEMORY_PROFILE set to replay, append or steady-append to measure the synthetic rollout.
 import { appendFile, mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

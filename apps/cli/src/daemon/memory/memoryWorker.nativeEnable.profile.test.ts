@@ -1,3 +1,4 @@
+// CLI performance maintainers run this file with HAPPIER_R175_PROFILE set for the selected native memory workload.
 import { mkdir, mkdtemp, open, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Session } from 'node:inspector/promises';

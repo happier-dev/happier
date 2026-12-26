@@ -1,3 +1,4 @@
+// CLI performance maintainers run this file with HAPPIER_RUN_DAEMON_DATABASE_WORKLOAD=1 to measure background indexing against generated data.
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

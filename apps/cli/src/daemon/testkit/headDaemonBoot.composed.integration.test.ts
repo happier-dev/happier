@@ -1,3 +1,4 @@
+// CLI release QA runs this file with HAPPIER_HEAD_DAEMON_ENTRY pointing at the captured CLI entry and with its matching runtime variables.
 import { join } from 'node:path';
 import { it } from 'vitest';
 import { startInstalledDaemonFixture } from './installedDaemon.composed.testkit';

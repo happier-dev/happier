@@ -1,3 +1,4 @@
+// CLI performance maintainers run this file with HAPPIER_RUN_PROTOCOL_SCHEMA_BENCHMARK=1 to measure protocol schema processing.
 import { describe, expect, it } from 'vitest';
 
 import {

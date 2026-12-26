@@ -1,3 +1,4 @@
+// Terminal release QA runs this file with HAPPIER_TERMINAL_REAL_PTY_RPC_QA=1 on a host with a working native PTY.
 import { Buffer } from 'node:buffer';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

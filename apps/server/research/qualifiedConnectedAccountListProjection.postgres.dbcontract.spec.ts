@@ -1,3 +1,4 @@
+// Server maintainers run this research file with the disposable PostgreSQL DB contract runner to collect projection measurements.
 import { randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';

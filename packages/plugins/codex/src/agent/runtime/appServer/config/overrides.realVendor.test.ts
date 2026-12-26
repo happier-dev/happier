@@ -1,3 +1,4 @@
+// Codex integration maintainers run this file with HAPPIER_MCP_REAL_VENDOR=1 and a native Codex CLI on PATH or in HAPPIER_MCP_CODEX_BIN.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';

@@ -1,3 +1,4 @@
+// Kimi integration release QA runs this file on Unix with HAPPIER_TEST_KIMI_BIN set to the official Kimi executable.
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { access, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
