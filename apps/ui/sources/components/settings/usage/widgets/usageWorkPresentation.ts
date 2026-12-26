@@ -644,7 +644,8 @@ export function summarizeUsageWork(
     if (basis.metric === 'cost' && amount === null) missingMoneyCount += 1;
     const projectKey = displayProjectKey(contribution.projectKey);
     const state = row.reason === 'allocated' && row.outcome ? readUsageWorkPullRequestState(row.outcome.pullRequest) : null;
-    const flowKey = JSON.stringify([contribution.agentId, projectKey, state]);
+    const projectPart = projectKey === null ? 'n' : `s${projectKey.length}:${projectKey}`;
+    const flowKey = `${contribution.agentId.length}:${contribution.agentId}|${projectPart}|${state ?? ''}`;
     const flow = flowRows.get(flowKey) ?? { agentId: contribution.agentId, projectKey, state, amount: newAmount(), missingCount: 0 };
     accumulate(flow.amount, admittedCosts ? { contribution: { ...contribution, cost: admittedCosts[index]! } } : row, basis, false, admittedSelection);
     if (amount === null) flow.missingCount += 1;

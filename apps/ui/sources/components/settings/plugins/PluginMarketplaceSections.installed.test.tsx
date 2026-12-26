@@ -12,6 +12,7 @@ import type { PluginsCollectionState } from './model/pluginsCollectionState';
 import type { PluginSettingsScreenState } from './model/usePluginSettingsScreenState';
 
 installSettingsViewCommonModuleMocks();
+vi.mock('expo-image', () => ({ Image: 'ExpoImage' }));
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
 const { InstalledPluginsSection } = await import('./PluginMarketplaceSections');
 
@@ -137,12 +138,14 @@ describe('Installed plugins collection', () => {
         });
         try {
             const flat = await renderInstalled({ collectionState: 'ready', plugins });
-            const sources = plugins.map(entry => {
-                const row = flat.findByTestId(`settings.plugins.marketplace.installed.${entry.pluginId}:card`)!;
-                const images = row.findAll(node => (node.type as unknown) === 'Image');
+            const artwork = (screen: typeof flat, entry: InstalledPluginEntry): unknown => {
+                const row = screen.findByTestId(`settings.plugins.marketplace.installed.${entry.pluginId}:card`)!;
+                const images = row.findAll(node => (node.type as unknown) === 'img' || (node.type as unknown) === 'ExpoImage');
                 expect(images).toHaveLength(1);
-                return images[0]!.props.source;
-            });
+                const image = images[0]!;
+                return image.props.src ?? image.props.source;
+            };
+            const sources = await vi.waitFor(() => plugins.map(entry => artwork(flat, entry)));
             await flat.unmount();
             const grouped = await renderInstalled({ collectionState: 'ready', plugins,
                 projectionByPluginId: Object.fromEntries(plugins.map((entry, index) => [entry.pluginId, {
@@ -153,12 +156,11 @@ describe('Installed plugins collection', () => {
                     }),
                 }])),
             });
-            for (const [index, entry] of plugins.entries()) {
-                const row = grouped.findByTestId(`settings.plugins.marketplace.installed.${entry.pluginId}:card`)!;
-                const images = row.findAll(node => (node.type as unknown) === 'Image');
-                expect(images).toHaveLength(1);
-                expect(images[0]!.props.source).toBe(sources[index]);
-            }
+            await vi.waitFor(() => {
+                for (const [index, entry] of plugins.entries()) {
+                    expect(artwork(grouped, entry)).toBe(sources[index]);
+                }
+            });
         } finally {
             active.dispose();
         }

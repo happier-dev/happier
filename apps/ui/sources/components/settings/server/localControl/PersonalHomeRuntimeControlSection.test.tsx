@@ -27,6 +27,21 @@ const modalMockRef = vi.hoisted(() => ({
     > | null,
 }));
 
+vi.doMock('@/text', async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const { personalHomeSettingsTranslations } = await import('@/text/translations/personalHomeSettingsTranslations');
+    return createTextModuleMock({
+        translate: (key, params) => {
+            const prefix = 'personalHome.settings.';
+            if (!key.startsWith(prefix)) return key;
+            const setting = key.slice(prefix.length) as keyof typeof personalHomeSettingsTranslations.en;
+            const value: unknown = personalHomeSettingsTranslations.en[setting];
+            if (typeof value === 'function') return (value as (params: unknown) => string)(params);
+            return value ?? key;
+        },
+    });
+});
+
 installMachinesSettingsCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -35,20 +50,6 @@ installMachinesSettingsCommonModuleMocks({
             Platform: {
                 OS: 'web',
                 select: (options: Record<string, unknown>) => options?.web ?? options?.default,
-            },
-        });
-    },
-    text: async () => {
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        const { personalHomeSettingsTranslations } = await import('@/text/translations/personalHomeSettingsTranslations');
-        return createTextModuleMock({
-            translate: (key, params) => {
-                const prefix = 'personalHome.settings.';
-                if (!key.startsWith(prefix)) return key;
-                const setting = key.slice(prefix.length) as keyof typeof personalHomeSettingsTranslations.en;
-                const value: unknown = personalHomeSettingsTranslations.en[setting];
-                if (typeof value === 'function') return (value as (params: unknown) => string)(params);
-                return value ?? key;
             },
         });
     },

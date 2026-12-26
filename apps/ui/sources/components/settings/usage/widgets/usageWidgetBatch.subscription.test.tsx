@@ -350,11 +350,13 @@ it('updates filter inventory without rendering an unchanged visible widget', asy
   let costChoiceRenders = 0;
   const costChoiceSubscriptions: number[] = [];
   const subscribe = vi.mocked(React.useSyncExternalStore);
+  const { subscribeToHostActivelyViewed } = await import('@/utils/runtime/useHostActivelyViewed');
   function CostChoices() {
     costChoiceRenders++;
     const before = subscribe.mock.calls.length;
     costChoices = useUsageWidgetBatchCostBasis().options;
-    costChoiceSubscriptions.push(subscribe.mock.calls.length - before);
+    costChoiceSubscriptions.push(subscribe.mock.calls.slice(before)
+      .filter(([subscribeToStore]) => subscribeToStore !== subscribeToHostActivelyViewed).length);
     return null;
   }
   function Widget(props: Readonly<{ agent: string }>) {

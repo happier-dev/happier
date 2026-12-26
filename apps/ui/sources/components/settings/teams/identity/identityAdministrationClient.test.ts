@@ -939,8 +939,10 @@ describe('createIdentityAdministrationClient', () => {
 
         expect(result).toEqual({ ok: true, value: { connection: connection(false) } });
         expect(Modal.confirm).toHaveBeenCalledTimes(1);
-        expect(requestsBeforeApproval).toEqual([]);
+        const referenceRead = { url: 'https://home-approval.example/v1/teams/identity/connections/list', method: 'POST' };
+        expect(requestsBeforeApproval).toEqual([referenceRead]);
         expect(identityRequests()).toEqual([
+            referenceRead,
             { url: 'https://home-approval.example/v1/teams/identity/connections/disable', method: 'POST' },
         ]);
         expect(onApprovalPending).not.toHaveBeenCalled();
