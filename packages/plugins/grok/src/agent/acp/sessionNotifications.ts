@@ -59,9 +59,21 @@ function asRecord(value: unknown): JsonObject | null {
     : null;
 }
 
-export function readGrokBackgroundReplyId(notification: unknown): string | null {
-  const promptId = asRecord(asRecord(notification)?._meta)?.promptId;
+function grokBackgroundReplyId(promptId: unknown): string | null {
   return typeof promptId === 'string' && /^task-completed-\d+$/u.test(promptId) ? promptId : null;
+}
+
+export function readGrokBackgroundReplyId(notification: unknown): string | null {
+  return grokBackgroundReplyId(asRecord(asRecord(notification)?._meta)?.promptId);
+}
+
+export function projectGrokBackgroundReplyCompletion(notification: unknown) {
+  const envelope = asRecord(notification);
+  const update = asRecord(envelope?.update);
+  if (update?.sessionUpdate !== 'turn_completed') return null;
+  const providerSessionId = string(envelope?.sessionId);
+  const messageId = grokBackgroundReplyId(update.prompt_id);
+  return providerSessionId && messageId ? { providerSessionId, messageId } : null;
 }
 
 function string(value: unknown): string | null {

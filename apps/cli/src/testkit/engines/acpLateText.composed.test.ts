@@ -1,16 +1,24 @@
 import { expect, it, vi } from 'vitest';
+import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { withGrokEngine } from './acp';
-import { openSession } from './host';
+import { openSession, startRun, withRuntimeObserver } from './host';
+
+const completeBackgroundReply = (promptId: string, sessionId = '$conversation') => ({
+  method: '_x.ai/session_notification',
+  params: { sessionId, update: { sessionUpdate: 'turn_completed', prompt_id: promptId, stop_reason: 'end_turn',
+    usage: { inputTokens: 34928, outputTokens: 219, cachedReadTokens: 34688, cacheCreationTokens: 0 }, elapsed_ms: 4520 } },
+});
+
+const chunk = (promptId: string, text: string, sessionId = '$conversation') => ({ method: 'session/update', params: {
+  sessionId, _meta: { promptId, turnStartMs: 1000 },
+  update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+} });
 
 it('shows Grok background replies independently of foreground answers in the Session', () => withGrokEngine(async engine => {
   const conversation = await openSession(engine, 'Start background work');
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
-    const chunk = (promptId: string, text: string, sessionId = '$conversation') => ({ method: 'session/update', params: {
-      sessionId, _meta: { promptId, turnStartMs: 1 },
-      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
-    } });
     // Recorded Grok ACP frames: the original RPC ends ahead of the task-completed reply.
     await engine.vendor.replay!([
       chunk('prompt:p1:original', 'Work started'),
@@ -22,12 +30,18 @@ it('shows Grok background replies independently of foreground answers in the Ses
     await vi.waitFor(() => {
       expect(conversation.shown().includes('Background work finished')).toBe(true);
     }, { timeout: 5_000 });
+    const reportStates = () => conversation.readTranscriptSources().rows
+      .filter(row => row.role === 'agent' && row.content.some(content => content.type === 'text' && content.text === 'Background work finished'))
+      .map(row => row.meta?.happierStreamSegmentV1?.segmentState);
+    expect(reportStates().at(-1)).toBe('streaming');
     await conversation.send('Next question');
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
     await engine.vendor.replay!([
       chunk('prompt:p2:next', 'The next '),
       chunk('task-completed-3', 'Another task finished'),
       chunk('task-completed-4', 'Foreign conversation text', 'another-conversation'),
+      completeBackgroundReply('task-completed-3', 'another-conversation'),
+      completeBackgroundReply('task-completed-2'),
       chunk('prompt:p2:next', 'answer'),
       { id: '$prompt', result: { stopReason: 'end_turn' } },
     ]);
@@ -37,5 +51,30 @@ it('shows Grok background replies independently of foreground answers in the Ses
       expect(conversation.shown().includes('Another task finished')).toBe(true);
     }, { timeout: 5_000 });
     expect(conversation.shown()).not.toContain('Foreign conversation text');
+    await vi.waitFor(() => expect(reportStates().at(-1)).toBe('complete'));
+    const otherReport = conversation.readTranscriptSources().rows.find(row => row.role === 'agent'
+      && row.content.some(content => content.type === 'text' && content.text === 'Another task finished'));
+    expect(otherReport?.meta?.happierStreamSegmentV1?.segmentState).toBe('streaming');
   } finally { await conversation.dispose(); }
+}));
+
+it('receives the finished Grok background reply without adding it to the kept Run answer', () => withGrokEngine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  const run = await startRun(withRuntimeObserver(engine, event => { events.push(event); }), 'Start background work');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!([
+      chunk('prompt:p1:original', 'Work started'),
+      { id: '$prompt', result: { stopReason: 'end_turn' } },
+      chunk('task-completed-2', 'The'),
+      chunk('task-completed-2', ' background'),
+      completeBackgroundReply('task-completed-2'),
+    ]);
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    expect(run.shown()).toContain('Work started');
+    expect(run.shown()).not.toContain('The background');
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      kind: 'transcript-message-committed', messageId: 'task-completed-2', text: 'The background',
+    })));
+  } finally { await run.dispose(); }
 }));

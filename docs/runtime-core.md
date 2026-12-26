@@ -6531,6 +6531,14 @@ Antigravity classifies a quota `refusal` in `projectOutputDiagnostic`, which
 receives the stop reason and assistant output together. The quota warning can
 supply a reset time even when the Agent has no local error record.
 
+### Native ACP background replies (0.3 development)
+
+Grok names background reply chunks by native prompt ID. The optional
+`sessionUpdates.backgroundReplyCompletion` decoder identifies the matching end
+notification. The ACP host commits the streamed text for that Session and reply
+ID, using the existing transcript event and row format. The foreground prompt
+and Run answer keep their own lifecycle.
+
 ## Rules for changes
 
 - Extend the owning host path and migrate its callers together. Do not add another Agent registry, lifecycle loop, prompt queue, permission owner, thinking flag or whole-metadata state writer.

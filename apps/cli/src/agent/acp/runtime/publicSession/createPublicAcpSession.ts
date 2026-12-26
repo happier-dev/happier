@@ -549,10 +549,15 @@ function validateProjectedModelState(value: AgentAcpModelState): SessionModelSta
   return normalized;
 }
 
+type BackgroundReplyCompletion = NonNullable<ReturnType<NonNullable<
+  NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>['backgroundReplyCompletion']
+>['project']>>;
+
 function createExtensionRegistrations(
   options: AgentAcpRuntimeOptions,
   dispatchNotification: (notification: () => void | Promise<void>) => void | Promise<void>,
   observeNativeChild: AcpBackend['observeNativeChild'],
+  completeBackgroundReply: (evidence: BackgroundReplyCompletion) => void,
 ): ReadonlyArray<AcpExtensionRegistration> {
   const registrations: AcpExtensionRegistration[] = [];
   for (const [method, handler] of Object.entries(options.extensions?.requests ?? {})) {
@@ -566,7 +571,8 @@ function createExtensionRegistrations(
   const notifications = options.extensions?.notifications ?? {};
   const childLifecycle = options.definition?.sessionUpdates?.childLifecycle;
   const childMethods = new Set(childLifecycle?.methods);
-  for (const method of new Set([...Object.keys(notifications), ...childMethods])) {
+  const backgroundReply = options.definition?.sessionUpdates?.backgroundReplyCompletion;
+  for (const method of new Set([...Object.keys(notifications), ...childMethods, ...(backgroundReply?.methods ?? [])])) {
     assertExtensionMethod(method);
     registrations.push(defineAcpExtensionNotification({
       method,
@@ -574,6 +580,8 @@ function createExtensionRegistrations(
       handler: (params, context) => dispatchNotification(() => {
         const evidence = childMethods.has(method) ? childLifecycle?.project(params) : null;
         if (evidence) observeNativeChild(evidence);
+        const completion = backgroundReply?.methods.includes(method) ? backgroundReply.project(params) : null;
+        if (completion) completeBackgroundReply(completion);
         return notifications[method]?.(params, context);
       }),
     }));
@@ -889,7 +897,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     extensionNotificationGateState = 'discarded';
     pendingExtensionNotifications.length = 0;
   };
-  const extensions = createExtensionRegistrations(options, dispatchExtensionNotification, evidence => backend.observeNativeChild(evidence));
+  const extensions = createExtensionRegistrations(options, dispatchExtensionNotification,
+    evidence => backend.observeNativeChild(evidence), evidence => publishBackgroundReplyCompletion(evidence));
   const transportHandler = options.definition
     ? createAcpTransportHandlerFromDefinition({
         backendId: dependencies.agentId,
@@ -1172,6 +1181,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     return decision.prompt;
   };
   let backendMessageProjectionTail: Promise<void> = Promise.resolve();
+  const backgroundReplyText = sessionUpdates?.backgroundReplyCompletion ? new Map<string, string>() : null;
+  function publishBackgroundReplyCompletion(evidence: BackgroundReplyCompletion): void {
+    if (evidence.providerSessionId !== providerSessionId) return;
+    backendMessageProjectionTail = backendMessageProjectionTail.then(() => {
+      const { messageId } = evidence;
+      const text = backgroundReplyText?.get(messageId);
+      if (text === undefined) return;
+      backgroundReplyText?.delete(messageId);
+      publish({ kind: 'transcript-message-committed', messageId, role: 'assistant', text });
+    });
+  }
   const isSidechainImportCurrent = () => !disposed && !runtimeEnded && !dependencies.signal.aborted && dependencies.isCurrent();
   const trackSidechainImport = (work: Promise<void> | null, onSettled?: () => void): void => {
     if (!work) return;
@@ -1930,9 +1950,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     if (disposed || runtimeEnded) return;
     if (message.type === 'model-output' && message.sessionScoped) {
       backendMessageProjectionTail = backendMessageProjectionTail.then(() => {
-        if (message.textDelta) publish({
-          kind: 'message-delta', channel: 'assistant', text: message.textDelta, messageId: message.messageId,
-        }, message);
+        const { textDelta, messageId } = message;
+        if (textDelta) {
+          if (backgroundReplyText && messageId) {
+            backgroundReplyText.set(messageId, (backgroundReplyText.get(messageId) ?? '') + textDelta);
+          }
+          publish({ kind: 'message-delta', channel: 'assistant', text: textDelta, messageId }, message);
+        }
         pendingHolderMessageProjections.get(message)?.onCommitted();
       });
       return;
