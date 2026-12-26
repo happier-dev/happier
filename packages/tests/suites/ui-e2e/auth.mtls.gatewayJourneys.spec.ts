@@ -425,13 +425,21 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
     operatorDiagnostics = collectBrowserDiagnostics({ page, metadataOnly: true });
     await operatorCheckpoint('restore the Plain owner through the protected Home', () =>
       restoreFixtureAccountThroughBrowser(page, operator, accountId, navigationTimeout));
+    const providersRail = page.getByTestId('home-console-rail:sign-in-providers');
+    const consoleMenu = page.getByTestId('home-console-menu.trigger');
+    const visibleConsole = providersRail.or(consoleMenu).filter({ visible: true }).first();
+    const openSignInProviders = async () => {
+      if (await consoleMenu.isVisible()) {
+        await consoleMenu.click();
+        await page.getByTestId('home-console-menu:sign-in-providers').click();
+      } else {
+        await providersRail.click();
+      }
+    };
     const adminPath = await operatorCheckpoint('open Sign-in providers as the Home owner', async () => {
       await requireSavedBrowserHomeId(page, endpoint);
       const homeId = await resolveCanonicalServerIdForUi(home.baseUrl);
       const ownerHome = page.getByTestId(`home-admin-home:${homeId}`);
-      const providersRail = page.getByTestId('home-console-rail:sign-in-providers');
-      const consoleMenu = page.getByTestId('home-console-menu.trigger');
-      const visibleConsole = providersRail.or(consoleMenu).filter({ visible: true }).first();
       await open(page, '/settings/home?entry=settings');
       await expect(ownerHome.or(visibleConsole).filter({ visible: true }).first(),
         'the signed-in owner can choose the protected Home or enter its console').toBeVisible({ timeout: navigationTimeout });
@@ -439,12 +447,7 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
       await expect(visibleConsole).toBeVisible({ timeout: navigationTimeout });
       const path = new URL(page.url()).pathname;
       expect(path).toBe(`/settings/home/${encodeURIComponent(homeId)}`);
-      if (await consoleMenu.isVisible()) {
-        await consoleMenu.click();
-        await page.getByTestId('home-console-menu:sign-in-providers').click();
-      } else {
-        await providersRail.click();
-      }
+      await openSignInProviders();
       return path;
     });
     const providersPath = `${adminPath}/sign-in-providers`;
@@ -603,7 +606,7 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
       await fresh.close();
     }
 
-    await open(page, providersPath);
+    await openSignInProviders();
     await certificateHeader.click();
     const newAccounts = page.getByTestId(`${certificateId}.section:newAccounts.header`);
     await newAccounts.click();
