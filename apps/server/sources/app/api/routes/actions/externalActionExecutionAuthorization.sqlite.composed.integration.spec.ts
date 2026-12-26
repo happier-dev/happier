@@ -11374,9 +11374,14 @@ describe("external Action execution authorization", () => {
             expect(await verify('POST', quotaBatchPath, { queries: [selectedSessionQuota] })).toBeNull();
             expect(await verify('POST', quotaBatchPath, { queries: [{ teamQuotaForSession: { ...selectedSessionQuota.teamQuotaForSession,
                 initiatorMachineId: 'other' } }] }, 'connectedServices.quota.get')).toBeNull();
-            const accountingBody = { queries: Array.from({ length: 51 }, (_, index) => ({
+            const accountingQueries = Array.from({ length: 51 }, (_, index) => ({
                 dateRange: { startMs: 10, endMs: 20 + index }, includeSeries: false,
-            })), includeContributions: true };
+            }));
+            const accountingBody = {
+                queries: accountingQueries, includeContributions: false,
+                contributionQueries: accountingQueries.slice(0, 1),
+                sessionQueries: accountingQueries.slice(1, 2),
+            };
             expect(await verify('POST', '/v2/usage/query', accountingBody.queries[0])).not.toBeNull();
             expect(await verify('POST', accountingPath, accountingBody)).toMatchObject({ effectActionId: actionId });
             expect(await verify('GET', accountingPath, accountingBody)).toBeNull();
