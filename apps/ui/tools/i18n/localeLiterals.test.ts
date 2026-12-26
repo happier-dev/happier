@@ -8,6 +8,7 @@ import ts from 'typescript';
 import { SUPPORTED_LANGUAGE_CODES } from '../../sources/text/_all';
 import { en } from '../../sources/text/translations/en';
 import { fr } from '../../sources/text/translations/fr';
+import * as frenchFeatures from '../../sources/text/translations/features/fr';
 
 import { applyTranslations, extractLiterals, findRoundTripMismatches, isDoNotTranslate } from './localeLiterals';
 import { addLocaleBlock, findSatelliteReferences, replaceLocaleBlock } from './satelliteModules';
@@ -158,16 +159,24 @@ describe('satellite translation modules', () => {
         expect(references.length).toBeGreaterThan(0);
 
         for (const reference of references) {
-            const modulePath = join(TRANSLATIONS_DIR, `${reference.module}.ts`);
-            // Extension consts declared inside the locale file itself have no module of their own.
-            try {
-                readFileSync(modulePath, 'utf8');
-            } catch {
-                continue;
+            const name = reference.module;
+            const feature = (frenchFeatures as Readonly<Record<string, unknown>>)[name];
+            let bundle: unknown;
+            if (feature && typeof feature === 'object' && name in feature) {
+                // Locale-owned satellite modules retain the original bundle inside the feature export.
+                bundle = (feature as Readonly<Record<string, unknown>>)[name];
+            } else {
+                const modulePath = join(TRANSLATIONS_DIR, `${name}.ts`);
+                // Extension consts declared inside the locale file itself have no module of their own.
+                try {
+                    readFileSync(modulePath, 'utf8');
+                } catch {
+                    continue;
+                }
+                const translations: Record<string, unknown> = await import(modulePath);
+                bundle = translations[name];
             }
-            const translations: Record<string, unknown> = await import(modulePath);
-            expect(translations[reference.module], reference.module).toHaveProperty('fr');
-            const bundle = translations[reference.module];
+            expect(bundle, name).toHaveProperty('fr');
             expect(containsTranslatableCopy(
                 bundle && typeof bundle === 'object' && 'fr' in bundle ? bundle.fr : undefined,
             ), reference.module).toBe(true);

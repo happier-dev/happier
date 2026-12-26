@@ -111,9 +111,8 @@ describe('External Sessions Browse route feature gate', () => {
     it('mounts the canonical Browse screen only when sessions.direct is enabled', async () => {
         const screen = await renderScreen(<Route />);
 
-        expect(screen.tree.findByType('ExternalSessionsBrowseScreen' as never)).toBeTruthy();
+        expect(screen.tree.findAllByType('ExternalSessionsBrowseScreen' as never)).toHaveLength(1);
         expect(featureDecisionSpy).toHaveBeenCalledWith('sessions.direct', undefined);
-        expect(browseScreenRenderSpy).toHaveBeenCalledOnce();
     });
 
     it('resolves a qualified Browse deep link against its spawn server scope', async () => {

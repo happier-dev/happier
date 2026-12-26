@@ -265,7 +265,7 @@ describe('MultiTextInput native composer boundary', () => {
             view.props.onComposerDecorationPress({ nativeEvent: { url: 'javascript:alert(1)' } });
         });
         expect(onOpen).toHaveBeenCalledOnce();
-        expect(openUrl.mock.calls).toEqual([['https://example.test/context']]);
+        await vi.waitFor(() => expect(openUrl.mock.calls).toEqual([['https://example.test/context']]));
     });
 
     it('restores the typed binding on native undo after the parent drops a deleted reference', async () => {
