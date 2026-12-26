@@ -1548,8 +1548,15 @@ describe('classifyPluginAuthorDaemonBuild', () => {
         dependencies: { '@happier-dev/plugin-sdk': '0.0.0' },
       }));
       await mkdir(join(root, 'node_modules/@happier-dev'), { recursive: true });
-      await symlink(resolve(REPO_ROOT, 'packages/plugin-sdk'), join(root, 'node_modules/@happier-dev/plugin-sdk'), 'junction');
-      expect(resolvePluginUiBuildBin(root)).toBe(await realpath(resolve(REPO_ROOT, 'packages/plugin-sdk/dist/ui/build/bin.js')));
+      // The real manifest with its own entrypoint file, so the case doesn't need a built SDK.
+      const sdkRoot = join(root, 'linked-sdk');
+      const manifest = await readFile(resolve(REPO_ROOT, 'packages/plugin-sdk/package.json'), 'utf8');
+      const bin = resolve(sdkRoot, JSON.parse(manifest).bin['happier-plugin-build-ui']);
+      await mkdir(dirname(bin), { recursive: true });
+      await writeFile(join(sdkRoot, 'package.json'), manifest);
+      await writeFile(bin, '');
+      await symlink(sdkRoot, join(root, 'node_modules/@happier-dev/plugin-sdk'), 'junction');
+      expect(resolvePluginUiBuildBin(root)).toBe(await realpath(bin));
     } finally {
       await rm(root, { recursive: true, force: true });
     }
