@@ -180,7 +180,7 @@ export function createFilesystemEffectAdmission(params: Readonly<{
         ...(params.resolveHostIdentity ? { hostCustodianAccountId: host?.custodianAccountId ?? null,
           ...(host ? { hostExecutionTarget: { machineId: host.machineId, installationId: host.installationId } } : {}) } : {}) });
       return { identity, dispose, get canExecuteWorkspaceOnDaemon() {
-        return policy.canExecuteRequesterWorkspaceOnDaemonForHost(identity, params.readAgentIsolation);
+        return policy.canReadRequesterCheckoutOnDaemonForHost(identity, params.readAgentIsolation);
       } };
     } catch (error) {
       await closeFilesystemEffectAfterResult(dispose, input.rpcContext?.transportRequestId ?? input.actionContext?.actionRequestId);

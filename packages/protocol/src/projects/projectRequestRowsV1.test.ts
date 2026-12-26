@@ -169,7 +169,8 @@ describe('an encrypted guest\'s folders on another person\'s computer', () => {
     expect(await addWorkflowFileConsentV1(start, rows, async () => { throw new Error('offline'); })).toBe(rows);
   });
 
-  it.each(['projects.prepare', 'projects.script.run', 'projects.compute.exec', 'workflow.run.start'])('goes along with %s', actionId => {
+  it.each(['projects.prepare', 'projects.script.run', 'projects.compute.exec', 'workflow.run.start', 'deployments.deploy',
+    'deployments.promote'])('goes along with %s', actionId => {
     expect(readsProjectRequestRowsV1(actionId, {})).toBe(true);
   });
 

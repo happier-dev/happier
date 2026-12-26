@@ -354,13 +354,15 @@ it.each([
     { actorAccountId: 'owner', session: false, enabled: true, direct: true },
     { actorAccountId: 'owner', session: true, enabled: false, direct: true },
     { actorAccountId: 'owner', session: true, enabled: true, direct: false },
-    { actorAccountId: 'use-grantee', session: false, enabled: false, direct: false },
+    { actorAccountId: 'use-grantee', session: false, enabled: false, direct: true },
+    { actorAccountId: 'use-grantee', session: false, enabled: true, direct: false },
     // The registry of a deployment platform selects the requester without a filesystem admission.
     { actorAccountId: 'owner', session: false, enabled: true, direct: true, platform: true },
     { actorAccountId: 'owner', session: true, enabled: false, direct: true, platform: true },
     { actorAccountId: 'owner', session: true, enabled: true, direct: false, platform: true },
-    { actorAccountId: 'use-grantee', session: false, enabled: false, direct: false, platform: true },
-    { actorAccountId: 'use-grantee', session: true, enabled: false, direct: false, platform: true },
+    { actorAccountId: 'use-grantee', session: false, enabled: false, direct: true, platform: true },
+    { actorAccountId: 'use-grantee', session: true, enabled: false, direct: true, platform: true },
+    { actorAccountId: 'use-grantee', session: false, enabled: true, direct: false, platform: true },
 ])('acquires requester workspace only for admitted direct placement ($actorAccountId, session=$session, isolation=$enabled, platform=$platform)', async ({ actorAccountId, session, enabled, direct, platform }) => {
     const runtime = await mountReviewedCheckoutGit();
     onTestFinished(() => runtime.dispose());

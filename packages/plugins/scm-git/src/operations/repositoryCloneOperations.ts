@@ -325,7 +325,8 @@ async function describeCloneTargets(input: Readonly<{
             ? 'https' : input.request.protocol, registeredProvider);
         if (!selected.ok) return selected;
         // Someone with no account for this host reads a repository the provider saw as public through the
-        // host relay, without any sign-in. An account they chose, or one that can't be read, never gets here.
+        // host relay, without any sign-in. That also covers an encrypted
+        // Account, whose saved Git accounts can't be opened on somebody else's computer. A chosen account never gets here.
         const withoutSignIn = requesterAccountOnly && selected.target.protocol === 'https'
             && input.request.authentication !== 'connected_account' && description.auth?.profileKind === 'no_auth';
         const requiresBoundAccount = (requesterAccountOnly && !withoutSignIn) || input.request.authentication === 'connected_account'

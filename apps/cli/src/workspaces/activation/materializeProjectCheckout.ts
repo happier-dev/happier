@@ -10,6 +10,7 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { readScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { OpenProjectResultV1, WorkspaceActivationRequestV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { isScmRequesterAccountWithheld } from '@/scm/accountScope';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import type { ScmRepositoryCloneAccountSelection } from '@/scm/rpc/repositoryProvisioningDispatch';
 import type { WorkspaceSyncHandoffAdapter, PrepareWorkspaceSyncHandoffInput } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
@@ -52,6 +53,8 @@ export type MaterializeProjectCheckoutInput = Readonly<{
     context?: RpcHandlerContext;
   }>;
 }>;
+
+const ENCRYPTED_REQUESTER_CLONE_REFUSAL = 'Your Account is encrypted, so your Git account can’t be used on someone else’s computer. Use a computer of your own, or ask its owner to open this repository there.';
 
 function refused(code: string, message = code,
   details?: Pick<Extract<OpenProjectResultV1, { kind: 'refused' }>, 'retryNotBeforeMs' | 'remediation' | 'failureCause'> & Readonly<{ destinationPath?: string }>): never {
@@ -146,7 +149,10 @@ export async function materializeProjectCheckout(input: MaterializeProjectChecko
       return refused(clone.errorCode ?? 'checkout_failed', clone.error,
         { ...(clone.destinationPath ? { destinationPath: clone.destinationPath } : {}),
           ...(failureCause ? { failureCause } : {}),
-          ...(clone.remediation ? { remediation: clone.remediation } : {}),
+          // Connecting an account doesn't help somebody whose account can't be read on this computer.
+          ...(clone.errorCode === 'REMOTE_AUTH_REQUIRED' && isScmRequesterAccountWithheld()
+            ? { remediation: { kind: 'auth_required' as const, label: ENCRYPTED_REQUESTER_CLONE_REFUSAL } }
+            : clone.remediation ? { remediation: clone.remediation } : {}),
           ...(clone.errorCode === 'REMOTE_RATE_LIMITED' ? { retryNotBeforeMs: clone.retryNotBeforeMs } : {}) });
     }
     input.onEffectsIssued?.();

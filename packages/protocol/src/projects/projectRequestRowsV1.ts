@@ -12,6 +12,7 @@ import { enrichWorkspaceRefV1, projectWorkspaceRefV1, resolveWorkspaceProjectKey
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import { createWorkspaceExecutionConfigClientV1, type WorkspaceExecutionSettingsReadResultV1 } from '../workspaces/workspaceExecutionConfigClientV1.js';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../workspaces/workspaceSyncTopology.js';
+import { isDeploymentRolloutActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { OpenProjectResultV1Schema, type OpenProjectResultV1 } from './openProjectV1.js';
 import { ProjectAccountWorkspaceRefV1Schema, type ProjectAccountOrganizationV1, type ProjectAccountRowKeyV1, type ProjectAccountWorkspaceRefV1, type ProjectRequestRowsV1, type StartProjectV1 } from './projectAccountRowsV1.js';
 import type { ProjectAccountSnapshotV1 } from './projectAccountSnapshotV1.js';
@@ -35,7 +36,9 @@ export function readsProjectRequestRowsV1(actionId: string, input: unknown): boo
     || actionId === 'localServices.launcher.start' || actionId === 'localServices.actions.restartManaged' || actionId === 'execution.run.start'
     || isWorkflowProjectTrustReadActionIdV1(actionId) || isMachineTerminalOpenOrRestartActionIdV1(actionId)
     || PROJECT_DEFINITION_ACTION_IDS.some(id => id === actionId) || isProjectFiniteActionIdV1(actionId)
-    || isProjectCheckoutRemovalActionIdV1(actionId);
+    || isProjectCheckoutRemovalActionIdV1(actionId)
+    // These deploy from the person's own checkout there.
+    || isDeploymentRolloutActionIdV1(actionId);
 }
 
 /** Only this computer's folders, without the names the person gave them, and what a start in those Projects uses. */

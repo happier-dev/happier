@@ -7265,7 +7265,10 @@ Checkout-backed source acquisition belongs to `readDeploymentSourceIntentForHost
 Before opening requester workspace rows or running Git in a local checkout, it
 consumes the existing physical host requester identity decision. The custodian
 and a verified Manage grantee on this Machine qualify for host checkout effects.
-Use and unqualified requesters receive `agent_isolation_unavailable`.
+A Use grantee qualifies for their own checkout where the owner turned isolation
+off (owner ruling 2026-11-23); the Environment's deployer policy has already
+decided who may deploy. With isolation on, or for an unqualified requester, the
+result is `agent_isolation_unavailable`.
 Native and upload consumers propagate that refusal without another ownership
 check. Stored definitions and workspace-free provider Git paths do not acquire
 a checkout and are unchanged.

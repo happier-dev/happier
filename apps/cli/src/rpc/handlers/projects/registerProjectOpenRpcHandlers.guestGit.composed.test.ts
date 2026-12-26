@@ -24,6 +24,11 @@ import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { GITHUB_SCM_HOSTING_PROVIDER_ID, PLUGIN_MANIFEST as COLD_GITHUB_MANIFEST, githubHostingProviderAdapter,
   githubPullRequestAdapter, githubRepositoryProvisioningAdapter } from '@happier-dev/plugins-scm-github';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import type { ProjectAccountWorkspaceRefV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { selectHostRequesterWorkspaceIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -109,6 +114,8 @@ async function open(input: Readonly<{ requester: 'owner' | 'guest'; guestAccount
   vi.stubEnv('https_proxy', 'http://127.0.0.1:9');
   vi.stubEnv('HTTPS_PROXY', 'http://127.0.0.1:9');
   const useRequesterMaterial = input.requester === 'guest' && !input.guestAccount;
+  // An encrypted guest's binding is never read here, so only an unencrypted one still opens that material.
+  const encryptedGuest = useRequesterMaterial && !input.requesterHomeUnavailable;
   const relayed: (string | null)[] = [];
   const send = globalThis.fetch;
   vi.stubGlobal('fetch', async (resource: string | URL | Request, init?: RequestInit) => {
@@ -127,8 +134,8 @@ async function open(input: Readonly<{ requester: 'owner' | 'guest'; guestAccount
   });
 
   const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: input.requester })).toString('base64url')}.signature`,
-    encryption: useRequesterMaterial ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(36) } : null };
-  const mode = useRequesterMaterial ? 'e2ee' : 'plain';
+    encryption: encryptedGuest ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(36) } : null };
+  const mode = encryptedGuest ? 'e2ee' : 'plain';
   const used: string[] = [];
   const owner = accounts('owner', { nativeToken: OWNER_TOKEN }, used);
   const guest = accounts('guest', input.guestAccount ? { token: GUEST_TOKEN, unreadable: input.guestAccount === 'unreadable' } : {}, used);
@@ -197,11 +204,25 @@ async function open(input: Readonly<{ requester: 'owner' | 'guest'; guestAccount
   const channel = useRequesterMaterial ? await createRequesterCurrentnessSocketHarness() : null;
   if (channel) onTestFinished(() => channel.close());
   const diagnostics = vi.spyOn(logger, 'warnLocalFile');
+  // The guest's App sends the folders they have here with each request that needs them; before the Open they have none.
+  let guestFolders: ProjectAccountWorkspaceRefV1[] = [];
+  const requesterInvocation = (actionId: 'projects.open' | 'deployments.deploy') => {
+    const projected = projectExternalActionRequesterInvocationV1({ actionId, account: { accountId: input.requester, serverId: 'srv_test_home' },
+      target: { kind: 'machine', machineId: 'machine' }, authentication: { kind: 'terminal', tokenEpoch: 0 },
+      context: { actionCaller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
+      requesterPolicy: { requestId: 'open-guest-git', input: {}, settings: normalizeActionsSettingsV1({}), settingsVersion: 1,
+        settingsWithheld: true,
+        ...(encryptedGuest && readsProjectRequestRowsV1(actionId, {}) ? { projectRows: { workspaceRefs: guestFolders } } : {}) } });
+    if (!projected || 'ok' in projected) throw new Error(`The guest's App refused: ${JSON.stringify(projected)}`);
+    return projected;
+  };
   const admit = async (actionId: 'projects.open' | 'deployments.deploy') => {
     const admitted = await admitRequesterAccountActionContext({
       authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: authorization.v, token: authorization.token,
         binding: { ...authorization.binding, actionId } }),
-      credentials,
+      // Another person's Machine receives the requester's sign-in and no Account key.
+      credentials: { ...credentials, encryption: null },
+      invocation: requesterInvocation(actionId),
       serverId: 'srv_test_home', serverIdentityId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example',
       isCurrent: async () => true, signal,
     });
@@ -222,7 +243,11 @@ async function open(input: Readonly<{ requester: 'owner' | 'guest'; guestAccount
   const reloadController = createPluginReloadController();
   registerProjectOpenRpcHandlers(registrar, { serverId: 'srv_test_home', machineId: 'machine', runtime: {
     serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine', accountId: 'owner', registry,
-    readCredentials: async () => { throw new Error('An admitted Open must not read the owner’s login'); },
+    readCredentials: async () => {
+      // For an encrypted guest, the Machine reads its own record with its own sign-in. Nothing else asks for it.
+      if (useRequesterMaterial) return { token: 'fixture-owner-home', encryption: null };
+      throw new Error('An admitted Open must not read the owner’s login');
+    },
     readAgentIsolation: () => ({ enabled: false }),
     prepareRequesterCredentials: async (requesterAccount, requestSignal) => useRequesterMaterial
       ? await prepareRequesterOperationMaterial({ requesterAccount, reloadController, signal: requestSignal })
@@ -239,6 +264,8 @@ async function open(input: Readonly<{ requester: 'owner' | 'guest'; guestAccount
     ...(input.ref ? { ref: input.ref } : {}),
     materialization: { kind: 'clone', destinationParentPath: root, destinationDirectoryName: 'selected',
       ...(input.authentication ? { authentication: input.authentication } : {}) } }, context);
+  const opened = OpenProjectResultV1Schema.safeParse(result);
+  if (opened.success && opened.data.kind === 'opened') guestFolders = opened.data.accountRows ?? [];
   const directory = join(root, 'selected');
   async function captureDeploymentSource() {
     const deploymentRuntime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
@@ -259,8 +286,8 @@ async function open(input: Readonly<{ requester: 'owner' | 'guest'; guestAccount
       request: { environment: { ...environment, environment: { ...environment.environment, projectSourceId: SOURCE_ID } },
         actionId: 'deployments.deploy', context: {
           authority: 'present_user', externalActionExecutionAuthorization: await admit('deployments.deploy'),
-          // Deployment source selection requires direct host workspace placement. The Account still differs from the custodian.
-          machineAdmission: { ...machineAdmission, role: 'manage' },
+          // With isolation off a guest who may only use this Machine deploys from their own checkout here.
+          machineAdmission,
           verifyMachineAdmissionCurrent: context.verifyMachineAdmissionCurrent, signal,
         },
       },
@@ -295,7 +322,8 @@ describe('Git sign-in for Project Open where the Machine’s owner turned isolat
     expect(opened.used).toEqual([]);
     expect(opened.forge.requests).toEqual([]);
     expect(opened.result).toMatchObject({ kind: 'refused', code: 'REMOTE_AUTH_REQUIRED', effectAttempted: false,
-      remediation: { kind: 'auth_required', action: 'connect_github' } });
+      remediation: { kind: 'auth_required', label: expect.stringContaining('someone else’s computer') } });
+    expect(opened.result).not.toMatchObject({ remediation: { action: 'connect_github' } });
     await expect(stat(opened.directory)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 

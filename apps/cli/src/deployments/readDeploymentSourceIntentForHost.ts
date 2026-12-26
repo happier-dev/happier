@@ -37,7 +37,7 @@ import { requireRepositorySavedForEnvironment } from './secrets/environmentSecre
 import { captureDeploymentFolderSourceForHost } from './captureDeploymentFolderSourceForHost';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { canExecuteRequesterWorkspaceOnDaemonForHost, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { canReadRequesterCheckoutOnDaemonForHost, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 
 export type DeploymentSourceRequesterIdentityResolver = (context: ActionExecutorContext) => Promise<
     HostRequesterExecutionIdentity & Readonly<{ canExecuteWorkspaceOnDaemon?: boolean }>
@@ -83,7 +83,7 @@ type DeploymentSourceReadInput = Readonly<{
 
 async function requireWorkspaceRequester(context: ActionExecutorContext, resolveRequesterIdentity: DeploymentSourceRequesterIdentityResolver) {
     const requester = await resolveRequesterIdentity(context);
-    if (requester.canExecuteWorkspaceOnDaemon ?? canExecuteRequesterWorkspaceOnDaemonForHost(requester)) return;
+    if (requester.canExecuteWorkspaceOnDaemon ?? canReadRequesterCheckoutOnDaemonForHost(requester)) return;
     const details: DeploymentSourceAdmissionFailureV1 = requester.kind === 'unknown'
         ? { phase: 'deployment_source_admission', reason: requester.reason,
             requiredFact: 'verified_root_requester', remedy: 'retry_original_request' }

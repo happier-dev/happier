@@ -102,6 +102,11 @@ export function selectActionRequesterCustody(context: ActionExecutorContext): Sc
 
 const requesterCredentials = new AsyncLocalStorage<ScmRequesterCredentials>();
 
+/** Another person's Machine receives an encrypted requester's sign-in, never their Account key. */
+export function isScmRequesterAccountWithheld(account = requesterCredentials.getStore()?.account): boolean {
+  return account?.savedSecretOperationContext?.accountMaterialWithheld === true;
+}
+
 /**
  * Binds another person's own credential candidates for one SCM request (owner ruling 2026-11-26: a guest
  * uses their own hosting account, never this Machine's logins or connected accounts). The SCM ingress
@@ -117,7 +122,10 @@ export async function runWithScmRequesterCredentials<T>(input: Readonly<{
   let opened: Promise<ScmRequesterCredentialMaterial> | undefined;
   const open = account && prepare ? () => opened ??= prepare(account, input.signal) : undefined;
   const connectedAccounts: ScmRequesterConnectedAccounts | null = open ? {
-    getBinding: async request => await (await open()).connectedAccounts.getBinding(request),
+    // An encrypted Account's choice of hosting account can't be read here. Its owner uses this Machine
+    // without one: a public repository opens, a private one asks for a sign-in.
+    getBinding: async request => isScmRequesterAccountWithheld(account) ? null
+      : await (await open()).connectedAccounts.getBinding(request),
     listAccounts: async request => await (await open()).connectedAccounts.listAccounts(request),
     materialize: async request => await (await open()).connectedAccounts.materialize(request),
   } : null;

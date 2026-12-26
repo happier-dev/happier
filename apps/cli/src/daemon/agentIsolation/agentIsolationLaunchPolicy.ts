@@ -402,13 +402,24 @@ export function canExecuteRequesterWorkspaceOnDaemonForHost(
     return isRequesterOwnWorkPlacedOnDaemonForHost(identity, readPolicy);
 }
 
+/**
+ * Whether a deployment may read this requester's own checkout here. A person who may only use the Machine
+ * does so where the owner turned isolation off (owner ruling 2026-11-23); who may deploy is decided before.
+ */
+export function canReadRequesterCheckoutOnDaemonForHost(
+    identity: HostRequesterExecutionIdentity,
+    readPolicy?: () => Pick<HostAgentIsolationLaunchSnapshot, 'enabled' | 'memberProvisioning'> | undefined,
+): boolean {
+    return isHostRequesterUnrestrictedOwner(identity) || isRequesterOwnWorkPlacedOnDaemonForHost(identity, readPolicy);
+}
+
 /** The requester of one Action together with the Machine policy's answer for work in their own Project folders. */
 export function selectHostRequesterWorkspaceIdentity(
     input: HostRequesterExecutionIdentityInput,
     readPolicy?: () => Pick<HostAgentIsolationLaunchSnapshot, 'enabled' | 'memberProvisioning'> | undefined,
 ): HostRequesterExecutionIdentity & Readonly<{ canExecuteWorkspaceOnDaemon: boolean }> {
     const identity = selectHostRequesterExecutionIdentity(input);
-    return { ...identity, canExecuteWorkspaceOnDaemon: canExecuteRequesterWorkspaceOnDaemonForHost(identity, readPolicy) };
+    return { ...identity, canExecuteWorkspaceOnDaemon: canReadRequesterCheckoutOnDaemonForHost(identity, readPolicy) };
 }
 
 /**
