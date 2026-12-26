@@ -59,18 +59,21 @@ function readNonNegativeInteger(value: unknown): number | null {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : null
 }
 
-function readAssistantContextUsedTokens(message: SDKAssistantMessage['message']): number | null {
-    const usage = asRecord(asRecord(message)?.usage)
-    if (!usage) return null
+const INPUT_USAGE_FIELDS = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'] as const
+type InputUsage = Partial<Record<(typeof INPUT_USAGE_FIELDS)[number], number>>
 
-    const inputTokens = readNonNegativeInteger(usage.input_tokens)
-    const cacheCreationInputTokens = readNonNegativeInteger(usage.cache_creation_input_tokens)
-    const cacheReadInputTokens = readNonNegativeInteger(usage.cache_read_input_tokens)
-    if (inputTokens === null && cacheCreationInputTokens === null && cacheReadInputTokens === null) {
-        return null
+function readInputUsage(value: unknown): InputUsage {
+    const usage = asRecord(value)
+    const counts: InputUsage = {}
+    for (const field of INPUT_USAGE_FIELDS) {
+        const count = readNonNegativeInteger(usage?.[field])
+        if (count !== null) counts[field] = count
     }
+    return counts
+}
 
-    return (inputTokens ?? 0) + (cacheCreationInputTokens ?? 0) + (cacheReadInputTokens ?? 0)
+function countContextInputTokens(usage: InputUsage): number {
+    return INPUT_USAGE_FIELDS.reduce((total, field) => total + (usage[field] ?? 0), 0)
 }
 
 /**
@@ -79,7 +82,8 @@ function readAssistantContextUsedTokens(message: SDKAssistantMessage['message'])
  */
 export class SDKToLogConverter {
     private lastMainUuid: string | null = null
-    private latestMainAssistantContextUsedTokens: number | null = null
+    private latestMainContextUsedTokens: number | null = null
+    private pendingMainStreamUsage: InputUsage | null = null
     private context: ConversionContext
     private responses?: Map<string, { approved: boolean, mode?: PermissionMode, reason?: string }>
     private sidechainLastUUID = new Map<string, string>();
@@ -110,10 +114,31 @@ export class SDKToLogConverter {
      */
     resetParentChain(): void {
         this.lastMainUuid = null
-        this.latestMainAssistantContextUsedTokens = null
+        this.latestMainContextUsedTokens = null
+        this.pendingMainStreamUsage = null
         this.context.parentUuid = null
         this.sidechainLastUUID.clear()
         this.taskNotificationProjector.clear()
+    }
+
+    observeMainStreamEvent(value: unknown): void {
+        const event = asRecord(value)
+        switch (event?.type) {
+            case 'message_start':
+                this.pendingMainStreamUsage = readInputUsage(asRecord(event.message)?.usage)
+                break
+            case 'message_delta':
+                if (this.pendingMainStreamUsage) {
+                    Object.assign(this.pendingMainStreamUsage, readInputUsage(event.usage))
+                }
+                break
+            case 'message_stop': {
+                const tokens = countContextInputTokens(this.pendingMainStreamUsage ?? {})
+                if (tokens > 0) this.latestMainContextUsedTokens = tokens
+                this.pendingMainStreamUsage = null
+                break
+            }
+        }
     }
 
     /**
@@ -199,9 +224,9 @@ export class SDKToLogConverter {
 
             case 'assistant': {
                 const assistantMsg = normalizeClaudeToolUseNamesInSdkMessage(sdkMessage) as SDKAssistantMessage
-                const contextUsedTokens = !isSidechain ? readAssistantContextUsedTokens(assistantMsg.message) : null
-                if (contextUsedTokens !== null) {
-                    this.latestMainAssistantContextUsedTokens = contextUsedTokens
+                const contextUsedTokens = countContextInputTokens(readInputUsage(asRecord(assistantMsg.message)?.usage))
+                if (!isSidechain && contextUsedTokens > 0) {
+                    this.latestMainContextUsedTokens = contextUsedTokens
                 }
                 logMessage = {
                     ...baseFields,
@@ -227,6 +252,11 @@ export class SDKToLogConverter {
                 if (systemMsg.subtype === 'init' && systemMsg.session_id) {
                     this.updateSessionId(systemMsg.session_id)
                 }
+                if (!isSidechain && systemMsg.subtype === 'compact_boundary') {
+                    const postTokens = readNonNegativeInteger(asRecord(systemMsg.compact_metadata)?.post_tokens)
+                    if (postTokens !== null) this.latestMainContextUsedTokens = postTokens
+                    this.pendingMainStreamUsage = null
+                }
 
                 // System messages are typically not sent to logs
                 // but we can convert them if needed
@@ -244,7 +274,7 @@ export class SDKToLogConverter {
 
             case 'result': {
                 const resultUsageTelemetry = buildClaudeSdkResultUsageTelemetry(sdkMessage as SDKResultMessage, {
-                    contextUsedTokens: this.latestMainAssistantContextUsedTokens ?? 0,
+                    ...(this.latestMainContextUsedTokens !== null ? { contextUsedTokens: this.latestMainContextUsedTokens } : {}),
                 })
                 if (resultUsageTelemetry) {
                     logMessage = {

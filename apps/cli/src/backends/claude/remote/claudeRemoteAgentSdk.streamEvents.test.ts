@@ -7,10 +7,73 @@ import { claudeRemoteAgentSdk } from './claudeRemoteAgentSdk';
 import { makeMode } from './claudeRemoteAgentSdk.testkit';
 import { createClaudeRemoteStreamedTranscriptSession } from './createClaudeRemoteStreamedTranscriptSession';
 import { OutgoingMessageQueue } from '../utils/OutgoingMessageQueue';
+import { SDKToLogConverter } from '../utils/sdkToLogConverter';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { createStreamedTranscriptWriter, type StreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
 
 describe('claudeRemoteAgentSdk stream events', () => {
+    it('publishes completed main-session context usage and ignores child and replay streams', async () => {
+        const sessionId = 'native-main';
+        const model = 'claudex-haiku';
+        const converter = new SDKToLogConverter({ sessionId, cwd: '/tmp', gitBranch: 'test' });
+        const onMainStreamEvent = vi.fn((event: unknown) => converter.observeMainStreamEvent(event));
+        const resultRows: ReturnType<SDKToLogConverter['convert']>[] = [];
+        const stream = { type: 'stream_event', session_id: sessionId, parent_tool_use_id: null };
+        const start = { type: 'message_start', message: { usage: { input_tokens: 0 } } };
+        const stop = { type: 'message_stop' };
+        const rootUsage = {
+            type: 'message_delta',
+            usage: { input_tokens: 7_400, cache_read_input_tokens: 28_000, cache_creation_input_tokens: 2_000 },
+        };
+        const query: Pick<Query, 'close' | 'setPermissionMode' | 'setModel' | 'setMaxThinkingTokens' | 'supportedCommands' | 'supportedModels'> & AsyncIterable<unknown> = {
+            async *[Symbol.asyncIterator]() {
+                yield { type: 'system', subtype: 'init', session_id: sessionId, model, tools: [] };
+                yield { ...stream, event: start };
+                const child = { ...stream, parent_tool_use_id: 'child-tool' };
+                yield { ...child, event: start };
+                yield { ...child, event: { type: 'message_delta', usage: { input_tokens: 555_000 } } };
+                yield { ...child, event: stop };
+                yield { ...stream, event: rootUsage };
+                yield { ...stream, event: stop };
+                const replay = { ...stream, isReplay: true };
+                yield { ...replay, event: start };
+                yield { ...replay, event: { type: 'message_delta', usage: { input_tokens: 777_000 } } };
+                yield { ...replay, event: stop };
+                yield {
+                    type: 'result', subtype: 'success', is_error: false, session_id: sessionId, result: 'completed',
+                    num_turns: 1, total_cost_usd: 0, duration_ms: 1, duration_api_ms: 1,
+                    usage: { input_tokens: 80_000, output_tokens: 10 },
+                    modelUsage: { [model]: { contextWindow: 872_000 } },
+                };
+            },
+            close() {}, async setPermissionMode() {}, async setModel() {}, async setMaxThinkingTokens() {},
+            async supportedCommands() { return []; }, async supportedModels() { return []; },
+        };
+        let sent = false;
+        await claudeRemoteAgentSdk({
+            sessionId: null, transcriptPath: null, path: '/tmp', claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'deny', message: 'No tools in this test.' }),
+            isAborted: () => false,
+            nextMessage: async () => {
+                if (sent) return null;
+                sent = true;
+                return { message: 'hello', mode: makeMode({ claudeRemoteAgentSdkEnabled: true }) };
+            },
+            onReady() {}, onSessionFound() {},
+            onMainStreamEvent,
+            onMessage(message) {
+                const row = converter.convert(message);
+                if (message.type === 'result') resultRows.push(row);
+            },
+            createQuery: () => query as unknown as Query,
+        });
+
+        expect(onMainStreamEvent.mock.calls).toEqual([[start], [rootUsage], [stop]]);
+        expect(resultRows).toMatchObject([{
+            message: { usage: { input_tokens: 80_000, context_used_tokens: 37_400, context_window_tokens: 872_000 } },
+        }]);
+    });
+
     it('keeps rejected allowance availability and sidechain errors out of parent failure recovery', async () => {
         let sent = false;
         const failures: unknown[] = [];

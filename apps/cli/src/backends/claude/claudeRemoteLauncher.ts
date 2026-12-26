@@ -1899,6 +1899,7 @@ export async function claudeRemoteLauncher(
                     onProviderTurnFailed: session.failCurrentTaskTurn,
                     claudeArgs: session.claudeArgs,
                     onMessage,
+                    onMainStreamEvent: (event: unknown) => sdkToLogConverter.observeMainStreamEvent(event),
                     onProviderEvent: () => session.client.sessionTurnLifecycle?.observeProviderTurnEvent(),
                     onEffectiveModel: (facts: ClaudeEffectiveModelObservation) => applyClaudeEffectiveModelUpdate({
                         client: session.client, reconcileModels: session.reconcileSessionModels,

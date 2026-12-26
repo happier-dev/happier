@@ -212,6 +212,7 @@ export async function claudeRemoteAgentSdk(opts: {
     onBeforeProviderPrompt?: () => void | Promise<void>;
     onProviderPromptStarted?: (promptMode?: EnhancedMode) => void | Promise<void>;
     onMessage: (message: SDKMessage) => void;
+    onMainStreamEvent?: (event: unknown) => void;
     /** Live provider ingress, before transcript filtering or buffering. */
     onProviderEvent?: () => void;
     /** Explicit query launch controls acknowledged by the provider's successful init. */
@@ -2000,6 +2001,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                     && providerActivityLedger.isOwnedSessionId(message.session_id)
                 );
                 const streamEventType = message.event?.type;
+                if (isLiveOwnedRootStreamEvent) opts.onMainStreamEvent?.(message.event);
                 if (isLiveOwnedRootStreamEvent && !foregroundTurn && streamEventType === 'message_start') {
                     await reopenForegroundTurn();
                 }
