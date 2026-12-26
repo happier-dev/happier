@@ -822,7 +822,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Is any of this behind a paywall?',
-                a: 'Every Happier client and the server are free. Moonshot bills you for Kimi.',
+                a: 'You can use the Happier apps and run your own Home for free. Happier Cloud has optional paid plans. Moonshot handles Kimi access and bills your Kimi usage separately.',
             },
         ],
     },
