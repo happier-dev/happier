@@ -229,7 +229,7 @@ describe("Account lifecycle", () => {
         expect(await db.session.count({ where: { responsibleAccountId: target.id } })).toBe(0);
     });
 
-    it("reconciles owned, direct, Team, and Group Session access without restoring personal state", async () => {
+    it("clears Session follows and responsibility while preserving unsent drafts across suspension", async () => {
         const actor = await db.account.create({ data: { homeRole: "owner", encryptionMode: "plain" } });
         const target = await db.account.create({ data: { encryptionMode: "plain" } });
         const team = await db.team.create({ data: { name: "Lifecycle access" } });
@@ -312,7 +312,7 @@ describe("Account lifecycle", () => {
             expect(await db.userKVStore.findUnique({
                 where: { accountId_key: { accountId: target.id, key } },
                 select: { value: true, version: true },
-            })).toEqual({ value: null, version: 2 });
+            })).toEqual({ value: new Uint8Array([1]), version: 1 });
             expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
                 accountId: target.id,
                 kind: "session",
@@ -334,7 +334,7 @@ describe("Account lifecycle", () => {
             expect(await db.userKVStore.findUnique({
                 where: { accountId_key: { accountId: target.id, key } },
                 select: { value: true, version: true },
-            })).toEqual({ value: null, version: 2 });
+            })).toEqual({ value: new Uint8Array([1]), version: 1 });
         }
     });
 
