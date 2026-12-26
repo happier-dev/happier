@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { createPiAgentRuntime } from '../../../../../packages/plugins/pi/src/agent/runtime/engine';
 import { hostBoundaries } from '../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { fillRecording } from './recordings/fill';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { PI_ASSISTANT_USAGE_RECORD_TYPE } from '../../../../../packages/plugins/pi/src/agent/tools/extensionSource';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt, VendorUse } from './types';
@@ -40,6 +41,7 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
   let refusal: string | null = null;
   let messageRefusal: string | null = null;
   let answerLost = false;
+  let recordedStop: (() => Promise<void>) | undefined;
   const readLive = () => { if (!live) throw new Error('Pi has no running turn'); return live; };
   const say = async (text: string, use?: VendorUse) => {
     answer += text;
@@ -115,6 +117,13 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
       }
       if (command.type === 'abort') {
         stops += 1;
+        if (recordedStop) {
+          const emit = recordedStop;
+          recordedStop = undefined;
+          await reply();
+          await emit();
+          return;
+        }
         if (live === native) await endTurn({ stopReason: 'aborted' });
       }
       return reply();
@@ -131,6 +140,18 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
     model: 'anthropic/claude-opus-5-5', effort: 'high', effortOption: 'reasoning_effort', vendor: {
       prompts, steers, get stops() { return stops; }, get running() { return running; },
       say,
+      async replay(frames, onStop) {
+        const native = readLive();
+        const recorded = fillRecording<Readonly<Record<string, JsonValue>>>(frames, { conversation: liveSessionId, workspace: cwd });
+        const emit = async () => {
+          for (const frame of recorded) {
+            if (frame.type === 'agent_end') live = null;
+            await native.emit(frame);
+          }
+        };
+        if (onStop) recordedStop = emit;
+        else await emit();
+      },
       async finishTurn() {
         // Pi reads steered messages before its next answer, and no turn of it ends without an answer.
         for (const text of queued.splice(0)) await readLive().emit({ type: 'message_end', message: { role: 'user', content: [{ type: 'text', text }] } });
