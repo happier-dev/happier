@@ -1610,6 +1610,9 @@ function createPiConversationRuntime(params: Readonly<{
       if (options?.signal?.aborted) {
         return { status: 'unavailable', diagnostic: diagnostic('pi_configuration_aborted', 'Pi configuration update was aborted') };
       }
+      if (update.mode.value) {
+        return { status: 'unsupported', diagnostic: diagnostic('unsupported', 'Pi does not support session modes.') };
+      }
       const toolFilterRefusal = readPiToolListRefusal(update);
       if (toolFilterRefusal) {
         return {

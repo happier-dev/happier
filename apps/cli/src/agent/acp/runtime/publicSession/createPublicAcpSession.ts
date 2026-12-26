@@ -124,6 +124,7 @@ import {
 } from '@/agent/acp/sessionSettings/sessionSettingsState';
 
 import { createPublicAcpDiagnostic as diagnostic } from './diagnostic';
+import { readAcpTerminalPreview } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { createPublicAcpPermissionHandler } from './createPublicAcpPermissionHandler';
 import { readApprovalLevelModeIds, resolvePermissionMode } from './permissionMode';
 import { importToolSidechain } from './importToolSidechain';
@@ -302,6 +303,7 @@ type ActiveTurn = {
   outputFailureNotice?: Readonly<{ message: ProjectedBackendMessage; text: string; diagnostic: PluginDiagnosticData }>;
   /** The whole turn's assistant output, across steers and tool calls, for the output-diagnostic projector. */
   assistantTurnText: string;
+  hasVisibleOutput?: true;
   /** Tools whose result this turn already published; a later update of one still belongs to this turn. */
   settledToolCallIds: Set<string>;
   /** Continuations sent for a transient failure of this turn (`resolveRecoverableTurnFailureRetryDecision` budget). */
@@ -1448,6 +1450,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     switch (message.type) {
       case 'model-output': {
         const text = message.textDelta ?? message.fullText ?? '';
+        if (text.trim()) turn.hasVisibleOutput = true;
         const notice = outputFailureCodec && text && !turn.assistantSegmentText
           ? projectAcpOutputFailureNotice(outputFailureCodec, text) : null;
         if (outputFailureCodec || sessionUpdates?.projectOutputDiagnostic) {
@@ -1461,15 +1464,19 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
       case 'native-subagent-chunk':
         publishNativeChildChunk(message, turnId);
+        if (message.text.trim()) turn.hasVisibleOutput = true;
         return;
       case 'tool-call':
+        turn.hasVisibleOutput = true;
         emitBackendToolCall(message, turnId, turn);
         return;
       case 'tool-result':
+        turn.hasVisibleOutput = true;
         await emitBackendToolResult(message, turn);
         return;
       case 'fs-edit':
         if (message.path) {
+          turn.hasVisibleOutput = true;
           publish({
             kind: 'file-edit',
             turnId,
@@ -1481,6 +1488,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
         return;
       case 'event': {
+        if (message.name === 'session_media') turn.hasVisibleOutput = true;
         const retry = message.sessionUpdateProjection?.retry;
         if (retry !== undefined && activeTurn === turn && !disposed && !runtimeEnded
           && !dependencies.signal.aborted && dependencies.isCurrent()) {
@@ -1629,6 +1637,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }));
   }
 
+  function stoppedTurnDiagnostic(code: string, providerErrorCode: string) {
+    return {
+      ...diagnostic(code, readAcpTerminalPreview(providerErrorCode)),
+      details: { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode } },
+    };
+  }
+
   /** Settle the captured turn only after its projected output and publications drain, preserving the barrier before successor admission. */
   function observeTurnCompletion(turn: ActiveTurn): void {
       void backend.waitForResponseComplete().then(async () => {
@@ -1655,8 +1670,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           publish({ kind: 'turn-cancelled', turnId: turn.turnId, cause: current.cancelCause ?? 'unknown',
             diagnostic: { code: 'acp_unknown_stop_reason', severity: 'warning', details: { stopReason: outcome.stopReason } } });
         } else if (outcome?.kind === 'refused') {
-          const refusal = diagnostic('acp_turn_refused', outcome.error?.message,
-            outcome.error ?? { code: outcome.stopReason });
+          const refusal = outcome.error
+            ? diagnostic('acp_turn_refused', outcome.error.message, outcome.error)
+            : stoppedTurnDiagnostic('acp_turn_refused', 'acp_stop_refusal');
           publish({
             kind: 'turn-failed',
             turnId: turn.turnId,
@@ -1678,6 +1694,14 @@ async function createPublicAcpConversationFromAwaitableAdapter(
               outcome.kind === 'failed' ? outcome.error : undefined,
             ),
           });
+        } else if (outcome?.kind === 'completed' && outcome.stopReason !== 'end_turn') {
+          const limit = stoppedTurnDiagnostic('acp_turn_failed', `acp_stop_${outcome.stopReason}`);
+          publish({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: {
+            ...limit, details: { ...limit.details, stopReason: outcome.stopReason },
+          } });
+        } else if (outcome?.kind === 'completed' && !current.hasVisibleOutput) {
+          publish({ kind: 'turn-failed', turnId: turn.turnId,
+            diagnostic: stoppedTurnDiagnostic('acp_turn_failed', 'acp_empty_response') });
         } else {
           if (current.providerCheckpoint !== null && !current.providerCheckpointAmbiguous) {
             publish({
@@ -1686,12 +1710,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
               providerCheckpoint: current.providerCheckpoint,
             });
           }
-          const lengthStop = executionRunRequest && outcome?.kind === 'completed'
-            && (outcome.stopReason === 'max_tokens' || outcome.stopReason === 'max_turn_requests')
-            ? { ...diagnostic('acp_turn_failed'), details: { stopReason: outcome.stopReason } }
-            : undefined;
-          publish({ kind: 'turn-complete', turnId: turn.turnId,
-            ...(lengthStop ? { lengthStop } : {}) });
+          publish({ kind: 'turn-complete', turnId: turn.turnId });
         }
         activeTurn = null;
         await backend.catchUpProviderTurns();

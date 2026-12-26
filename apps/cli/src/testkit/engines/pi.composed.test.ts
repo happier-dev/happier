@@ -5,6 +5,17 @@ import { withPiEngine } from './pi';
 
 describeEngine('Pi', withPiEngine);
 
+it('declines Plan mode on an open Pi Session', () => withPiEngine(async engine => {
+  const conversation = await openSession(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.say('Ready');
+    await engine.vendor.finishTurn();
+    await conversation.outcome();
+    expect(await conversation.updateConfiguration({ modeId: 'plan' })).toMatchObject({ status: 'unsupported' });
+  } finally { await conversation.dispose(); }
+}));
+
 // What Pi 1.11.0 answers in RPC mode with an empty home: without a model, with a chosen one, and its text for no model.
 const LOGIN_HELP = 'Use /login to log into a provider via OAuth or API key. See:\n  /opt/pi/docs/providers.md\n  /opt/pi/docs/models.md';
 it.each([['Session', openSession], ['background Run', startRun]] as const)('tells a person who is not signed in to Pi so in a %s', async (_surface, start) => {

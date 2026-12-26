@@ -54,6 +54,17 @@ export const SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW =
 
 export const PROVIDER_REQUEST_REFUSED_PREVIEW = 'The provider refused this request. Check what your plan and region allow there, or choose another model.';
 
+const ACP_TERMINAL_PREVIEWS: Readonly<Record<string, string>> = Object.freeze({
+  acp_stop_refusal: 'The agent refused to answer.',
+  acp_stop_max_tokens: 'The agent stopped at its output limit.',
+  acp_stop_max_turn_requests: 'The agent stopped at its request limit.',
+  acp_empty_response: 'The agent finished without a response.',
+});
+
+export function readAcpTerminalPreview(code: string | undefined): string | undefined {
+  return code && Object.hasOwn(ACP_TERMINAL_PREVIEWS, code) ? ACP_TERMINAL_PREVIEWS[code] : undefined;
+}
+
 /** The closed line for an issue without a more specific one. */
 export function presentSessionRuntimeIssueSourcePreview(
   source: SessionRuntimeIssueSourceV1,
@@ -61,6 +72,8 @@ export function presentSessionRuntimeIssueSourcePreview(
   inputRejected?: true,
 ): string {
   if (source === 'agent_session_error' || source === 'agent_status_error') {
+    const terminalPreview = failureCause?.phase === 'turn' && readAcpTerminalPreview(failureCause.providerErrorCode);
+    if (terminalPreview) return terminalPreview;
     if (failureCause?.failureReason === 'plan') {
       return 'Check whether your provider plan has ended or a payment is overdue.';
     }
