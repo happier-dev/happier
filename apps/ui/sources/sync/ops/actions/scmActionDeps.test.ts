@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createScmCapabilities, ScmPullRequestPrepareWorktreeRequestSchema, buildScmChangeKeys,
-    buildScmReviewedMarksKey, buildScmReviewScopeId, type ScmComparison } from '@happier-dev/protocol/scm';
+    SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN, buildScmReviewedMarksKey, buildScmReviewScopeId, type ScmComparison } from '@happier-dev/protocol/scm';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -125,10 +125,13 @@ describe('SCM Action target binding', () => {
             expect(liveReads).toEqual(['scm.status.snapshot']);
         } finally { account.dispose(); }
     });
-    it.each((['scm.diffSummary.generate', 'scm.diffSummary.draftPullRequest', 'scm.diffSummary.refine',
-        'scm.diffSummary.addOutputs', 'scm.diffSummary.discuss'] as const).flatMap(actionId =>
-        (['machine', 'session'] as const).map(targetKind => ({ actionId, targetKind }))))
-    ('carries the original Project requester to retained analysis for $actionId on $targetKind', async ({ actionId, targetKind }) => {
+    it.each([
+        ...(['scm.diffSummary.generate', 'scm.diffSummary.draftPullRequest', 'scm.diffSummary.refine',
+            'scm.diffSummary.addOutputs', 'scm.diffSummary.discuss'] as const).flatMap(actionId =>
+                (['machine', 'session'] as const).map(targetKind => ({ actionId, targetKind }))),
+        { actionId: 'scm.worktree.remove', targetKind: 'machine' } as const,
+    ])
+    ('carries the original Project requester for $actionId on $targetKind', async ({ actionId, targetKind }) => {
         const homeId = 'srv_scm_requester';
         const serverId = await harness.addHome({ name: 'SCM requester', serverUrl: 'https://scm-requester.test',
             serverIdentityId: homeId, accountId: 'requester', currentAccount: true });
@@ -144,11 +147,16 @@ describe('SCM Action target binding', () => {
             ? { ...saved, output: 'commitPlan', instructions: 'Explain the commit groups.' }
             : actionId === 'scm.diffSummary.addOutputs' ? { ...saved, outputs: ['commitPlan'] }
             : actionId === 'scm.diffSummary.discuss' ? { ...saved, message: 'Explain the change.' }
-            : { cwd, source: { kind: 'workingTree' }, outputs: ['commitPlan'] };
+            : actionId === 'scm.worktree.remove'
+                ? { cwd, worktreePath: '/repo/linked', confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN }
+                : { cwd, source: { kind: 'workingTree' }, outputs: ['commitPlan'] };
         const input = getActionSpec(actionId).inputSchema.parse(authoredInput);
         harness.answer(serverId, path, { select: body => {
             const envelope = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             if (envelope.envelope.v !== 1) throw new Error('Plain Account must send a plain Action envelope');
+            if (actionId === 'scm.worktree.remove') {
+                expect(envelope.envelope.target).toEqual({ kind: 'machine', machineId: 'machine' });
+            }
             expect(envelope.envelope.input).toEqual({ ...authoredInput, cwd: 'resultId' in authoredInput ? cwd : '/repo',
                 ...(targetKind === 'session' && (actionId === 'scm.diffSummary.generate'
                     || actionId === 'scm.diffSummary.draftPullRequest') ? { sessionId: 'selected' } : {}) });
@@ -165,7 +173,8 @@ describe('SCM Action target binding', () => {
             expect(await createUiScmAction(account)({ actionId, input, context: {
                 serverId, runtimeAccountId: 'requester', surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                 ...(targetKind === 'session' ? { defaultSessionId: 'selected', externalActionTarget: { kind: 'session' as const, sessionId: 'selected' } }
-                    : { externalActionTarget: { kind: 'machine' as const, machineId: 'machine', project: { machineId: 'machine', directory: '/repo' } } }),
+                    : { externalActionTarget: { kind: 'machine' as const, machineId: 'machine',
+                        ...(actionId === 'scm.worktree.remove' ? {} : { project: { machineId: 'machine', directory: '/repo' } }) } }),
             }, executeCanonicalAction })).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
             expect(harness.requestsFor(path)).toHaveLength(1);
             expect(harness.requestsFor(`${path}/execution-authorization`)).toHaveLength(1);

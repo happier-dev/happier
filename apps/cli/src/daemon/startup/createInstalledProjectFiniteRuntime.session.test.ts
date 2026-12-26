@@ -35,6 +35,9 @@ it('uses admitted foreign Session custody for installed Project setup without ex
     prepareBetween: async () => { throw new Error('No worker preparation expected'); },
     resolveCurrentMachineExecutionOriginContext: async () => null });
   const ingress = { signal: new AbortController().signal, requesterSessionBootstrap: f.bootstrap };
+  await expect(factory({ operationRuntime, terminalSessions }, { ...ingress,
+    callerInputConstraints: { models: null, permissionModes: ['default'] },
+  })).rejects.toMatchObject({ rpcErrorCode: 'project_requester_authorization_unavailable' });
   const runtime = await factory({ operationRuntime, terminalSessions }, ingress);
   expect(runtime).not.toBeNull();
   expect(runtime?.credentials).toBe(f.bootstrap.credentials);

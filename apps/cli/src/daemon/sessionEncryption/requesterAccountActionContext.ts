@@ -354,6 +354,7 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
     const retainedSecrets = createInvocationSavedSecretOperationContextV1({
       credentials: input.credentials, snapshot, serverHttpBaseUrl: input.serverHttpBaseUrl,
       machineAdmission: source.machineAdmission, isCurrent: isRetainedCurrent,
+      settingsWithheld: source.settingsWithheld, accountMaterialWithheld: source.accountMaterialWithheld,
     });
     const retainedPublication = snapshot ? createRequesterAccountSettingsPublication({
       observation: observation, currentness, operationContext: retainedSecrets,

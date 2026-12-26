@@ -2744,13 +2744,19 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
             const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home', actionRequestId: requestId };
             return h.operationRuntime.observeExecution({ actionId: 'scm.worktree.remove', input: { cwd: h.root, worktreePath: h.root }, actionContext: context, rpcContext: ingress,
                 execute: async operation => ({ ok: true, result: { cleanup: (await prepareProjectCheckoutRemoval({
-                    runtime: h.runtime, ingress, context, operation, worktreePath: h.root, unattended })).cleanup } }) });
+                    runtime: h.runtime, ingress, context, operation, worktreePath: h.root, unattended,
+                    publishHeldReview: true })).cleanup } }) });
         };
         expect(await remove('without-yes', true)).toMatchObject({ ok: true, result: { cleanup: 'skipped' } });
         const asked = remove('asks', false);
         const reviewed = () => h.operationRuntime.store.list({ accountId: 'bob', machineId: 'machine' }).items.find(item => item.setupReview)?.setupReview?.reviewedEffectDigest;
         await expect.poll(reviewed).toEqual(expect.any(String));
         const digest = reviewed()!;
+        const { operationId } = h.operationRuntime.store.list({ accountId: 'bob', machineId: 'machine' }).items.find(item => item.setupReview)!;
+        let response: Awaited<typeof asked> | undefined;
+        void asked.then(result => { response = result; });
+        await expect.poll(() => response, { timeout: 1000 }).toMatchObject({ ok: true,
+            result: { status: 'accepted', operationId, machineId: 'machine' } });
         // The yes of the computer's owner is not the guest's.
         h.trustSetupDigest(digest);
         expect(await remove('owner-yes', true)).toMatchObject({ ok: true, result: { cleanup: 'skipped' } });
@@ -2760,13 +2766,13 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
         h.setupProcesses[0]?.pty.exit(0);
         expect(await removed).toMatchObject({ ok: true, result: { cleanup: 'completed' } });
         // Pressing yes on the question goes on with the removal that waits for it.
-        const { operationId } = h.operationRuntime.store.list({ accountId: 'bob', machineId: 'machine' }).items.find(item => item.setupReview)!;
         expect(await createProjectFiniteAction(h.runtime, { ...await asEncryptedGuest(h, { workspaceRefs: [h.workspace] }, 'projects.prepare'), transportRequestId: 'guest-yes' })({
             actionId: 'projects.prepare', input: { workspace: h.request.workspace, phase: 'teardown', heldOperationId: operationId, expectedEffectDigest: digest, consentScope: 'thisTime' },
             context: { surface: 'ui', authority: 'present_user', serverId: 'home', actionRequestId: 'guest-yes' } })).toMatchObject({ operation: { operationId } });
         await expect.poll(() => h.setupProcesses.length).toBe(2);
         h.setupProcesses[1]!.pty.exit(0);
-        expect(await asked).toMatchObject({ ok: true, result: { cleanup: 'completed' } });
+        await expect.poll(() => h.operationRuntime.store.get({ accountId: 'bob', machineId: 'machine' }, operationId))
+            .toMatchObject({ state: 'succeeded', result: { cleanup: 'completed' } });
     });
 
     it('reviews fresh accepted bytes, starts a URL-less owned process through final Exec, and retains exact requester custody', async () => {

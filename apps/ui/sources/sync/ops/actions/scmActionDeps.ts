@@ -1,6 +1,6 @@
 import { getActionSpec, requiresExplicitScmMachineTarget, isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionSpecs';
 import { getScmRpcSideEffectClass, type ScmCommitCreateActionInput } from '@happier-dev/protocol/actions/scmGitActionSpecs';
-import { SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
+import { SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS_ACTION_ID_V1, SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
 import { parseScmHostingRepositoryAddressV1, projectScmHostingRepositoryAddressV1, type ScmHostingRepositoryResolveAddressRequestV1 } from '@happier-dev/protocol/scm/repositoryClone';
 import { ScmDiffSummaryResultClearInputSchema, ScmDiffSummaryResultResponseSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { executeScmDiffSummaryClear } from '@happier-dev/protocol/scm';
@@ -19,6 +19,10 @@ import { scmReviewComparisonMatchesSource } from '@/sync/domains/scm/diffSummary
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { createUiAccountAction } from './accountActionDeps';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 
 /** Admission and schemas belong to Actions; repository policy belongs to SCM. */
 export function createUiScmAction(
@@ -49,7 +53,7 @@ export function createUiScmAction(
                 ? error.code : 'reviewed_marks_unavailable', error: error instanceof Error ? error.message : 'Reviewed marks are unavailable' };
         }
     };
-    return async ({ actionId, input, context }) => {
+    return async ({ actionId, input, context, executeCanonicalAction }) => {
         throwIfAborted(context.signal);
         account?.assertCurrent();
         const method = getActionSpec(actionId).bindings?.rpcMethod;
@@ -161,7 +165,7 @@ export function createUiScmAction(
         }
         const machineInventory = requiresExplicitScmMachineTarget(actionId);
         if (machineInventory && target?.kind !== 'machine') return { ok: false, errorCode: 'machine_not_selected', error: 'machine_not_selected' };
-        if (isScmDiffSummaryRunAction(actionId)) {
+        if (isScmDiffSummaryRunAction(actionId) || actionId === SCM_WORKTREE_REMOVE_ACTION_ID_V1) {
             if (!requesterAction) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
             let requesterContext = context;
             let requesterInput = input;
@@ -181,7 +185,31 @@ export function createUiScmAction(
                     ...(actionId === 'scm.diffSummary.generate' || actionId === 'scm.diffSummary.draftPullRequest' ? { sessionId } : {}) };
             }
             options?.onDispatched?.();
-            return await requesterAction({ actionId, input: requesterInput, context: requesterContext });
+            const result = await requesterAction({ actionId, input: requesterInput, context: requesterContext });
+            if (actionId !== SCM_WORKTREE_REMOVE_ACTION_ID_V1 || !account) return result;
+            const receipt = ActionOperationAcceptedResultSchema.safeParse(result);
+            if (!receipt.success) return result;
+            const address = { serverId: account.serverId, machineId: receipt.data.machineId, operationId: receipt.data.operationId };
+            const unavailable = { ok: false as const, errorCode: 'action_operation_unavailable', error: 'action_operation_unavailable' };
+            const observed = await executeCanonicalAction(ACTION_OPERATION_GET_ACTION_ID_V1, address);
+            if (!observed.ok) return observed;
+            const found = ActionOperationGetV1ResponseSchema.safeParse(observed.result);
+            if (!found.success || found.data.kind !== 'found') return unavailable;
+            const alreadySettled = readActionOperationTerminalResultV1(found.data.operation);
+            if (alreadySettled) return alreadySettled.ok ? alreadySettled.result : alreadySettled;
+            if (found.data.operation.setupReview) {
+                const { openActionOperationDetail } = await import('@/components/inbox/actionOperations/openActionOperationDetail');
+                throwIfAborted(context.signal);
+                account.assertCurrent();
+                openActionOperationDetail({ serverId: address.serverId, snapshot: found.data.operation });
+            }
+            const settled = await executeCanonicalAction(ACTION_OPERATION_GET_ACTION_ID_V1, { ...address, waitForTerminal: true });
+            if (!settled.ok) return settled;
+            const completed = ActionOperationGetV1ResponseSchema.safeParse(settled.result);
+            if (!completed.success || completed.data.kind !== 'found') return unavailable;
+            actionOperationStore.mergeSnapshots({ serverId: address.serverId, snapshots: [completed.data.operation], snapshotComplete: true });
+            const terminal = readActionOperationTerminalResultV1(completed.data.operation);
+            return terminal?.ok ? terminal.result : terminal ?? unavailable;
         }
         if (target?.kind === 'machine') {
             const cwd = actionId === 'scm.repository.clone' ? request.destinationParentPath : request.cwd;

@@ -22,7 +22,8 @@ import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { seedAndOpenProjectDraft } from '../activation/projectOpenDraftSeed';
 import { useNavigateToProjectOpen } from '../activation/projectOpenPresentation';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { isScmActionNotRun } from '@/sync/ops/scm/scmActionInvocation';
+import { alertScmOperationFailure } from '@/scm/operations/scmDaemonUnavailableAlert';
+import { isScmActionNotRun, readUiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 
 export type WorkspaceSourceControlBranchMenuProps = Readonly<{
@@ -286,7 +287,10 @@ export function WorkspaceSourceControlBranchMenu(props: WorkspaceSourceControlBr
         });
         if (isScmActionNotRun(response)) return;
         if (!response.success) {
-            Modal.alert(t('common.error'), response.stderr || t('files.branchMenu.worktrees.removeFailed'));
+            alertScmOperationFailure({
+                failure: readUiScmActionFailure(response),
+                message: response.stderr || response.error || t('files.branchMenu.worktrees.removeFailed'),
+            });
             return;
         }
         await refreshWorkspaceState();

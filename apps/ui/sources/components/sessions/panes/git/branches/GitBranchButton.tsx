@@ -37,7 +37,8 @@ import {
 } from '@/components/workspaces/scm/branches/branchMenuPredicates';
 import { handleSourceControlBranchMenuSelect } from '@/components/sessions/sourceControl/branches/handleSourceControlBranchMenuSelect';
 import { useSessionScmStashes } from './useSessionScmStashes';
-import { isScmActionNotRun } from '@/sync/ops/scm/scmActionInvocation';
+import { alertScmOperationFailure } from '@/scm/operations/scmDaemonUnavailableAlert';
+import { isScmActionNotRun, readUiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
 
 export type GitBranchButtonProps = Readonly<{
     sessionId: string;
@@ -371,7 +372,10 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
         });
         if (isScmActionNotRun(response)) return;
         if (!response.success) {
-            Modal.alert(t('common.error'), response.stderr || t('files.branchMenu.worktrees.removeFailed'));
+            alertScmOperationFailure({
+                failure: readUiScmActionFailure(response),
+                message: response.stderr || response.error || t('files.branchMenu.worktrees.removeFailed'),
+            });
             return;
         }
         closeMenu();

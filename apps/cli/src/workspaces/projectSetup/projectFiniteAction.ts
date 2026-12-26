@@ -299,7 +299,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
     removal?: Readonly<{ operation: ProjectSetupOperationContext; association?: ProjectSetupAcceptedAssociation;
         checkoutTeardownConsent?: ProjectSetupPreparationInput['checkoutTeardownConsent'];
         admittedTeardown?: RetainedCheckoutTeardownDataV1;
-        requireRememberedConsent?: boolean }>): NonNullable<ActionExecutorDeps['projectAction']> {
+        requireRememberedConsent?: boolean; publishHeldReview?: boolean }>): NonNullable<ActionExecutorDeps['projectAction']> {
     const authorityRuntime = runtime;
     return async args => {
         const rootRequestId = args.context.actionRequestId ?? ingress.transportRequestId;
@@ -1153,7 +1153,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                         const pending = readProjectSetupConsentFailureV1(withRequestedConsentScope(result));
                         if (kind !== 'no_launch' || !pending || !operation.operationReview || removal?.requireRememberedConsent) return false;
                         preparationPhase('setup');
-                        await operation.operationReview.waitForResume(pending.details, { review: async decision => {
+                        const review = operation.operationReview.waitForResume(pending.details, { review: async decision => {
                             await assertNotCancelled();
                             association = await resolveAccepted();
                             const source = await reviewSourcePlacement();
@@ -1187,6 +1187,10 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                             if (!reviewed) throw coded('project_setup_effect_unavailable');
                             return reviewed.details;
                         } });
+                        if (removal?.publishHeldReview) {
+                            operation.operationAcceptance?.accept({ status: 'accepted', operationId, machineId: runtime.machineId });
+                        }
+                        await review;
                         await assertNotCancelled();
                         association = await resolveAccepted();
                         const source = await reviewSourcePlacement();

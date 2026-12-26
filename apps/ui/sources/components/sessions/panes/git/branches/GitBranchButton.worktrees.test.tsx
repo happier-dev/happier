@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createScmCapabilities, type ScmWorkingSnapshot } from '@happier-dev/protocol/scm';
+import { SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
     SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN,
@@ -31,6 +32,7 @@ vi.mock('socket.io-client', async importOriginal => (
 ));
 
 const calls: Array<{ method: string; input: unknown; targetId: string }> = [];
+let removalHome: Awaited<ReturnType<typeof import('@/dev/testkit/harness/scmActionTransport').createScmRunActionHttpBoundary>> | undefined;
 let sourceRootPath: string | undefined;
 let worktreeInclude:
     | {
@@ -45,6 +47,7 @@ const branches = [
 ];
 const runtime = installSessionPaneRuntimeTestHarness({
     credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
+    request: async (url, init) => removalHome?.handle(new URL(String(url)), init) ?? null,
     rpc: async (method, input, targetId) => {
         calls.push({ method, input, targetId });
         if (method === RPC_METHODS.SCM_BRANCH_LIST) return { success: true, branches };
@@ -56,7 +59,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
             ...(sourceRootPath ? { sourceRootPath } : {}),
             ...(worktreeInclude ? { worktreeInclude } : {}),
         };
-        if (method === RPC_METHODS.SCM_WORKTREE_PRUNE || method === RPC_METHODS.SCM_WORKTREE_REMOVE) return { success: true };
+        if (method === RPC_METHODS.SCM_WORKTREE_PRUNE) return { success: true };
         if (method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: snapshot() };
         if (method === RPC_METHODS.SCM_LOG_LIST) return { success: true, entries: [] };
         return { success: false, errorCode: 'FEATURE_UNSUPPORTED' };
@@ -85,6 +88,7 @@ function publishSession(path = '/repo', machineAvailable = true) {
 
 beforeEach(() => {
     calls.length = 0;
+    removalHome = undefined;
     sourceRootPath = undefined;
     worktreeInclude = undefined;
     push.mockClear();
@@ -209,16 +213,28 @@ describe('GitBranchButton worktrees', () => {
     });
 
     it('removes a sibling worktree through the shared repo worktree service without a second caller dialog', async () => {
+        const { createScmRunActionHttpBoundary } = await import('@/dev/testkit/harness/scmActionTransport');
+        const removalRequests: Array<ReturnType<typeof ScmWorktreeRemoveRequestSchema.parse>> = [];
+        removalHome = await createScmRunActionHttpBoundary({
+            serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId,
+            accountId: 'account-a',
+            machineId: 'machine-1',
+            actionIds: [SCM_WORKTREE_REMOVE_ACTION_ID_V1],
+            execute: (_actionId, input) => {
+                removalRequests.push(ScmWorktreeRemoveRequestSchema.parse(input));
+                return { success: true };
+            },
+        });
         const screen = await openMenu(snapshot([
             { path: '/repo', branch: 'main', isCurrent: true, isMain: true },
             { path: '/repo/.worktrees/feature-auth', branch: 'feature/auth', isCurrent: false },
         ]));
         expect(screen.findHostByTestId('dropdown-option-worktree_remove__repo__worktrees_feature-auth')).not.toBeNull();
         await screen.pressByTestIdAsync('dropdown-option-worktree_remove__repo__worktrees_feature-auth');
-        await waitForHomeGovernance(() => expect(requests(RPC_METHODS.SCM_WORKTREE_REMOVE)).toHaveLength(1));
-        const request = requests(RPC_METHODS.SCM_WORKTREE_REMOVE)[0];
-        expect(request?.targetId).toBe('machine-1');
-        expect(ScmWorktreeRemoveRequestSchema.parse(request?.input)).toMatchObject({ cwd: '/repo',
+        await waitForHomeGovernance(() => expect(removalRequests).toHaveLength(1));
+        expect(requests(RPC_METHODS.SCM_WORKTREE_REMOVE)).toHaveLength(0);
+        expect(removalRequests[0]).toMatchObject({ cwd: '/repo',
             worktreePath: '/repo/.worktrees/feature-auth', confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN });
         expect(confirm).toHaveBeenCalledTimes(1);
     });

@@ -433,6 +433,8 @@ export function registerScmHandlers(
                     const removed = await input.remove(missingWorktree => runWithWorkspaceSource(source, async () => {
                         preparation ??= prepareProjectCheckoutRemoval({ runtime, ingress, context: current,
                             operation: requireProjectCheckoutRemovalOperation(current), worktreePath: input.worktreePath,
+                            publishHeldReview: context.operationAcceptance?.actionId === 'scm.worktree.remove'
+                                && context.surface === 'ui' && Boolean(ingress.callerInputAuthorization),
                             skipCleanup: input.request.skipCleanup === true, ...(missingWorktree ? { missingWorktree } : {}) });
                         await preparation;
                     }));

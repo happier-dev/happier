@@ -51,6 +51,7 @@ export async function prepareProjectCheckoutRemoval(input: Readonly<{
     admittedTeardown?: RetainedCheckoutTeardownDataV1;
     skipCleanup?: boolean;
     unattended?: boolean;
+    publishHeldReview?: boolean;
 }>): Promise<ProjectCheckoutRemoval> {
     const { runtime, ingress, operation } = input;
     const operationId = operation.operationAcceptance?.operationId;
@@ -93,6 +94,7 @@ export async function prepareProjectCheckoutRemoval(input: Readonly<{
         const result = await createProjectFiniteAction(runtime, ingress, { operation,
             association: { workspace: teardownCheckout.checkout, project: association.project },
             checkoutTeardownConsent,
+            publishHeldReview: input.publishHeldReview,
             ...(admittedTeardown ? { admittedTeardown } : {}),
             ...(input.unattended ? { requireRememberedConsent: true } : {}) })({
             actionId: 'projects.prepare', input: { workspace: workspaceAddressFromRefV1(teardownCheckout.checkout), phase: 'teardown' },

@@ -417,7 +417,8 @@ child.on('close', code => { process.exitCode = code ?? 1; });
       ? { surface: 'agent', authority: 'account_automation', caller: ownerAgentOrigin.caller }
       : { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
     credentials: { token: actorToken, encryption: null },
-    serverId: f.serverId, serverIdentityId: f.homeServerIdentityId, serverHttpBaseUrl: f.serverHttpBaseUrl, isCurrent: async () => f.isHomeCurrent() });
+    serverId: f.serverId, serverIdentityId: f.homeServerIdentityId, serverHttpBaseUrl: f.serverHttpBaseUrl,
+    isCurrent: async () => f.isHomeCurrent(), isRetainedCustodyCurrent: async () => f.isHomeCurrent() });
   if (!account) throw new Error('Genuine requester Account admission failed');
   onTestFinished(async () => {
     for (const pty of processes) pty.exit();
@@ -898,7 +899,8 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
     expect(f.preparation.permissionQueries).toEqual([]);
   });
 
-  it('prepares an encrypted guest’s Script environment with the computer’s ordinary tools', async () => {
+  it('prepares an encrypted guest’s retained Script environment with the computer’s ordinary tools', async () => {
+    const { prepareRequesterOperationMaterial } = await import('@/daemon/connectedServices/purposeBindings/requesterOperationMaterial');
     const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { pluginIds: ['happier.scm.forge.github'] } });
     onTestFinished(plugins.dispose);
@@ -907,8 +909,14 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
 
     const signal = new AbortController().signal;
     const environment = { PATH: '/usr/bin' };
+    if (!f.account.retainCustody) throw new Error('Missing installed operation custody');
+    const retainedCustody = f.account.retainCustody(signal);
+    onTestFinished(retainedCustody.release);
+    const requesterMaterial = await prepareRequesterOperationMaterial({ requesterAccount: f.account,
+      retainedCustody, reloadController: pluginReloadController, signal });
+    onTestFinished(requesterMaterial.dispose);
     const credentials = await f.machine.prepareConnectedAccountProcessEnvironment({
-      authorization: f.account.authorization, requesterAccountId: f.accountId,
+      authorization: f.account.authorization, requesterMaterial, requesterAccountId: f.accountId,
       operationId: 'guest-script', actionId: 'projects.script.run', signal,
     });
     try {

@@ -1,6 +1,8 @@
 import { PROJECT_ACTION_INPUT_SCHEMAS_V1, PROJECT_ACTION_OUTPUT_SCHEMAS_V1, PROJECT_FINITE_ACTION_RPC_METHODS_V1,
     readProjectSetupTrustRequestOperationV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -15,7 +17,6 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
-import { getActionOperation } from '@/sync/ops/actionOperations';
 import { rememberAdmittedProjectSetupConsent } from './projectSetupTrustConsent';
 
 /**
@@ -52,18 +53,27 @@ export function createUiProjectAction(account?: LazyActionAccountContext): NonNu
                 if (!areServerProfileIdentifiersEquivalent(account.serverId, request.data.workspace.serverId)) {
                     return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
                 }
-                const response = await getActionOperation({ serverId: account.serverId, accountId: account.accountId,
-                    machineId: workspace.machineId, operationId: request.data.heldOperationId!, requireCurrentDomainFacts: true,
-                    signal: context.signal });
+                const address = { serverId: account.serverId, machineId: workspace.machineId, operationId: request.data.heldOperationId! };
+                const observed = await executeCanonicalAction(ACTION_OPERATION_GET_ACTION_ID_V1, address);
+                if (!observed.ok) return observed;
                 account.assertCurrent();
-                const retained = readProjectSetupTrustRequestOperationV1({ ...request.data, workspace }, response);
+                const retained = readProjectSetupTrustRequestOperationV1({ ...request.data, workspace }, observed.result);
                 const source = retained?.domainRef?.kind === 'projectCommand' ? retained.domainRef.sourceWorkspace : undefined;
                 if (!retained || retained.scope.accountId !== account.accountId || !source) {
                     return { ok: false, errorCode: 'project_setup_review_unavailable', error: 'project_setup_review_unavailable' };
                 }
                 const decision = await rememberAdmittedProjectSetupConsent({ scope: { serverId: account.serverId, accountId: account.accountId },
                     workspace: source, reviewedEffectDigest: request.data.expectedEffectDigest!,
-                    operation: { serverId: account.serverId, snapshot: retained }, signal: context.signal });
+                    operation: { serverId: account.serverId, snapshot: retained }, signal: context.signal,
+                    refreshOperation: async () => {
+                        const refreshed = await executeCanonicalAction(ACTION_OPERATION_GET_ACTION_ID_V1, { ...address, refreshSetupReview: true });
+                        if (!refreshed.ok) throw createActionExecuteFailureError(refreshed);
+                        account.assertCurrent();
+                        context.signal?.throwIfAborted();
+                        const response = ActionOperationGetV1ResponseSchema.parse(refreshed.result);
+                        return response.kind === 'found' ? response.operation : null;
+                    },
+                });
                 if (decision.kind === 'remembered') return { operation: decision.operation };
                 const code = decision.kind === 'changed' ? 'project_setup_effect_changed'
                     : decision.kind === 'unavailable' ? decision.code : 'project_setup_review_unavailable';

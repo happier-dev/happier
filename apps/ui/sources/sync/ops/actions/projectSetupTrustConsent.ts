@@ -1,4 +1,5 @@
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { projectWorkspaceRefV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { rememberAdmittedProjectSetupConsentV1, type RememberProjectSetupConsentResult } from '@happier-dev/protocol/workspaces/projectSetup/projectSetupConsent';
 export { matchesRetainedCheckout, type RememberProjectSetupConsentResult } from '@happier-dev/protocol/workspaces/projectSetup/projectSetupConsent';
@@ -13,7 +14,6 @@ import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccou
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { publishActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationRuntime';
-import { getActionOperation } from '@/sync/ops/actionOperations';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import { HappyError } from '@/utils/errors/errors';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -24,6 +24,7 @@ export async function rememberAdmittedProjectSetupConsent(input: Readonly<{
   workspace: WorkspaceAddressV1;
   reviewedEffectDigest: string;
   operation: QualifiedActionOperation;
+  refreshOperation: () => Promise<ActionOperationSnapshotV1 | null>;
   signal?: AbortSignal;
 }>): Promise<RememberProjectSetupConsentResult> {
   const workspace = { ...input.workspace, serverId: resolveServerProfileScopeIdForIdentifier(input.workspace.serverId) };
@@ -31,19 +32,10 @@ export async function rememberAdmittedProjectSetupConsent(input: Readonly<{
   const projectId = resolveProjectSetupProjectId(input.scope, workspace);
   if (!projectId) return { kind: 'unavailable', code: 'project_unavailable' };
   const project = { serverId: workspace.serverId, projectId };
-  const refresh = async () => {
-    if (input.signal?.aborted) throw new ProjectTrustOperationError('cancelled');
-    const response = await getActionOperation({ serverId: retained.serverId, accountId: input.scope.accountId,
-      machineId: retained.snapshot.scope.machineId, operationId: retained.snapshot.operationId,
-      requireCurrentDomainFacts: true, refreshSetupReview: true, signal: input.signal });
-    if (input.signal?.aborted) throw new ProjectTrustOperationError('cancelled');
-    if (response.kind !== 'found') return null;
-    return response.operation;
-  };
   try {
     return await rememberAdmittedProjectSetupConsentV1({ scope: input.scope, workspace,
       reviewedEffectDigest: input.reviewedEffectDigest, operation: retained.snapshot, project,
-      refreshOperation: refresh,
+      refreshOperation: input.refreshOperation,
       observeOperation: operation => publishActionOperationObservation({ serverId: retained.serverId, machineId: retained.snapshot.scope.machineId,
         observation: 'available', snapshots: [operation] }),
       readTrust: () => readProjectTrust(input.scope, project, input.signal),

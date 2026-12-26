@@ -1,3 +1,4 @@
+import { createRpcCallError } from '@happier-dev/protocol/rpc/errors';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import { createSentWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -131,6 +132,9 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
         accountAuthorization: authorization, requesterIdentity, accountId, serverId: finiteServerId, machineId: registeredMachineId,
         serverHttpBaseUrl: finiteServerHttpBaseUrl, resolveWorkspaceExecutionConfig: async () => null };
     }
+    const { readProjectFiniteIngressRefusal } = await import('@/workspaces/projectSetup/projectFiniteAction');
+    const ingressRefusal = readProjectFiniteIngressRefusal(ingress);
+    if (ingressRefusal) throw createRpcCallError(ingressRefusal);
     const session = !ingress.callerInputAuthorization ? ingress.requesterSessionBootstrap : undefined;
     if (session) {
       const runtimeCurrent = async () => {
@@ -145,8 +149,6 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
         if (reason) { refuse(reason); return false; }
         return true;
       };
-      const { readProjectFiniteIngressRefusal } = await import('@/workspaces/projectSetup/projectFiniteAction');
-      if (readProjectFiniteIngressRefusal(ingress)) return refuse('requester_projection_missing');
       if (!await runtimeCurrent()) return null;
       const observationOrigin = session.attribution.accountId === externalActionAccountId
         ? await resolveCurrentMachineExecutionOriginContext(ingress.signal) : null;
@@ -172,10 +174,8 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
     const requester = ingress.callerInputAuthorization && installationId
       ? readAdmittedRequesterAccountReadRuntime({ ingress, serverId: finiteServerId,
         machineId: registeredMachineId, installationId, isInstalledCurrent: isCurrent }) : null;
-    if (ingress.callerInputAuthorization && !requester) return refuse('requester_authority_unavailable');
-    if (!requester) {
-      const { readProjectFiniteIngressRefusal } = await import('@/workspaces/projectSetup/projectFiniteAction');
-      if (readProjectFiniteIngressRefusal(ingress)) return refuse('requester_authority_unavailable');
+    if (ingress.callerInputAuthorization && !requester) {
+      throw createRpcCallError({ error: 'project_requester_credentials_unavailable', errorCode: 'project_requester_credentials_unavailable' });
     }
     const currentCredentials = requester ? null : await readStoredCredentialsForServerId(finiteServerId).catch(() => null);
     if (!requester && (!currentCredentials || !sameStartedSignIn(credentials, currentCredentials)) || !await isCurrent()) return refuse('installed_credentials_not_current');
