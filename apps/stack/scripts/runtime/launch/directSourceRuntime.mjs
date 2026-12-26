@@ -88,6 +88,8 @@ export async function prepareDirectSourceServerDatabase({ repoDir, serverDir, db
   }
   const key = hash.digest('hex');
   if (preparedDatabaseKeys.get(repoDir) === key) return false;
+  // First the clients: in a fresh checkout the deploy itself has none to load.
+  await generateClients(serverDir, repoDir, { env, signal, quiet: true });
   const staged = await mkdtemp(join(tmpdir(), 'hstack-direct-migrations-'));
   try {
     await Promise.all(selection.allowedFolders.filter(folder => folder.startsWith(SQLITE_MIGRATIONS))
@@ -98,7 +100,6 @@ export async function prepareDirectSourceServerDatabase({ repoDir, serverDir, db
   } finally {
     await rm(staged, { recursive: true, force: true });
   }
-  await generateClients(serverDir, repoDir, { env, signal, quiet: true });
   preparedDatabaseKeys.set(repoDir, key);
   return true;
 }

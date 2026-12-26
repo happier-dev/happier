@@ -13,7 +13,7 @@ import { createStackRelayStartup } from './utils/server/infra/iroh/runtime.mjs';
 import { resolveServerShutdownGraceMs } from './utils/server/shutdown_grace.mjs';
 import { ensureDepsInstalled, requireDir } from './utils/proc/pm.mjs';
 import { dirname, join, resolve } from 'node:path';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkDaemonState, checkDaemonStatePingAware, getDaemonEnv, stopLocalDaemon } from './daemon.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
@@ -56,6 +56,7 @@ import {
 } from './utils/dev/devStartupTopology.mjs';
 import {
   createDevDependencyReload,
+  followReloadNowFile,
   prepareDevComponent,
   requestInitialDevRefreshes,
   resolveDevReloadPollIntervalMs,
@@ -120,7 +121,7 @@ import {
   resolveMobileReachableServerUrl,
 } from './utils/server/mobile_api_url.mjs';
 import { hasExplicitStackRuntimeModeArg, isCommittedSourceMode, resolveStackRuntimeMode } from './runtime/shared/runtime_mode.mjs';
-import { isDirectSourceRuntimeMode } from './runtime/launch/directSourceRuntime.mjs';
+import { isDirectSourceRuntimeMode, resolveDirectSourceRuntimeLaunch } from './runtime/launch/directSourceRuntime.mjs';
 import { describeWayBack, prepareCommittedStackWorktree, publishAnsweringHomeRevision, readCommittedHead, startCommittedStackFollower } from './runtime/launch/committed_head_follower.mjs';
 import { formatSourceCaptureIdentity } from './runtime/shared/source_bundle_record.mjs';
 import { isBorrowedExpoConsumer, projectBorrowedExpoWebappEnv } from './runtime/shared/borrowed_expo.mjs';
@@ -1114,6 +1115,12 @@ async function main() {
     }
   }
 
+  if (stackMode && runtimeStatePath && !startDaemon && isDirectSourceRuntimeMode(baseEnv)) {
+    // No default daemon records it, and the test computers of this Stack restart into it.
+    const { launch } = resolveDirectSourceRuntimeLaunch({ repoDir, component: 'daemon' });
+    await recordStackRuntimeUpdate(runtimeStatePath, { sourceRuntimeLaunch: launch });
+  }
+
   const reloadDescriptors = [dependencyReload.descriptor];
   const reloadExecutors = [dependencyReload.executor];
   const localProducerProvider = resolveEffectiveDbProvider({ serverComponentName, env: serverEnv });
@@ -1245,12 +1252,6 @@ async function main() {
     executors: reloadExecutors,
     debounceMs: 500,
     gatherMs: isDirectSourceRuntimeMode(baseEnv) ? 120_000 : 0,
-    takeReloadNow: () => {
-      const path = join(autostart.baseDir, 'reload-now');
-      if (!existsSync(path)) return false;
-      rmSync(path, { force: true });
-      return true;
-    },
     pollIntervalMs: resolveDevReloadPollIntervalMs(baseEnv),
     isShuttingDown: () => shuttingDown,
     ...(committedWorktree ? {
@@ -1263,7 +1264,8 @@ async function main() {
   const initialRefreshes = requestInitialDevRefreshes({
     reloadWatcher,
     dependencyReloadEnabled: true,
-    serverReloadEnabled: serverReloadEnabled && !servingSelection,
+    // A direct Home has just started from this checkout. Edits made meanwhile matter only when they are watched.
+    serverReloadEnabled: serverReloadEnabled && !servingSelection && (watchEnabled || !isDirectSourceRuntimeMode(baseEnv)),
     daemonReloadEnabled: daemonRefreshEnabled && !(servingSelection && daemonReloadEnabled),
   });
   if (sourceProducerReload) initialRefreshes.push(reloadWatcher.requestReload('source-runtime'));
@@ -1285,7 +1287,12 @@ async function main() {
       && { loaded: servingSelection?.initial.server, head: fallback.revision ?? servingRevision.rev, error: fallback });
     if (fallback) reloadWatcher?.requestReconcile(); // the ref may have moved while the incumbent came back
   }
-  if (!watchEnabled && !followCommittedRuntime && !servingSelection && reloadWatcher) {
+  // Without --watch a direct Stack takes its checkout when somebody asks, and only then.
+  if (reloadWatcher && stackMode && isDirectSourceRuntimeMode(baseEnv)) {
+    void Promise.allSettled(initialRefreshes).then(() => {
+      if (!shuttingDown) watchers.push(followReloadNowFile({ stackBaseDir: autostart.baseDir, reloadNow: () => reloadWatcher.reloadNow() }));
+    });
+  } else if (!watchEnabled && !followCommittedRuntime && !servingSelection && reloadWatcher) {
     void Promise.allSettled(initialRefreshes).then(() => reloadWatcher.close());
   }
 

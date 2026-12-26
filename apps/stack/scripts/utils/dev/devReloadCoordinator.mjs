@@ -1,5 +1,5 @@
 import { join, relative, resolve, sep } from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { inspectDependencyRefresh, resolveDependencyRefreshMarkerPath } from '../proc/dependency_refresh.mjs';
 import { readCurrentDependencyGeneration } from '../proc/dependency_generations.mjs';
 
@@ -32,6 +32,38 @@ export {
   readDevReloadWatchChangeSignature,
   readDevReloadWatchChangeSignatureAsync,
 } from './watchSignature.mjs';
+
+/** `touch reload-now` in the Stack's folder takes the present source at once. The file goes when
+ * that reload is over; what failed then stands in `reload-failed`. */
+export function followReloadNowFile({ stackBaseDir, reloadNow, logger = console }) {
+  const wish = join(stackBaseDir, 'reload-now');
+  const failed = join(stackBaseDir, 'reload-failed');
+  let running = false;
+  let again = false;
+  const follow = async () => {
+    if (!existsSync(wish)) return;
+    again = true;
+    if (running) return;
+    running = true;
+    try {
+      while (again) {
+        again = false;
+        rmSync(failed, { force: true });
+        const failures = await reloadNow();
+        if (again) continue;
+        if (failures.length) writeFileSync(failed, `${failures.join('\n')}\n`);
+        rmSync(wish, { force: true });
+      }
+    } catch (error) {
+      logger.error?.(`[local] watch: reload-now failed: ${formatError(error)}`);
+    } finally {
+      running = false;
+    }
+  };
+  const watcher = watch(stackBaseDir, (_event, name) => { if (name === 'reload-now') void follow(); });
+  void follow();
+  return watcher;
+}
 
 const RESTART_ORDER = ['dependencies', 'source-runtime', 'server', 'daemon', 'expo'];
 
@@ -303,8 +335,6 @@ export function startDevReloadCoordinator(
     /** How long after a restart the next edits are gathered, so that a checkout many people edit
      * at once does not keep its Home away. The first edit after that time is live at once. */
     gatherMs = 0,
-    /** True once when somebody waits for their edit and asked for the restart now. */
-    takeReloadNow = () => false,
     pollIntervalMs = 0,
     persistent = true,
     observeChanges = true,
@@ -379,6 +409,8 @@ export function startDevReloadCoordinator(
   let servingServerRevision = servingRevision?.initial.server;
   let restartedAt = -Infinity;
   let gatherTimer = null;
+  let askedNow = false;
+  const failures = new Map();
   let retryTimer = null;
   let retryTimerGeneration = 0;
   let retryEpisodeSignature = null;
@@ -684,6 +716,7 @@ export function startDevReloadCoordinator(
     };
     const handleTargetFailure = async ({ target, error, stage, retainedBuild = false }) => {
       hadFailure = true;
+      failures.set(target, `${target} ${stage} failed: ${error?.message ?? error}`);
       const { emitSourceReloadRefusal, formatSourceReloadRefusal } = await import('../../runtime/shared/source_reload_refusal.mjs');
       emitSourceReloadRefusal(error);
       const executor = executorsByTarget.get(target);
@@ -863,6 +896,7 @@ export function startDevReloadCoordinator(
         signatures: nextSignatures,
         revalidatedSignatures: lastRevalidatedSignatures,
       });
+      failures.delete(target);
       if (buildResult?.retainedBuildError) {
         // Arm refresh after activation/revalidation: marking this target forced
         // earlier would invalidate the very generation starting its service.
@@ -894,12 +928,14 @@ export function startDevReloadCoordinator(
   // Requests, crashes and retries name their target and never wait.
   const gather = (eventType) => {
     const waitMs = restartedAt + gatherMs - now();
-    if (waitMs <= 0 || forcedTargets.size || eventType === 'retry' || takeReloadNow()) return false;
+    const asked = askedNow;
+    askedNow = false;
+    if (asked || waitMs <= 0 || forcedTargets.size || eventType === 'retry') return false;
     if (!gatherTimer) {
       gatherTimer = setTimeoutImpl(() => {
         gatherTimer = null;
         return onChange({ eventType: 'gathered', filename: null });
-      }, Math.min(waitMs, 2_000));
+      }, waitMs);
       gatherTimer?.unref?.();
       if (eventType !== 'gathered') logger.log?.(`[local] watch: gathering changes for ${Math.ceil(waitMs / 1000)}s before the next restart.`);
     }
@@ -1010,6 +1046,15 @@ export function startDevReloadCoordinator(
       reconcilePending = true;
       if (inFlight) pending = true;
       else void onChange({ eventType: 'reconcile', filename: null });
+    },
+    /** Somebody waits for the present bytes: gather no longer. Settles when that reload is over,
+     * with what does not run them. */
+    async reloadNow() {
+      if (closed || isShuttingDown?.()) return ['the Stack is stopping'];
+      askedNow = true;
+      this.requestReconcile();
+      await inFlightPromise;
+      return [...failures.values()];
     },
     requestReload(target) {
       if (closed || !executorsByTarget.has(target)) return Promise.resolve();

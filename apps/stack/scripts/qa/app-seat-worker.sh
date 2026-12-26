@@ -352,9 +352,19 @@ publish_seat_ingress() {
   flock -u 8
 }
 
+# Uses the calling launch or refresh's variables.
+publish_seat() {
+  if [[ $mode == both ]]; then
+    publish_seat_ingress home "$unit" "$dns" "$seat" "$https_port" "$backend"
+    publish_seat_ingress app "$unit" "$dns" "$seat" "$app_https" "$app_backend"
+  else
+    publish_seat_ingress "$mode" "$unit" "$dns" "$seat" "$https_port" "$backend"
+  fi
+}
+
 # Install the seat's dependencies in its checkout (the current directory).
-# Uses the calling launch or refresh's seat, label, mode, revision, report,
-# reuse_label and warning variables.
+# Uses the calling launch or refresh's seat, label, mode, revision, report and
+# warning variables.
 install_seat_checkout() {
   local pinned_pnpm
   pinned_pnpm=$(node -p "require('./package.json').packageManager.match(/^pnpm@([^+]+)\\+/)[1]")
@@ -368,9 +378,7 @@ install_seat_checkout() {
   if [[ $mode != app ]]; then install_flags+=(--filter '@happier-dev/server...' --ignore-scripts); fi
   if [[ $mode != home ]]; then install_flags+=(--filter '@happier-dev/app...'); fi
   [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
-  if [[ -n "$reuse_label" ]]; then
-    printf 'Using checkout and dependencies from %s\n' "$reuse_label" >&2
-  elif systemd-run --user --slice="$seat_slice" --unit="app-seat-$label-install" --wait --pipe --collect \
+  if systemd-run --user --slice="$seat_slice" --unit="app-seat-$label-install" --wait --pipe --collect \
       -p "WorkingDirectory=$checkout" --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv=CI=1 \
       --setenv="pnpm_config_store_dir=$pnpm_config_store_dir" \
       --setenv=HAPPIER_INSTALL_SCOPE=agents,cli-common,connection-supervisor,model-packs,peer-mediation,plugin-sdk,protocol,release-runtime,session-core,transfers \
@@ -392,7 +400,7 @@ install_seat_checkout() {
   # PDFJS-GEN-DRIFT-1218: Stack preparation can regenerate this tracked output
   # after the scoped install, so apply the exception before starting Stack.
   local pdf_bundle=apps/ui/sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.ts
-  if [[ $mode != home && -z "$reuse_label" ]] && git ls-files --error-unmatch -- "$pdf_bundle" >/dev/null 2>&1; then
+  if [[ $mode != home ]] && git ls-files --error-unmatch -- "$pdf_bundle" >/dev/null 2>&1; then
     git update-index --assume-unchanged -- "$pdf_bundle"
   fi
   [[ $(git rev-parse HEAD) == "$revision" && -z $(git status --porcelain) ]] ||
@@ -400,12 +408,12 @@ install_seat_checkout() {
 }
 
 # Start the seat's Stack service. Uses the calling launch or refresh's unit,
-# checkout, checkout_command, hstack, stack and service_args variables.
+# seat, checkout, hstack, stack and service_args variables.
 start_seat_service() {
   systemd-run --user --slice="$seat_slice" --unit="$unit" -p KillMode=control-group -p "WorkingDirectory=$checkout" \
     --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="HAPPIER_STACK_STORAGE_DIR=$HAPPIER_STACK_STORAGE_DIR" \
     --setenv="pnpm_config_store_dir=$pnpm_config_store_dir" \
-    "${checkout_command[@]}" "$(command -v node)" "$hstack" stack dev "$stack" "${service_args[@]}" \
+    flock --shared --no-fork "$seat/checkout.lock" "$(command -v node)" "$hstack" stack dev "$stack" "${service_args[@]}" \
     --no-daemon --no-dev-targets --no-browser --no-watch >&2
 }
 
@@ -417,41 +425,27 @@ set_seat_service_command() {
     service_args=(--no-server "--server-url=$peer_origin")
   else
     hstack="$checkout/apps/stack/scripts/repo_local.mjs"
-    service_args=(--no-proxy --loopback "--server-public-url=$public_url")
+    service_args=(--loopback "--server-public-url=$public_url")
     if [[ $mode == home && $home_ui == false ]]; then service_args+=(--no-ui); fi
   fi
 }
 
 launch() {
-  local target_home=$1 owner=$2 mode=$3 label=$4 revision=$5 peer_origin=$6 reuse_label=$7 home_wait=$8 dns=$9
-  local home_ui=${10}
-  shift 10
-  local seat="$target_home/app-seats/$label" checkout_seat checkout_lock checkout_guard
+  local target_home=$1 owner=$2 mode=$3 label=$4 revision=$5 peer_origin=$6 home_wait=$7 dns=$8 home_ui=$9
+  shift 9
+  local seat="$target_home/app-seats/$label" checkout_guard
   local repo="$target_home/app-seats/source.git" stack="app-seat-$label"
   local unit
   unit=$(seat_unit "$label" "$mode")
   local https_port backend app_https app_backend
   local report="$seat/install.log" warning=none
 
-  if [[ $reuse_label == - ]]; then reuse_label=; fi
   require_owner "$seat" "$owner"
   umask 077
-  checkout_seat="$target_home/app-seats/${reuse_label:-$label}"
-  local checkout="$checkout_seat/checkout"
-  checkout_lock="$checkout_seat/checkout.lock"
+  local checkout="$seat/checkout"
   # The launch process protects the worktree until systemd has taken over.
-  # A reused checkout shares the donor's lock for the bound unit's lifetime.
-  local -a checkout_command=()
-  if [[ -z "$reuse_label" || -f "$checkout_lock" ]]; then
-    exec {checkout_guard}>>"$checkout_lock"
-    flock -s "$checkout_guard"
-    checkout_command=(flock --shared --no-fork "$checkout_lock")
-  else
-    # Serialize legacy borrow startup with the donor's retirement census.
-    # The detached service holds its checkout by pathname once it starts.
-    exec {checkout_guard}>>"$checkout_seat/operation.lock"
-    flock -s "$checkout_guard"
-  fi
+  exec {checkout_guard}>>"$seat/checkout.lock"
+  flock -s "$checkout_guard"
   [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
   export PATH="$target_home/cache/pnpm-toolchain/bin:$PATH"
   export HAPPIER_STACK_STORAGE_DIR="$target_home/stack-state"
@@ -459,13 +453,7 @@ launch() {
     git -C "$repo" -c gc.auto=0 fetch --no-tags "$seat/source.bundle" "refs/heads/seat:refs/app-seats/revisions/$revision"
     rm "$seat/source.bundle"
   fi
-  if [[ -n "$reuse_label" ]]; then
-    [[ -d "$checkout/node_modules/.pnpm" && $(git -C "$checkout" rev-parse HEAD) == "$revision" ]] ||
-      fail "Seat $reuse_label has no installed checkout at $revision"
-    warning="reused $reuse_label (see $target_home/app-seats/$reuse_label/install.log)"
-  else
-    git -C "$repo" worktree add --detach "$checkout" "$revision" >&2
-  fi
+  git -C "$repo" worktree add --detach "$checkout" "$revision" >&2
   cd "$checkout"
   install_seat_checkout
 
@@ -490,7 +478,7 @@ launch() {
     app_backend=$backend
   fi
   if [[ $app_url != - ]]; then
-    expo_env=("HAPPIER_STACK_EXPO_PINNED_REVISION=$revision" "HAPPIER_STACK_EXPO_DEV_PORT=$app_backend"
+    expo_env=("HAPPIER_STACK_EXPO_DEV_PORT=$app_backend"
       HAPPIER_STACK_EXPO_HOST=localhost "EXPO_PACKAGER_PROXY_URL=$app_url")
   fi
   exec 8>"$seat/operation.lock"
@@ -515,12 +503,12 @@ launch() {
     node packages/protocol/scripts/generate-embedded-feature-policies.mjs >&2
     node "$hstack" stack new "$stack" --repo="$checkout" --server=happier-server-light --db-provider=sqlite \
       "--port=$backend" --no-copy-auth --non-interactive >&2
-    node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=source \
+    node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=direct \
       "HAPPIER_PUBLIC_SERVER_URL=$public_url" "HAPPIER_WEBAPP_URL=${peer_origin/#self/$url}" "${expo_env[@]}" "${stack_env[@]}" >&2
     if [[ $mode == home ]]; then printf '%s\n' "$home_ui" > "$seat/home-ui"; fi
   else
     node "$hstack" stack new "$stack" --repo="$checkout" --server=happier-server-light --db-provider=sqlite --no-copy-auth --non-interactive >&2
-    node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=source "${expo_env[@]}" >&2
+    node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=direct "${expo_env[@]}" >&2
     if [[ $home_wait != default ]]; then
       node "$hstack" stack env "$stack" set "HAPPIER_STACK_SERVER_READY_TIMEOUT_MS=$home_wait" >&2
     fi
@@ -528,12 +516,7 @@ launch() {
   fi
   start_seat_service
   flock -u 8
-  if [[ $mode == both ]]; then
-    publish_seat_ingress home "$unit" "$dns" "$seat" "$https_port" "$backend"
-    publish_seat_ingress app "$unit" "$dns" "$seat" "$app_https" "$app_backend"
-  else
-    publish_seat_ingress "$mode" "$unit" "$dns" "$seat" "$https_port" "$backend"
-  fi
+  publish_seat
 
   flock 8
   [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
@@ -542,16 +525,48 @@ launch() {
   if [[ $mode == both ]]; then printf '%s\n%s\n' "$app_url" "$app_backend"; fi
 }
 
-# Move a running seat to another revision. The seat keeps its Stack storage
-# (database, env, identity and secrets), ports, routes and service flags; only
-# the checkout and its install are replaced before the service restarts.
+# Move a seat to another revision. Its checkout moves in place, then its running
+# Stack takes the change: it restarts the Home and installs dependencies only when
+# that revision changed them. Metro follows its files. A seat whose service is
+# down, or whose launch predates this, starts again with its ports and routes.
+reload_seat() {
+  local wish="$HAPPIER_STACK_STORAGE_DIR/$stack/reload-now"
+  touch "$wish"
+  while [[ -e "$wish" ]]; do
+    systemctl --user is-active --quiet "$unit" ||
+      fail "$unit exited. Run journalctl --user -u $unit -n 100 --no-pager on its worker."
+    sleep 0.2
+  done
+  if [[ -e "${wish%now}failed" ]]; then fail "$(<"${wish%now}failed")"; fi
+}
+
+restart_seat() {
+  local checkout_guard
+  require_unused_seat_resources "$seat" "$label" || exit "$?"
+  if systemctl --user is-active --quiet "$unit"; then
+    systemctl --user stop "$unit" || fail "Could not stop $unit"
+  fi
+  exec {checkout_guard}>>"$seat/checkout.lock"
+  flock -s "$checkout_guard"
+  git -C "$checkout" checkout --quiet --force --detach "$revision"
+  cd "$checkout"
+  install_seat_checkout
+  set_seat_service_command "$mode" "$checkout" "$public_url" "$peer_origin" "$home_ui"
+  node packages/protocol/scripts/generate-embedded-feature-policies.mjs >&2
+  node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=direct >&2
+  node "$hstack" stack env "$stack" unset HAPPIER_STACK_EXPO_PINNED_REVISION >&2
+  start_seat_service
+  flock -u 8
+  publish_seat
+}
+
 refresh_seat() {
   local target_home=$1 owner=$2 mode=$3 label=$4 revision=$5
   local state="$1/app-seats" seat="$1/app-seats/$4" stack="app-seat-$4"
   local repo="$state/source.git" checkout="$seat/checkout" report="$seat/install.log"
-  local warning=none reuse_label= recorded_mode unit home_url app_url peer_origin dns
-  local home_ui=false public_url=- hstack checkout_guard https_port backend app_https app_backend
-  local -a service_args checkout_command port_lines
+  local warning=none recorded_mode previous unit home_url app_url peer_origin dns
+  local home_ui=false public_url=- hstack https_port backend app_https app_backend
+  local -a service_args port_lines
   require_owner "$seat" "$owner"
   recorded_mode=$(sed -n '2p' "$seat/owner")
   [[ $recorded_mode == "$mode" ]] || fail "Seat $label is a $recorded_mode seat"
@@ -588,38 +603,19 @@ refresh_seat() {
   umask 077
   exec 8>"$seat/operation.lock"
   flock 8
-  require_unused_seat_resources "$seat" "$label" || exit "$?"
-  if systemctl --user is-active --quiet "$unit"; then
-    systemctl --user stop "$unit" || fail "Could not stop $unit"
-  fi
-  if [[ $mode == both ]] && systemctl --user is-active --quiet "$(seat_unit "$label" app)"; then
-    systemctl --user stop "$(seat_unit "$label" app)" || fail "Could not stop the $label Metro unit"
-  fi
-  # The stopped service released its shared hold; replace the worktree alone.
-  exec {checkout_guard}>>"$seat/checkout.lock"
-  flock -x "$checkout_guard"
-  if [[ -d "$checkout" ]]; then git -C "$repo" worktree remove --force "$checkout"; fi
-  git -C "$repo" worktree add --detach "$checkout" "$revision" >&2
-  flock -s "$checkout_guard"
-  checkout_command=(flock --shared --no-fork "$seat/checkout.lock")
-  cd "$checkout"
-  install_seat_checkout
-  set_seat_service_command "$mode" "$checkout" "$public_url" "$peer_origin" "$home_ui"
-  if [[ $mode != app ]]; then node packages/protocol/scripts/generate-embedded-feature-policies.mjs >&2; fi
-  if [[ $mode != home ]]; then
-    node "$hstack" stack env "$stack" set "HAPPIER_STACK_EXPO_PINNED_REVISION=$revision" >&2
-  fi
-  # The service below selects its own Home but starts no daemon. Without this,
-  # the owner's next daemon start would reuse the previous revision's build.
-  rm -f "$HAPPIER_STACK_STORAGE_DIR/$stack/source-runtime/selected-daemon.json"
-  start_seat_service
-  flock -u 8
-  if [[ $mode == both ]]; then
-    publish_seat_ingress home "$unit" "$dns" "$seat" "$https_port" "$backend"
-    publish_seat_ingress app "$unit" "$dns" "$seat" "$app_https" "$app_backend"
+  previous=$(git -C "$checkout" rev-parse HEAD)
+  if systemctl --user is-active --quiet "$unit" &&
+      grep -qx 'HAPPIER_STACK_RUNTIME_MODE=direct' "$HAPPIER_STACK_STORAGE_DIR/$stack/env"; then
+    git -C "$checkout" checkout --quiet --force --detach "$revision"
+    reload_seat
   else
-    publish_seat_ingress "$mode" "$unit" "$dns" "$seat" "$https_port" "$backend"
+    restart_seat
   fi
+  if [[ $mode != app ]]; then (
+    cd "$checkout"
+    node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
+      apps/stack/scripts/qa/app-seat-computers.mjs "$stack" "$previous" >&2
+  ) fi
   printf '%s\n' "$warning"
   printf 'SOURCE %s\n' "$revision"
 }
@@ -633,8 +629,8 @@ cleanup_failed_start() {
 }
 
 start_seat() {
-  local -a launch_args=("${@:1:10}")
-  local target_home=$1 owner=$2 mode=$3 label=$4 revision=$5 base=${11} acquired_ref=
+  local -a launch_args=("${@:1:9}")
+  local target_home=$1 owner=$2 mode=$3 label=$4 revision=$5 base=${10} acquired_ref=
   local repo="$target_home/app-seats/source.git" seat="$target_home/app-seats/$label" cleanup_args
   if [[ $revision == current && $base == current ]]; then
     # Resolve on the controller after the worker's existing startup grant.
@@ -658,7 +654,7 @@ start_seat() {
     base=$revision
   fi
   prepare "$target_home" "$owner" "$mode" "$label"
-  shift 11
+  shift 10
   # On failed or interrupted startup, stop detached writers before cleanup.
   printf -v cleanup_args ' %q' "$target_home" "$owner" "$label"
   trap 'cleanup_failed_start "$?"'"$cleanup_args" EXIT

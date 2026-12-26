@@ -55,7 +55,17 @@ apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contra
 
 The development Stack `main-live` shows open edits. Try your change there like a person would.
 Reload the page before you judge: a tab that was open can stop taking changes, and says so only in the browser's console.
-Its Home gathers everybody's edits for up to two minutes before it restarts. If you are waiting for yours: `touch ~/.happier/stacks/main-live/reload-now`.
+Its Home gathers everybody's edits for up to two minutes before it restarts. If you are waiting for yours: `touch ~/.happier/stacks/main-live/reload-now`. The file goes when that reload is over; what failed stands in `reload-failed` beside it.
+
+For a longer try that nobody interrupts, start a Home of your own on a worker. It shows landed code only, and `refresh` restarts just what your landing changed, in about half a minute:
+
+```bash
+apps/stack/scripts/qa/app-seat.sh start --owner=<lane> --only=home <label>
+apps/stack/scripts/qa/app-seat.sh refresh --owner=<lane> --target=<worker> <label>
+apps/stack/scripts/qa/app-seat.sh stop --owner=<lane> <label>
+```
+
+Test computers and the other options: `apps/stack/AGENTS.md`, "QA".
 
 ## Which tests
 

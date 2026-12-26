@@ -128,7 +128,7 @@ start_at_source_cut() {
 
 if [[ $mode == placement ]]; then
   [[ $# == 0 ]] || fail 'placement takes no positional arguments'
-  selection=$(node "$placement" select "$target_override" - "$only")
+  selection=$(node "$placement" select "$target_override" "$only")
   printf '%s\n' "${selection%%$'\t'*}"
   exit
 fi
@@ -221,10 +221,8 @@ else
 fi
 label=$1
 owner=${owner:-$label}
-reuse_label=${HAPPIER_QA_APP_REUSE_LABEL:--}
 home_wait=${HAPPIER_STACK_SERVER_READY_TIMEOUT_MS:-default}
 valid_label "$label" && valid_label "$owner" || fail 'Use lowercase alphanumeric label and owner with optional hyphens (up to 40 characters)'
-[[ $reuse_label == - ]] || { [[ $mode == app ]] && valid_label "$reuse_label"; } || fail 'Reuse requires an existing App seat label'
 [[ $home_wait == default || $home_wait =~ ^[0-9]+$ ]] || fail 'Pass the Stack Home readiness timeout in milliseconds'
 if [[ $current_source == false ]]; then
   [[ $revision =~ ^[0-9a-f]{40}$ ]] || fail 'Expected a full commit SHA'
@@ -234,7 +232,7 @@ fi
 
 placement_mode=$mode
 if [[ $home_ui == true ]]; then placement_mode=both; fi
-selection=$(node "$placement" select "$target_override" "$reuse_label" "$placement_mode")
+selection=$(node "$placement" select "$target_override" "$placement_mode")
 IFS=$'\t' read -r target ssh_host ssh_config target_home dns executor_dir disk_floor <<< "$selection"
 printf 'Seat %s owned by %s on %s\n' "$label" "$owner" "$target" >&2
 base=$revision
@@ -254,7 +252,7 @@ if [[ $current_source == false ]]; then
     printf 'Source bundle ready (%s bytes) from %s\n' "$(wc -c < "$bundle")" "$base" >&2
   fi
 fi
-start_args=("$target_home" "$owner" "$mode" "$label" "$revision" "$home_origin" "$reuse_label" "$home_wait" "$dns" "$home_ui" "$base" "${home_env[@]}")
+start_args=("$target_home" "$owner" "$mode" "$label" "$revision" "$home_origin" "$home_wait" "$dns" "$home_ui" "$base" "${home_env[@]}")
 if [[ -n "$home_stack" ]]; then
   result=$(start_at_source_cut HSTACK_SEAT_HOME_CUT "$home_stack" "${start_args[@]}")
 elif [[ $current_source == true ]]; then

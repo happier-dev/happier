@@ -1,6 +1,6 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -644,7 +644,7 @@ function seatWorkerFixture(t, files = {}) {
     },
     start(mode, label, ...pairs) {
       return spawnSync('bash', [
-        worker, 'start', root, 'lane-a', mode, label, revision, 'https://peer.test', '-', 'default',
+        worker, 'start', root, 'lane-a', mode, label, revision, 'https://peer.test', 'default',
         'worker.test', 'false', revision, ...pairs,
       ], { env, encoding: 'utf8' });
     },
@@ -666,7 +666,7 @@ test('a failed seat install passes the worker store and retires its partial chec
   assert.match(readFileSync(join(fixture.state, 'demo', 'install.log'), 'utf8'), /fixture-install-failed/);
 });
 
-test('a refreshed seat keeps its Stack storage, ports and service flags and runs the new revision', { skip: process.platform !== 'linux' }, t => {
+test('a refresh moves the running seat in place; a seat that is down starts again with its ports and flags', { skip: process.platform !== 'linux' }, t => {
   const reservations = new URL('../stack/port_reservation.mjs', import.meta.url).href;
   const stackCommand = `
     import { appendFileSync, mkdirSync } from 'node:fs';
@@ -676,7 +676,7 @@ test('a refreshed seat keeps its Stack storage, ports and service flags and runs
     if (command === 'env') {
       const dir = join(process.env.HAPPIER_STACK_STORAGE_DIR, stack);
       mkdirSync(dir, { recursive: true });
-      appendFileSync(join(dir, 'env'), process.argv.slice(6).map(pair => pair + '\\n').join(''));
+      if (process.argv[5] === 'set') appendFileSync(join(dir, 'env'), process.argv.slice(6).map(pair => pair + '\\n').join(''));
     }
   `;
   const fixture = seatWorkerFixture(t, {
@@ -684,17 +684,22 @@ test('a refreshed seat keeps its Stack storage, ports and service flags and runs
     'apps/stack/scripts/repo_local.mjs': stackCommand,
     'apps/stack/bin/hstack.mjs': stackCommand,
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs': '',
+    'packages/cli-common/registerSourceRuntime.mjs': '',
+    'apps/stack/scripts/qa/app-seat-computers.mjs': `
+      import { appendFileSync } from 'node:fs';
+      appendFileSync(process.env.TEST_STACK_CALLS, 'computers ' + process.argv.slice(2).join(' ') + '\\n');`,
   });
   Object.assign(fixture.env, {
     TEST_STACK_CALLS: join(fixture.root, 'stack-calls'),
     TEST_SERVICE_ARGS: join(fixture.root, 'service-args'),
     TEST_STOPS: join(fixture.root, 'stops'),
+    TEST_DOWN: join(fixture.root, 'down'),
     TEST_LISTENER_PID: String(process.pid),
   });
   fixture.mock({
-    systemctl: 'case "$2" in show) cut -d: -f3 "/proc/$TEST_LISTENER_PID/cgroup";; stop) echo "$3" >> "$TEST_STOPS";; esac',
+    systemctl: 'case "$2" in is-active) [ ! -e "$TEST_DOWN" ];; show) cut -d: -f3 "/proc/$TEST_LISTENER_PID/cgroup";; stop) echo "$3" >> "$TEST_STOPS";; esac',
     pnpm: 'printf "12.14.0\n"',
-    'systemd-run': 'case "$*" in *--wait*) ;; *) printf "%s\n" "$@" > "$TEST_SERVICE_ARGS";; esac',
+    'systemd-run': 'case "$*" in *--wait*) ;; *) rm -f "$TEST_DOWN"; printf "%s\n" "$@" > "$TEST_SERVICE_ARGS";; esac',
     ss: 'case "$*" in *"( sport"*) ;; *) echo "pid=$TEST_LISTENER_PID";; esac',
     sudo: 'case "$*" in *"status --json") echo "{}";; esac',
     curl: 'echo packager-status:running',
@@ -706,35 +711,45 @@ test('a refreshed seat keeps its Stack storage, ports and service flags and runs
   assert.ok(startedService.includes('--server-public-url=https://public.test:10000\n'));
   const startedPorts = readFileSync(join(seat, 'ports'), 'utf8');
   const source = join(fixture.root, 'source');
+  const first = execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   execFileSync('git', ['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
     'commit', '--quiet', '--allow-empty', '-m', 'next']);
   const next = execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   execFileSync('git', ['-C', source, 'push', '--quiet', join(fixture.state, 'source.git'), 'HEAD:refs/heads/next']);
   writeFileSync(fixture.env.TEST_STACK_CALLS, '');
-  const selections = join(fixture.root, 'stack-state', 'app-seat-demo', 'source-runtime');
-  mkdirSync(selections, { recursive: true });
-  for (const component of ['server', 'daemon']) writeFileSync(join(selections, `selected-${component}.json`), '{}');
+  const stackDir = join(fixture.root, 'stack-state', 'app-seat-demo');
+  // The running Stack answers each request: the file goes when the reload is over.
+  const loaded = join(fixture.root, 'loaded');
+  const stack = spawn('bash', ['-c', `while :; do if [ -e "$1/reload-now" ]; then
+    git -C "$2" rev-parse HEAD >> "$3"; [ ! -e "$3.refuse" ] || echo 'server restart failed' > "$1/reload-failed"; rm "$1/reload-now"; fi; sleep 0.05; done`,
+  'stack', stackDir, join(seat, 'checkout'), loaded], { stdio: 'ignore' });
+  t.after(() => stack.kill('SIGKILL'));
 
-  const refresh = owner => spawnSync('bash', [worker, 'refresh', fixture.root, owner, 'both', 'demo', next],
+  const refresh = (owner, revision = next) => spawnSync('bash', [worker, 'refresh', fixture.root, owner, 'both', 'demo', revision],
     { env: fixture.env, encoding: 'utf8' });
   const foreign = refresh('lane-b');
   assert.notEqual(foreign.status, 0);
   assert.match(foreign.stderr, /does not belong/u);
-  assert.equal(existsSync(join(selections, 'selected-daemon.json')), true);
   const refreshed = refresh('lane-a');
   assert.equal(refreshed.status, 0, refreshed.stderr);
   assert.equal(refreshed.stdout.trimEnd().split('\n').at(-1), `SOURCE ${next}`);
-  assert.equal(execFileSync('git', ['-C', join(seat, 'checkout'), 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), next);
-  assert.equal(readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8'), startedService, 'the restarted service keeps its flags');
+  assert.equal(readFileSync(loaded, 'utf8').trim(), next, 'the running Stack loads the new revision');
+  assert.equal(existsSync(fixture.env.TEST_STOPS), false, 'nothing is stopped');
+  assert.equal(readFileSync(fixture.env.TEST_STACK_CALLS, 'utf8'), `computers app-seat-demo ${first}\n`);
+
+  writeFileSync(`${loaded}.refuse`, '');
+  const refused = refresh('lane-a', first);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /server restart failed/u);
+
+  writeFileSync(fixture.env.TEST_DOWN, '');
+  writeFileSync(fixture.env.TEST_SERVICE_ARGS, '');
+  const revived = refresh('lane-a');
+  assert.equal(revived.status, 0, revived.stderr);
+  assert.equal(readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8'), startedService, 'the service starts again with its flags');
   assert.equal(readFileSync(join(seat, 'ports'), 'utf8'), startedPorts);
-  assert.match(readFileSync(fixture.env.TEST_STOPS, 'utf8'), /^app-seat-demo-server\.service$/mu);
-  assert.deepEqual(readFileSync(fixture.env.TEST_STACK_CALLS, 'utf8').split('\n').filter(Boolean), ['env'],
-    'refresh reuses the Stack instead of creating it again');
-  assert.equal(existsSync(join(selections, 'selected-daemon.json')), false, 'the next daemon start builds the new revision');
-  assert.equal(existsSync(join(selections, 'selected-server.json')), true);
-  const env = readFileSync(join(fixture.root, 'stack-state', 'app-seat-demo', 'env'), 'utf8');
-  assert.equal(env.match(/^HAPPIER_STACK_EXPO_PINNED_REVISION=.*$/gmu).at(-1), `HAPPIER_STACK_EXPO_PINNED_REVISION=${next}`);
-  assert.equal(env.match(/^HAPPIER_PUBLIC_SERVER_URL=.*$/gmu).length, 1);
+  assert.equal(execFileSync('git', ['-C', join(seat, 'checkout'), 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), next);
+  assert.equal(readFileSync(join(stackDir, 'env'), 'utf8').match(/^HAPPIER_PUBLIC_SERVER_URL=.*$/gmu).length, 1);
 });
 
 test('QA seats advertise the published App ingress to Expo and preserve the Home public origin', { skip: process.platform !== 'linux' }, t => {

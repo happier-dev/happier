@@ -20,6 +20,7 @@ import {
   isDevStartupSourceDrift,
   prepareDevComponent,
   requestInitialDevRefreshes,
+  followReloadNowFile,
   startDevReloadCoordinator,
 } from './devReloadCoordinator.mjs';
 import { watchDebounced } from '../proc/watch.mjs';
@@ -1148,10 +1149,8 @@ test('somebody who waits ends the gathering at once', async t => {
   let watcher;
   let now = 1_000_000;
   let restarts = 0;
-  let asked = false;
   const timers = [];
   const coordinator = startDevReloadCoordinator({ gatherMs: 120_000,
-    takeReloadNow: () => { const taken = asked; asked = false; return taken; },
     descriptors: [{ id: 'server:source', target: 'server', paths: [source] }],
     executors: [{ target: 'server', async build() {}, async restart() { restarts += 1; } }],
     logger: { log() {}, warn() {}, error() {} },
@@ -1165,53 +1164,57 @@ test('somebody who waits ends the gathering at once', async t => {
   await edit('second edit');
   now += 1_000;
   await edit('third, longer edit');
-  now += 2_000;
-  await timers.at(-1).run();
   assert.equal(restarts, 1, 'nobody asked: the edit is still gathered');
-  asked = true;
-  now += 2_000;
-  await timers.at(-1).run();
+  assert.deepEqual(await coordinator.reloadNow(), []);
   assert.equal(restarts, 2);
   now += 1_000;
   await edit('fourth, even longer edit');
   assert.equal(restarts, 2, 'one request ends one gathering');
 });
 
-test('several wishes for a reload, while one waits or runs, bring one', async t => {
+test('a Stack without --watch takes its checkout when the reload-now file appears, and only then', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-reload-wishes-' });
   const source = fixture.path('server.ts');
-  const wish = fixture.path('reload-now');
+  const stackBaseDir = fixture.path('stack');
+  const wish = join(stackBaseDir, 'reload-now');
+  await fs.mkdir(stackBaseDir);
   await fs.writeFile(source, 'first');
-  let watcher;
-  let now = 1_000_000;
-  let restarts = 0;
+  const loaded = [];
+  let refuse = false;
   let duringRestart = null;
-  const timers = [];
-  const coordinator = startDevReloadCoordinator({ gatherMs: 120_000,
-    takeReloadNow: () => { const taken = fsSync.existsSync(wish); fsSync.rmSync(wish, { force: true }); return taken; },
+  const coordinator = startDevReloadCoordinator({ gatherMs: 120_000, observeChanges: false,
     descriptors: [{ id: 'server:source', target: 'server', paths: [source] }],
-    executors: [{ target: 'server', async build() {}, async restart() { restarts += 1; const work = duringRestart; duringRestart = null; await work?.(); } }],
-    logger: { log() {}, warn() {}, error() {} },
-  }, { watchDebouncedImpl(options) { watcher = options; return { close() {} }; }, now: () => now,
-    setTimeoutImpl(run, delay) { timers.push({ run, delay }); return timers.length; }, clearTimeoutImpl() {} });
+    executors: [{ target: 'server', async build() {}, async restart() {
+      loaded.push(await fs.readFile(source, 'utf8'));
+      const work = duringRestart; duringRestart = null; await work?.();
+      if (refuse) throw new Error('the Home refused to start');
+    } }],
+    logger: { log() {}, warn() {}, error() {} } });
   t.after(() => coordinator.close());
-  const edit = async text => {
-    now += 1_000;
-    await fs.writeFile(source, text);
-    await watcher.onChange({ eventType: 'change', watchPath: source, filename: 'server.ts' });
-  };
-  const wishThreeTimes = async () => { for (let i = 0; i < 3; i += 1) await fs.writeFile(wish, ''); };
-  await edit('second edit');
-  await edit('third, longer edit');
-  assert.equal(restarts, 1, 'the third edit waits');
-  // While that one waits; then, with a further edit, while the reload runs.
-  await wishThreeTimes();
-  duringRestart = async () => { await edit('fourth, even longer edit'); await wishThreeTimes(); };
-  await timers.at(-1).run();
-  assert.equal(restarts, 3, 'one for the wishes while it waited, one for those while it ran');
-  await edit('fifth, by far the longest edit');
-  await timers.at(-1).run();
-  assert.equal(restarts, 3, 'no wish is left over');
+  const follower = followReloadNowFile({ stackBaseDir, reloadNow: () => coordinator.reloadNow() });
+  t.after(() => follower.close());
+  const settled = async () => { while (fsSync.existsSync(wish)) await new Promise(resolve => setTimeout(resolve, 10)); };
+  await coordinator.requestReload('server');
+  await fs.writeFile(source, 'second');
+  // Two more ask while the first reload runs, one of them for a newer source.
+  duringRestart = async () => { await fs.writeFile(source, 'third, longer'); for (let i = 0; i < 2; i += 1) await fs.writeFile(wish, ''); };
+  await fs.writeFile(wish, '');
+  await settled();
+  assert.deepEqual(loaded, ['first', 'second', 'third, longer']);
+  await fs.writeFile(wish, '');
+  await settled();
+  assert.equal(loaded.length, 3, 'nothing changed: nothing restarts');
+  refuse = true;
+  await fs.writeFile(source, 'fourth, does not start');
+  await fs.writeFile(wish, '');
+  await settled();
+  assert.match(await fs.readFile(join(stackBaseDir, 'reload-failed'), 'utf8'), /server restart failed: the Home refused to start/);
+  refuse = false;
+  await fs.writeFile(source, 'fifth, this one starts again');
+  await fs.writeFile(wish, '');
+  await settled();
+  assert.equal(loaded.at(-1), 'fifth, this one starts again');
+  assert.equal(fsSync.existsSync(join(stackBaseDir, 'reload-failed')), false);
 });
 
 test('explicit startup reconciliation rebuilds one requested target without a filesystem edit', async () => {

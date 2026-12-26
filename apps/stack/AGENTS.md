@@ -113,9 +113,7 @@ The explicit `app` recipe starts
 the usual web Stack with `--no-server --no-daemon` and verify the HTTPS bundle
 against the peer origin and optional witness. A linked App dependency tree may
 still be usable after a postinstall error. The launcher reports that error
-alongside the result of the served-bundle check. For another Home on the same
-App revision, set `HAPPIER_QA_APP_REUSE_LABEL=<your-ready-seat>` to use that
-seat's checkout and installation. Each label owns its own service and route.
+alongside the result of the served-bundle check. Each label owns its own service and route.
 
 The worker runs disposable seat installers, Metro and Home server units
 in `happier-qa.slice`. Host infrastructure owns the slice's crash protection.
@@ -138,14 +136,13 @@ requires all three seat units to have exited and refuses on a live process
 reference or incomplete pathname census. The census inspects the remaining
 threads of a zombie leader. A holder or inconclusive task is identified by PID
 and unit.
-To move a running seat to a newer revision and keep its data, use
+A seat runs one commit directly from its own checkout, which nobody edits. After a landing, run
 `app-seat.sh refresh --owner=<lane> --target=<target> [--revision=<full-commit>] <label>`.
-It defaults to `refs/p03/generated-current`. An explicit commit must be published.
-Refresh keeps the Stack storage (database, env, Home identity and secrets), the ports,
-routes and service flags such as `--server-public-url`. It refuses outside consumers
-as stop does, then replaces the checkout and install and restarts the seat's service.
-Pending migrations apply through the server's normal start. A failed refresh
-leaves the seat's service down with its storage intact. Retry refresh, or stop the seat.
+It defaults to `refs/p03/generated-current`; an explicit commit must be published. The checkout moves
+in place and only what loads a changed file restarts: the Home, the running test computers, or
+neither. The App follows its files. Data, addresses, sign-ins and Sessions stay. If the new Home
+doesn't start, refresh says why. A seat whose service is down starts again with its
+data and addresses. A change to the Stack's own scripts loads after `stop --keep-checkout` or such a start.
 On the returned target,
 use `journalctl --user -u app-seat-<label>-metro.service -n 100 --no-pager` for App
 or the corresponding `app-seat-<label>-server.service` for Home. Existing seats

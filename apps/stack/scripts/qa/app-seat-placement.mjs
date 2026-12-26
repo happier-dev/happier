@@ -16,7 +16,7 @@ const observedSeatPeakBytes = {
   both: 15_392_083_968, // record-current-1220
 };
 const admission = readFileSync(new URL('./app-seat-admission.mjs', import.meta.url), 'utf8');
-const [operation, targetName, reuse, mode = 'both'] = process.argv.slice(2);
+const [operation, targetName, mode = 'both'] = process.argv.slice(2);
 if (operation !== 'configured' && !Object.hasOwn(observedSeatPeakBytes, mode)) {
   throw new Error(`Unknown App seat mode: ${mode}`);
 }
@@ -70,7 +70,6 @@ async function probe(target, requiredKiB) {
       'test -f /sys/fs/cgroup/cgroup.controllers || { echo "QA seats require cgroup v2" >&2; exit 1; }',
       'systemctl --user show -p Version >/dev/null',
       'sudo -n tailscale serve status >/dev/null',
-      ...(reuse && reuse !== '-' ? [`test -d ${quote(target.cliHomeDir + '/app-seats/' + reuse + '/checkout')}`] : []),
       diskCheck(target),
       `sudo -n tailscale status --json | node -e 'let s="";process.stdin.on("data",v=>s+=v).on("end",()=>console.log(JSON.parse(s).Self.DNSName))'`,
       'hostname',

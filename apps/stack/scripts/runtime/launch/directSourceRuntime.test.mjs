@@ -146,13 +146,15 @@ test('a direct Home start deploys committed SQLite migrations and refreshes the 
 
   const deployed = [];
   const generated = [];
+  const order = [];
   const boundaries = {
     async deployMigrations({ serverDir, env }) {
       assert.equal(serverDir, fixture.path('apps/server'));
+      order.push('migrations');
       const { readdir } = await import('node:fs/promises');
       deployed.push((await readdir(env.HAPPIER_SQLITE_MIGRATIONS_DIR)).sort());
     },
-    async generateClients(serverDir) { generated.push(serverDir); },
+    async generateClients(serverDir) { order.push('clients'); generated.push(serverDir); },
   };
   const prepare = () => prepareDirectSourceServerDatabase({ repoDir: fixture.root, serverDir: fixture.path('apps/server'),
     dbProvider: 'sqlite', env: {} }, boundaries);
@@ -160,6 +162,7 @@ test('a direct Home start deploys committed SQLite migrations and refreshes the 
   await prepare();
   assert.deepEqual(deployed, [['20260101000000_base', 'migration_lock.toml']], 'an empty database needs the lock file too');
   assert.deepEqual(generated, [fixture.path('apps/server')]);
+  assert.deepEqual(order, ['clients', 'migrations'], 'the deploy of a fresh checkout runs with the generated client');
 
   await prepare();
   assert.equal(deployed.length, 1, 'an unchanged migration set and schema need no deploy on restart');
