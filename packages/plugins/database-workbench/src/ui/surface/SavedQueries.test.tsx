@@ -849,7 +849,7 @@ describe('saved queries in the Console', () => {
   it('creates and edits a chart from an exact saved query revision and reopens the same View', { timeout: 15_000 }, async () => {
     vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
     cleanups.push(async () => { vi.useRealTimers(); });
-    const sql = "SELECT day AS period, ?1 AS orders, ?1 * 2 AS total, 'unknown' AS description FROM report_days";
+    const sql = "SELECT day AS period, ?1 AS orders, ?1 * 2 AS total, ?2 AS description FROM report_days";
     const kit = await createPluginTestkit({ manifest: analyticsViews.manifest, module: analyticsViews });
     cleanups.push(() => kit.dispose());
     const artifactId = 'c55aa117-d21e-4d93-b7db-0171d8f6cd64';
@@ -908,7 +908,7 @@ describe('saved queries in the Console', () => {
     });
     const query = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
       label: 'Daily orders', connectionRef, sql,
-      parameters: [{ name: '?1', defaultValue: { type: 'integer', value: '7' } }],
+      parameters: [{ name: '?1', defaultValue: { type: 'integer', value: '7' } }, { name: '?2' }],
     }));
     await act(async () => { await instance.console(targetKey).openSaved({ ...query, sql }); });
     await settle();
@@ -919,8 +919,13 @@ describe('saved queries in the Console', () => {
     await settle();
 
     expect(await page.getByText('Presentation')).toBeTruthy();
+    expect.soft(control.presentation('Save Data View')?.disabled, 'a required value is untouched').toBe(true);
     await act(async () => typeInto('Value of ?1', '4', consoleInputs));
     await settle();
+    expect.soft(control.presentation('Save Data View')?.disabled, 'editing a different slot leaves the required value unset').toBe(true);
+    await act(async () => typeInto('Value of ?2', 'Unknown', consoleInputs));
+    await settle();
+    expect(control.presentation('Save Data View')?.disabled).toBe(false);
     expect(writes).toHaveLength(0);
     async function select(label: string, option: string) {
       await page.press(await page.getByRole('button', { name: label }));
@@ -1158,7 +1163,7 @@ describe('saved queries in the Console', () => {
     expect(saved && JSON.parse(saved.body)).toMatchObject({
       source: { kind: 'database-query', savedQuery: { ownerAccountId: owner, rowId: query.rowId, revision: query.revision } },
       presentation: { kind: 'chart', series: { periodColumn: 'period', measureColumn: 'total', granularity: 'day' } },
-      parameters: [{ type: 'integer', value: '6' }],
+      parameters: [{ type: 'integer', value: '6' }, { type: 'text', value: 'Unknown' }],
     });
 
     await vi.waitFor(() => expect(returnToView).toHaveBeenCalledOnce());
