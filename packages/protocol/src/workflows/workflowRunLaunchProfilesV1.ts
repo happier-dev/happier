@@ -2,6 +2,8 @@ import { workflowStepWritesIntoExistingSessionV1 } from '../actions/approvalProf
 import { isSessionSpawnNewActionIdV1 } from '../actions/actionIds.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
+import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
+import { SessionSpawnEnvironmentVariablesV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { readWorkflowFullReplayRequestV1, type WorkflowRunStartRequestV1 } from './actionsV1.js';
 import { resolveBuiltinWorkflowDefinitionV1 } from './builtins/catalog.js';
 import { bindWorkflowLeafInputsV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
@@ -9,18 +11,21 @@ import { WorkflowDefinitionArtifactBodyV1ReadSchema } from './workflowDefinition
 import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { collectWorkflowLeavesV1 } from './workflowDestinationsV1.js';
 import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
+import type { projectRunStartEnvironmentSelectorV1 } from './workflowRunSignInsV1.js';
 import type { WorkflowRunSavedSourceV1 } from './workflowRunSourcesV1.js';
 import { resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from './workflowV1.js';
 
-/** Only launch operands can disclose a Preset. Other input values, even ones shaped like a Preset choice, cannot. */
-export function readWorkflowRunLaunchProfileIdsV1(input: Readonly<{
+type WorkflowLaunchSelection = Parameters<typeof projectRunStartEnvironmentSelectorV1>[0];
+
+/** The selections of new Sessions, drawn only from the operands that start them. */
+export function readWorkflowRunLaunchSelectionsV1(input: Readonly<{
   request: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs'>;
   savedSources: readonly WorkflowRunSavedSourceV1[];
-}>): ReadonlySet<string> {
+}>): readonly WorkflowLaunchSelection[] {
   const { source } = input.request;
-  const ids = new Set<string>();
-  if (readWorkflowFullReplayRequestV1(source)) return ids;
+  const launches: WorkflowLaunchSelection[] = [];
+  if (readWorkflowFullReplayRequestV1(source)) return launches;
 
   const saved = new Map<string, WorkflowDefinitionV1>();
   for (const { artifactId, body } of input.savedSources) {
@@ -38,9 +43,11 @@ export function readWorkflowRunLaunchProfileIdsV1(input: Readonly<{
     : source.kind === 'saved' ? saved.get(source.definitionId)
     : source.kind === 'catalog' ? read(source.workflow)
     : undefined;
-  if (!root) return ids;
+  if (!root) return launches;
 
-  const add = (value: unknown) => { if (typeof value === 'string' && value) ids.add(value); };
+  const add = (selection: WorkflowLaunchSelection) => {
+    if (selection.profileId || selection.secretReferenceOverlay) launches.push(selection);
+  };
   const visit = (definition: WorkflowDefinitionV1, supplied: Readonly<Record<string, JsonValue>>, parents: ReadonlySet<WorkflowDefinitionV1>) => {
     const inputs = { ...Object.fromEntries(definition.inputs.flatMap(field => field.default === undefined ? [] : [[field.name, field.default]])), ...supplied };
     const existing = new Set<string>();
@@ -63,25 +70,30 @@ export function readWorkflowRunLaunchProfileIdsV1(input: Readonly<{
         if (Array.isArray(values)) for (const value of values) {
           const selected = normalizeAuthoredExecutableParticipantSelectionV1(value === undefined
             ? undefined : readWorkflowValuePathV1(value, participant.path ?? []));
-          if (selected?.kind === 'agent' && selected.choice.kind === 'preset') add(selected.choice.presetId);
+          if (selected?.kind === 'agent' && selected.choice.kind === 'preset') add({ profileId: selected.choice.presetId });
+          if (selected?.kind === 'model') add(selected.launch);
           if (selected?.kind === 'session') existing.add(leaf.id);
         }
         continue;
       }
-      if (leaf.kind === 'action' && isSessionSpawnNewActionIdV1(leaf.actionId) && Object.hasOwn(leaf.input, 'profileId')) {
-        const binding = leaf.input.profileId!;
-        for (const { profileId } of bindWorkflowLeafInputsV1(definition, { id: leaf.id, input: { profileId: binding } },
-          { inputs }, 'definition')) add(profileId);
+      if (leaf.kind === 'action' && isSessionSpawnNewActionIdV1(leaf.actionId)) {
+        const launchFields = Object.fromEntries(Object.entries(leaf.input).filter(([field]) =>
+          field === 'profileId' || field === 'secretReferenceOverlay' || field === 'environmentVariables'));
+        for (const launch of bindWorkflowLeafInputsV1(definition, { id: leaf.id, input: launchFields }, { inputs }, 'definition')) {
+          add({ profileId: typeof launch.profileId === 'string' ? launch.profileId : undefined,
+            secretReferenceOverlay: SecretReferenceOverlayV1Schema.safeParse(launch.secretReferenceOverlay).data,
+            environmentVariables: SessionSpawnEnvironmentVariablesV2Schema.safeParse(launch.environmentVariables).data });
+        }
         continue;
       }
       const { selection } = resolveWorkflowStepSelectionV1({ defaults: definition.defaults, step: leaf.execution, purpose: 'authoring' });
       if (leaf.kind === 'step' && workflowStepWritesIntoExistingSessionV1(selection.conversation, producer => existing.has(producer))) {
         existing.add(leaf.id);
-      } else {
-        add(selection.profileId);
+      } else if (leaf.kind === 'step') {
+        add(selection);
       }
     }
   };
   visit(root, input.request.inputs ?? {}, new Set());
-  return ids;
+  return launches;
 }

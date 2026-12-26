@@ -59,6 +59,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { listSecretReferenceOverlayV1BindingNames } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { selectRunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { VoiceAgentError, VoiceAgentManager } from '../../../voice/agent/VoiceAgentManager';
@@ -2268,6 +2269,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(broughtAgents ? { broughtAgents } : {}),
       ...(broughtProvider ? { broughtProvider } : {}),
       ...(run?.launchProfileId ? { presetId: run.launchProfileId,
+        broughtPreset: Array.isArray(starter?.runSignIns?.startEnvironments)
+          ? starter.runSignIns.startEnvironments.find(({ selection }) => selection.profileId === run.launchProfileId)?.launchProfile
+          : undefined,
         presetInherited: run.launchProfileId === (this.sessionInteractionHost?.session.getMetadataSnapshot()?.profileId
           ?? requesterIngress?.localActionContext?.agentStartContext?.baseline.configuration?.profileId) } : {}),
       accountSettings: opts.accountSettings ?? null,
@@ -3473,6 +3477,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     taskCallerConstraints?: ExecutionRunTaskCallerConstraints,
   ): Promise<ExecutionRunStartResult> {
     const { requestedBy, presetSecretReferences, ...ingress } = requested;
+    const broughtEnvironment = ingress.sessionId === null
+      ? selectRunStartEnvironmentV1(readRequesterAccountActionContext(ingress.requesterExecutionAuthorization
+        ?? readRunRequesterAuthorization(ingress.projectLaunchContext?.ingress))?.runSignIns?.startEnvironments, {
+        profileId: ingress.launchProfileId, secretReferenceOverlay: ingress.secretReferenceOverlay,
+      })
+      : undefined;
     const requester = resolveExecutionRunRequester(requestedBy);
     const request: ExecutionRunIngressStartParams = { ...ingress,
       ...(presetSecretReferences ? { secretReferenceOverlay: { v: 1, bindings: {
@@ -3894,9 +3904,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         sendAcp: this.sendAcp,
         streamedTranscriptSession: this.streamedTranscriptSession,
         createRuntime: runtimeSnapshot.createRuntime,
-        ...(secretReferenceOverlay || requiredMachineSecretNames?.length
+        ...(broughtEnvironment || secretReferenceOverlay || requiredMachineSecretNames?.length
           ? {
               admitSecretReferenceOverlay: async () => {
+                if (broughtEnvironment) {
+                  assertRequiredMachineSecrets(requiredMachineSecretNames ?? [], broughtEnvironment.values);
+                  return broughtEnvironment.values;
+                }
                 assertRequiredMachineSecrets(requiredMachineSecretNames ?? [], resolveExecutionRunLaunchAuthority({
                   run: { ...preparedParams, executionAuthorization: preparedParams.requesterExecutionAuthorization },
                   launch: preparedParams.projectLaunchContext, installedAccountId: this.runtimeAccountId,

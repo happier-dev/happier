@@ -138,7 +138,7 @@ async function createFixture(homeNames: keyof typeof secrets,
   const bearers = new Set<string>();
   // The Home: it names one Session per tag and keeps what it was given.
   const rows = new Map<string, ReturnType<typeof createSessionRecordFixture>>();
-  let machineEnvelope: string | null = null;
+  const machineEnvelopes = new Map<string, string>();
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({ features: {},
     capabilities: { serverIdentity: { serverIdentityId: homeId } } })), { status: 200, headers: { 'content-type': 'application/json' } })));
   const post = vi.spyOn(axios, 'post').mockImplementation(async (url, sent, config) => {
@@ -175,14 +175,16 @@ async function createFixture(homeNames: keyof typeof secrets,
     if (path.startsWith('/v1/access-keys/')) {
       order.push('key');
       expect(bearer).toBe(`Bearer ${token('bob')}`);
-      if (machineEnvelope) return { status: 409, data: { error: 'Access key already exists' } };
-      ({ machineEnvelope } = z.object({ machineEnvelope: z.string() }).parse(sent));
+      const sessionId = decodeURIComponent(path.split('/')[3]);
+      if (machineEnvelopes.has(sessionId)) return { status: 409, data: { error: 'Access key already exists' } };
+      const { machineEnvelope } = z.object({ machineEnvelope: z.string() }).parse(sent);
+      machineEnvelopes.set(sessionId, machineEnvelope);
       return { status: 200, data: { success: true } };
     }
     if (path.endsWith('/machine-secret-grants')) {
       const body = SessionSecretGrantRequestV1Schema.parse(sent);
       // The Session's own process asks for its grants here too.
-      if (body.operation === 'read') return { status: 200, data: { ok: true, grants: home.grants.flatMap(kept => kept.operation === 'set' ? kept.grants : []) } };
+      if (body.operation === 'read') return { status: 200, data: { ok: true, grants: home.grants.flatMap(kept => kept.operation === 'set' && kept.sessionId === body.sessionId ? kept.grants : []) } };
       order.push('grants');
       home.grants.push(body);
       return { status: 200, data: { ok: true, grants: [] } };
@@ -205,7 +207,7 @@ async function createFixture(homeNames: keyof typeof secrets,
     order.push('attach');
     // The computer's own sign-in gets the key sealed to the computer, never the guest's own copy.
     const servesKeyCopy = home.servesKeyCopy && config?.headers?.Authorization !== `Bearer ${token('alice')}`;
-    return { status: 200, data: { session: { ...row, ...(servesKeyCopy ? {} : { dataEncryptionKey: null }) }, accessKey: { machineEnvelope: home.keyCopy ?? machineEnvelope }, restrictedRuntimeAdmission: { v: 1 } } };
+    return { status: 200, data: { session: { ...row, ...(servesKeyCopy ? {} : { dataEncryptionKey: null }) }, accessKey: { machineEnvelope: home.keyCopy ?? machineEnvelopes.get(row.id) ?? null }, restrictedRuntimeAdmission: { v: 1 } } };
   });
   // The loop's own context owner, with the start facts the guest's device sealed.
   const admission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId, installationId: installation.installationId,
@@ -1062,6 +1064,40 @@ describe('prepareHeldWorkflowSessionStart', () => {
       } });
       const prepared = await f.prepare(credentials, undefined, undefined, undefined, undefined, undefined, selected.id);
       expect(readRestrictedSessionBirthCarrier(prepared.authorization)?.startValues?.launchProfile).toEqual(selected);
+    });
+  });
+
+  it('starts each guest Preset step with only its selected secret environment', async () => {
+    await withGuestRun('guest', async f => {
+      const profiles: ReadonlyArray<{ id: string; values: Record<string, string> }> = [
+        { id: 'guest-first', values: { FIRST_TOKEN: 'fixture-first-preset-value' } },
+        { id: 'guest-second', values: { SECOND_TOKEN: 'fixture-second-preset-value' } },
+      ];
+      const { sealWorkflowStartEnvironmentsV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+      const { readInstallationXWingPublicKey } = await import('@/daemon/identity/readInstallationXWingPublicKey');
+      const { randomBytes } = await import('node:crypto');
+      const sealed = await sealWorkflowStartEnvironmentsV1({
+        environments: profiles.map(({ id, values }) => ({ selection: { profileId: id }, values })),
+        scope: { homeId, accountId: 'bob', runId, installationId: f.installation.installationId },
+        recipientXWingPublicKey: decodeBase64(await readInstallationXWingPublicKey(f.installation), 'base64url'),
+        randomBytes,
+      });
+      const credentials = bindHeldWorkflowRun({ ...f.guest }, { runId, birth: {
+        ...f.held.heldWorkflowRun!.birth,
+        launchProfiles: profiles.map(({ id }) => RestrictedStartLaunchProfileV1Schema.parse({
+          id, name: id, environmentVariables: [], createdAt: 1, updatedAt: 1, version: '1.0.0', isBuiltIn: false,
+        })),
+        signIns: { defaultsByAgentTargetKey: {}, accounts: [],
+          startEnvironments: sealed },
+      } });
+      for (const { id, values } of profiles) {
+        const prepared = await f.prepare(credentials, `workflow:${runId}:${id}`, undefined, undefined, undefined, undefined, id);
+        expect(readRestrictedSessionBirthCarrier(prepared.authorization)?.startValues?.secretEnvironmentNames).toEqual(Object.keys(values));
+        const started = await f.launch(prepared);
+        if (!started.ok) throw new Error(JSON.stringify(started.result));
+        expect(started.session.restrictedEnvironment).toEqual(values);
+      }
+      expect(JSON.stringify([f.home.grants, f.births]).includes('preset-value')).toBe(false);
     });
   });
 

@@ -1,4 +1,5 @@
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { RestrictedStartLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { stripSessionControlEnvOverrides } from '@/session/runtime/control/sessionControlEnvironment';
 import { expandSpawnProfileEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
@@ -28,6 +29,7 @@ export async function readExecutionRunPresets(resolveAccountSettingsSnapshot: Ac
 /** The plain values of a Run's Preset, read as the person who started the Run. Its Saved Secrets come with the start. */
 export async function readExecutionRunPresetEnvironment(input: Readonly<{
   presetId: string;
+  broughtPreset?: RestrictedStartLaunchProfileV1;
   /** The Preset is only the starting Session's own: nobody named it for this Run. */
   inherited?: boolean;
   /** Absent when this computer can't read that person's Account, as for their request to the Agent of someone else's Session. */
@@ -39,10 +41,11 @@ export async function readExecutionRunPresetEnvironment(input: Readonly<{
   signal: AbortSignal;
 }>): Promise<Readonly<{ values: Readonly<Record<string, string>>; secretValues: readonly string[] }>> {
   const builtIn = readBuiltInSessionPreset(input.presetId) !== undefined;
-  const presets = builtIn ? undefined : await readExecutionRunPresets(input.resolveAccountSettingsSnapshot, input.signal);
+  const broughtPreset = input.broughtPreset?.id === input.presetId ? input.broughtPreset : undefined;
+  const presets = builtIn || broughtPreset ? undefined : await readExecutionRunPresets(input.resolveAccountSettingsSnapshot, input.signal);
   // The Run still works on its Preset's other choices. It gets no values, and never another Account's.
-  if (!builtIn && !presets) return { values: {}, secretValues: [] };
-  const projected = projectAdmittedSpawnProfileValues({ directory: '', profileId: input.presetId }, { requirements: [], bindings: {} }, presets);
+  if (!builtIn && !broughtPreset && !presets) return { values: {}, secretValues: [] };
+  const projected = projectAdmittedSpawnProfileValues({ directory: '', profileId: input.presetId }, { requirements: [], bindings: {} }, presets, broughtPreset);
   if (!projected.ok) {
     const { result } = projected;
     const refusal = result.type === 'error' && result.errorDetail?.kind === 'launch_error' ? result.errorDetail : undefined;

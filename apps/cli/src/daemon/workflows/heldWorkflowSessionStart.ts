@@ -17,7 +17,7 @@ import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2,
 import { deriveWorkflowSessionCreationTag, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectRunOwnAgentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, openWorkflowStartEnvironmentsV1, replaceWorkflowRunPoolsV1, selectRunOwnAgentV1, selectRunStartEnvironmentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -28,6 +28,7 @@ import { mintExternalActionExecutionAuthorization } from '@/api/externalActionAu
 import { projectExternalActionRequesterHttpAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
@@ -126,14 +127,29 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   const lent = selectWorkflowStepSignInGrantsV1(signIns, connectedServices);
   if (!lent.ok) throw new WorkflowSessionCompositionError(lent.code, describeWorkflowStepSignInRefusalV1(lent));
   // The Session is told the account its Pool lends, never the Pool, which this computer can't read.
-  const sessionInput = connectedServices
-    ? { ...input.admission.input, connectedServices: replaceWorkflowRunPoolsV1(connectedServices, signIns?.pools) } : input.admission.input;
+  const { secretReferenceOverlay, ...start } = input.admission.input;
+  const presetId = readLaunchValuesPresetIdV1({
+    admittedPreset: input.admission.context.admittedPresetSecretBindingsV1, profileId: start.profileId,
+  });
+  let carried: ReturnType<typeof selectRunStartEnvironmentV1>;
+  if (typeof signIns?.startEnvironments === 'string') {
+    const recipientXWingSeed = await readOrCreateInstallationXWingSeed(installation);
+    try {
+      const environments = await openWorkflowStartEnvironmentsV1({ sealedContent: signIns.startEnvironments, recipientXWingSeed,
+        scope: { homeId: serverIdentityId, accountId, runId, installationId: installation.installationId } });
+      if (!environments) throw new WorkflowSessionCompositionError('credential_scope_denied');
+      carried = selectRunStartEnvironmentV1(environments, { ...start, profileId: presetId, secretReferenceOverlay });
+    } finally { recipientXWingSeed.fill(0); }
+  }
+  const sessionInput = { ...start,
+    ...(!carried && secretReferenceOverlay ? { secretReferenceOverlay } : {}),
+    ...(connectedServices ? { connectedServices: replaceWorkflowRunPoolsV1(connectedServices, signIns?.pools) } : {}) };
   // This computer can't read the guest's own Agents either. As for a Session they start themselves, its keys are the Session's own.
   const ownAgent = selectRunOwnAgentV1(signIns?.ownAgents, sessionInput.agentTarget);
   // Nor can it read their Providers: the one the step's model names comes with the start, and its keys apart from it.
   const named = selectHeldWorkflowStepProvider(credentials, sessionInput.modelSelection, machineId);
   if (named && !named.ok) throw new WorkflowSessionCompositionError(named.code, describeWorkflowStepProviderRefusalV1(named));
-  const startKeys = { ...ownAgent?.secretEnvironment, ...named?.keys };
+  const startKeys = { ...carried?.values, ...ownAgent?.secretEnvironment, ...named?.keys };
   const startKeyNames = Object.keys(startKeys);
   const selected = [...lent.selected, ...(startKeyNames.length > 0 ? [{ credential: { kind: 'startEnvironment' as const },
     open: async () => ({ kind: 'startEnvironment' as const, values: startKeys }) }] : [])];
@@ -202,12 +218,9 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       isCurrent: input.isCurrent, rootAdmitted: true, ...(signal ? { signal } : {}) });
     const authority = authorization && readRestrictedSessionHttpAuthority(authorization, token);
     if (!authorization || !authority) throw new WorkflowSessionCompositionError('credential_scope_denied');
-    const presetId = readLaunchValuesPresetIdV1({
-      admittedPreset: input.admission.context.admittedPresetSecretBindingsV1, profileId: sessionInput.profileId,
-    });
     const launchProfile = presetId ? readWorkflowRunLaunchProfileV1(heldWorkflowRun.birth, presetId) : null;
     retainRestrictedSessionBirthCarrier(authorization, { birth,
-      ...(ownAgent || launchProfile || named ? { startValues: {
+      ...(ownAgent || launchProfile || named || startKeyNames.length > 0 ? { startValues: {
         ...(ownAgent ? { agent: ownAgent.definition } : {}),
         ...(launchProfile ? { launchProfile } : {}),
         ...(named ? { provider: named.provider } : {}),

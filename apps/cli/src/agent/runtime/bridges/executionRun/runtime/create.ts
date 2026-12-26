@@ -1,6 +1,7 @@
 import type { resolvePoolRunTeamAccount } from '@/session/services/poolTeamCredentialLaunch';
 import type { ConnectedServicesDefaultUnavailableDetailsV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { bindDirectVoiceTurn } from '@/agent/voice/agent/directVoiceTurn';
+import type { RestrictedStartLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
@@ -192,6 +193,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     /** The Preset this Run started with. Every launch reads its current plain values. */
     presetId?: string;
     presetInherited?: boolean;
+    broughtPreset?: RestrictedStartLaunchProfileV1;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
@@ -575,7 +577,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             if (opts.presetId) {
                 try {
                     const { readExecutionRunPresetEnvironment } = await import('./presetEnvironment');
-                    presetEnvironment = await readExecutionRunPresetEnvironment({ presetId: opts.presetId, inherited: opts.presetInherited, signal,
+                    presetEnvironment = await readExecutionRunPresetEnvironment({ presetId: opts.presetId, inherited: opts.presetInherited, broughtPreset: opts.broughtPreset, signal,
                         resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot,
                         reservedEnvironmentVariableNames: new Set(AgentProviderRequirementsV1Schema.safeParse(
                             credentialResolution.agent.definition?.providerRequirements).data?.authIsolation.ownedEnvKeys),
@@ -993,6 +995,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     /** The Preset this Run started with. Every launch reads its current plain values. */
     presetId?: string;
     presetInherited?: boolean;
+    broughtPreset?: RestrictedStartLaunchProfileV1;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
@@ -1103,7 +1106,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
                 : {}),
             ...(opts.broughtAgents ? { broughtAgents: opts.broughtAgents } : {}),
             ...(opts.broughtProvider ? { broughtProvider: opts.broughtProvider } : {}),
-            ...(opts.presetId ? { presetId: opts.presetId, presetInherited: opts.presetInherited } : {}),
+            ...(opts.presetId ? { presetId: opts.presetId, presetInherited: opts.presetInherited, broughtPreset: opts.broughtPreset } : {}),
             ...(opts.causalPermissionAuthority
                 ? { causalPermissionAuthority: opts.causalPermissionAuthority }
                 : {}),

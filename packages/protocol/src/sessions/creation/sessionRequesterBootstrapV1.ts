@@ -505,7 +505,8 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
   runDataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
   /** The guest's start limits, read on their own device; the other computer can't open their Settings. */
   launchFacts: WorkflowMaterializationLaunchFactsSchema,
-  signIns: z.optional(WorkflowRunSignInsV1Schema),
+  signIns: z.optional(WorkflowRunSignInsV1Schema.check(z.refine(signIns =>
+    signIns.startEnvironments === undefined || typeof signIns.startEnvironments === 'string'))),
   /** Presets selected by this start's steps, opened on the requester's device. */
   launchProfiles: z.optional(z.array(RestrictedStartLaunchProfileV1Schema)),
   /** Only the existing Discussion this composed Review uses. */

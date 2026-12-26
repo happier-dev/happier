@@ -2189,6 +2189,7 @@ describe('captured Account Action response decoding', () => {
 
     it.each([
         { name: 'a Review start', request: 'start' },
+        { name: 'a detached Review with a secret Preset', request: 'detached' },
         { name: 'a new round', request: 'round' },
         { name: 'a Review start whose key copy was not made for Reviews', request: 'start', keyPurpose: 'artifact', refused: 'review_record_unavailable' },
         { name: 'a Review start the Home signed without an installation', request: 'start', sealed: false, refused: 'admission_unavailable' },
@@ -2221,8 +2222,31 @@ describe('captured Account Action response decoding', () => {
             artifact: { rawHeader: 'header' in scenario ? scenario.header : { kind: 'review.v1', v: 1, reviewId: discussionId, title: 'Review' } } };
         const openDiscussion = vi.spyOn(captured, 'openArtifactForCarriedAsk').mockResolvedValue(opened as never);
         const actionId = scenario.request === 'round' ? 'review.new_round' : 'execution.run.start';
+        const detached = scenario.request === 'detached';
+        const detachedProfile = 'detached-preset';
+        const detachedValue = 'fixture-detached-token';
+        if (detached) {
+            const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+            const { sealProfileTransferContentV1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
+            const sealing = { mode: 'e2ee' as const, randomBytes: getRandomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                material: { type: 'contentRoot' as const, contentRoot } };
+            const profile = ProfileRecordV1Schema.parse({ v: 1, id: detachedProfile, enabled: true, promptStack: [], secretBindings: {},
+                definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: detachedProfile, name: 'Detached',
+                    createdAt: 1, updatedAt: 2, preferredAgentTargetKey: 'agent:happier.agent.codex/codex',
+                    extraEnvironmentVariables: [{ name: 'DETACHED_TOKEN', value: detachedValue, isSecret: true }],
+                } } });
+            homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { body: {
+                row: { status: 'present', revision: 1, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                    ...sealing, kind: 'account_profile_record', payload: profile,
+                }) } },
+                transferControl: { status: 'present', revision: 1, content: sealProfileTransferContentV1({ ...sealing,
+                    record: { v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [] } }) },
+            } });
+        }
         const input = scenario.request === 'round' ? { sessionId: 'session-1', runId: 'run-1' }
-            : { sessionId: 'session-1', intent: 'review', instructions: 'Check this', connectedServices: { v: 2, bindingsByServiceId: {} },
+            : { ...(detached ? { launchProfileId: detachedProfile } : { sessionId: 'session-1' }), intent: 'review', instructions: 'Check this',
+                connectedServices: { v: 2, bindingsByServiceId: {} },
                 backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
                 intentInput: { reviewRound: { reviewId: discussionId, roundOrdinal: 1 } } };
         // This person has no Project on that computer.
@@ -2266,13 +2290,23 @@ describe('captured Account Action response decoding', () => {
         expect(openExternalActionRequesterAccountContextV1(address)).toBeNull();
         const box = openExternalActionRequesterAccountContextV1({ ...address, installationXWing: { recipient, kem } });
         expect(box?.reviewRunKey).toEqual({ discussionId, reviewDataKey: encodeBase64(discussionKey), dataEncryptionKey });
+        if (detached) {
+            const environments = box?.runSignIns?.startEnvironments;
+            const carriedStart = Array.isArray(environments) ? environments[0] : undefined;
+            expect(carriedStart?.selection.profileId).toBe(detachedProfile);
+            expect(carriedStart?.values.DETACHED_TOKEN === detachedValue).toBe(true);
+            expect(JSON.stringify(carriedStart?.launchProfile).includes(detachedValue)).toBe(false);
+            expect(JSON.stringify(received.mock.calls[0]![0]).includes(detachedValue)).toBe(false);
+        }
         const carried = JSON.stringify(box);
         expect([secret, contentRoot].some(key => carried.includes(encodeBase64(key)) || carried.includes(encodeBase64(key, 'base64url')))).toBe(false);
     });
 
     it.each(['signed encrypted', 'encrypted replay', 'unreadable encrypted replay',
         'replay away from the computer that ran it', 'signed plain', 'other installation key',
-        'Workflow with a chosen Preset', 'Review child with a chosen Preset', 'Workflow with a forbidden Preset',
+        'Workflow with a chosen Preset', 'Workflow with a typed secret Preset', 'Workflow with an own saved secret Preset',
+        'Workflow with an own saved secret only', 'Workflow with a deleted secret Preset',
+        'Workflow with a borrowed secret Preset', 'Review child with a chosen Preset', 'Workflow with a forbidden Preset',
         'Review child offered a different record'] as const)(
         'gives an encrypted Workflow on another person’s Machine the keys for its start (%s)', async variant => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
@@ -2305,6 +2339,13 @@ describe('captured Account Action response decoding', () => {
         const sourceMachineId = otherComputer ? 'machine-source' : machineId;
         const replay = variant === 'encrypted replay' || variant === 'unreadable encrypted replay' || otherComputer;
         const presetId = 'guest-review-preset';
+        const typedSecret = variant === 'Workflow with a typed secret Preset' ? 'typed-start-fixture' : undefined;
+        const standalone = variant === 'Workflow with an own saved secret only';
+        const deleted = variant === 'Workflow with a deleted secret Preset';
+        const borrowed = variant === 'Workflow with a borrowed secret Preset';
+        const usesSaved = standalone || deleted || borrowed || variant === 'Workflow with an own saved secret Preset';
+        const savedRef = formatSharedSavedSecretRefV1('preset-launch-secret');
+        const savedValue = 'fixture-saved-start-token';
         const reviewId = 'guest-review-discussion';
         const reviewChild = variant.startsWith('Review child');
         const reviewDataKey = new Uint8Array(32).fill(76);
@@ -2325,9 +2366,12 @@ describe('captured Account Action response decoding', () => {
             const { sealProfileTransferContentV1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
             const { buildReviewStepsWorkflowV1 } = await import('@happier-dev/protocol/workflows/builtins/reviewAndConverge');
             const { ReviewStartInputSchema } = await import('@happier-dev/protocol/reviews/reviewStart');
-            const profile = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: {},
+            const profile = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [],
+                secretBindings: usesSaved ? { START_TOKEN: savedRef } : {},
                 definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Guest reviewer',
+                    ...(usesSaved ? { envVarRequirements: [{ name: 'START_TOKEN', kind: 'secret', required: true }] } : {}),
                     createdAt: 1, updatedAt: 2, preferredAgentTargetKey: 'agent:happier.agent.codex/codex',
+                    ...(typedSecret ? { extraEnvironmentVariables: [{ name: 'START_TOKEN', value: typedSecret, isSecret: true }] } : {}),
                     connectedAccounts: [{ purpose, choice: { account: 'personal', target: { kind: 'account',
                         account: { service: ownCodex.service, accountId: 'own-account' } } } }],
                 } } });
@@ -2337,7 +2381,9 @@ describe('captured Account Action response decoding', () => {
             homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, variant === 'Workflow with a forbidden Preset'
                 ? { status: 403, body: { error: 'forbidden' } }
                 : { body: {
-                row: { status: 'present', revision: 4, content: sealProfileRecordContentV1({ ...sealing, record: profile }) },
+                row: { status: 'present', revision: 4, content: typedSecret ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                    ...sealing, kind: 'account_profile_record', payload: profile,
+                }) } : sealProfileRecordContentV1({ ...sealing, record: profile }) },
                 transferControl: { status: 'present', revision: 1, content: sealProfileTransferContentV1({ ...sealing,
                     record: { v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [] } }) },
             } });
@@ -2349,6 +2395,9 @@ describe('captured Account Action response decoding', () => {
                 : { definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'guest-work',
                     document: { text: 'Go' }, execution: { profileId: presetId } }] } };
         }
+        if (standalone) authored = { definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'guest-work',
+            document: { text: 'Go' }, execution: { agentTarget: { kind: 'agent', identity: chosenAgent },
+                secretReferenceOverlay: { v: 1, bindings: { START_TOKEN: { ref: savedRef, revision: 2 } } } } }] } };
         const originalInput = { runId: '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d', source: { kind: 'inline',
             ...(replay ? { replay: { runId: sourceRunId } } : {}), definition: {
             version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'workflow', id: 'child', workflowRef: savedWorkflowId },
@@ -2428,6 +2477,13 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, 'GET /v4/connect/qualified/group', { select: ownCodexPoolAnswer });
         const ownAgents = await answerOwnAgents({ material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
             randomBytes: getRandomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) }, custodian.accountId);
+        if (usesSaved) homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: deleted ? [] : [{
+            resourceId: 'preset-launch-secret', encryptionMode: 'plain', recipientEnvelope: null,
+            storedContent: { t: 'plain', v: { v: 1, name: 'Start', kind: 'token', value: savedValue } },
+            entry: { ref: savedRef, source: 'shared_resource', relationship: borrowed ? 'recipient' : 'owner',
+                ownerAccountId: borrowed ? 'other-account' : captured.accountId, name: 'Start', kind: 'token', revision: 2, materialStatus: 'ready',
+                capabilities: { use: true, rename: !borrowed, rotate: !borrowed, manageAccess: !borrowed, delete: !borrowed } },
+        }] } });
         // This person has not saved a default account for any Agent yet.
         homes.answer(serverId, 'GET /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
         homes.answer(serverId, 'POST /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'updated', revision: 1, cursor: 1 } });
@@ -2496,6 +2552,13 @@ describe('captured Account Action response decoding', () => {
             expect(received).not.toHaveBeenCalled();
             return;
         }
+        if (deleted || borrowed) {
+            expect(dispatched).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable', effectAttempted: false,
+                details: { name: 'START_TOKEN', reason: deleted ? 'unavailable' : 'not_shareable' } });
+            expect(received).not.toHaveBeenCalled();
+            expect(JSON.stringify(dispatched).includes(savedValue)).toBe(false);
+            return;
+        }
         if (variant !== 'signed encrypted' && variant !== 'encrypted replay' && !otherComputer && !authored) {
             expect(dispatched).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
             expect(received).not.toHaveBeenCalled();
@@ -2513,8 +2576,25 @@ describe('captured Account Action response decoding', () => {
             const { ActionIdSchema } = await import('@happier-dev/protocol/actions/actionIds');
             const { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
             const { readWorkflowRunLaunchProfileV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
-            const { selectWorkflowStepSignInGrantsV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+            const { openWorkflowStartEnvironmentsV1, selectWorkflowStepSignInGrantsV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
             const birth = opened.workflowRunBirth;
+            const startSecret = typedSecret ?? (usesSaved ? savedValue : undefined);
+            const sealedContent = birth.signIns?.startEnvironments;
+            const scope = { homeId: root.serverIdentityId, accountId: root.accountId, runId: input.runId, installationId };
+            const recipientXWingSeed = new Uint8Array(32).fill(73);
+            const environments = typeof sealedContent === 'string'
+                ? await openWorkflowStartEnvironmentsV1({ sealedContent, scope, recipientXWingSeed }) : undefined;
+            if (startSecret) {
+                expect(environments?.[0]?.values.START_TOKEN === startSecret).toBe(true);
+                expect(JSON.stringify(birth).includes(startSecret)).toBe(false);
+                expect(JSON.stringify(birth.launchProfiles ?? []).includes(startSecret)).toBe(false);
+                expect(JSON.stringify(authorization).includes(startSecret)).toBe(false);
+            }
+            if (standalone) {
+                expect(birth.launchProfiles).toBeUndefined();
+                expect(environments?.[0]?.selection.secretReferenceOverlay?.bindings.START_TOKEN).toEqual({ ref: savedRef, revision: 2 });
+                return;
+            }
             expect(birth).toMatchObject(reviewChild ? { reviewKey: { discussionId: reviewId,
                 reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey: reviewDataEncryptionKey } } : {});
             if (!reviewChild) expect(birth).not.toHaveProperty('reviewKey');

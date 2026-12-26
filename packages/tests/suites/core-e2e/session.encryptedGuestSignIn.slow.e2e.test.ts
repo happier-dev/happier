@@ -2,7 +2,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { expect, it, onTestFailed, onTestFinished } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import { ActionOperationListV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -34,7 +34,7 @@ import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
-import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
 import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
 import { redactHarnessLogText } from '../../src/testkit/process/harnessLogRedaction';
@@ -601,6 +601,63 @@ for await (const line of createInterface({ input: process.stdin })) {
   });
   // The computer kept it in memory only.
   expect(await filesContaining(machine.homeDir, [key])).toEqual([]);
+}, 900_000);
+
+it("starts a guest Session with a saved secret in a Workflow Preset on a shared computer", async () => {
+  const { fixture, guest, agent, machine, connectedServices } = await shareComputer('echo-user-text');
+  const value = `guest-preset-${randomUUID()}`;
+  const name = 'SHOP_TOKEN';
+  const prompt = `Use the selected Preset ${randomUUID()}`;
+  await guest.withPersonActionClient(async execute => {
+    const act = async (id: ActionId, input: unknown, onMachine = false) => {
+      const result = await execute(id, input, onMachine ? {
+        executionRunTargetMachineId: machine.target.machineId,
+        externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
+          project: { machineId: machine.target.machineId, directory: machine.workspaceDir } },
+      } : undefined);
+      if (!result.ok) throw new Error(`${id} refused: ${JSON.stringify(result).replaceAll(value, '[redacted]')}`);
+      return result.result;
+    };
+    const resourceId = randomUUID();
+    await act('secrets.shared.create', await prepareSavedSecretResourceCreateForOperation({
+      credentials: guest.credentials, accountId: accountIdOf(guest), accountMode: 'e2ee',
+      resourceId, displayName: 'Workflow token', kind: 'token', value, serverHttpBaseUrl: fixture.server.baseUrl,
+    }));
+    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: 'Workflow Preset',
+      preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget), createdAt: Date.now(), updatedAt: Date.now(),
+      envVarRequirements: [{ name, kind: 'secret', required: true }] });
+    const created = await act('launch_profiles.create', { profile, expectedRevision: 'absent' });
+    if (!created || typeof created !== 'object' || !('revision' in created) || typeof created.revision !== 'number') {
+      throw new Error('Preset creation omitted its revision');
+    }
+    await act('launch_profiles.save', { id: profile.id, expectedRevision: created.revision, profile,
+      secretBindings: { [name]: formatSharedSavedSecretRefV1(resourceId) } });
+    const { run } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
+      runId: randomUUID(), executionTarget: { kind: 'session' }, source: { kind: 'inline', definition: {
+        version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'guest-work',
+          document: { text: prompt, references: [], attachments: [] }, input: [], result: { kind: 'text' },
+          execution: { conversation: { kind: 'fresh' }, profileId: profile.id, connectedServices, permissionMode: 'read-only' } }],
+      } },
+    }, true));
+    const waited = WorkflowRunWaitResultV1Schema.parse(await act('workflow.run.wait', {
+      runId: run.id, conditions: ['terminal', 'attention', 'paused'], timeoutSeconds: 120,
+    }, true));
+    expect(waited.observation).toBe('terminal');
+    expect(waited.run.state).toBe('succeeded');
+    const events = await readFakeClaudeLogEvents(agent.logPath);
+    const asked = events.find(event => event.type === 'sdk_stdin' && String(event.userText).includes(prompt));
+    expect(asked).toBeDefined();
+    const launch = events.find(event => event.type === 'invocation' && event.invocationId === asked?.invocationId);
+    expect(launch?.environmentAttestation?.[name]).toEqual({
+      present: true, byteLength: Buffer.byteLength(value), sha256: createHash('sha256').update(value).digest('hex'),
+    });
+    const listed = await act('workflow.run.invocations.list', { runId: run.id, includeContent: true }, true);
+    expect(JSON.stringify([run, waited, listed]).includes(value)).toBe(false);
+  });
+  expect((await readFile(agent.logPath, 'utf8')).includes(value)).toBe(false);
+  expect(await filesContaining(machine.homeDir, [value])).toEqual([]);
+  expect(await filesContaining(fixture.server.dataDir, [value])).toEqual([]);
+  expect(await filesContaining(dirname(fixture.server.proc.stdoutPath), [value])).toEqual([]);
 }, 900_000);
 
 it("saves an encrypted guest's Review from somebody else's computer where the guest can read it, and a new round of it", async () => {

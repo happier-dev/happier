@@ -1201,16 +1201,17 @@ describe('startExecutionRun', () => {
     }
   });
 
-  it.each(['attached guest', 'held Workflow', 'readable Settings'] as const)('explains an unavailable Saved Secret for %s', async origin => {
+  it.each(['attached guest', 'held Workflow', 'sealed Preset', 'readable Settings'] as const)('explains an unavailable Saved Secret for %s', async origin => {
     const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
     const workflow = origin === 'held Workflow';
-    const settingsWithheld = origin !== 'readable Settings';
+    const sealed = origin === 'sealed Preset';
+    const settingsWithheld = origin !== 'readable Settings' && !sealed;
     const runs = new Map<string, ExecutionRunState>();
     const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Unused Voice boundary'); } });
     try {
       const started = startExecutionRun({
         params: {
-          sessionId: workflow ? null : 'session_1', intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
+          sessionId: workflow || sealed ? null : 'session_1', intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
           instructions: 'Use the selected key.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
           runClass: 'bounded', ioMode: 'request_response',
           ...(workflow ? { requesterWorkAttributionV1: attribution,
@@ -1218,7 +1219,7 @@ describe('startExecutionRun', () => {
           } : {}),
           accountSettings: projectProtectedSessionRunSettings({ settings: accountSettingsParse({}),
             ...(origin === 'attached guest' ? { settingsWithheld: true } : {}) }),
-          secretReferenceOverlay: { v: 1, bindings: { ANTHROPIC_API_KEY: { ref: 'happier:shared-secret:v1:selected-key', revision: 1 } } },
+          ...(!sealed ? { secretReferenceOverlay: { v: 1, bindings: { ANTHROPIC_API_KEY: { ref: 'happier:shared-secret:v1:selected-key', revision: 1 } } } } : {}),
         },
         parentProvider: TEST_BACKEND_ID, sendAcp: async () => {}, streamedTranscriptSession: null,
         createRuntime: createProvisioningRuntime, getNowMs: () => 1, budgetRegistry: null, runs, controllers: new Map(),

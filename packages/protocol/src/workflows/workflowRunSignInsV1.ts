@@ -9,14 +9,17 @@ import { readBackgroundRunAgentTargetV1, startsRunOnAgentDefaultAccountV1 } from
 import { readRecord } from '../inputs/inputRecords.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
+import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1 } from '../deployments/machineSecretGrantV1.js';
 import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectSessionStartPresetV1 } from '../sessions/creation/resolveSessionStartV1.js';
-import type { RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
+import { RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { RunOwnAgentV1Schema, type RunOwnAgentV1 } from '../sessions/creation/restrictedStartAgentV1.js';
 import { readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '../sessions/creation/sessionCreationAuthorizationV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
+import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
+import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { addressRunProviderConnectionV1, listSelectedProviderSessionGrantsV1, RunProviderConnectionV1Schema, type SelectedProviderConnectionV1 } from '../providers/connections/selectedConnectionV1.js';
 import { ProviderErrorCodeV1Schema } from '../providers/errors.js';
 import { ProviderConnectionIdSchema, type ProviderConnectionId } from '../providers/ids.js';
@@ -38,6 +41,71 @@ export const RunProviderKeyV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type RunProviderKeyV1 = z.infer<typeof RunProviderKeyV1Schema>;
 
+const RunStartEnvironmentSelectorV1Schema = lazyZodSchema(() => z.strictObject({
+  profileId: z.optional(z.string()),
+  secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),
+  environmentVariableNames: z.optional(z.array(z.string())),
+}));
+
+const RunStartEnvironmentV1Schema = lazyZodSchema(() => z.strictObject({
+  selection: RunStartEnvironmentSelectorV1Schema,
+  values: z.record(z.string(), z.string()),
+  /** A detached Run needs the body too. Workflow steps already have it in their birth. */
+  launchProfile: z.optional(RestrictedStartLaunchProfileV1Schema),
+}));
+export type RunStartEnvironmentV1 = z.infer<typeof RunStartEnvironmentV1Schema>;
+const RunStartEnvironmentsV1Schema = lazyZodSchema(() => z.array(RunStartEnvironmentV1Schema));
+
+type WorkflowStartEnvironmentScope = Readonly<{ homeId: string; accountId: string; runId: string; installationId: string }>;
+
+function workflowStartEnvironmentContext({ homeId, accountId, runId, installationId }: WorkflowStartEnvironmentScope): Uint8Array {
+  return new TextEncoder().encode(`happier:workflow-start-environment:v1\0${JSON.stringify([homeId, accountId, runId, installationId])}`);
+}
+
+export async function sealWorkflowStartEnvironmentsV1(input: Readonly<{
+  environments: readonly RunStartEnvironmentV1[];
+  scope: WorkflowStartEnvironmentScope;
+  recipientXWingPublicKey: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+}>): Promise<string> {
+  const plaintext = new TextEncoder().encode(JSON.stringify(input.environments));
+  try {
+    return await sealMachineSecretGrantBoxV1({ plaintext, recipientXWingPublicKey: input.recipientXWingPublicKey,
+      context: workflowStartEnvironmentContext(input.scope), randomBytes: input.randomBytes });
+  } finally { plaintext.fill(0); }
+}
+
+export async function openWorkflowStartEnvironmentsV1(input: Readonly<{
+  sealedContent: string;
+  scope: WorkflowStartEnvironmentScope;
+  recipientXWingSeed: Uint8Array;
+}>): Promise<RunStartEnvironmentV1[] | null> {
+  const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: input.sealedContent,
+    recipientXWingSeed: input.recipientXWingSeed, context: workflowStartEnvironmentContext(input.scope) });
+  if (!plaintext) return null;
+  try {
+    return RunStartEnvironmentsV1Schema.safeParse(JSON.parse(new TextDecoder().decode(plaintext))).data ?? null;
+  } catch { return null; }
+  finally { plaintext.fill(0); }
+}
+
+export function projectRunStartEnvironmentSelectorV1(input: Readonly<{
+  profileId?: string | null;
+  secretReferenceOverlay?: z.infer<typeof SecretReferenceOverlayV1Schema>;
+  environmentVariables?: Readonly<Record<string, string>>;
+}>): RunStartEnvironmentV1['selection'] {
+  const names = Object.keys(input.environmentVariables ?? {}).sort();
+  return { ...(input.profileId ? { profileId: input.profileId } : {}),
+    ...(input.secretReferenceOverlay ? { secretReferenceOverlay: input.secretReferenceOverlay } : {}),
+    ...(names.length ? { environmentVariableNames: names } : {}) };
+}
+
+export function selectRunStartEnvironmentV1(environments: WorkflowRunSignInsV1['startEnvironments'],
+  input: Parameters<typeof projectRunStartEnvironmentSelectorV1>[0]): RunStartEnvironmentV1 | undefined {
+  const selection = projectRunStartEnvironmentSelectorV1(input);
+  return Array.isArray(environments) ? environments.find(value => sameStrictJsonValue(value.selection, selection)) : undefined;
+}
+
 /**
  * The connected accounts an encrypted guest's device lends one Run: those its steps name, and the guest's default for
  * each Agent they name. No device is there when a step starts, so they are kept with the Run key until the Run ends.
@@ -56,6 +124,8 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   })),
   /** The person's own Agents this Run names, for a start they make themselves. A saved start holds none. */
   ownAgents: z.optional(z.array(RunOwnAgentV1Schema)),
+  /** Workflow starts retain an installation-sealed box. Detached starts use the in-memory envelope. */
+  startEnvironments: z.optional(z.union([z.string().check(z.base64()), RunStartEnvironmentsV1Schema])),
   /** The Provider connections the steps' models name, and no other. Each names its keys by reference only. */
   providers: z.optional(z.array(z.strictObject({
     connectionId: ProviderConnectionIdSchema,

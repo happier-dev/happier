@@ -1,3 +1,5 @@
+import { projectRunStartEnvironmentSelectorV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { resolveExecutorActionsSettingsV1 } from '@/sync/domains/settings/actionsSettings';
 import { isReviewArtifactHeaderV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -61,8 +63,8 @@ import { readWorkflowFullReplayRequestV1, WorkflowDefinitionListRequestV1Schema,
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
 import type { RequestPluginDataExchange } from '@/sync/api/plugins/data/requestPluginData';
-import { readWorkflowRunLaunchProfileIdsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
-import { readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readWorkflowRunLaunchSelectionsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { readWorkflowRunSignInNeedsV1, sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -89,7 +91,7 @@ import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedSessionStartV1, prepareRestrictedWorkflowLaunchProfileV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedSessionStartV1, prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
 import { getAgentCore } from '@happier-dev/agents';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
@@ -113,7 +115,7 @@ import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
-import { createSavedSecretComputerInContext, readSavedSecretReferenceInContext, readSavedSecretValuesInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { createSavedSecretComputerInContext, readSavedSecretContentsInContext, readSavedSecretReferenceInContext, readSavedSecretValuesInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@happier-dev/cli-common/connectedAccounts/sessionPurposeBindingProjection';
 import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/teamDirectMaterial';
 import { createPickedAccountStartReads } from '@/sync/ops/connectedAccounts/pickedAccountStartReads';
@@ -1352,6 +1354,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                     runSignIns = await readBackgroundRunSignInsInContext(account, params.input,
                         { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
+                    const runInput = readRecord(params.input);
+                    const profileId = typeof runInput.launchProfileId === 'string' ? runInput.launchProfileId : undefined;
+                    const secretReferenceOverlay = SecretReferenceOverlayV1Schema.safeParse(runInput.secretReferenceOverlay).data;
+                    if (!runInput.sessionId && (profileId || secretReferenceOverlay)) {
+                        const launch = await prepareForeignRunLaunch(account, { profileId, secretReferenceOverlay }, params.signal);
+                        if (!launch.ok) return launch;
+                        runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
+                            startEnvironments: [{ selection: launch.selection, values: launch.values,
+                                ...(launch.launchProfile ? { launchProfile: launch.launchProfile } : {}) }] };
+                    }
                     account.assertCurrent();
                 } catch (error) {
                     if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
@@ -1390,29 +1402,28 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     workflowRunSources = await readWorkflowRunSavedSourcesV1(confirmedRun.data.source,
                         artifactId => account.workflowArtifacts.read(artifactId, { signal: params.signal, prepareRecipientKeys: false }), account.accountId);
                     const sources = { request: confirmedRun.data, savedSources: workflowRunSources };
-                    const launchProfiles: RestrictedStartLaunchProfileV1[] = [];
-                    for (const profileId of readWorkflowRunLaunchProfileIdsV1(sources)) {
-                        let reason: string | undefined;
-                        const prepared = await prepareRestrictedWorkflowLaunchProfileV1(profileId, async id => {
-                            try {
-                                return await readSelectedProfileCatalogProfileInContext(account, id, {
-                                    signal: params.signal, onUnavailable: value => { reason = value; },
-                                });
-                            } catch (error) {
-                                if (!(error instanceof ProfileRowOperationError)) throw error;
-                                reason = error.code;
-                                return null;
-                            }
-                        });
-                        if (!prepared.ok) return reason ? { ...prepared, details: { profileId, reason } } : prepared;
-                        launchProfiles.push(prepared.launchProfile);
+                    const launchProfiles = new Map<string, RestrictedStartLaunchProfileV1>();
+                    const startEnvironments: RunStartEnvironmentV1[] = [];
+                    const cache = new Map<string, ReturnType<typeof readForeignRunLaunchProfile>>();
+                    for (const selection of readWorkflowRunLaunchSelectionsV1(sources)) {
+                        const launch = await prepareForeignRunLaunch(account, selection, params.signal, cache);
+                        if (!launch.ok) return launch;
+                        if (launch.launchProfile) launchProfiles.set(launch.launchProfile.id, launch.launchProfile);
+                        if (Object.keys(launch.values).length) startEnvironments.push({ selection: launch.selection, values: launch.values });
                     }
                     // A step starts when this device is no longer there, so its Roles and connected accounts go with the start.
                     const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-                    const choices = { ...sources, launchProfiles };
+                    const choices = { ...sources, launchProfiles: [...launchProfiles.values()] };
                     const roles = await readUiRequesterRoles(account, params.signal, readWorkflowRunSignInNeedsV1(choices).roleIds);
-                    const signIns = await readWorkflowRunSignInsInContext(account, { ...choices, roles },
+                    const lentSignIns = await readWorkflowRunSignInsInContext(account, { ...choices, roles },
                         { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
+                    const signIns = startEnvironments.length
+                        ? { defaultsByAgentTargetKey: {}, accounts: [], ...lentSignIns,
+                            startEnvironments: await sealWorkflowStartEnvironmentsV1({ environments: startEnvironments,
+                                scope: { homeId: root.serverIdentityId, accountId: account.accountId, runId: confirmedRun.data.runId,
+                                    installationId: root.installationId },
+                                recipientXWingPublicKey: installationXWing.publicKey, randomBytes: getRandomBytes }) }
+                        : lentSignIns;
                     // Their conditions are sealed for this person's devices, and the rules run before every step's Session.
                     const { readOwnSessionStartRulesInContext } = await import('@/sync/ops/actions/actionAutomations');
                     const sessionStartRules = await readOwnSessionStartRulesInContext(account, params.signal);
@@ -1425,7 +1436,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         signal: params.signal, assertCurrent: account.assertCurrent }));
                     workflowRunBirth = { runDataKey: encodeBase64(dataKey), dataEncryptionKey,
                         launchFacts: projectWorkflowMaterializationLaunchFacts(requesterSettings), roles, ...(signIns ? { signIns } : {}),
-                        ...(launchProfiles.length ? { launchProfiles } : {}),
+                        ...(launchProfiles.size ? { launchProfiles: choices.launchProfiles } : {}),
                         ...(reviewKey ? { reviewKey } : {}),
                         ...(sessionStartRules.length > 0 ? { sessionStartRules } : {}),
                         ...(namedSessions.length > 0 ? { namedSessions: namedSessions.map(named => ({ sessionId: named.sessionId,
@@ -2253,4 +2264,40 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     // Managed placement can change the invocation's target and request identity.
     return await executeAndSaveOnDevice(transport, workflowPlacement ? undefined
         : { spawnInput: params.invocation?.surface === 'ui' ? preparedSpawnInput : undefined });
+}
+
+async function readForeignRunLaunchProfile(account: LazyActionAccountContext, profileId: string, signal?: AbortSignal) {
+    let reason: string | undefined;
+    const profile = await prepareRestrictedStartLaunchProfileV1(profileId, async id => {
+        try {
+            return await readSelectedProfileCatalogProfileInContext(account, id, { signal, onUnavailable: value => { reason = value; } });
+        } catch (error) {
+            if (!(error instanceof ProfileRowOperationError)) throw error;
+            reason = error.code;
+            return null;
+        }
+    });
+    return !profile.ok && reason ? { ...profile, details: { profileId, reason } } : profile;
+}
+
+async function prepareForeignRunLaunch(account: LazyActionAccountContext,
+    input: Parameters<typeof projectRunStartEnvironmentSelectorV1>[0], signal?: AbortSignal,
+    cache?: Map<string, ReturnType<typeof readForeignRunLaunchProfile>>) {
+    const { profileId } = input;
+    const read = profileId ? cache?.get(profileId) ?? readForeignRunLaunchProfile(account, profileId, signal) : undefined;
+    if (profileId && read) cache?.set(profileId, read);
+    const profile = await read;
+    if (profile && !profile.ok) return profile;
+    const prepared = await prepareRestrictedRunStartEnvironmentV1(input, profile, async ({ ref, revision }) => {
+        const opened = await readSavedSecretContentsInContext(account, [ref], signal,
+            revision === undefined ? undefined : { expectedRevision: revision });
+        const row = opened.ok ? opened.contents.get(ref) : undefined;
+        if (!row) return { reason: 'unavailable' };
+        // A Session's Saved Secret grant is also limited to secrets the requester owns.
+        if (row.entry.ownerAccountId !== account.accountId) return { reason: 'belongs_to_somebody_else' };
+        return row.content.v === 1 ? { value: row.content.value } : { reason: 'linked_to_vault' };
+    });
+    if (!prepared.ok) return prepared;
+    return { ok: true as const, selection: projectRunStartEnvironmentSelectorV1(input), values: prepared.environment,
+        launchProfile: profile?.launchProfile };
 }

@@ -88,15 +88,67 @@ export async function prepareRestrictedStartLaunchProfileV1(profileId: string,
   return { ok: true as const, launchProfile, literals, secretBindings: selected.secretBindings };
 }
 
-export async function prepareRestrictedWorkflowLaunchProfileV1(profileId: string,
-  read: (id: string) => Promise<AiLaunchProfile | null>) {
-  const prepared = await prepareRestrictedStartLaunchProfileV1(profileId, read);
-  if (!prepared.ok) return prepared;
-  if (prepared.literals.length > 0 || Object.keys(prepared.secretBindings ?? {}).length > 0) {
-    return refuse('profile_launch_unavailable', `Preset '${profileId}' selects environment secrets that this Workflow cannot send.`,
-      { profileId });
+type StartEnvironmentInput = Readonly<{
+  secretReferenceOverlay?: SecretReferenceOverlayV1;
+  environmentVariables?: Readonly<Record<string, string>>;
+}>;
+type PreparedLaunchProfile = Extract<Awaited<ReturnType<typeof prepareRestrictedStartLaunchProfileV1>>, { ok: true }>;
+type StartSecretRefusal = Parameters<typeof refuseSavedSecret>[1];
+
+function selectExplicitStartSecrets(input: StartEnvironmentInput) {
+  const bindings = new Map<string, SavedSecretReferenceV1>();
+  const { secretReferenceOverlay: overlay } = input;
+  if (overlay) for (const name of listSecretReferenceOverlayV1BindingNames(overlay)) {
+    const reference = readSecretReferenceOverlayV1Reference(overlay, name)!;
+    if (reference.revision === undefined || parseSavedSecretRefV1(reference.ref).kind !== 'shared_resource') {
+      return refuseSavedSecret(name, 'not_shareable');
+    }
+    bindings.set(name, reference);
   }
-  return { ok: true as const, launchProfile: prepared.launchProfile };
+  return { ok: true as const, bindings };
+}
+
+function selectPresetStartSecrets(profile: PreparedLaunchProfile | undefined, input: StartEnvironmentInput,
+  hasReference: (name: string) => boolean, select: (name: string, ref: string) => ActionExecuteFailure | null) {
+  for (const { name, kind, required } of profile?.launchProfile.envVarRequirements ?? []) {
+    if ((kind ?? 'secret') !== 'secret' || hasReference(name)) continue;
+    const ref = profile?.secretBindings?.[name];
+    const refusal = ref ? select(name, ref) : required && !input.environmentVariables?.[name]
+      && !profile?.literals.some(variable => variable.name === name) ? refuseSavedSecret(name, 'missing') : null;
+    if (refusal) return refusal;
+  }
+  return null;
+}
+
+function readPresetStartLiterals(literals: readonly ProfileEnvironmentVariable[], input: StartEnvironmentInput,
+  hasReference: (name: string) => boolean): Record<string, string> {
+  return Object.fromEntries(literals.filter(({ name }) => !hasReference(name)
+    && !Object.hasOwn(input.environmentVariables ?? {}, name)).map(({ name, value }) => [name, value]));
+}
+
+/** A remote Run opens the same explicit and Preset choices as a Session before sending the sealed start. */
+export async function prepareRestrictedRunStartEnvironmentV1(input: StartEnvironmentInput,
+  profile: PreparedLaunchProfile | undefined,
+  read: (binding: SavedSecretReferenceV1) => Promise<{ value: string } | { reason: StartSecretRefusal }>) {
+  const selected = selectExplicitStartSecrets(input);
+  if (!selected.ok) return selected;
+  const { bindings } = selected;
+  const refusal = selectPresetStartSecrets(profile, input, name => bindings.has(name), (name, ref) => {
+    if (parseSavedSecretRefV1(ref).kind !== 'shared_resource') return refuseSavedSecret(name, 'not_shareable');
+    bindings.set(name, { ref });
+    return null;
+  });
+  if (refusal) return refusal;
+  const values = new Map(Object.entries(readPresetStartLiterals(profile?.literals ?? [], input, name => bindings.has(name))));
+  const opened = new Map<string, Awaited<ReturnType<typeof read>>>();
+  for (const [name, binding] of bindings) {
+    const key = JSON.stringify([binding.ref, binding.revision]);
+    const secret = opened.get(key) ?? await read(binding);
+    opened.set(key, secret);
+    if ('reason' in secret) return refuseSavedSecret(name, secret.reason);
+    values.set(name, secret.value);
+  }
+  return { ok: true as const, environment: Object.fromEntries(values) };
 }
 
 /**
@@ -354,18 +406,12 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   toolServers?: RestrictedStartToolServersInputV1;
 } & RestrictedStartPromptPortsV1>): Promise<PreparedRestrictedSessionStartV1 | ActionExecuteFailure> {
   const { spawnInput } = input;
-  const bindings: Record<string, SavedSecretReferenceV1> = {};
+  const explicit = selectExplicitStartSecrets(spawnInput);
+  if (!explicit.ok) return explicit;
+  const bindings: Record<string, SavedSecretReferenceV1> = Object.fromEntries(explicit.bindings);
   /** The Agent's values that hold a secret without being one saved secret. Their plaintext is read below, at once. */
   const agentSecrets = new Map<string, AcpCatalogDefinitionV1['env'][string]>();
   let profileSecrets: readonly ProfileEnvironmentVariable[] = [];
-  const overlay = spawnInput.secretReferenceOverlay;
-  for (const name of overlay ? listSecretReferenceOverlayV1BindingNames(overlay) : []) {
-    const reference = readSecretReferenceOverlayV1Reference(overlay!, name)!;
-    if (reference.revision === undefined || parseSavedSecretRefV1(reference.ref).kind !== 'shared_resource') {
-      return refuseSavedSecret(name, 'not_shareable');
-    }
-    bindings[name] = reference;
-  }
   const defaults = new Map<string, { ref: string; resourceId: string }>();
   const selectDefault = (name: string, ref: string): ActionExecuteFailure | null => {
     const parsed = parseSavedSecretRefV1(ref);
@@ -384,17 +430,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     if (!prepared.ok) return prepared;
     launchProfile = prepared.launchProfile;
     profileSecrets = prepared.literals;
-    for (const requirement of launchProfile.envVarRequirements ?? []) {
-      const { name } = requirement;
-      if ((requirement.kind ?? 'secret') !== 'secret' || readSelectedRef(name) !== undefined) continue;
-      const ref = prepared.secretBindings?.[name];
-      if (ref) {
-        refusal = selectDefault(name, ref);
-      } else if (requirement.required && !spawnInput.environmentVariables?.[name]) {
-        refusal = refuseSavedSecret(name, 'missing');
-      }
-      if (refusal) break;
-    }
+    refusal = selectPresetStartSecrets(prepared, spawnInput, name => readSelectedRef(name) !== undefined, selectDefault);
   }
 
   let agent: AcpCatalogDefinitionV1 | undefined;
@@ -462,10 +498,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   if (refusal) return refusal;
   if (agentReadFailure) throw agentReadFailure.error;
 
-  const secretEnvironment: Record<string, string> = {};
-  for (const { name, value } of profileSecrets) {
-    if (readSelectedRef(name) === undefined && !Object.hasOwn(spawnInput.environmentVariables ?? {}, name)) secretEnvironment[name] = value;
-  }
+  const secretEnvironment = readPresetStartLiterals(profileSecrets, spawnInput, name => readSelectedRef(name) !== undefined);
   const agentValues = await readStartAgentSecretsV1(agentSecrets, input.readSavedSecretValues);
   if (!agentValues.ok) return refuseSavedSecret(agentValues.name, agentValues.reason);
   Object.assign(secretEnvironment, agentValues.environment);

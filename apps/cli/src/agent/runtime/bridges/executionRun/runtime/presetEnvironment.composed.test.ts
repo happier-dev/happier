@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
@@ -68,7 +69,7 @@ function accountReader(accountId: string) {
 }
 
 /** Stops at the Agent boundary. Returns the environment the Agent would open with, and what its writing would show of a text. */
-async function openRun(input: Readonly<{ accountId?: string; own?: boolean; presetId?: string; inherited?: boolean; secrets?: Readonly<Record<string, string>> }>) {
+async function openRun(input: Readonly<{ accountId?: string; own?: boolean; presetId?: string; inherited?: boolean; broughtPreset?: RestrictedStartLaunchProfileV1; secrets?: Readonly<Record<string, string>> }>) {
   let opened: Readonly<{ launch: ReturnType<typeof buildLaunchEnvironment>; shown: string }> | undefined;
   const stopped = new Error('Stopped at the Agent boundary');
   const resolution = { backendId: 'codex', agentId: 'codex', provenance: 'first_party', backend: { id: 'codex', agentId: 'codex' },
@@ -80,6 +81,7 @@ async function openRun(input: Readonly<{ accountId?: string; own?: boolean; pres
   const run = createExecutionRunRuntime({ launchAuthority: input.own === false ? 'unattributed' : 'installed_account', cwd: '/repo',
     scope: 'detached', runId: 'run-preset', backendId: 'codex', permissionMode: 'default', connectedServices: null,
     start: { intent: 'delegate', retentionPolicy: 'resumable' }, presetId: input.presetId ?? PRESET, presetInherited: input.inherited,
+    ...(input.broughtPreset ? { broughtPreset: input.broughtPreset } : {}),
     ...(input.secrets ? { secretReferenceEnvironment: input.secrets } : {}),
     ...(input.accountId ? { resolveAccountSettingsSnapshot: accountReader(input.accountId) } : {}),
     engineRegistry: { resolveForBackendId: async () => resolution, contributions: { agentDefinitionsById: new Map(),
@@ -97,6 +99,18 @@ it("reads another person's Run from that person's Preset, and gives it nothing o
   const { launch } = await openRun({ accountId: 'requester', own: false });
   expect(launch?.values).toMatchObject({ CHOICE: 'requester-value', TYPED_SECRET: 'typed-secret-value' });
   expect(launch?.values.COPIED).not.toBe('from-the-computer');
+});
+
+it("opens a detached Run with the encrypted guest's carried Preset and hides its secret", async () => {
+  encrypted = true;
+  const broughtPreset = RestrictedStartLaunchProfileV1Schema.parse({
+    id: PRESET, name: 'Guest', environmentVariables: [{ name: 'CHOICE', value: 'guest-carried' }],
+    createdAt: 1, updatedAt: 2, version: '1.0.0', isBuiltIn: false,
+  });
+  const result = await openRun({ accountId: 'requester', own: false, broughtPreset, secrets: { TYPED_SECRET: 'typed-secret-value' } });
+  expect(result.launch?.values).toMatchObject({ CHOICE: 'guest-carried', TYPED_SECRET: 'typed-secret-value' });
+  expect(result.shown).toContain('requester-value');
+  expect(result.shown?.includes('typed-secret-value')).toBe(false);
 });
 
 it('hides only the values marked secret from what the Agent writes', async () => {
