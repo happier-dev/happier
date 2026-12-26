@@ -1090,6 +1090,7 @@
   "plugins.design.ui.expression": "Autocollant ou GIF",
   "plugins.design.ui.reopenDiscussion": "Rouvrir la discussion",
   "plugins.design.ui.reopen": "Rouvrir",
+  "plugins.design.ui.noCommentsYet": "Pas encore de commentaires.",
   "plugins.design.ui.noCommentsYetPressC": "Pas encore de commentaires. Appuie sur C et clique sur un calque pour en laisser un.",
   "plugins.design.ui.discussionState": "État de la discussion",
   "plugins.design.ui.open": "Ouvertes",

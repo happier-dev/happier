@@ -470,11 +470,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let previousLinkReviewArtifactIds: readonly string[] = [];
   let previousLinkReviewActiveIds: ReadonlySet<string> = new Set();
   const hasMorePreviousLinkReviews = () => [...previousLinkReviewNextByArtifact.values()].some((next) => next !== null);
-  const linkReviewDemand = artifact && !input.frozenPreview && !input.readOnly ? { openLinkReview } : {};
+  const linkReviewDemand = !input.frozenPreview && !input.readOnly ? { openLinkReview } : {};
   function currentDiscussionDemand() {
     const hasMore = hasMorePreviousLinkReviews();
     const previousLinkReviews =
-      artifact && !input.frozenPreview && !input.readOnly &&
+      linkReviewDemand.openLinkReview &&
       (input.fetchPublicReviewDiscussions || previousLinkReviewEntries.length > 0 || previousLinkReviewLoading || previousLinkReviewError)
         ? {
             entries: previousLinkReviewEntries,
@@ -823,10 +823,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function readLinkReview() {
-    const { ref } = artifactBasis();
     const signal = observationSignal;
     const { previews, cloudPreviews = [] } = DesignPreviewListResultSchema.parse(
-      await input.executeAction(DESIGN_ACTION_IDS.previewList, { ref }, { signal }),
+      await input.executeAction(DESIGN_ACTION_IDS.previewList, { ref: workRef }, { signal }),
     );
     const publications: Omit<DesignLinkReviewLink, 'shareId'>[] = [...previews, ...cloudPreviews]
       .map(({ artifactId, ...preview }) => ({ artifactId, ...('cloudDestination' in preview ? { cloudDestination: preview.cloudDestination } : {}) }));
@@ -2601,11 +2600,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             } : {}),
           } : {})}
           {...(input.expressionHost ? { expressionHost: input.expressionHost } : {})}
+          {...(artifact || linkReviewDemand.openLinkReview ? {
+            onComment: async (target: Parameters<typeof nodeRef>[0], draft: DesignCommentInput, parent: unknown) => {
+              if (isDesignLinkReviewParent(parent)) return replyOnLink(parent, draft);
+              if (artifact) return comment(target, draft, parent);
+            },
+          } : {})}
+          {...(linkReviewDemand.openLinkReview ? { onModerateComment: moderateLinkComment } : {})}
           {...(artifact ? {
             onResolveThread: resolveThread,
-            onComment: (target: Parameters<typeof nodeRef>[0], draft: DesignCommentInput, parent: unknown) => isDesignLinkReviewParent(parent)
-              ? replyOnLink(parent, draft) : comment(target, draft, parent),
-            ...(!input.frozenPreview && !input.readOnly ? { onModerateComment: moderateLinkComment } : {}),
             ...(input.hostApi ? { onAskAgent: askAgent, tellsThisSession: Boolean(input.sessionId) } : {}),
             ...(input.onRefineNote ? { onRefineNote: (thread: DesignCommentThread) => {
               const parent = DiscussionMessageRefV1Schema.safeParse(thread.parent);

@@ -1090,6 +1090,7 @@
   "plugins.design.ui.expression": "贴纸或 GIF",
   "plugins.design.ui.reopenDiscussion": "重新打开讨论",
   "plugins.design.ui.reopen": "重新打开",
+  "plugins.design.ui.noCommentsYet": "还没有评论。",
   "plugins.design.ui.noCommentsYetPressC": "还没有评论。按 C 键并点击图层即可留言。",
   "plugins.design.ui.discussionState": "讨论状态",
   "plugins.design.ui.open": "未解决",

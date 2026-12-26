@@ -1090,6 +1090,7 @@
   "plugins.design.ui.expression": "Expression",
   "plugins.design.ui.reopenDiscussion": "Reopen discussion",
   "plugins.design.ui.reopen": "Reopen",
+  "plugins.design.ui.noCommentsYet": "No comments yet.",
   "plugins.design.ui.noCommentsYetPressC": "No comments yet. Press C and click a layer to leave one.",
   "plugins.design.ui.discussionState": "Discussion state",
   "plugins.design.ui.open": "Open",

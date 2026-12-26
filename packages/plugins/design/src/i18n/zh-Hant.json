@@ -1090,6 +1090,7 @@
   "plugins.design.ui.expression": "貼圖或 GIF",
   "plugins.design.ui.reopenDiscussion": "重新開啟討論",
   "plugins.design.ui.reopen": "重新開啟",
+  "plugins.design.ui.noCommentsYet": "還沒有留言。",
   "plugins.design.ui.noCommentsYetPressC": "還沒有留言。按 C 鍵並點按圖層即可留言。",
   "plugins.design.ui.discussionState": "討論狀態",
   "plugins.design.ui.open": "未解決",

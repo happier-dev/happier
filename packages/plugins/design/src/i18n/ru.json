@@ -1090,6 +1090,7 @@
   "plugins.design.ui.expression": "Стикер или GIF",
   "plugins.design.ui.reopenDiscussion": "Открыть обсуждение снова",
   "plugins.design.ui.reopen": "Открыть снова",
+  "plugins.design.ui.noCommentsYet": "Комментариев пока нет.",
   "plugins.design.ui.noCommentsYetPressC": "Комментариев пока нет. Нажмите C и щёлкните слой, чтобы оставить комментарий.",
   "plugins.design.ui.discussionState": "Состояние обсуждения",
   "plugins.design.ui.open": "Открытые",

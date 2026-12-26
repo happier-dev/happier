@@ -1090,6 +1090,7 @@
   "plugins.design.ui.expression": "Adhesiu o GIF",
   "plugins.design.ui.reopenDiscussion": "Reobre la discussió",
   "plugins.design.ui.reopen": "Reobre",
+  "plugins.design.ui.noCommentsYet": "Encara no hi ha comentaris.",
   "plugins.design.ui.noCommentsYetPressC": "Encara no hi ha comentaris. Prem C i fes clic en una capa per deixar-ne un.",
   "plugins.design.ui.discussionState": "Estat de la discussió",
   "plugins.design.ui.open": "Obertes",

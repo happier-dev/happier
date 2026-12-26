@@ -579,6 +579,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const live = !props.frozenPreview;
   const canEditWork = live && props.canEdit !== false;
   const collaboration = live && props.collaboration !== false;
+  const { openLinkReview } = useContext(DesignDiscussionDemand) ?? {};
+  const showComments = live && (collaboration || Boolean(openLinkReview));
   const editorScope = useRef<HTMLDivElement>(null);
   const agent = live ? (props.agent ?? null) : null;
   const store = useMemo(() => {
@@ -1453,7 +1455,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       } : undefined} onUndo={canEditWork && props.canUndo ? props.onUndo : undefined} />
   );
 
-  const comments = collaboration ? (props.comments ?? []) : [];
+  const comments = showComments ? (props.comments ?? []) : [];
   const proposalThread = reviewing && comments.find(candidate => candidate.id === reviewing.ref.discussion.discussionId);
   const viewPageOf = (frameId: string) => {
     const ownerPage = work.roots.find(page => frameIdsUnder(work, page).includes(frameId));
@@ -1471,14 +1473,14 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     <LayersBody
       libraryPlacements={props.library?.placements}
       comments={comments}
-      commentsTab={collaboration}
+      commentsTab={showComments}
       onCreatePage={createPage}
       onOpenThread={openListedThread}
       variant={chrome === 'touch' ? 'sheet' : 'rail'}
       work={work}
       pageId={pageId}
       onPage={viewPage}
-      tab={collaboration ? leftTab : 'layers'}
+      tab={showComments ? leftTab : 'layers'}
       onTab={setLeftTab}
       frameId={activeFrameId ?? placements[0]?.frameId ?? null}
       expanded={expanded}
@@ -1856,7 +1858,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const lastStroke = !covered && drawing ? strokes.at(-1) : undefined;
     const canExport = Boolean(live && exportPlacement);
     const openMore = canExport || props.onDuplicate || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
-      || collaboration || props.checkout?.onOpenFile
+      || showComments || props.checkout?.onOpenFile
       ? () => setSheet('more') : undefined;
     function askAboutSelection(frameId: string, nodeId: string) {
       const existing = comments.find(comment => !comment.resolved && comment.frameId === frameId && comment.nodeId === nodeId);
@@ -1957,7 +1959,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {keepImproving ? <button type="button" className="dce-btn ghost" onClick={keepImproving}>{say('plugin.design.workflows.panelImprove.title', 'Keep improving')}</button> : null}
           {props.onRefine ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); void props.onRefine?.(); }}>{say('plugins.design.ui.refine', 'Refine')}</button> : null}
           {editWithAgent ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); editWithAgent(); }}>{say('plugins.design.ui.editWithAnAgent', 'Edit with an agent')}</button> : null}
-          {collaboration ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('comments')}>{say('plugins.design.ui.comments', 'Comments')}</button> : null}
+          {showComments ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('comments')}>{say('plugins.design.ui.comments', 'Comments')}</button> : null}
           {duplicateButton('dce-btn ghost', () => setSheet(null))}
           {canExport ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('export')}>{say('plugins.design.ui.exportCode', 'Export / Code')}</button> : null}
           {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}

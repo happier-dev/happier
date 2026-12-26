@@ -248,7 +248,10 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
     };
     const previousReviews = demand?.previousLinkReviews;
     const hasPreviousReviews = Boolean(previousReviews && (previousReviews.entries.length > 0 || previousReviews.hasMore || previousReviews.loading || previousReviews.error));
-    if (!demand?.selectState && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews) return <div className="dce-empty">{say('plugins.design.ui.noCommentsYetPressC', 'No comments yet. Press C and click a layer to leave one.')}</div>;
+    if (!demand?.selectState && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews) return <div className="dce-empty">
+        {openLinkReview ? say('plugins.design.ui.noCommentsYet', 'No comments yet.')
+            : say('plugins.design.ui.noCommentsYetPressC', 'No comments yet. Press C and click a layer to leave one.')}
+    </div>;
     let pinned = 0;
     return (
         <div className="dce-cms" role="list">

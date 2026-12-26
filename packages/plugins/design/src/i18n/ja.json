@@ -1090,6 +1090,7 @@
   "plugins.design.ui.expression": "ステッカーまたは GIF",
   "plugins.design.ui.reopenDiscussion": "ディスカッションを再開",
   "plugins.design.ui.reopen": "再開",
+  "plugins.design.ui.noCommentsYet": "コメントはまだありません。",
   "plugins.design.ui.noCommentsYetPressC": "コメントはまだありません。C キーを押してレイヤーをクリックすると、コメントを残せます。",
   "plugins.design.ui.discussionState": "ディスカッションの状態",
   "plugins.design.ui.open": "未解決",

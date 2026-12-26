@@ -14,10 +14,12 @@ import { DiscussionReplyInputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, Project
 import { decodeBase64, encodeBase64, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit, SURFACE_CONTEXT_THEME_FIXTURE } from '@happier-dev/plugin-sdk/testing';
-import type { PluginHostedWebArtifactBinaryOperationV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { ArtifactReviewAnchorV1, PluginHostedWebArtifactBinaryOperationV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { configuration } from '../../../../../apps/cli/src/configuration';
+import { createPublicShareReviewClient } from '../../../../../apps/server/sources/app/api/routes/share/publicShareReviewClient';
+import { PublicShareReviewCommentV1Schema } from '../../../../protocol/src/sharing/storedContentPublicShareV1.js';
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
 import { createWorktreeReadTransferHost } from '../../../../../apps/cli/src/transfers/worktreeReadTransfer';
 import { TransferSessionStore } from '../../../../transfers/src/node/transferSessionStore.js';
@@ -2307,6 +2309,177 @@ it('places imported checkout uploads after reopening even though the scene has n
   const finalStudio = await mountStudio({ subPath: REPO_PATH, workAction });
   expect([...finalStudio.root.querySelectorAll('[data-dce-placement]')].some(placement =>
     placement.shadowRoot?.querySelectorAll('img[data-sc-layer]').length === 2)).toBe(true);
+});
+
+it('reopens the checkout Design with its guest pin and sends the reply back to that link', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-link-review-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+  if (!disk) throw new Error('Temporary checkout could not be opened.');
+  const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+    return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+  } };
+  const sibling = { ...REPO, path: '.happier/designs/alternate/work.json' };
+  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Pricing Design', work: repoWork('Pricing', 1) });
+  await copyDesignWorkToRepo(checkout, { ref: sibling, title: 'Alternate Design', work: repoWork('Alternate pricing', 1) });
+
+  const accountScope = { serverId: 'home', accountId: 'designer' };
+  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+    worktreeEnvironment: checkoutEnvironment(checkout),
+  } });
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const associations = new Map<string, JsonValue>();
+  const previews = new Map<string, { header: Record<string, unknown>; body: string }>();
+  const storage = { account: { kv: { async get() { return null; } }, collection: () => ({
+    async get(id: string) { return associations.has(id) ? { revision: 1, value: associations.get(id) } : null; },
+    async query() { return { rows: [...associations.values()].map(value => ({ revision: 1, value })) }; },
+    async put(value: { id: string }) { associations.set(value.id, value); return { revision: 1 }; },
+  }) } } as unknown as StorageService;
+  const actions = { async execute(id: string | { localId: string }, value: JsonValue) {
+    if (typeof id !== 'string') return daemon.invokeAction(id.localId, value, {
+      surface: 'plugin', requesterAccount: { accountId: accountScope.accountId },
+    });
+    if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: {} };
+    if (id === 'artifact.create') {
+      const input = ArtifactActionInputSchemasV1[id].parse(value);
+      if (!input.artifactId || !('body' in input) || typeof input.body !== 'string') throw new Error('Expected a text preview.');
+      previews.set(input.artifactId, { header: input.header, body: input.body });
+      return { artifactId: input.artifactId, revision };
+    }
+    if (id === 'artifact.list') {
+      const input = ArtifactActionInputSchemasV1[id].parse(value);
+      return { items: [...previews.entries()].filter(([id]) => input.artifactIds?.includes(id)).map(([artifactId, preview]) => ({
+        artifactId, header: preview.header, headerVersion: 1, ownerAccountId: accountScope.accountId,
+        access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+      })) };
+    }
+    throw new Error(`Unexpected Home Action ${id}`);
+  } } as ActionsService;
+  const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+  onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+  const invoke = (id: string, value: JsonValue) => account.invokeAction(id, value, { surface: 'ui', accountScope });
+
+  const shareId = 'pricing-review';
+  let publicationId: string | undefined;
+  type ReviewRow = ReturnType<typeof PublicShareReviewCommentV1Schema.parse>;
+  const rows: ReviewRow[] = [];
+  const workAction = async (id: string, value: unknown) => {
+    if (id === 'artifact.public_link.list') {
+      const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
+      return { publicShares: artifactId === publicationId ? [
+        { id: shareId, subject: { kind: 'artifact', id: artifactId }, expiresAt: null, maxUses: null, useCount: 1,
+          isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' },
+      ] : [] };
+    }
+    if (id === 'artifact.public_link.comments.list') {
+      expect(value).toEqual({ artifactId: publicationId, shareId });
+      return { discussionId: 'guest-review', nextBeforeSeq: null, comments: rows.map(({ content, mine, ...row }) => ({
+        ...row, hidden: false, author: mine ? 'guest' : 'owner', content: content.t === 'plain' ? content.v : null,
+      })) };
+    }
+    if (id === 'account.profile.get') return { id: accountScope.accountId, name: 'Designer' };
+    if (id === 'artifact.public_link.comments.reply') {
+      const input = ArtifactActionInputSchemasV1[id].parse(value);
+      expect(input).toMatchObject({ artifactId: publicationId, shareId, comment: { replyTo: rows[0]?.id } });
+      const reply = PublicShareReviewCommentV1Schema.parse({ id: 'designer-reply', replyTo: input.comment.replyTo,
+        createdAt: 2, mine: false, content: input.comment.content });
+      rows.push(reply);
+      return { comment: reply };
+    }
+    return invoke(id, value as JsonValue);
+  };
+  const open = (ref: typeof REPO | typeof sibling = REPO, width = 1440) => mountStudio({
+    width, fileViewer: { owner: 'project', checkout: ref }, workAction,
+  });
+  const first = await open();
+  expect(repoHeadline(first.root).textContent).toBe('Pricing');
+  const share = button(first.root, 'Share');
+  share.getBoundingClientRect = () => ({ x: 900, y: 12, width: 72, height: 32 }) as DOMRect;
+  await act(async () => share.click());
+  await act(async () => [...first.root.querySelectorAll<HTMLButtonElement>('[role="menu"] button')]
+    .find(candidate => candidate.textContent?.includes('Publish frozen preview'))!.click());
+  const resource = first.openResource.mock.calls.find(([resource]) => resource.kind === 'design_repo_work' && resource.presentation === 'share')?.[0];
+  if (!resource || resource.kind !== 'design_repo_work') throw new Error('The checkout Design did not reach Share.');
+  const published = await invoke(DESIGN_ACTION_IDS.previewPublish, { ref: resource.ref, repoSaveBasis: resource.repoSaveBasis! });
+  expect(published).toMatchObject({ ref: { artifactId: expect.any(String) } });
+  expect(previews.size).toBe(1);
+  const [artifactId, preview] = [...previews][0]!;
+  publicationId = artifactId;
+  expect(published).toMatchObject({ ref: { artifactId } });
+  await first.unmount();
+
+  const guest = document.createElement('main');
+  const anchor = Promise.withResolvers<ArtifactReviewAnchorV1>();
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const dispose = designPreviewBrowser.mount(guest, {
+    title: 'Pricing Design', header: preview.header, networkOff: true,
+    body: { kind: 'text', text: preview.body }, signal: new AbortController().signal,
+    review: { connect() {}, observePins: () => () => {}, selectPin() {}, pick: anchor.resolve },
+  });
+  onTestFinished(() => dispose?.());
+  const layer = guest.querySelector('.design-preview__frame')?.shadowRoot?.querySelector('[data-sc-layer=headline]');
+  expect(layer?.textContent).toBe('Pricing');
+  button(guest, 'Comment').click();
+  layer!.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+  const pin = await anchor.promise;
+  expect(pin).toMatchObject({ frameId: FRAME, nodeId: 'headline' });
+
+  // Exercise the real guest client. Home transport and persistence share the same rows with the owner Actions.
+  const review = { commentMode: 'open', commentVisibility: 'own_and_replies', sealedDiscussionKey: null, email: { mode: 'hidden' } } as const;
+  const guestReview = createPublicShareReviewClient({ origin: 'https://share.example.test', lookupId: shareId,
+    fragmentSecret: 'unused-on-a-plaintext-link', guestSecret: 'fixture-guest', consent: false, encrypted: false, review,
+    randomBytes: length => new Uint8Array(length),
+    fetch: async (url, request) => {
+      expect(new URL(String(url)).pathname).toBe(`/v1/public-shares/${shareId}/comments`);
+      if (request?.method === 'POST') {
+        const { content } = JSON.parse(String(request.body));
+        const comment = PublicShareReviewCommentV1Schema.parse({ id: 'guest-pin', createdAt: 1, mine: true, content });
+        rows.push(comment);
+        return Response.json({ comment });
+      }
+      return Response.json({ ...review, comments: rows.map(row => ({ ...row, author: row.mine ? 'guest' : 'owner' })), nextBeforeSeq: null });
+    },
+  });
+  expect(await guestReview.post({ name: 'Guest Reviewer', text: 'Could we show the yearly price?', pin })).toMatchObject({
+    ok: true, value: { id: 'guest-pin', opened: { pin } },
+  });
+
+  async function openComments(studio: Awaited<ReturnType<typeof open>>) {
+    const tab = [...studio.root.querySelectorAll<HTMLButtonElement>('[role=tab]')].find(item => item.textContent?.includes('Comments'));
+    expect(tab, 'A reopened checkout Design can open Comments for its published preview').toBeDefined();
+    await act(async () => tab!.click());
+  }
+  const reopened = await open();
+  expect(repoHeadline(reopened.root).textContent).toBe('Pricing');
+  await openComments(reopened);
+  const ownerPin = await vi.waitFor(() => {
+    const match = [...reopened.root.querySelectorAll<HTMLButtonElement>('.dce-pin')]
+      .find(item => item.getAttribute('aria-label')?.includes('Guest Reviewer'));
+    expect(match).toBeDefined();
+    return match!;
+  });
+  await act(async () => ownerPin.click());
+  const thread = reopened.root.querySelector<HTMLElement>('.dce-thread')!;
+  expect(thread.textContent).toContain('Could we show the yearly price?');
+  const composer = thread.querySelector('textarea')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'Yes, I will add it.');
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => button(thread, 'Send').click());
+  expect(await guestReview.list()).toMatchObject({ ok: true, value: { comments: [
+    { id: 'guest-pin', mine: true, opened: { pin } },
+    { replyTo: 'guest-pin', mine: false, opened: { text: 'Yes, I will add it.' } },
+  ] } });
+  await reopened.unmount();
+
+  const alternate = await open(sibling, 390);
+  expect(repoHeadline(alternate.root).textContent).toBe('Alternate pricing');
+  await act(async () => button(alternate.root, 'More').click());
+  await act(async () => button(alternate.root, 'Comments').click());
+  expect(alternate.root.querySelector('.dce-empty')?.textContent).toBe('No comments yet.');
+  expect(alternate.root.querySelector('.dce-pin')).toBeNull();
 });
 
 it('retains the selected Unsplash photo and credit after repo reopen, offline viewing and export', async () => {

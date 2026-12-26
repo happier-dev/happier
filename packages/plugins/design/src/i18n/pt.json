@@ -1090,6 +1090,7 @@
   "plugins.design.ui.expression": "Figurinha ou GIF",
   "plugins.design.ui.reopenDiscussion": "Reabrir a discussão",
   "plugins.design.ui.reopen": "Reabrir",
+  "plugins.design.ui.noCommentsYet": "Ainda não há comentários.",
   "plugins.design.ui.noCommentsYetPressC": "Ainda não há comentários. Pressione C e clique em uma camada para deixar um.",
   "plugins.design.ui.discussionState": "Estado da discussão",
   "plugins.design.ui.open": "Abertas",

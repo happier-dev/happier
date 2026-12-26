@@ -1090,6 +1090,7 @@
   "plugins.design.ui.expression": "Naklejka lub GIF",
   "plugins.design.ui.reopenDiscussion": "Otwórz dyskusję ponownie",
   "plugins.design.ui.reopen": "Otwórz ponownie",
+  "plugins.design.ui.noCommentsYet": "Nie ma jeszcze komentarzy.",
   "plugins.design.ui.noCommentsYetPressC": "Nie ma jeszcze komentarzy. Naciśnij C i kliknij warstwę, aby dodać komentarz.",
   "plugins.design.ui.discussionState": "Stan dyskusji",
   "plugins.design.ui.open": "Otwarte",

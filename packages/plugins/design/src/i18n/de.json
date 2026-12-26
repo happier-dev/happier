@@ -1090,6 +1090,7 @@
   "plugins.design.ui.expression": "Sticker oder GIF",
   "plugins.design.ui.reopenDiscussion": "Diskussion wieder öffnen",
   "plugins.design.ui.reopen": "Wieder öffnen",
+  "plugins.design.ui.noCommentsYet": "Noch keine Kommentare.",
   "plugins.design.ui.noCommentsYetPressC": "Noch keine Kommentare. Drücke C und klicke auf eine Ebene, um einen zu hinterlassen.",
   "plugins.design.ui.discussionState": "Status der Diskussion",
   "plugins.design.ui.open": "Offen",
