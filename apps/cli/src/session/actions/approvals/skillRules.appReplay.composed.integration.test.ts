@@ -138,7 +138,9 @@ describe('CLI capability approval replayed by the app', () => {
       accountId: account.id, key: buildPromptLibraryPhysicalKeyV1(key), version: 1,
       value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: emptyPromptLibraryRecordV1(key) })),
     } });
-    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null,
+    const credentials = { token: await auth.createToken(account.id, undefined, {
+      kind: 'account', authority: 'present_user', signIn: 'new', signInMethod: 'key_challenge',
+    }), encryption: null,
       ...(family === 'prompt' ? { credentialProvenance: 'stored_session' as const } : {}) };
     const machineId = 'skill-rule-machine';
     const sockets = new Server(app.server, { path: '/v1/updates' });
@@ -235,7 +237,7 @@ describe('CLI capability approval replayed by the app', () => {
         if (opened.status !== 'opened' || opened.record.key !== 'skill-rules') throw new Error('Rules row unreadable');
         const rules = opened.record.value;
         if (miswired) {
-          expect(decided).toMatchObject({ ok: true, result: { execution: { result: { ok: false } } } });
+          expect(decided).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false } } });
           expect(ruleWriteStatuses).toContain(400);
           expect(rules.rules.filter(rule => rule.skillId === skill.skillId)).toEqual([]);
         } else {
