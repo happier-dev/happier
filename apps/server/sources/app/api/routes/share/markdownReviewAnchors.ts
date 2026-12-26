@@ -21,6 +21,7 @@ export type CapturedMarkdownSelectionV1 = Readonly<{
 export type MarkdownReviewAnchorsV1 = Readonly<{
     describe(anchor: MarkdownReviewAnchorInput): string | null;
     reveal(anchor: MarkdownReviewAnchorInput): void;
+    setPickingEnabled(enabled: boolean): void;
     pickSelection(): CapturedMarkdownSelectionV1 | null;
     clearHighlight(): void;
     dispose(): void;
@@ -175,7 +176,7 @@ export function createMarkdownReviewAnchorsV1(
         pickButton.addEventListener('mousedown', event => { event.preventDefault(); }, { signal: lifecycle.signal });
         pickButton.addEventListener('click', event => {
             event.stopPropagation();
-            if (!pendingPick) return;
+            if (pickButton?.disabled || !pendingPick) return;
             const picked = pendingPick;
             pendingPick = null;
             if (pickButton) pickButton.hidden = true;
@@ -185,6 +186,7 @@ export function createMarkdownReviewAnchorsV1(
         if (host && typeof host.appendChild === 'function') host.appendChild(pickButton);
 
         const syncSelection = () => {
+            if (pickButton?.disabled) return;
             pendingPick = captureMarkdownSelectionAnchor(container);
             if (pickButton) pickButton.hidden = pendingPick === null;
         };
@@ -215,6 +217,14 @@ export function createMarkdownReviewAnchorsV1(
     }
 
     return {
+        setPickingEnabled(enabled) {
+            if (!pickButton) return;
+            pickButton.disabled = !enabled;
+            if (!enabled) {
+                pendingPick = null;
+                pickButton.hidden = true;
+            }
+        },
         describe(anchor) {
             const quote = decodeMarkdownTextQuoteAnchor(anchor);
             if (!quote) return null;

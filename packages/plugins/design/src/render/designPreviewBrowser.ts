@@ -29,6 +29,7 @@ const previewCss = `
 .design-preview__toolbar button{appearance:none;display:inline-flex;align-items:center;justify-content:center;min-height:2rem;min-width:2rem;gap:.375rem;padding:0 .625rem;border:0;border-radius:8px;background:transparent;color:var(--fg);font:inherit;font-size:.875rem;font-weight:500;cursor:pointer}
 .design-preview__toolbar button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .design-preview__toolbar button:disabled{opacity:.4;cursor:default}
+.design-preview__toolbar button[hidden]{display:none}
 .design-preview__toolbar button[data-toggle][aria-pressed=true]{background:var(--btn);color:var(--btn-fg)}
 .design-preview__toolbar svg{width:1rem;height:1rem;flex:none}
 .design-preview__toolbar select{min-height:2rem;max-width:12rem;border:0;border-radius:8px;padding:0 .5rem;background:var(--fill);color:var(--fg);font:inherit;font-size:.875rem}
@@ -235,6 +236,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         const review = input.review;
         let commenting = false;
         let pins: readonly ArtifactReviewPinV1[] = [];
+        let commentTool: HTMLButtonElement | undefined;
         if (review?.pick) {
             const commentText = document.createElement('span');
             commentText.className = 'design-preview__text';
@@ -247,6 +249,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             });
             comment.setAttribute('data-toggle', '');
             comment.setAttribute('aria-pressed', 'false');
+            commentTool = comment;
         }
         const playText = document.createElement('span');
         playText.className = 'design-preview__text';
@@ -397,6 +400,15 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         observer.observe(stage);
         const unobserve = review?.observePins(next => { pins = next; placePins(); });
         review?.connect({
+            setPickingEnabled(enabled) {
+                if (!commentTool) return;
+                commentTool.hidden = !enabled;
+                if (!enabled && commenting) {
+                    commenting = false;
+                    commentTool.setAttribute('aria-pressed', 'false');
+                    stage.removeAttribute('data-commenting');
+                }
+            },
             describe: describeAnchor,
             reveal(anchor) {
                 if (!describeAnchor(anchor)) return;

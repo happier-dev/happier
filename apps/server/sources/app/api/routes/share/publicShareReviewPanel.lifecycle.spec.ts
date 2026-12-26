@@ -5,9 +5,9 @@ import { webcrypto } from "node:crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID,
-} from "@happier-dev/protocol/registries";
+} from "@happier-dev/protocol/registries/registrySourcesV1";
 import { encodeBase64, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/sharing/public-viewer";
-import { sealPublicShareDataKeyV1 } from "@happier-dev/protocol";
+import { sealPublicShareDataKeyV1 } from "@happier-dev/protocol/crypto/publicShareEncryptedDataKeyEnvelopeV0";
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from "@happier-dev/protocol/runtime/input/composerAttachmentV1";
 import { createPublicShareReviewClient, type PublicShareGuestComment, type PublicShareReviewClient } from "./publicShareReviewClient";
 import { mountPublicShareReviewPanel } from "./publicShareReviewPanel";
@@ -230,6 +230,79 @@ it.each(["everyone", "own_and_replies"] as const)("renders every admitted descen
   }
 });
 
+it.each(["off", "ended"] as const)("reconciles an open guest review when its audience narrows and the owner switches it %s", async end => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const earlier = createDeferred<Response>();
+  const pin = { frameId: "frame", nodeId: "node", x: 0.25, y: 0.5 };
+  const mine = { ...plainComment("mine", "My comment", 4), content: { t: "plain" as const, v: {
+    ...plainComment("mine", "My comment", 4).content.v, publicReview: { name: "Me", pin },
+  } } };
+  const theirs = { ...plainComment("theirs", "Another guest", 3), mine: false };
+  const shared = { ...plainComment("answer", "Owner answer", 5), mine: false, author: "owner", replyTo: mine.id };
+  const narrowed = { ...openReview, commentVisibility: "own_and_replies" as const };
+  const page = (review: object, comments: readonly unknown[], nextBeforeSeq: number | null) =>
+    Response.json({ ...review, comments, nextBeforeSeq });
+  const denied = () => end === "off"
+    ? Response.json({ error: "public_share_comments_disabled" }, { status: 403 })
+    : Response.json({ error: "public_share_unavailable" }, { status: 404 });
+  const initialReview = { ...openReview, commentMode: "view_only" as const };
+  let newest = () => page(initialReview, [mine, theirs, shared], 3);
+  const fetch: typeof globalThis.fetch = async url =>
+    new URL(String(url)).searchParams.has("beforeSeq") ? earlier.promise : newest();
+  const comments = () => [...panel.querySelectorAll("[data-comment-thread]")].map(thread => thread.getAttribute("data-comment-thread"));
+  const comeBack = () => document.dispatchEvent(new Event("visibilitychange"));
+
+  try {
+    const layer = mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: initialReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    let pickingEnabled: boolean | undefined;
+    layer.connect({
+      describe: () => "Frame",
+      reveal: () => {},
+      setPickingEnabled: (enabled: boolean) => { pickingEnabled = enabled; },
+    });
+    let pins: readonly { id: string }[] = [];
+    layer.observePins(next => { pins = next; });
+    await vi.waitFor(() => expect(comments()).toEqual([theirs.id, mine.id]));
+    expect(pickingEnabled).toBe(false);
+    newest = () => page(openReview, [mine, theirs, shared], 3);
+    comeBack();
+    await vi.waitFor(() => expect(pickingEnabled).toBe(true));
+    layer.pick?.(pin, "Frame");
+    expect(panel.textContent).toContain("Pinned to Frame");
+    clickButton(panel, "Load earlier comments");
+
+    newest = () => page(narrowed, [mine, shared], 4);
+    comeBack();
+    await vi.waitFor(() => expect(comments()).toEqual([mine.id]));
+    earlier.resolve(page(openReview, [{ ...theirs, id: "another-past-guest" }], 1));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(comments()).toEqual([mine.id]);
+    newest = denied;
+    comeBack();
+    await vi.waitFor(() => {
+      expect(comments()).toEqual([]);
+      expect(panel.querySelector("[data-comments-composer]")).toBeNull();
+      expect(pins).toEqual([]);
+      expect(pickingEnabled).toBe(false);
+    });
+
+    if (end === "off") {
+      newest = () => page(narrowed, [mine, shared], null);
+      comeBack();
+      await vi.waitFor(() => {
+        expect(comments()).toEqual([mine.id]);
+        expect(pickingEnabled).toBe(true);
+      });
+      layer.pick?.(pin, "Frame");
+      expect(panel.textContent).toContain("Pinned to Frame");
+    }
+  } finally {
+    controller.abort();
+  }
+});
+
 it("keeps retained replies visible after deleting their parent", async () => {
   const review = { commentMode: "open" as const, commentVisibility: "everyone" as const, sealedDiscussionKey: null, email: { mode: "hidden" as const } };
   const comment = (id: string, replyTo: string | null, mine: boolean) => ({
@@ -362,6 +435,7 @@ function threadFor(panel: HTMLElement, text: string): HTMLElement {
 it("uses the same unavailable copy when a real next-action client receives public_share_unavailable", async () => {
   const fetch = vi.fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json({ ...openReview, nextBeforeSeq: null, comments: [] }))
+    .mockResolvedValueOnce(Response.json({ error: "public_share_unavailable" }, { status: 404 }))
     .mockResolvedValueOnce(Response.json({ error: "public_share_unavailable" }, { status: 404 }));
   const panel = document.createElement("aside");
   const controller = new AbortController();
@@ -378,7 +452,8 @@ it("uses the same unavailable copy when a real next-action client receives publi
     panel.querySelector<HTMLFormElement>("[data-comments-composer]")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
 
     await vi.waitFor(() => expect(panel.querySelector("[data-comments-status]")?.textContent).toBe("This link is no longer available."));
-    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
+    expect(panel.querySelector("[data-comments-composer]")).toBeNull();
+    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST", "GET"]);
   } finally {
     controller.abort();
   }
@@ -397,6 +472,11 @@ it("keeps Reply, Edit, and Delete drafts cancellable after a real comments-disab
     ] }))
     .mockReturnValueOnce(earlierPage)
     .mockResolvedValueOnce(Response.json({ error: "public_share_comments_disabled" }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ ...openReview, commentMode: "view_only", nextBeforeSeq: null, comments: [
+      plainComment("reply-root", "Reply source", 1),
+      plainComment("edit-root", "Edit source", 2),
+      plainComment("delete-root", "Delete source", 3),
+    ] }))
     .mockResolvedValueOnce(Response.json({ ...openReview, nextBeforeSeq: null, comments: [
       plainComment("reopened", "Comments reopened", 1),
     ] }));
@@ -432,7 +512,8 @@ it("keeps Reply, Edit, and Delete drafts cancellable after a real comments-disab
     resolveEarlierPage(Response.json({ ...openReview, nextBeforeSeq: 2, comments: [
       plainComment("earlier", "Earlier admitted comment", 1),
     ] }));
-    await vi.waitFor(() => expect(panel.textContent).toContain("Earlier admitted comment"));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(panel.textContent).not.toContain("Earlier admitted comment");
 
     expect(panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')?.value).toBe("Reply draft");
     expect(panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit comment"]')?.value).toBe("Edit draft");
@@ -444,12 +525,12 @@ it("keeps Reply, Edit, and Delete drafts cancellable after a real comments-disab
     expect(buttonLabels).not.toContain("Delete");
 
     for (let index = 0; index < 3; index += 1) clickButton(panel, "Cancel");
-    clickButton(panel, "Load earlier comments");
+    document.dispatchEvent(new Event("visibilitychange"));
     await vi.waitFor(() => {
       expect(panel.textContent).toContain("Comments reopened");
       expect(panel.querySelector("[data-comments-composer]")).not.toBeNull();
     });
-    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET", "POST", "GET"]);
+    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET", "POST", "GET", "GET"]);
   } finally {
     controller.abort();
   }

@@ -279,9 +279,9 @@ export function createPublicShareReviewClient(input: Readonly<{
             if (!parsed.success) return { ok: false, failure: 'invalid' };
             const { comments, nextBeforeSeq, guestActorId: actorId, ...open_ } = parsed.data;
             if (actorId) guestActorId = actorId;
-            review = open_;
+            if (beforeSeq === undefined) review = open_;
             const stickerReads: PublishedStickerReads = new Map();
-            return { ok: true, value: { review, comments: await Promise.all(comments.map(row => open(row, stickerReads))), nextBeforeSeq } };
+            return { ok: true, value: { review: open_, comments: await Promise.all(comments.map(row => open(row, stickerReads))), nextBeforeSeq } };
         },
         async post(draft) {
             if (!readable) return { ok: false, failure: 'invalid' };

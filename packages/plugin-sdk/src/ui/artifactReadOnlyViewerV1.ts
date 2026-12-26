@@ -29,6 +29,8 @@ export type ArtifactReviewAnchorsV1 = Readonly<{
     describe(anchor: ArtifactReviewAnchorV1): string | null;
     /** Bring the anchored place into view. */
     reveal(anchor: ArtifactReviewAnchorV1): void;
+    /** Show or withdraw the viewer's comment tool as the mounted link's review policy changes. */
+    setPickingEnabled?(enabled: boolean): void;
 }>;
 /** The host's review layer. The host owns the comments; the viewer draws their pins and reports picks. */
 export type ArtifactReviewLayerV1 = Readonly<{
@@ -37,7 +39,7 @@ export type ArtifactReviewLayerV1 = Readonly<{
     /** Called with the current pins now and on every change; returns its unsubscribe. */
     observePins(listener: (pins: readonly ArtifactReviewPinV1[]) => void): () => void;
     selectPin(id: string): void;
-    /** Present while the person may place a new pin: the viewer offers its comment tool and reports the place. */
+    /** Report a place picked by the comment tool. The host can control the tool through setPickingEnabled. */
     pick?: (anchor: ArtifactReviewAnchorV1, label: string) => void;
 }>;
 
