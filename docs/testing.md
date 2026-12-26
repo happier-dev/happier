@@ -1,6 +1,6 @@
 # Testing and landing
 
-Work in the shared checkout `0.3-main`, together with everybody else.
+Work in the shared checkout `0.3`, together with everybody else.
 
 ## 1. Run the test for what you change
 
