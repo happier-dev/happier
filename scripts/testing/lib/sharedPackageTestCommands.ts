@@ -80,6 +80,7 @@ export const SHARED_PACKAGE_TEST_COMMANDS = [
       'scripts/pipeline/checks/lib/**/*.test.mjs',
       'scripts/pipeline/release/{lib,publishing,release-notes}/**/*.test.mjs',
       'scripts/landed/*.test.mjs', 'scripts/codemods/*.test.mjs',
+      '.claude/hooks/*.test.mjs', '.codex/hooks/*.test.mjs',
     ],
   },
   {
