@@ -213,7 +213,7 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
         return deploymentFailure('unsupported_action');
     }
     if (reviewed.sourceIntent.projectSourceId !== source.id
-        || (!(rollback && authoredContent) && reviewed.sourceIntent.sourceRevision !== source.revision)
+        || (!rollback && reviewed.sourceIntent.sourceRevision !== source.revision)
         || reviewed.platform.targetLinkRevision !== link.revision
         || !isDeepStrictEqual(reviewed.platform.providerIdentity, claim.providerIdentity)
         || !isDeepStrictEqual(reviewed.platform.providerEnvironment, claim.providerEnvironment)

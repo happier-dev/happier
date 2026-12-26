@@ -487,6 +487,58 @@ describe('hosted deployment admission', () => {
         },
     );
 
+    it('rolls back with prepared content after the Project is renamed', async () => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', undefined);
+        await withHostedDeploymentFixture(async ({ account, source, post, prepare, storeReceipt, provider }) => {
+            let providerDeploys = 0;
+            vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+                const response = await provider(...args);
+                if (new URL(String(args[0])).pathname !== '/v13/deployments' || ++providerDeploys === 1) return response;
+                return Response.json({ ...await response.json(), id: 'dpl_current' });
+            });
+            const { path, input } = await prepare();
+            const worker = startDeploymentWorker();
+            try {
+                async function deploy(payload: typeof input) {
+                    const response = await post(`${path}/deploy`, payload);
+                    expect(response.statusCode, response.body).toBe(200);
+                    const result = DeploymentReceiptResultV1Schema.parse(response.json());
+                    if (!result.ok) throw new Error(result.error);
+                    await worker.settled();
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: result.deploymentId } }))
+                        .resolves.toMatchObject({ state: 'succeeded' });
+                    return result.deploymentId;
+                }
+                async function prepareNext() {
+                    const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: input.environmentId } });
+                    const link = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: input.targetLinkId } });
+                    return { ...input, expectedRevision: environment.revision, expectedTargetLinkRevision: link.revision,
+                        actionOperationId: randomUUID(), requestKey: randomUUID(), ...await storeReceipt(link.revision) };
+                }
+                const previousId = await deploy(input);
+                const currentId = await deploy(await prepareNext());
+                await expect(db.deploymentTargetLink.findUniqueOrThrow({ where: { id: input.targetLinkId } }))
+                    .resolves.toMatchObject({ activeDeploymentId: currentId });
+
+                const renamed = await inTx(tx => updateProjectSourceInTx(tx, account.id, {
+                    serverId, sourceId: source.source.id, expectedRevision: source.source.revision, patch: { name: 'Renamed project' },
+                }));
+                expect(renamed).toMatchObject({ ok: true, source: { revision: source.source.revision + 1 } });
+                const staleDeploy = await post(`${path}/deploy`, await prepareNext());
+                expect(staleDeploy.json(), staleDeploy.body).toMatchObject({ ok: false, error: 'deployment_conflict' });
+
+                const rollback = await post(`${path}/rollback`, { ...await prepareNext(), deploymentId: previousId });
+                expect(rollback.statusCode, rollback.body).toBe(200);
+                const result = DeploymentReceiptResultV1Schema.parse(rollback.json());
+                if (!result.ok) throw new Error(result.error);
+                await worker.settled();
+                await expect(db.deploymentTargetLink.findUniqueOrThrow({ where: { id: input.targetLinkId } }))
+                    .resolves.toMatchObject({ activeDeploymentId: result.deploymentId });
+            } finally { await worker.stop(); }
+        });
+    });
+
     it.each([
         { target: apiTargets[1], finalOutcome: 'failed' as const },
         { target: apiTargets[2], finalOutcome: 'failed' as const },
