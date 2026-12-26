@@ -11,6 +11,7 @@ import type { CreateAgentInvocationServices } from '../../invocation/services/ty
 import type { AgentExternalSessionsManagedEndpointReadHost } from '@/session/external/agentExternalSessionsInvocation';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import {
+    defaultCanImportFirstPartyPluginSource,
     resolveAuthoritativePackagedRuntimeCustody,
     type AuthoritativePackagedRuntimeCustody,
 } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
@@ -58,7 +59,7 @@ export async function loadAdmittedPluginProcessRegistrations(
             packagedRuntime: executingPackagedRuntime,
         })
         : undefined;
-    const sources = new Map(plugins.map((plugin) => {
+    const sources = new Map(await Promise.all(plugins.map(async (plugin) => {
         // Managed guests and packaged child copies outside the daemon's root
         // (e.g. /opt/happier-member-cli-*) load admitted bundled plugins from
         // their own verified runtime closure; external and same-root sources
@@ -73,11 +74,23 @@ export async function loadAdmittedPluginProcessRegistrations(
         const placed = resolveBundled?.(plugin.target);
         if (resolveBundled && (!placed?.processEntry || !placed.sourceAuthority)) return [plugin.target.pluginId, null] as const;
         const processEntry = placed?.processEntry ?? plugin.processEntry;
+        // The workspace loader resolves imports in this checkout. Only its own
+        // bundled source can use it without changing the admitted module graph.
+        let useWorkspaceSourceLoader = false;
+        if (processEntry.loadMode === 'source-ts'
+            && plugin.target.sourceSpec.kind === 'bundled'
+            && defaultCanImportFirstPartyPluginSource()) {
+            const { resolveRetainedFirstPartyDevelopmentRoot } = await import('../../retainedPluginSourceAttestation');
+            useWorkspaceSourceLoader = await resolveRetainedFirstPartyDevelopmentRoot({
+                pluginId: plugin.target.pluginId,
+            }) === processEntry.rootPath;
+        }
         const generationScope = createPluginTypeScriptGenerationScope();
         const loadModule = (entryPath: string) => loadVerifiedPluginModule({
             entryPath, loadMode: processEntry.loadMode, generationScope,
             cacheKey: plugin.committedAuthorization?.immutableGenerationId ?? plugin.occurrenceId,
             nativeFileUrlMode: 'canonical',
+            useWorkspaceSourceLoader,
         });
         const source: PluginActivationSource<PluginDaemonModuleNamespace> = {
             kind: 'bundled',
@@ -90,7 +103,7 @@ export async function loadAdmittedPluginProcessRegistrations(
             },
         };
         return [plugin.target.pluginId, source] as const;
-    }));
+    })));
     const contributes = preparedContributes ?? createResolvedContributionRegistry({
         activationTargets: plugins.map(({ target }) => target),
         agents: plugins.flatMap(({ target }) => target.manifest.contributes.agents.map((definition) => (

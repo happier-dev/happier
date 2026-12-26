@@ -2,8 +2,9 @@ import { renderBundledDeclarationAsset } from '../projection/registry/builtIn/de
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import * as fileSystem from 'node:fs';
 import * as fileSystemPromises from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +15,7 @@ import {
 } from '@/subprocess/sourceDevSharedDepsPreflight';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import { projectActivationTarget } from './lifecycle/activation/targets';
@@ -110,6 +112,25 @@ afterEach(async () => {
 });
 
 describe('createBundledActivationSourceResolver', () => {
+  it('activates the child registration without evaluating the workspace plugin in a second module graph', async () => {
+    const pluginId = 'happier.agent.claude';
+    const parent = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [pluginId] } });
+    try {
+      const admitted = parent.registry.readAdmittedBackgroundServicePlugins?.([pluginId]) ?? [];
+      expect(admitted.map(plugin => plugin.processEntry.loadMode)).toEqual(['source-ts']);
+      const cache = createRequire(import.meta.url).cache;
+      const before = new Set(Object.keys(cache));
+      const child = await loadAdmittedPluginProcessRegistrations(admitted, parent.registry.generation,
+        async () => { throw new Error('No Account service is available in the guest'); });
+      try {
+        expect(child.activatedPluginIds.has(pluginId)).toBe(true);
+        const sourcePrefix = admitted[0]!.processEntry.rootPath + sep;
+        const duplicateModules = Object.keys(cache).filter(path => path.startsWith(sourcePrefix) && !before.has(path));
+        expect(duplicateModules.length).toBe(0);
+      } finally { await child.dispose(); }
+    } finally { await parent.dispose(); }
+  });
+
   it('places an admitted bundled child in the guest runtime while retaining an external exact source', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-guest-bundled-source-'));
     tempDirs.push(root);
