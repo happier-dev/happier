@@ -246,9 +246,15 @@ it('names the missing sign-in of an Agent that refuses to open a Run', { timeout
             if (!rawStart.ok) throw new Error(JSON.stringify(rawStart));
             const { runId } = ExecutionRunStartResponseSchema.parse(rawStart.result);
             await bridge.waitForTerminal(runId);
-            expect(bridge.getPublic(runId)).toMatchObject({ status: 'failed', error: { runtimeIssueV1: {
-                code: 'provider_endpoint_auth_required', source: 'auth_error',
-                failureCause: { failureReason: 'authentication_required' } } } });
+            const run = bridge.getPublic(runId);
+            expect(run).toMatchObject({ status: 'failed', error: {
+                message: expect.stringContaining('Authentication required'),
+                runtimeIssueV1: {
+                    code: 'provider_endpoint_auth_required', source: 'auth_error', agentId: expect.any(String),
+                    failureCause: { phase: 'authentication', failureReason: 'authentication_required' },
+                },
+            } });
+            expect(JSON.stringify(run?.error)).not.toContain('ABCD-EFGH');
         },
     });
 });

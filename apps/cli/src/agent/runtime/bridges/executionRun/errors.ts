@@ -131,8 +131,14 @@ export function readExecutionRunErrorMessage(error: unknown, fallback = 'Executi
 }
 
 /** Reuse the runtime's typed failure evidence; untyped errors do not acquire a guessed issue. */
-export function readExecutionRunRuntimeIssue(error: unknown, agentId?: string): NonNullable<ExecutionRunState['error']>['runtimeIssueV1'] {
-  if (!error || typeof error !== 'object') return undefined;
+export function readExecutionRunRuntimeIssue(
+  error: unknown,
+  agentId?: string,
+  startupPhase?: 'client_start',
+): NonNullable<ExecutionRunState['error']>['runtimeIssueV1'] {
+  if (!error || typeof error !== 'object') {
+    return startupPhase && agentId ? classifyExecutionRunOpeningFailure(error, agentId) : undefined;
+  }
   const issue = sanitizeSessionRuntimeIssueV1('runtimeIssueV1' in error ? error.runtimeIssueV1 : undefined);
   if (issue) return issue;
   if (readExecutionRunErrorCode(error) === PAIRING_CONTENT_RELINK_REQUIRED) {
@@ -141,6 +147,11 @@ export function readExecutionRunRuntimeIssue(error: unknown, agentId?: string): 
   const provider = ProviderErrorV1Schema.safeParse(error);
   if (provider.success && provider.data.failureCause?.phase.startsWith('account_snapshot.')) {
     return classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', error: provider.data });
+  }
+  if (startupPhase && agentId) {
+    // The opening context lets the Session classifier retain the Agent's sign-in recovery.
+    const openingIssue = classifyExecutionRunOpeningFailure(error, agentId);
+    if (openingIssue) return openingIssue;
   }
   const details = 'details' in error && error.details && typeof error.details === 'object' ? error.details : null;
   const diagnosticDetails = details && 'failureCause' in details ? details : null;
@@ -308,8 +319,9 @@ export function sanitizeExecutionRunError(
   const sanitized = new Error(sanitize(typeof error === 'string' ? error : readExecutionRunErrorMessage(error)));
   if (error instanceof Error) sanitized.name = sanitize(error.name);
   const code = readExecutionRunErrorCode(error);
-  const runtimeIssueV1 = readExecutionRunRuntimeIssue(error)
-    ?? (context?.openingAgentId ? classifyExecutionRunOpeningFailure(error, context.openingAgentId) : undefined);
+  const runtimeIssueV1 = context?.openingAgentId
+    ? readExecutionRunRuntimeIssue(error, context.openingAgentId, 'client_start')
+    : readExecutionRunRuntimeIssue(error);
   const providerError = readExecutionRunProviderRefusal(error);
   const safeProviderError = providerError
     ? ProviderErrorV1Schema.safeParse(redactPluginInvocationResultData(providerError, sanitize)).data : undefined;
