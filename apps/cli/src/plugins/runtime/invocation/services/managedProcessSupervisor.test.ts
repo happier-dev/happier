@@ -2375,9 +2375,10 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         expect(process.dispose).toHaveBeenCalledTimes(1);
     });
 
-    it('terminates the spawned process when durable log setup fails', async () => {
+    it.each(['EACCES', 'ETIMEDOUT'])('preserves %s from durable log setup and terminates the spawned process', async (code) => {
         const durability = createDurability();
-        durability.openLog.mockRejectedValueOnce(new Error('log unavailable'));
+        const failure = Object.assign(new Error('log unavailable'), { code });
+        durability.openLog.mockRejectedValueOnce(failure);
         const process = createProcess(4242);
         const host = createManagedServiceProcessSupervisorHost({
             createInstanceId: () => 'opaque-log-failure',
@@ -2394,8 +2395,58 @@ describe('createManagedServiceProcessSupervisorHost', () => {
 
         await expect(servers.supervise(managedSpec('server', {
             durableLog: { enabled: true, keepCount: 50 },
-        }))).rejects.toMatchObject({ code: 'plugin_managed_server_custody_failed' });
+        }))).rejects.toBe(failure);
         expect(process.dispose).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves the typed process identity refusal', async () => {
+        const failure = new PluginError({
+            code: 'plugin_managed_server_process_identity_unavailable',
+            message: 'Managed server process identity observation is unavailable',
+            details: { reason: 'helper_missing' },
+        });
+        const process = createProcess(4242);
+        const host = createManagedServiceProcessSupervisorHost({
+            durability: createDurability(),
+            captureProcessStartIdentity: async () => { throw failure; },
+        });
+        const servers = host.bind({
+            occurrenceId: 'identity-refusal',
+            pluginId: 'fixture.plugin',
+            contributionId: 'fixture.agent',
+            isOccurrenceCurrent: () => true,
+            exec: createExec([process]),
+        });
+
+        await expect(servers.supervise(managedSpec('server'))).rejects.toBe(failure);
+        expect(process.dispose).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports the process exit when it ends before its identity can be captured', async () => {
+        const terminal = deferred<PluginProcessResult>();
+        const process = createProcess(4242, terminal);
+        const host = createManagedServiceProcessSupervisorHost({
+            durability: createDurability(),
+            captureProcessStartIdentity: async () => {
+                terminal.resolve({
+                    ...CLEAN_EXIT,
+                    termination: { observed: { kind: 'exit', exitCode: 23 }, requestedBy: { kind: 'none' } },
+                });
+                return null;
+            },
+        });
+        const servers = host.bind({
+            occurrenceId: 'exit-before-identity',
+            pluginId: 'fixture.plugin',
+            contributionId: 'fixture.agent',
+            isOccurrenceCurrent: () => true,
+            exec: createExec([process]),
+        });
+
+        await expect(servers.supervise(managedSpec('server'))).rejects.toMatchObject({
+            code: 'plugin_managed_server_process_exited',
+            details: { establishmentFailure: { cause: 'process_exited', exitCode: 23 } },
+        });
     });
 
     it('registers every host-Basic representation with durable-log redaction without treating the username as secret', async () => {

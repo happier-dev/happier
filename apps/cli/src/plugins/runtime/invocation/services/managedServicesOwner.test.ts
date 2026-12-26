@@ -2,6 +2,9 @@ import { produceEnvironmentProjectServices } from '@/daemon/local/services/launc
 import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
+import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { materializeConfiguredExternalSessionSourceCandidates, resolveConfiguredExternalSessionSourceAtAdmission } from '@/session/external/configuredSourceMaterializer';
 import { PLUGIN_MANIFEST as OPENCODE_DISCOVERY_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol';
@@ -7335,6 +7338,61 @@ describe('managed-services SVC09 owner', () => {
         } finally {
             terminationIncomplete = false;
             await Promise.all([daemon.owner.dispose(), otherDaemon.owner.dispose(), runner.owner.dispose()]);
+        }
+    });
+
+    it.each([
+        ['EACCES', 'EACCES'],
+        ['ETIMEDOUT', 'ETIMEDOUT'],
+        ['plugin_managed_server_process_identity_unavailable', 'helper_missing'],
+        ['plugin_managed_server_process_exited', '23'],
+    ])('carries managed startup cause %s into the Session diagnostic', async (code, visibleReason) => {
+        const terminal = deferred<PluginProcessResult>();
+        const process = Object.freeze({
+            ...createLifecycleProcess(4_242, () => terminal.resolve(MANAGED_SERVICE_CLEAN_EXIT)),
+            wait: () => terminal.promise,
+        });
+        associateSupervisedPluginProcessHandleForHost(process, { pid: 4_242 });
+        const host = createManagedServiceProcessSupervisorHost({
+            durability: {
+                publishEndpointProjection: vi.fn(),
+                releaseEndpointProjection: vi.fn(),
+                openLog: vi.fn(),
+            },
+            captureProcessStartIdentity: async () => {
+                if (code === 'plugin_managed_server_process_exited') {
+                    terminal.resolve({
+                        ...MANAGED_SERVICE_CLEAN_EXIT,
+                        termination: { observed: { kind: 'exit', exitCode: 23 }, requestedBy: { kind: 'none' } },
+                    });
+                    return null;
+                }
+                if (code === 'plugin_managed_server_process_identity_unavailable') {
+                    throw new PluginError({ code, message: 'private launch context', details: { reason: 'helper_missing' } });
+                }
+                throw Object.assign(new Error('private launch context'), { code });
+            },
+        });
+        const owner = createManagedServicesOwner({
+            processSupervisorHost: host,
+            dependencies: Object.freeze({}) as never,
+            resolveScope: (scope) => scope,
+        });
+        const services = owner.bindScope(lifecycleScope({
+            occurrenceId: 'managed-startup-diagnostic', operationId: 'managed-startup-diagnostic',
+        }), createLifecycleExec([process]));
+
+        try {
+            const failure = await services.supervise(lifecycleSpec({ id: 'startup-diagnostic' }))
+                .catch((error: unknown) => error);
+            const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start',
+                error: sanitizeNativeAgentSessionBoundaryError(failure, true) });
+            const published = projectRuntimeIssueForServer(issue);
+            expect(published.failureCause).toMatchObject({ providerErrorCode: code, actionCause: { errorCode: code } });
+            expect(readNativeFailureReason(issue, published)?.line).toContain(visibleReason);
+            expect(JSON.stringify({ issue, published })).not.toContain('private launch context');
+        } finally {
+            await owner.dispose();
         }
     });
 

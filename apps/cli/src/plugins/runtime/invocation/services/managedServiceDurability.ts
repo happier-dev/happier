@@ -149,7 +149,8 @@ export async function observeManagedServiceProcessStartIdentity(
         return `${pid}:${identity.processStartTimeMs}`;
     }
     if (probeProcessLiveness(pid, dependencies.signalProcessFn) === 'absent') return null;
-    throw new Error('Managed server process identity observation is unavailable');
+    return fail('plugin_managed_server_process_identity_unavailable',
+        'Managed server process identity observation is unavailable');
 }
 
 function fail(code: string, message: string): never {

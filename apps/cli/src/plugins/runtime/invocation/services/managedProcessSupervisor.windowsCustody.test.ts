@@ -286,7 +286,7 @@ describe('managed SVC09 Windows job custody', () => {
         expect(stopped.rows.some(row => row.pid === custodyWitness.pid || row.pid === custodyWitness.helperPid)).toBe(false);
     });
 
-    it('fails establishment before any projection when the handshake never proves assignment', async () => {
+    it('reports the custody helper exit before publishing a projection', async () => {
         const root = await mkdtemp(join(tmpdir(), 'svc09-win-custody-unproven-'));
         tempDirs.push(root);
         const helperPath = await writeCustodyHelper(root);
@@ -324,7 +324,8 @@ describe('managed SVC09 Windows job custody', () => {
         });
 
         await expect(servers.supervise(windowsManagedSpec())).rejects.toMatchObject({
-            code: 'plugin_managed_server_custody_failed',
+            code: 'plugin_managed_server_process_exited',
+            details: { establishmentFailure: { cause: 'process_exited', exitCode: 4 } },
         });
         // Cleanup still enforces containment on the occurrenceId-unique job name
         // (a no-op when the job never existed), but no custody was published.

@@ -2603,6 +2603,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 });
                 assertNotAborted(entry.lifecycle.signal);
                 if (!custodyFacts) {
+                    await assertProcessRunning();
                     return fail(
                         'plugin_managed_server_custody_failed',
                         'Managed server job custody could not be established',
@@ -2672,58 +2673,47 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 }
             }
             if (params.durability) {
-                try {
-                    const pid = processId;
-                    // Project recovery already captured its native birth. Only plugin
-                    // endpoint projections consume this separate legacy string identity.
-                    if (scope.kind !== 'project') {
-                        if (custodyFacts) {
-                            // Windows job custody IS the projection identity, separate
-                            // from the target's birth witness retained for Project recovery.
-                            processStartIdentity = formatWindowsJobCustodyStartIdentity(
-                                custodyFacts.jobName,
-                            );
-                        } else {
-                            processStartIdentity = pid === null || !params.captureProcessStartIdentity
-                                ? null
-                                : await params.captureProcessStartIdentity(pid);
+                // Project recovery already captured its native birth. Only plugin
+                // endpoint projections consume this separate legacy string identity.
+                if (scope.kind !== 'project') {
+                    if (custodyFacts) {
+                        processStartIdentity = formatWindowsJobCustodyStartIdentity(custodyFacts.jobName);
+                    } else if (processId !== null && params.captureProcessStartIdentity) {
+                        try {
+                            processStartIdentity = await params.captureProcessStartIdentity(processId);
+                        } catch (error) {
+                            await assertProcessRunning();
+                            throw error;
                         }
-                        if (pid === null || !processStartIdentity) {
-                            fail(
-                                'plugin_managed_server_custody_failed',
-                                'Managed server process identity could not be captured safely',
-                            );
+                        // Null means the observer confirmed the PID is gone. The
+                        // process handle owns the corresponding exit status.
+                        if (processStartIdentity === null && processTerminalObservation) {
+                            await waitWithAbort(processTerminalObservation, entry.lifecycle.signal);
                         }
                     }
-                    if (spec.durableLog?.enabled) {
-                        durableLog = await params.durability.openLog({
-                            instanceId,
-                            serverId: spec.id,
-                            keepCount: spec.durableLog.keepCount,
-                            secretValues: durableLogSecretValues(spec),
-                            nowMs: snapshot.startedAtMs ?? now(),
-                            onDiagnostic: (diagnostic) => {
-                                setSnapshot({
-                                    ...snapshot,
-                                    ...retainManagedServiceDiagnostic(snapshot, diagnostic),
-                                });
-                            },
-                        });
-                        outputSubscription = process.onOutput((chunk) => {
-                            durableLog?.write(chunk.stream, chunk.data);
-                        });
+                    if (!processStartIdentity) {
+                        await assertProcessRunning();
+                        fail('plugin_managed_server_process_identity_unavailable',
+                            'Managed server process identity could not be observed');
                     }
-                } catch (error) {
-                    if (
-                        isPluginError(error)
-                        && error.code === 'plugin_managed_server_custody_failed'
-                    ) {
-                        throw error;
-                    }
-                    fail(
-                        'plugin_managed_server_custody_failed',
-                        'Managed server custody could not be established',
-                    );
+                }
+                if (spec.durableLog?.enabled) {
+                    durableLog = await params.durability.openLog({
+                        instanceId,
+                        serverId: spec.id,
+                        keepCount: spec.durableLog.keepCount,
+                        secretValues: durableLogSecretValues(spec),
+                        nowMs: snapshot.startedAtMs ?? now(),
+                        onDiagnostic: (diagnostic) => {
+                            setSnapshot({
+                                ...snapshot,
+                                ...retainManagedServiceDiagnostic(snapshot, diagnostic),
+                            });
+                        },
+                    });
+                    outputSubscription = process.onOutput((chunk) => {
+                        durableLog?.write(chunk.stream, chunk.data);
+                    });
                 }
             }
         } else if (custodyOwner === 'sessionRunner') {

@@ -457,14 +457,18 @@ function translateError(error: unknown, phase = 'managed_service.establishment')
         }
     })();
     if (code === 'plugin_managed_service_establishment_failed') {
-        const failure = LocalServiceEstablishmentFailureV1Schema.safeParse(error.details && typeof error.details === 'object'
-            && !Array.isArray(error.details) && 'establishmentFailure' in error.details
-            ? error.details.establishmentFailure : undefined);
+        const details = error.details && typeof error.details === 'object'
+            && !Array.isArray(error.details) ? error.details : undefined;
+        const failure = LocalServiceEstablishmentFailureV1Schema.safeParse(details && 'establishmentFailure' in details
+            ? details.establishmentFailure : undefined);
         // Repeated presentation keeps the original typed refusal without copying private content.
         const cause = error.code === code && isPluginError(error.cause) ? error.cause : error;
         const sanitized = sanitizedManagedServiceFailure(cause, phase);
+        const helperMissing = sanitized.data.failureCause?.errorCode === 'plugin_managed_server_process_identity_unavailable'
+            && details && 'reason' in details && details.reason === 'helper_missing';
         throw new PluginError({ ...sanitized.data,
-            ...(failure.success ? { details: { establishmentFailure: failure.data } } : {}) }, { cause: sanitized.cause });
+            ...(failure.success ? { details: { establishmentFailure: failure.data } }
+                : helperMissing ? { details: { reason: 'helper_missing' } } : {}) }, { cause: sanitized.cause });
     }
     throw new PluginError({
         code,

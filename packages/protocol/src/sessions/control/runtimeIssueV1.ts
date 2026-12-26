@@ -20,6 +20,7 @@ import { ProviderBrokerAdmissionFailureCodeV1Schema, type ProviderBrokerAdmissio
 import { TeamCredentialBrokerApplicationFailureCodeV1Schema } from '../../providers/brokerApplicationFailureCodeV1.js';
 import { TeamCredentialUsageLimitDenialV1Schema } from '../../teams/credentials/usageV1.js';
 import { ConnectedServicesDefaultUnavailableDetailsV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
+import { LocalServiceEstablishmentFailureV1Schema } from '../../local/services/launcher/establishmentFailureV1.js';
 
 export const TurnTerminalStatusV1Schema = lazyZodSchema(() => z.enum(['completed', 'cancelled', 'failed']));
 export type TurnTerminalStatusV1 = z.infer<typeof TurnTerminalStatusV1Schema>;
@@ -594,6 +595,38 @@ export function readSessionRuntimeFailureCause(
   }
   // Provider launch/turn admission uses Action diagnostics; translate once at the runtime envelope owner.
   const action = ActionFailureCauseV1Schema.safeParse(cause);
+  if (phase === 'client_start' && action.success && action.data.phase === 'managed_service.establishment') {
+    const errorCode = action.data.errorCode;
+    const serviceDetails = readDataField(providerError, 'details');
+    let message: string | undefined;
+    switch (errorCode) {
+      case 'plugin_managed_server_process_exited': {
+        const evidence = LocalServiceEstablishmentFailureV1Schema.safeParse(readDataField(serviceDetails, 'establishmentFailure'));
+        const exit = evidence.data;
+        message = exit?.exitCode !== undefined ? `Managed server exited with code ${exit.exitCode}`
+          : exit?.signal !== undefined && /^SIG[A-Z0-9]+$/u.test(exit.signal) ? `Managed server exited on ${exit.signal}`
+            : 'Managed server exited during startup';
+        break;
+      }
+      case 'plugin_managed_server_process_identity_unavailable':
+        message = readDataField(serviceDetails, 'reason') === 'helper_missing'
+          ? 'Managed server process identity helper is missing (helper_missing)'
+          : 'Managed server process identity could not be observed';
+        break;
+      case 'EACCES':
+      case 'EPERM':
+        message = `Permission denied while starting the managed server (${errorCode})`;
+        break;
+      case 'ETIMEDOUT':
+        message = 'Managed server startup operation timed out (ETIMEDOUT)';
+        break;
+    }
+    if (message && errorCode) return {
+      phase, code: 'agent_startup_transport_failed', failureReason: 'unknown',
+      actionCause: action.data, providerErrorCode: errorCode, providerErrorMessage: message,
+      ...(action.data.httpStatus === null ? {} : { httpStatus: action.data.httpStatus }),
+    };
+  }
   const code = (phase ? z.optional(SessionRuntimeFailureCauseCodeV1Schema) : ProviderErrorCodeV1Schema)
     .safeParse(readDataField(providerError, 'code'));
   if (!action.success || (!code.success && !privacyFailure) || (!phase && action.data.phase !== 'providers.catalog')) {

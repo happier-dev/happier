@@ -5,6 +5,7 @@ import { z } from '../../../zodRuntimePolicy.js';
 import { BrowserViewTargetV1Schema } from '../../../browser/target/v1.js';
 import { SessionTerminalViewTargetV1Schema } from '../../../terminal/workspace.js';
 import { LocalServiceInventoryConfidenceV1Schema } from '../inventory/v1.js';
+import { LocalServiceEstablishmentFailureV1Schema } from './establishmentFailureV1.js';
 import { ProjectExecutionChoiceV1Schema } from '../../../workspaces/projectWorkerPreferencesV1.js';
 import { ProjectServiceDeclarationRefV1Schema, LocalServiceManagedServiceActionTargetV1Schema } from '../actions/v1.js';
 import { WorkspaceRefV1WriteSchema, WorkspaceAddressV1Schema } from '../../../workspaces/workspaceRefV1.js';
@@ -308,26 +309,7 @@ export const LocalServiceNativePrerequisiteV1Schema = lazyZodSchema(() => z.stri
 }));
 export type LocalServiceNativePrerequisiteV1 = z.infer<typeof LocalServiceNativePrerequisiteV1Schema>;
 
-/** Sanitized process evidence for the existing establishment-failure family. */
-export const LocalServiceEstablishmentFailureV1Schema = lazyZodSchema(() => z.strictObject({
-  /** `program_left_in_background`: the command ended and its program ran on without it, so Happier ended that too. */
-  cause: z.enum(['process_exited', 'program_left_in_background', 'port_in_use', 'runtime_unavailable']),
-  reason: z.optional(WorktreePortsUnavailableV1Schema.shape.reason),
-  causeCode: WorktreePortsUnavailableV1Schema.shape.causeCode,
-  exitCode: z.optional(z.number().check(z.int())),
-  signal: z.optional(z.string().check(z.minLength(1))),
-  lastStderrLine: z.optional(z.string().check(z.minLength(1), z.maxLength(2_048))),
-  port: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(65_535))),
-  sameProject: z.optional(z.boolean()),
-}).check(z.superRefine((failure, ctx) => {
-  if (failure.cause === 'runtime_unavailable' && failure.reason === undefined) {
-    ctx.addIssue({ code: 'custom', path: ['reason'], message: 'Runtime allocation evidence requires its owner reason.' });
-  }
-  if (failure.cause === 'port_in_use' && failure.port === undefined) {
-    ctx.addIssue({ code: "custom", path: ['port'], message: 'Port-in-use evidence requires a port.' });
-  }
-})));
-export type LocalServiceEstablishmentFailureV1 = z.infer<typeof LocalServiceEstablishmentFailureV1Schema>;
+export { LocalServiceEstablishmentFailureV1Schema, type LocalServiceEstablishmentFailureV1 } from './establishmentFailureV1.js';
 export const LocalServiceStartFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   establishmentFailure: LocalServiceEstablishmentFailureV1Schema,
 }));
