@@ -10,13 +10,8 @@ const routerPush = vi.hoisted(() => vi.fn());
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('expo-router', async () => {
-  const mocked = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock();
-  return {
-    ...mocked.module,
-    useRouter: () => ({ ...mocked.router, push: routerPush }),
-  };
-});
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router'))
+  .createExpoRouterMock({ router: { push: routerPush } }).module);
 
 const { DeploymentEnvironmentRows } = await import('./DeploymentEnvironmentRows');
 const { buildServiceCheckHref, deploymentEnvironmentRoute } = await import('./deploymentNavigation');
