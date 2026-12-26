@@ -3,12 +3,14 @@ import type { AutomationSessionLifecycleFacts } from '@happier-dev/protocol/auto
 
 export type PullRequestAction = NonNullable<AutomationSessionLifecycleFacts['prAction']>;
 
-/** The programs one shell line starts, as leading words. Quoted text and here-documents never start one. */
-function readStartedCommands(command: string): string[][] {
+function maskShellArguments(command: string): string {
     const withoutHereDocuments = command.replace(
         /<<-?\s*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n[\s\S]*?(?:\n\s*\2(?=\s|\)|$)|$)/g, '$3');
-    const withoutQuotedText = withoutHereDocuments.replace(/\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g, 'x');
-    return withoutQuotedText.split(/[;&|\n()]+/).flatMap(part => {
+    return withoutHereDocuments.replace(/\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g, 'x');
+}
+
+function readCommandWords(command: string): string[][] {
+    return command.split(/[;&|\n()]+/).flatMap(part => {
         const words = part.trim().split(/\s+/).filter(Boolean);
         while (words[0] !== undefined && /^[A-Za-z_]\w*=/.test(words[0])) words.shift();
         return words.length === 0 ? [] : [words];
@@ -34,13 +36,51 @@ export function strongerPullRequestAction(left: PullRequestAction | null, right:
     return pullRequestActionOrder.indexOf(right) > pullRequestActionOrder.indexOf(left) ? right : left;
 }
 
-/** What a tool call does to a pull request once it succeeds: a hosting command line, or a hosting tool. */
-export function readToolCallPullRequestAction(toolName: string, input: unknown): PullRequestAction | null {
+type PullRequestCallEvidence = Readonly<{
+    action: PullRequestAction | null;
+    openedWithHiddenResult?: boolean;
+}>;
+
+/** Read the success evidence that this hosting tool or shell call can provide. */
+export function readToolCallPullRequestEvidence(toolName: string, input: unknown): PullRequestCallEvidence | null {
     const tool = /(?:^|_)(create|merge|update)_pull_request$/.exec(toolName)?.[1];
-    if (tool) return tool === 'create' ? 'opened' : tool === 'merge' ? 'merged' : 'updated';
+    if (tool) return { action: tool === 'create' ? 'opened' : tool === 'merge' ? 'merged' : 'updated' };
     const command = extractShellCommand(input);
     if (!command || !/\b(?:gh|glab)\b/.test(command)) return null;
-    return readStartedCommands(command).map(readPullRequestCommand).reduce(strongerPullRequestAction, null);
+    const shell = maskShellArguments(command).trim().replace(/;\s*$/, '').replace(/\d*[<>]&\d+/g, '');
+    // Compound shell syntax cannot identify a foreground command from the tool result alone.
+    if (/[(){}]|(?:^|[;|\n&])\s*(?:if|case|for|while|until|select|function|exit|return|exec|set)\b/.test(shell)) return null;
+    const lists = shell.split(/((?<![&<|])&(?![&>])|[;\n])/);
+    let action: PullRequestAction | null = null;
+    let openedWithHiddenResult = false;
+    for (let index = 0; index < lists.length; index += 2) {
+        const list = lists[index] ?? '';
+        if (lists[index + 1] === '&' || list.includes('||')) continue;
+        const commands = list.split(/(&&|\|&?)/);
+        for (let offset = 0; offset < commands.length; offset += 2) {
+            const words = readCommandWords(commands[offset] ?? '')[0];
+            if (!words) continue;
+            const candidate = readPullRequestCommand(words);
+            if (!candidate || candidate === 'merged' && words.some(word => word === '--auto' || word.startsWith('--auto='))) continue;
+            if (index < lists.length - 1 || commands[offset + 1]?.startsWith('|')) {
+                openedWithHiddenResult ||= candidate === 'opened';
+            } else {
+                action = strongerPullRequestAction(action, candidate);
+            }
+        }
+    }
+    return action || openedWithHiddenResult ? { action, openedWithHiddenResult } : null;
+}
+
+export function resolvePullRequestCallResult(
+    evidence: PullRequestCallEvidence,
+    output: unknown,
+): PullRequestAction | null {
+    if (!evidence.openedWithHiddenResult) return evidence.action;
+    const text = typeof output === 'string' ? output : JSON.stringify(output) ?? '';
+    return /https?:\/\/[^\s"'<>\\]+\/(?:pull|(?:-\/)?merge_requests)\/[1-9]\d*(?=$|[\s"'<>\\/#?)\]])/.test(text)
+        ? strongerPullRequestAction(evidence.action, 'opened')
+        : evidence.action;
 }
 
 const testRunnerCommand = /^(?:(?:npx|bunx|npm|pnpm|yarn|bun|uv|poetry|bundle|python3?|env|time|timeout)\s(?:(?!(?:add|install|i|remove|view|why)\s)\S+\s)*)?(?:\S*\/)?(?:vitest|jest|pytest|mocha|rspec|phpunit|playwright test|node (?:\S+ )*--test)(?:\s|$)/;
@@ -49,7 +89,7 @@ const testScriptCommand = /^(?:npm|pnpm|yarn|bun|deno|go|cargo|dotnet|swift|mix|
 /** Whether a tool call runs a project's tests, by its command line. */
 export function isTestRunToolCall(input: unknown): boolean {
     const command = extractShellCommand(input);
-    return !!command && readStartedCommands(command).map(words => words.join(' '))
+    return !!command && readCommandWords(maskShellArguments(command)).map(words => words.join(' '))
         .some(line => testRunnerCommand.test(line) || testScriptCommand.test(line));
 }
 
@@ -62,6 +102,6 @@ export function reportsFailedTests(output: unknown): boolean {
         .replace(/\u001b\[[\d;]*m/g, '');
     return /\b[1-9]\d*\s+(?:tests?\s+)?(?:failed|failing|failures?)\b(?=\s*(?:[,;|("]|in\b|$))/im.test(text)
         || /\bfail(?:ed|ures):\s*[1-9]/i.test(text)
-        || /^[^\w\n]*(?:--- )?FAIL(?::|\s)/m.test(text)
+        || /^[^\w\n]*(?:--- FAIL: |FAIL\t)/m.test(text)
         || /^[^\w\n]*(?:fail [1-9]\d*|failing tests:)$/m.test(text);
 }

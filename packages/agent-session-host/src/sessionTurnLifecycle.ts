@@ -8,7 +8,8 @@ import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1, SessionTurnFactsV
 import { SessionTurnPublicationRejectedError, type RuntimeSessionTurnMutationV1 } from './sessionTurnPublication.js';
 import type { RuntimeRollbackBoundaryObservation } from './runtimeTurnOperations.js';
 import {
-    isTestRunToolCall, readToolCallPullRequestAction, reportsFailedTests, strongerPullRequestAction, type PullRequestAction,
+    isTestRunToolCall, readToolCallPullRequestEvidence, reportsFailedTests, resolvePullRequestCallResult,
+    strongerPullRequestAction, type PullRequestAction,
 } from './turnToolFacts.js';
 
 export type SessionTurnLifecycleMutationPort = Readonly<{
@@ -119,7 +120,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     let contextUsagePercent: number | undefined;
     let pullRequestAction: PullRequestAction | null = null;
     /** Started tool calls that only count once they succeed. */
-    const pendingPullRequestActions = new Map<string, PullRequestAction>();
+    const pendingPullRequestCalls = new Map<string, NonNullable<ReturnType<typeof readToolCallPullRequestEvidence>>>();
     /** The last test run of the turn decides. */
     let testsFailed = false;
     const testRunToolCallIds = new Set<string>();
@@ -407,7 +408,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     toolsRan = event.startedBy === 'host' && !event.continuationId ? false : undefined;
                     providerAnswered = false;
                     pullRequestAction = null;
-                    pendingPullRequestActions.clear();
+                    pendingPullRequestCalls.clear();
                     testsFailed = false;
                     testRunToolCallIds.clear();
                 }
@@ -468,12 +469,13 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             )) toolsRan = true;
 
             if (activeTurnId !== null && event.kind === 'tool-call' && (event.turnId === undefined || event.turnId === activeTurnId)) {
-                const action = readToolCallPullRequestAction(event.toolName, event.input);
-                if (action) pendingPullRequestActions.set(event.toolCallId, action);
+                const evidence = readToolCallPullRequestEvidence(event.toolName, event.input);
+                if (evidence) pendingPullRequestCalls.set(event.toolCallId, evidence);
                 if (isTestRunToolCall(event.input)) testRunToolCallIds.add(event.toolCallId);
             }
             if (event.kind === 'tool-result' && event.isError !== true) {
-                pullRequestAction = strongerPullRequestAction(pullRequestAction, pendingPullRequestActions.get(event.toolCallId) ?? null);
+                const evidence = pendingPullRequestCalls.get(event.toolCallId);
+                if (evidence) pullRequestAction = strongerPullRequestAction(pullRequestAction, resolvePullRequestCallResult(evidence, event.output));
             }
 
             if (event.kind === 'tool-result' && testRunToolCallIds.has(event.toolCallId)) {

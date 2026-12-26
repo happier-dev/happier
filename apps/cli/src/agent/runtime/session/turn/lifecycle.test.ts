@@ -183,6 +183,8 @@ describe('createSessionTurnLifecycle', () => {
             run('opened', 'git push && GH_PAGER= gh pr create --title "gh pr merge && more" --body "$(cat <<\'EOF\'\ngh pr merge 4\nEOF\n)"');
         });
         turn('refused', () => run('refused', 'gh pr merge 12 --squash', true));
+        turn('short-circuited', () => run('short-circuited', 'true || gh pr merge 42'));
+        turn('existing-pr', () => run('existing-pr', 'gh pr view --json url || gh pr create --fill'));
         turn('merged', () => {
             run('merged', 'gh pr edit 12 --add-label ready');
             run('merged', 'cd repo; gh -R team/repo pr merge 12');
@@ -201,9 +203,54 @@ describe('createSessionTurnLifecycle', () => {
             ? [[mutation.turnId, mutation.automationLifecycleFacts]] : [])).toEqual([
             ['opened', { contextUsagePercent: 85, prAction: 'opened' }],
             ['refused', { contextUsagePercent: 85 }],
+            ['short-circuited', { contextUsagePercent: 85 }],
+            ['existing-pr', { contextUsagePercent: 85 }],
             ['merged', { contextUsagePercent: 85, prAction: 'merged' }],
             ['tool', { contextUsagePercent: 85, prAction: 'updated' }],
         ]);
+    });
+
+    it.each([
+        ['git push && gh pr create --fill && echo ok', 'done', 'opened'],
+        ['gh pr create --fill 2>&1 | tail -5', 'https://github.com/team/repo/pull/42\nok', 'opened'],
+        ['glab mr create --fill\nprintf done', { stdout: 'https://gitlab.example/team/repo/-/merge_requests/42' }, 'opened'],
+        ['gh pr create --fill; echo ok', 'done', undefined],
+        ['gh pr create --fill |& tail -5', 'https://github.com/team/repo/pull/42', 'opened'],
+        ['gh pr create --fill | tail -5', 'https://github.com/team/repo/issues/42', undefined],
+        ['gh pr merge 42; echo ok', 'https://github.com/team/repo/pull/42', undefined],
+        ['gh pr edit 42 --add-label ready\necho ok', 'https://github.com/team/repo/pull/42', undefined],
+        ['true || gh pr merge 42', 'done', undefined],
+        ['false && gh pr merge 42 || true', 'done', undefined],
+        ['if false; then gh pr merge 42; fi', 'done', undefined],
+        ['case x in y) gh pr merge 42;; esac', 'done', undefined],
+        ['for n in 42; do gh pr merge "$n"; done', 'done', undefined],
+        ['function update { gh pr merge 42; }', 'done', undefined],
+        ['(gh pr merge 42)', 'done', undefined],
+        ['gh pr create --fill & echo ok', 'https://github.com/team/repo/pull/42', undefined],
+        ['gh pr merge 42 --auto', 'done', undefined],
+        ['gh pr create --fill && gh pr merge 42 --auto', 'done', 'opened'],
+        ['gh pr edit 42 --add-label ready && gh pr merge 42 && echo ok', 'done', 'merged'],
+        ['cd repo; gh -R team/repo pr merge 42', 'done', 'merged'],
+    ] as const)('uses the shell outcome for a PR command %s', async (command, output, prAction) => {
+        const sessionId = 'pull-request-session';
+        const turnId = 'pull-request-turn';
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(mutation); } },
+        });
+        let at = 0;
+        const observe = (event: Record<string, unknown>) => lifecycle.observeRuntimeEvent(
+            canonicalRuntimeEvent({ sessionId, turnId, emittedAtMs: ++at, ...event }));
+        observe({ kind: 'turn-start' });
+        observe({ kind: 'tool-call', toolName: 'Bash', toolCallId: 'pr-command', input: { command } });
+        observe({ kind: 'tool-result', toolCallId: 'pr-command', output });
+        observe({ kind: 'turn-complete' });
+        await lifecycle.drainAcceptedLifecycle();
+        lifecycle.dispose();
+
+        const terminal = mutations.find(mutation => mutation.action === 'complete');
+        expect(terminal).toBeDefined();
+        expect(terminal?.automationLifecycleFacts?.prAction).toBe(prAction);
     });
 
     it('reports failed tests from what the last test run of the turn printed', async () => {
@@ -228,6 +275,7 @@ describe('createSessionTurnLifecycle', () => {
         turn('cut off', ['npm test 2>&1 | tail -20', { stdout: '✖ failing tests:\n\ntest at sum.test.mjs:2:1\n✖ adds (3.05ms)\n  AssertionError [ERR_ASSERTION]: 2 !== 4', stderr: '' }]);
         turn('repaired', ['npm test', 'Tests:       1 failed, 5 passed, 6 total', true], ['npm test', 'Tests:       6 passed, 6 total']);
         turn('passed', ['python -m pytest -q', '12 passed, 0 failed in 0.10s']);
+        turn('passing-diagnostic', ['pytest -s', 'FAIL: expected diagnostic\n1 passed in 0.01s']);
         turn('many lines', ['npm test', `${'\n'.repeat(100_000)}6 passed`]);
         turn('denied', ['npm run test:unit', 'The user refused this command', true]);
         turn('read', ['cat vitest.log', '2 failed | 5 passed'], ['npm install vitest', '1 failed']);
