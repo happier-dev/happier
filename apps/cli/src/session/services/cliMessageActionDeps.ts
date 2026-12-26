@@ -691,7 +691,9 @@ export function createCliMessageActionDeps(
           if (errorCode !== 'session_not_found') await release();
           const error = errorCode === 'permission_mode_not_granted'
             ? 'Choose an allowed permission mode or ask the session owner for permission to approve prompts.'
-            : errorCode === 'not_authenticated' ? NOT_AUTHENTICATED_MESSAGE : errorCode;
+            : errorCode === 'not_authenticated' ? NOT_AUTHENTICATED_MESSAGE
+              : errorCode === 'session_reply_timeout' ? 'Your message was accepted. No reply was received before the wait ended.'
+                : errorCode;
           return { ok: false as const, errorCode, error, ...(failureCause ? { failureCause } : {}),
             details: { admission, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) } };
         };

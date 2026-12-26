@@ -759,6 +759,7 @@ describe('target Session input authoring through HTTP', () => {
         details: { admission: { status: 'accepted', localId: 'input-a' } } });
     } else {
       expect(result).toMatchObject({ ok: false, errorCode: 'session_reply_timeout',
+        error: expect.stringMatching(/accepted.*before the wait ended/iu),
         details: { admission: { status: 'accepted', localId: 'input-a' } } });
       expect(observe).not.toHaveBeenCalled();
     }
