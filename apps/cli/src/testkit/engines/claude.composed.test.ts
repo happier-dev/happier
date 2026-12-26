@@ -37,6 +37,12 @@ it.each([
     expect(reasons[0]?.meta?.runtimeIssueV1?.failureCause).toMatchObject({
       code: 'agent_startup_transport_failed', providerErrorCode: 47,
     });
+    if (!reset) {
+      expect(reasons[0]?.meta?.runtimeIssueV1?.failureCause?.phase).toBe('client_start');
+      expect(reasons[0]?.content).toContainEqual(expect.objectContaining({
+        type: 'text', text: `Test Agent couldn't start: ${expectedDetail}`,
+      }));
+    }
     expect(vendor.prompts).toHaveLength(reset ? 1 : 0);
 
     vendor.refuseInitialization(null);
