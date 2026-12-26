@@ -377,6 +377,7 @@ export function registerRemoteMcpOAuthRoutes(
             nameOrigin: "app",
             returnsTo: { host: callback.host, loopback: callback.loopback },
             resource: consent.resource,
+            scope: consent.scope,
             expiresAt: new Date(expiresAtMs).toISOString(),
             tokenLifetimeDays: API_TOKEN_OAUTH_CONNECTION_UNUSED_DAYS,
         };
@@ -401,12 +402,10 @@ export function registerRemoteMcpOAuthRoutes(
             decision, grant: rawGrant, label,
             encrypted_content: encryptedContent, encrypted_content_proof: encryptedContentProof, token_id: tokenId,
         } = choice.data;
-        // The consent, its proof and the connection id it proves come together or not at all. A denial ignores them.
-        const contentParts = [encryptedContent, encryptedContentProof, tokenId].filter(part => part !== undefined).length;
-        const hasContentChoice = contentParts === 3;
-        if (contentParts !== 0 && !hasContentChoice) {
+        if ((encryptedContentProof !== undefined) !== (tokenId !== undefined)
+            || encryptedContent !== undefined && encryptedContentProof === undefined) {
             return sendOAuthError(reply, 400, "invalid_request",
-                "encrypted_content needs encrypted_content_proof and token_id", "invalid_access_selection");
+                "The connection proof needs encrypted_content_proof and token_id", "invalid_access_selection");
         }
         let grant: ApiTokenGrantV1 | undefined;
         if (decision === "approve") {
@@ -444,7 +443,7 @@ export function registerRemoteMcpOAuthRoutes(
                     legacySignIn: request.authLegacySignIn,
                 },
                 grant,
-                ...(hasContentChoice ? { encryptedContent, encryptedContentProof, tokenId } : {}),
+                ...(encryptedContentProof !== undefined ? { encryptedContent, encryptedContentProof, tokenId } : {}),
                 label,
             }, nowMs);
         });
@@ -556,7 +555,7 @@ export function registerRemoteMcpOAuthRoutes(
                                     labelSource: pending.label ? "person" : "app",
                                 },
                             },
-                            ...(pending.encryptedContent ? { oauthEncryptedContent: pending.encryptedContent,
+                            ...(pending.encryptedContentProof ? { oauthEncryptedContent: pending.encryptedContent,
                                 oauthEncryptedContentProof: pending.encryptedContentProof } : {}),
                         },
                         now,

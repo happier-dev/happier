@@ -15,7 +15,7 @@ import { holdsAccountE2eeMaterial } from '@/auth/storage/tokenStorage';
 import { randomUUID } from '@/platform/randomUUID';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { captureServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { readCurrentAccountApiTokenOwnGrant } from '@/sync/api/account/apiTokens';
+import { isCurrentAccountRemoteAssistantGrantProven, readCurrentAccountApiTokenOwnGrant } from '@/sync/api/account/apiTokens';
 import { fetchAccountEncryptionCurrentness, AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/apiAccountEncryptionMode';
 import { issuesApiTokenContentRoot, prepareApiTokenEncryptionAccess } from '@/sync/ops/account/prepareApiTokenEncryptionAccess';
 import { HappyError } from '@/utils/errors/errors';
@@ -941,7 +941,7 @@ export function createApiTokenSettingsController(
             if (!token) return false;
             const lifetime = captureLifetime();
             const statement = token.embedConfig === null ? token.embedSessionRecipient?.binding : undefined;
-            const edit = { tokenId, grant: token.grant, pending: statement !== undefined, error: null,
+            const edit = { tokenId, grant: token.grant, pending: statement !== undefined || Boolean(token.grant.oauth && lifetime), error: null,
                 signsOutEmbeddedCredentials: token.activeChildCount > 0 } as const;
             publish({ ...state, accessEdit: edit });
             // A limited token on an encrypted Account is edited from what the person signed, not from the Home's row.
@@ -954,6 +954,14 @@ export function createApiTokenSettingsController(
                     if (retired || state.accessEdit !== edit) return;
                     publish({ ...state, accessEdit: { ...edit, pending: false, signed: 'unread', error: EMBED_SESSION_BINDING_REQUIRED_ERROR } });
                 }), { tag: 'read the signed rules of an API token' });
+            } else if (token.grant.oauth && lifetime) {
+                fireAndForget(isCurrentAccountRemoteAssistantGrantProven(token, { lifetime }).then(proven => {
+                    if (retired || state.accessEdit !== edit) return;
+                    publish({ ...state, accessEdit: { ...edit, pending: false, ...(proven ? {} : { signed: 'differs' as const }) } });
+                }, () => {
+                    if (retired || state.accessEdit !== edit) return;
+                    publish({ ...state, accessEdit: { ...edit, pending: false, signed: 'unread', error: 'api_token_encryption_not_ready' } });
+                }), { tag: 'read the signed rules of an assistant connection' });
             }
             return true;
         },

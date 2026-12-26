@@ -86,9 +86,10 @@ details; this list is the overview.
   person or their Agent sends into such a Session is still encrypted with it.
 - **A key that was handed out cannot be called back.** Removing a person stops
   new access. What they could already open may have been copied.
-- **A withdrawal takes effect through the Home.** When you revoke an API token or
-  narrow its rules, a Home that ignores this can keep passing on that token's calls
-  within the rules you signed before, until the token's end date if it has one.
+- **A withdrawal takes effect through the Home.** When you revoke an API token,
+  turn off encrypted content for an assistant, disconnect it, or narrow either
+  credential's rules, a Home that ignores the change can keep passing on calls
+  within the rules you signed before, until the credential's end date if it has one.
 - **Items from before a key replacement keep their authorship.** They stay
   usable, so the older key still counts for them. It no longer signs in.
   Somebody who holds the older key and also controls the Home could present

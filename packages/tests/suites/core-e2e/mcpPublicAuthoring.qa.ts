@@ -12,7 +12,7 @@ import { chromium, expect, type Page } from '@playwright/test';
 import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
+import { createRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 
@@ -86,21 +86,24 @@ async function connectAssistant(
 ) {
     const baseUrl = fixture.server.baseUrl;
     const accountToken = account.auth.token;
-    let contentConsent: { encrypted_content: 'via_home'; encrypted_content_proof: string; token_id: string } | undefined;
-    if (consentToEncryptedContent) {
+    const resource = new URL('/mcp', baseUrl);
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } };
+    let contentConsent: { encrypted_content?: 'via_home'; encrypted_content_proof: string; token_id: string } | undefined;
+    if (resolveCliAccountScopedCryptoMaterial(account.credentials)?.contentRoot) {
         const accountId = readAccountIdFromToken(accountToken);
         const accountContentRoot = resolveCliAccountScopedCryptoMaterial(account.credentials)?.contentRoot;
         assert.ok(accountId && accountContentRoot, 'Disposable Connect Account has encrypted content material');
         const tokenId = randomUUID();
         contentConsent = {
-            encrypted_content: 'via_home',
-            encrypted_content_proof: createRemoteAssistantConsentProofV1({
+            ...(consentToEncryptedContent ? { encrypted_content: 'via_home' } : {}),
+            encrypted_content_proof: createRemoteAssistantConsentProofV2({
                 accountContentRoot, serverIdentityId: fixture.serverId, accountId, tokenId,
+                grant: { ...grant, oauth: { resource: resource.href, scope: 'mcp:tools',
+                    ...(consentToEncryptedContent ? { encryptedContent: 'via_home' } : {}) } },
             }),
             token_id: tokenId,
         };
     }
-    const resource = new URL('/mcp', baseUrl);
     const verifier = randomBytes(32).toString('base64url');
     const approved = await fetch(new URL('/oauth/mcp/authorize', baseUrl), {
         method: 'POST',
@@ -109,7 +112,7 @@ async function connectAssistant(
             resource: resource.href, scope: 'mcp:tools', code_challenge_method: 'S256',
             code_challenge: createHash('sha256').update(verifier).digest('base64url'), decision: 'approve',
             ...contentConsent,
-            grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } } }),
+            grant }),
     });
     assert.equal(approved.status, 200, 'Home OAuth authorization status');
     const { code } = await approved.json() as { code: string };

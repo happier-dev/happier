@@ -24,6 +24,7 @@ import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { accountApiTokenLabelBindingV1, type AccountApiTokenLabelSourceV1, parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessSchema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccess, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { projectPrivateLabelForRecipientV1, serializePrivateLabelStoredV1, type PrivateLabelReadV1, type PrivateLabelStoredV1 } from '@happier-dev/protocol';
+import { isSameRemoteAssistantGrantV2, readRemoteAssistantProfileProofBaseV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { applyApiTokenApprovalProfileUpdateV1, ApiTokenGrantV1Schema, StoredApiTokenGrantV1Schema, API_TOKEN_FULL_GRANT_V1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1, isApiTokenGrantRestrictedV1, isApiTokenGrantWithinV1, readApiTokenGrantAvailabilityV1, readSessionPresetControllerV1, type ApiTokenGrantDenialReasonV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectDeploymentNativeAdmissionV1,
     isDeploymentDomainNativeAdmissionV1, isDeploymentDomainDnsNativeAdmissionV1, isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1,
@@ -85,7 +86,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { DECISION_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
 import { isApiTokenStatementCurrentV2, readUnverifiedEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
-import { EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokenApprovalProfileUpdateV1, type AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokenApprovalProfileUpdateV1, type AccountApiTokenDeploymentInputV1, type AccountApiTokensReapplyProfileHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { EmbedSessionRecipientStateV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import { resolveApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -692,7 +693,7 @@ type CreateApiTokenParams = Readonly<{
     grant?: ApiTokenGrantV1; embedConfig?: EmbedConfigV1;
     /** The person's Connect approval; the only way a new credential gains the consent. */
     oauthEncryptedContent?: 'via_home';
-    /** The person's proof for it, bound to this token id; Home stores it and can't check it. */
+    /** The person's proof of the connection's rules. */
     oauthEncryptedContentProof?: string;
     parentTokenId?: string;
     deployment?: AccountApiTokenDeploymentInputV1;
@@ -2104,15 +2105,16 @@ class AuthModule {
             ? AccountApiTokenCreateEncryptionV1Schema.parse(params.encryption)
             : null;
         let grant = ApiTokenGrantV1Schema.parse(params.grant ?? API_TOKEN_FULL_GRANT_V1);
-        // No caller-supplied grant carries the consent: it is the separate operand, for a root OAuth credential only.
-        if (hasApiTokenEncryptedContentConsentV1(grant)
-            || params.oauthDefaultLabel !== undefined && (!grant.oauth || child || !params.signedCredential)
-            || params.oauthEncryptedContent !== undefined && (!grant.oauth || child || !params.oauthEncryptedContentProof)
-            || params.oauthEncryptedContentProof !== undefined && params.oauthEncryptedContent === undefined) {
+        // Connect supplies the connection proof and content choice separately from the grant.
+        if (hasApiTokenEncryptedContentConsentV1(grant) || grant.oauth?.encryptedContentProof !== undefined
+            || (params.oauthDefaultLabel !== undefined || params.oauthEncryptedContentProof !== undefined)
+                && (!grant.oauth || child || !params.signedCredential)
+            || params.oauthEncryptedContent !== undefined && params.oauthEncryptedContentProof === undefined) {
             throw new ApiTokenOperationError("credential_scope_denied");
         }
-        if (grant.oauth && params.oauthEncryptedContent && params.oauthEncryptedContentProof) {
-            grant = { ...grant, oauth: { ...grant.oauth, encryptedContent: params.oauthEncryptedContent,
+        if (grant.oauth && params.oauthEncryptedContentProof) {
+            grant = { ...grant, oauth: { ...grant.oauth,
+                ...(params.oauthEncryptedContent ? { encryptedContent: params.oauthEncryptedContent } : {}),
                 encryptedContentProof: params.oauthEncryptedContentProof } };
         }
         if (readApiTokenGrantAvailabilityV1(grant)) throw new ApiTokenOperationError("credential_scope_denied");
@@ -2148,8 +2150,7 @@ class AuthModule {
             if (bindingRefusal) throw new ApiTokenOperationError(bindingRefusal);
             const admission = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, encryptionMode: true } });
             assertAccountActive(admission.status);
-            // The consent relays encrypted content; an Account without it has nothing to allow.
-            if (hasApiTokenEncryptedContentConsentV1(grant) && admission.encryptionMode !== "e2ee") {
+            if (params.oauthEncryptedContentProof !== undefined && admission.encryptionMode !== "e2ee") {
                 throw new ApiTokenOperationError("api_token_encryption_unavailable");
             }
             if (params.signedCredential) {
@@ -2385,7 +2386,7 @@ class AuthModule {
         profileUpdate?: AccountApiTokenApprovalProfileUpdateV1;
         /** The person's Manage choice for an OAuth connection: give or withdraw the encrypted-content consent. */
         oauthEncryptedContent?: 'via_home' | null;
-        /** Required with `'via_home'`: the person's proof for this token. */
+        /** The person's proof of the resulting connection rules. */
         oauthEncryptedContentProof?: string;
         embedSessionRecipientBinding?: string | null;
         authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
@@ -2408,7 +2409,8 @@ class AuthModule {
                     Account: { select: { encryptionMode: true } } } });
             if (!row) throw new ApiTokenOperationError("invalid_token");
             const mode = requireApiTokenLabelMode(row.Account);
-            if (params.oauthEncryptedContent === 'via_home' && row.Account.encryptionMode !== 'e2ee') {
+            if ((params.oauthEncryptedContent === 'via_home' || params.oauthEncryptedContentProof !== undefined)
+                && row.Account.encryptionMode !== 'e2ee') {
                 throw new ApiTokenOperationError('api_token_encryption_unavailable');
             }
             const label = params.label === undefined ? undefined : requireAdmittedApiTokenLabel(
@@ -2437,38 +2439,45 @@ class AuthModule {
                 if (profileUpdate.kind === 'retry' && storedGrant.approvalProfile?.profileId !== profileUpdate.binding.profileId) {
                     throw new ApiTokenOperationError('approval_profile_changed');
                 }
-                requestedGrant = applyApiTokenApprovalProfileUpdateV1(storedGrant, profileUpdate);
+                requestedGrant = applyApiTokenApprovalProfileUpdateV1(params.oauthEncryptedContentProof === undefined
+                    ? storedGrant : readRemoteAssistantProfileProofBaseV2(storedGrant), profileUpdate);
             }
             if (requestedGrant !== undefined) {
                 const parsed = ApiTokenGrantV1Schema.safeParse(requestedGrant);
                 if (!parsed.success) throw new ApiTokenOperationError('credential_scope_denied');
                 const { oauth: incomingOAuth, approvalProfileUpdating: incomingUpdating, approvalProfileUnavailable: incomingUnavailable,
                     ...choice } = parsed.data;
-                if (incomingOAuth && !isDeepStrictEqual(incomingOAuth, storedGrant.oauth)) {
+                if (!profileUpdate && incomingOAuth && !isDeepStrictEqual(incomingOAuth, storedGrant.oauth)) {
                     throw new ApiTokenOperationError('credential_scope_denied');
                 }
-                grant = { ...choice, ...(storedGrant.oauth ? { oauth: storedGrant.oauth } : {}) };
+                const oauth = profileUpdate ? incomingOAuth : storedGrant.oauth;
+                grant = { ...choice, ...(oauth ? { oauth } : {}) };
                 const bindingRefusal = await readApprovalProfileBindingRefusalInTx(tx, params.accountId, grant);
-                if (bindingRefusal) {
-                    // Editing other access repeats the profile rules this key already applied and whatever stopped it, and keeps both.
-                    // Without the stop it asks to use the profile again, which the Home refuses with the reason.
+                if (bindingRefusal || incomingUpdating || incomingUnavailable) {
+                    // Editing other access may keep a profile's existing rules and its stopped state.
                     const { approvalProfile, actions, actionPolicy, approvalProfileUpdating, approvalProfileUnavailable } = storedGrant;
-                    if (!isDeepStrictEqual([choice.approvalProfile, choice.actions, choice.actionPolicy, incomingUpdating, incomingUnavailable],
-                        [approvalProfile, actions, actionPolicy, approvalProfileUpdating, approvalProfileUnavailable])) {
-                        throw new ApiTokenOperationError(bindingRefusal);
+                    const keepsProfile = isDeepStrictEqual(
+                        [choice.approvalProfile, choice.actions, choice.actionPolicy, incomingUpdating, incomingUnavailable],
+                        [approvalProfile, actions, actionPolicy, approvalProfileUpdating, approvalProfileUnavailable],
+                    );
+                    if (bindingRefusal && !keepsProfile) throw new ApiTokenOperationError(bindingRefusal);
+                    if (keepsProfile && (bindingRefusal || storedGrant.oauth)) {
+                        grant = { ...grant, ...(approvalProfileUpdating ? { approvalProfileUpdating } : {}),
+                            ...(approvalProfileUnavailable ? { approvalProfileUnavailable } : {}) };
                     }
-                    grant = { ...grant, ...(approvalProfileUpdating ? { approvalProfileUpdating } : {}),
-                        ...(approvalProfileUnavailable ? { approvalProfileUnavailable } : {}) };
                 }
             }
             if (params.oauthEncryptedContent !== undefined || params.oauthEncryptedContentProof !== undefined) {
-                if (!storedGrant.oauth || (params.oauthEncryptedContent === 'via_home') !== (params.oauthEncryptedContentProof !== undefined)) {
+                if (!storedGrant.oauth || (row.Account.encryptionMode === 'e2ee' && params.oauthEncryptedContentProof === undefined)) {
                     throw new ApiTokenOperationError('credential_scope_denied');
                 }
-                const { encryptedContent: _consent, encryptedContentProof: _proof, ...oauth } = storedGrant.oauth;
-                grant = ApiTokenGrantV1Schema.parse({ ...(grant ?? storedGrant), oauth: { ...oauth,
-                    ...(params.oauthEncryptedContent === 'via_home' ? { encryptedContent: params.oauthEncryptedContent,
-                        encryptedContentProof: params.oauthEncryptedContentProof } : {}) } });
+                const { encryptedContent, encryptedContentProof, profileProofRules, ...oauth } = storedGrant.oauth;
+                const consent = params.oauthEncryptedContent === undefined ? encryptedContent : params.oauthEncryptedContent;
+                const proof = params.oauthEncryptedContentProof ?? encryptedContentProof;
+                grant = { ...(grant ?? storedGrant), oauth: { ...oauth,
+                    ...(consent ? { encryptedContent: consent } : {}),
+                    ...(proof ? { encryptedContentProof: proof } : {}),
+                    ...(params.oauthEncryptedContentProof === undefined && profileProofRules ? { profileProofRules } : {}) } };
             }
             try {
                 if (params.deployment !== undefined) {
@@ -2477,6 +2486,12 @@ class AuthModule {
                 }
             } catch { throw new ApiTokenOperationError('credential_scope_denied'); }
             const grantChanged = grant !== undefined && !isDeepStrictEqual(grant, storedGrant);
+            if (grant && grantChanged && storedGrant.oauth && row.Account.encryptionMode === 'e2ee'
+                && !isSameRemoteAssistantGrantV2(storedGrant, grant)
+                && (params.oauthEncryptedContentProof === undefined
+                    || params.oauthEncryptedContentProof === storedGrant.oauth.encryptedContentProof)) {
+                throw new ApiTokenOperationError('credential_scope_denied');
+            }
             // An older Embed's proof names the targets, a statement every rule, so changing those needs a new one.
             // This Home can't check it. A saved profile's new rules arrive without one, and the token then waits for its owner.
             const storedAccess = AccountApiTokenEncryptionAccessSchema.safeParse(row.encryptionAccess);
@@ -2527,26 +2542,54 @@ class AuthModule {
         });
     }
 
-    /** A saved profile's new rules reach every key that waits for them in one write, or none of them. */
+    /** Apply a saved profile in one write to the waiting keys whose required proofs are ready. */
     async reapplyApprovalProfileToApiTokens(params: Readonly<{
-        accountId: string; profileUpdate: AccountApiTokenApprovalProfileUpdateV1;
-    }>): Promise<Readonly<{ tokenIds: readonly string[] }>> {
+        accountId: string;
+    }> & AccountApiTokensReapplyProfileHttpInputV1): Promise<Readonly<{ tokenIds: readonly string[] }>> {
         const { accountId, profileUpdate } = params;
+        const proofs = new Map(params.proofs?.map(proof => [proof.tokenId, proof]));
         return await inTx(async (tx) => {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
             const refusal = await readApprovalProfileBindingRefusalInTx(tx, accountId, applyApiTokenApprovalProfileUpdateV1(API_TOKEN_FULL_GRANT_V1, profileUpdate));
             if (refusal) throw new ApiTokenOperationError(refusal);
             const stopped = await tx.accountApiToken.findMany({
                 where: { accountId, parentTokenId: null, ...updatingApprovalProfileGrant(profileUpdate.binding.profileId) },
-                select: { id: true, accessGrant: true },
+                select: { id: true, accessGrant: true, encryptionAccess: true, expiresAt: true, embedConfig: true },
             });
-            if (stopped.length === 0) return { tokenIds: [] };
-            await writeApiTokenGrantsInTx(tx, stopped.map(row => {
-                const grant = ApiTokenGrantV1Schema.safeParse(applyApiTokenApprovalProfileUpdateV1(readApiTokenGrant(row.accessGrant), profileUpdate));
-                if (!grant.success) throw new ApiTokenOperationError('credential_scope_denied');
-                return { id: row.id, grant: grant.data };
-            }));
-            const tokenIds = stopped.map(row => row.id);
+            const updated: { id: string; grant: ApiTokenGrantV1 }[] = [];
+            for (const row of stopped) {
+                const previous = readApiTokenGrant(row.accessGrant);
+                const proof = proofs.get(row.id);
+                const replaced = proof?.oauthEncryptedContentProof;
+                // Keep the previous proof input available for Retry until its owner can renew it.
+                const access = AccountApiTokenEncryptionAccessSchema.safeParse(row.encryptionAccess);
+                const recipient = access.success && access.data.v === 3 ? access.data : null;
+                if ((previous.oauth?.encryptedContentProof && !replaced)
+                    || (readUnverifiedEmbedSessionRecipientBindingV2(recipient?.embedSessionRecipientBinding)
+                        && !proof?.embedSessionRecipientBinding)) continue;
+                if (replaced && (!previous.oauth?.encryptedContentProof || replaced === previous.oauth.encryptedContentProof)) {
+                    throw new ApiTokenOperationError('credential_scope_denied');
+                }
+                const grant = applyApiTokenApprovalProfileUpdateV1(replaced ? readRemoteAssistantProfileProofBaseV2(previous) : previous, profileUpdate);
+                if (replaced && grant.oauth) grant.oauth = { ...grant.oauth, encryptedContentProof: replaced };
+                const parsed = ApiTokenGrantV1Schema.safeParse(grant);
+                if (!parsed.success) throw new ApiTokenOperationError('credential_scope_denied');
+                const binding = proof?.embedSessionRecipientBinding;
+                if (binding) {
+                    if (!recipient || !matchesApiTokenRecipientBinding(binding, {
+                        serverIdentityId: recipient.serverIdentityId, accountId, tokenId: row.id,
+                        recipientPublicKey: recipient.embedSessionRecipientPublicKey, grant: parsed.data,
+                        expiresAt: row.expiresAt, embedConfig: readApiTokenEmbedConfig(row.embedConfig),
+                    })) throw new ApiTokenOperationError(EMBED_SESSION_BINDING_REQUIRED_ERROR);
+                    await tx.accountApiToken.update({ where: { id: row.id }, data: {
+                        encryptionAccess: { ...recipient, embedSessionRecipientBinding: binding },
+                    } });
+                }
+                updated.push({ id: row.id, grant: parsed.data });
+            }
+            if (updated.length === 0) return { tokenIds: [] };
+            await writeApiTokenGrantsInTx(tx, updated);
+            const tokenIds = updated.map(row => row.id);
             // A key on its old rules could still hand out embeds after the save withdrew the earlier ones.
             await withdrawChildApiTokensInTx(tx, tokenIds);
             await markApiTokensChangedInTx(tx, accountId);

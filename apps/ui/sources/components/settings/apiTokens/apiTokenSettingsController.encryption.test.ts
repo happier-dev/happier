@@ -18,7 +18,7 @@ import { signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV
 import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed';
 import { DEFAULT_EMBED_DRAFT } from '@/components/settings/embeds/embedDraft';
-import type { ApprovalProfileContentV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { projectApprovalProfileCredentialRulesV1, type ApprovalProfileContentV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 
 import {
@@ -197,6 +197,108 @@ describe('trusted token UI encryption lifecycle', () => {
         // What the Home receives doesn't hold the token's own secret.
         expect(JSON.stringify(body)).not.toContain(credential!.wrappingSecret);
         controller.retire();
+    }, 180_000);
+
+    it('saves an encrypted assistant connection’s current rules when its proof needs renewal', async () => {
+        const tokenId = '55555555-5555-4555-8555-555555555555';
+        const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1,
+            oauth: { resource: 'https://home.test/mcp', scope: 'mcp:tools' } };
+        const { controller, scope, encryption, requests } = await harness({ mode: 'e2ee', rows: [{
+            tokenId, grant, label: { content: { t: 'plain', v: 'Assistant' }, recipientEnvelope: null },
+            displayPrefix: 'hap_v1_55555555', createdAt: '2026-12-20T00:00:00.000Z',
+            expiresAt: null, lastUsedAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
+            parentTokenId: null, activeChildCount: 0, embedConfig: null,
+        }] });
+        await controller.refresh();
+        expect(controller.beginAccessEdit(tokenId)).toBe(true);
+        await vi.waitFor(() => expect(controller.getState().accessEdit).toMatchObject({ pending: false, signed: 'differs' }), { timeout: 30_000 });
+        expect(await controller.saveAccessEdit()).toBe(true);
+        const body = requests.find(({ path }) => path === '/v1/auth/api-tokens/update')?.body;
+        expect(body).toMatchObject({ tokenId, grant });
+        const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const { verifyRemoteAssistantConsentProofV2 } = await import('@happier-dev/protocol/crypto/remoteAssistantConsentProof');
+        const accountContentRoot = (await encryption!.copyCurrentAccountContentRoot())!;
+        expect(verifyRemoteAssistantConsentProofV2({
+            accountContentRoot, serverIdentityId: getServerProfileById(scope.serverId)!.serverIdentityId!,
+            accountId: scope.accountId, tokenId, grant,
+            proof: typeof body?.oauthEncryptedContentProof === 'string' ? body.oauthEncryptedContentProof : undefined,
+        })).toBe(true);
+        controller.retire();
+    }, 180_000);
+
+    it('sends renewed proofs with a saved profile and Retry for the connections the Account can verify', async () => {
+        const { controller, scope, encryption, putRow, requests } = await harness({ mode: 'e2ee' });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { executeUiApprovalProfileChange } = await import('@/sync/engine/settings/approvalProfileCatalog');
+        const { executeUiApiTokenApprovalProfileAction } = await import('@/sync/engine/settings/approvalProfileConnections');
+        const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const { createRemoteAssistantConsentProofV2, verifyRemoteAssistantConsentProofV2 } =
+            await import('@happier-dev/protocol/crypto/remoteAssistantConsentProof');
+        const { holdApiTokenGrantForProfileUpdateV1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
+        const account = await captureLazyActionAccountContext(scope.serverId);
+        try {
+            const profile: ApprovalProfileContentV1 = { name: 'Assistant', unlistedDefault: 'off',
+                actions: { 'session.message.send': { enabled: true }, 'session.status.get': { enabled: true } } };
+            const created = await executeUiApprovalProfileChange(account, { kind: 'create', profile });
+            if (!created.ok || !created.profile) throw new Error('Could not create the profile');
+            const prior = created.profile;
+            const subject = { accountContentRoot: (await encryption!.copyCurrentAccountContentRoot())!, accountId: scope.accountId,
+                serverIdentityId: getServerProfileById(scope.serverId)!.serverIdentityId!, tokenId: '55555555-5555-4555-8555-555555555555' };
+            const assistant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1,
+                oauth: { resource: 'https://home.test/mcp', scope: 'mcp:tools', encryptedContent: 'via_home' } };
+            const original = materializeApiTokenApprovalProfileGrantV1(assistant, prior);
+            const signed = (tokenId: string): ApiTokenGrantV1 => ({ ...original, oauth: { ...assistant.oauth!,
+                encryptedContentProof: createRemoteAssistantConsentProofV2({ ...subject, tokenId, grant: original }) } });
+            const edited = { ...profile, actions: { 'session.message.send': { enabled: true as const } } };
+            const rules = projectApprovalProfileCredentialRulesV1(edited);
+            const grant = holdApiTokenGrantForProfileUpdateV1(signed(subject.tokenId), rules);
+            const alteredTokenId = '66666666-6666-4666-8666-666666666666';
+            const row = { label: { content: { t: 'plain', v: 'Assistant' }, recipientEnvelope: null },
+                displayPrefix: 'hap_v1_55555555', createdAt: '2026-12-20T00:00:00.000Z',
+                expiresAt: null, lastUsedAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
+                parentTokenId: null, activeChildCount: 0, embedConfig: null };
+            putRow({ ...row, tokenId: subject.tokenId, grant });
+            const { updateCurrentAccountApiToken } = await import('@/sync/api/account/apiTokens');
+            const widened: NonNullable<ApiTokenGrantV1['actions']> = { families: [], ids: ['session.spawn_new'] };
+            for (const candidate of [signed(subject.tokenId), grant]) {
+                await updateCurrentAccountApiToken({ tokenId: subject.tokenId, grant: { ...candidate, actions: widened } });
+                const sent = requests.filter(({ path }) => path === '/v1/auth/api-tokens/update').at(-1)?.body;
+                const expectedGrant = { ...original, oauth: candidate.oauth };
+                expect(sent?.grant).toEqual(expectedGrant);
+                expect(verifyRemoteAssistantConsentProofV2({ ...subject, grant: expectedGrant,
+                    proof: sent?.oauthEncryptedContentProof as string })).toBe(true);
+            }
+            putRow({ ...row, tokenId: subject.tokenId, grant });
+            const altered = holdApiTokenGrantForProfileUpdateV1({ ...signed(alteredTokenId), permissionModes: ['default'] }, rules);
+            putRow({ ...row, tokenId: alteredTokenId, grant: altered });
+
+            const saved = await executeUiApprovalProfileChange(account, { kind: 'update',
+                id: prior.id, expectedRevision: prior.revision, profile: edited });
+            if (!saved.ok || !saved.profile) throw new Error('Could not save the profile');
+            const expected = materializeApiTokenApprovalProfileGrantV1(assistant, saved.profile);
+            const bulk = requests.filter(({ path }) => path === '/v1/auth/api-tokens/reapply-profile').at(-1)?.body;
+            expect(bulk?.proofs).toEqual([{ tokenId: subject.tokenId, oauthEncryptedContentProof: expect.any(String) }]);
+            const [proof] = bulk!.proofs as [{ oauthEncryptedContentProof: string }];
+            expect(verifyRemoteAssistantConsentProofV2({ ...subject, grant: expected, proof: proof.oauthEncryptedContentProof })).toBe(true);
+
+            const { reapplyCurrentAccountApiTokensProfile } = await import('@/sync/api/account/apiTokens');
+            const { prepareConnectionProfile } = await import('@/sync/engine/settings/approvalProfileConnections');
+            const prepared = await prepareConnectionProfile(account, prior.id, 'retry');
+            if (!prepared.ok) throw new Error('Could not open the profile for Retry');
+            await expect(reapplyCurrentAccountApiTokensProfile({ profileUpdate: prepared.update }, { accountContext: account }))
+                .resolves.toEqual({ updatedCount: 1, notUpdatedCount: 1 });
+
+            await executeUiApiTokenApprovalProfileAction(account, { tokenId: subject.tokenId, profileId: prior.id }, 'retry');
+            const single = requests.filter(({ path }) => path === '/v1/auth/api-tokens/update').at(-1)?.body;
+            expect(single).toMatchObject({ tokenId: subject.tokenId, oauthEncryptedContentProof: proof.oauthEncryptedContentProof });
+            await executeUiApiTokenApprovalProfileAction(account, { tokenId: alteredTokenId, profileId: prior.id }, 'retry');
+            const refused = requests.filter(({ path }) => path === '/v1/auth/api-tokens/update').at(-1)?.body;
+            expect(refused).toMatchObject({ tokenId: alteredTokenId });
+            expect(refused).not.toHaveProperty('oauthEncryptedContentProof');
+        } finally {
+            account.dispose();
+            controller.retire();
+        }
     }, 180_000);
 
     describe('a limited token that follows an approval profile', () => {

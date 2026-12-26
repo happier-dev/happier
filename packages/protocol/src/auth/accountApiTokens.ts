@@ -133,16 +133,24 @@ export const AccountApiTokenApprovalProfileUpdateV1Schema = lazyZodSchema(() => 
 }));
 export type AccountApiTokenApprovalProfileUpdateV1 = z.infer<typeof AccountApiTokenApprovalProfileUpdateV1Schema>;
 
+const RemoteAssistantProofSchema = z.string().check(z.minLength(1), z.maxLength(128));
+const accountApiTokenProfileProofsShape = {
+  oauthEncryptedContentProof: z.optional(RemoteAssistantProofSchema),
+  embedSessionRecipientBinding: z.optional(EmbedSessionRecipientBindingSchema),
+};
+
 export function accountApiTokenApprovalProfileHttpInputSchemaV1(kind: AccountApiTokenApprovalProfileUpdateV1['kind']) {
   return z.strictObject({
     tokenId: AccountApiTokenIdV1Schema,
     profileUpdate: z.extend(AccountApiTokenApprovalProfileUpdateV1Schema, { kind: z.literal(kind) }),
+    ...accountApiTokenProfileProofsShape,
   });
 }
 
 /** Gives a saved profile's current rules to every key that save stopped. Keys on another profile are not touched. */
 export const AccountApiTokensReapplyProfileHttpInputV1Schema = lazyZodSchema(() => z.strictObject({
   profileUpdate: z.extend(AccountApiTokenApprovalProfileUpdateV1Schema, { kind: z.literal('retry') }),
+  proofs: z.optional(z.array(z.strictObject({ tokenId: AccountApiTokenIdV1Schema, ...accountApiTokenProfileProofsShape }))),
 }));
 export type AccountApiTokensReapplyProfileHttpInputV1 = z.infer<typeof AccountApiTokensReapplyProfileHttpInputV1Schema>;
 export const AccountApiTokensReapplyProfileHttpOutputV1Schema = lazyZodSchema(() => z.strictObject({ updatedCount: z.int().check(z.minimum(0)) }));
@@ -180,8 +188,8 @@ function apiTokenUpdateHttpInputSchemaV1(allowProfileUpdate: boolean) {
     ...accountApiTokenUpdateInputShape(PrivateLabelStoredV1Schema),
     /** The person's Manage control owns giving or withdrawing OAuth encrypted-content consent. */
     oauthEncryptedContent: z.optional(z.nullable(z.literal('via_home'))),
-    /** The person's proof for turning the consent on (`createRemoteAssistantConsentProofV1`). */
-    oauthEncryptedContentProof: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
+    /** The person's proof of the connection's resulting rules (`createRemoteAssistantConsentProofV2`). */
+    oauthEncryptedContentProof: z.optional(RemoteAssistantProofSchema),
     /**
      * The owner's proof for an Embed whose targets change, from the App or computer holding the
      * content root. Alone, it renews a limited token's statement when the owner's computers change. Null drops a proof that host can't renew; the Embed then needs a new key.
@@ -190,12 +198,12 @@ function apiTokenUpdateHttpInputSchemaV1(allowProfileUpdate: boolean) {
     profileUpdate: z.optional(allowProfileUpdate ? AccountApiTokenApprovalProfileUpdateV1Schema : z.never()),
   }).check(
     z.refine(value => value.profileUpdate !== undefined || hasAccountApiTokenUpdateChange(value) || value.oauthEncryptedContent !== undefined
-      || value.embedSessionRecipientBinding !== undefined,
+      || value.embedSessionRecipientBinding !== undefined || value.oauthEncryptedContentProof !== undefined,
       ACCOUNT_API_TOKEN_UPDATE_CHANGE_REQUIRED),
     z.refine(value => value.profileUpdate === undefined || (!hasAccountApiTokenUpdateChange(value) && value.oauthEncryptedContent === undefined),
       'Apply an approval profile separately from other token edits.'),
-    z.refine(value => (value.oauthEncryptedContent === 'via_home') === (value.oauthEncryptedContentProof !== undefined),
-      'Turning the consent on needs its proof, and only then.'),
+    z.refine(value => value.oauthEncryptedContent !== 'via_home' || value.oauthEncryptedContentProof !== undefined,
+      'Turning the consent on needs the connection proof.'),
   );
 }
 export const AccountApiTokensUpdateHttpInputV1Schema = lazyZodSchema(() => apiTokenUpdateHttpInputSchemaV1(true));

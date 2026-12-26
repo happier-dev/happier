@@ -16,7 +16,7 @@ import {
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 
 import { randomUUID } from '@/platform/randomUUID';
-import { createCurrentAccountApiTokenEncryptedContentProof } from '@/sync/api/account/apiTokens';
+import { prepareCurrentAccountRemoteAssistantGrant } from '@/sync/api/account/apiTokens';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, type ActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -180,13 +180,24 @@ export function useMcpOAuthConsent(params: Readonly<{
                 review(true);
                 try {
                     let contentConsent: McpOAuthWebConsentEncryptedContentV1 | undefined;
-                    if (choice.decision === 'approve' && choice.encryptedContent) {
+                    let chosenGrant: ApiTokenGrantV1 | undefined;
+                    if (choice.decision === 'approve') {
                         try {
                             const tokenId = randomUUID();
-                            const proof = await createCurrentAccountApiTokenEncryptedContentProof(tokenId, {
-                                lifetime, signal: controller.signal,
-                            });
-                            contentConsent = { encrypted_content: 'via_home', encrypted_content_proof: proof, token_id: tokenId };
+                            const grant: ApiTokenGrantV1 = info.scope === undefined ? choice.grant : {
+                                ...choice.grant,
+                                oauth: { resource: info.resource, scope: info.scope,
+                                    ...(choice.encryptedContent ? { encryptedContent: 'via_home' } : {}) },
+                            };
+                            const { grant: { oauth: _oauth, ...resolved }, proof } = await prepareCurrentAccountRemoteAssistantGrant(
+                                tokenId, grant, { lifetime, signal: controller.signal },
+                            );
+                            chosenGrant = resolved;
+                            if (proof !== null) contentConsent = {
+                                ...(choice.encryptedContent ? { encrypted_content: 'via_home' } : {}),
+                                encrypted_content_proof: proof,
+                                token_id: tokenId,
+                            };
                         } catch {
                             review(false, { error: 'invalid_request', reason: 'encrypted_content_unavailable' });
                             return;
@@ -200,7 +211,7 @@ export function useMcpOAuthConsent(params: Readonly<{
                             headers: { accept: 'application/json', 'content-type': 'application/json' },
                             body: JSON.stringify({
                                 decision: choice.decision,
-                                ...(choice.decision === 'approve' ? { grant: choice.grant } : {}),
+                                ...(chosenGrant ? { grant: chosenGrant } : {}),
                                 ...contentConsent,
                                 consent_token: consentToken,
                             }),

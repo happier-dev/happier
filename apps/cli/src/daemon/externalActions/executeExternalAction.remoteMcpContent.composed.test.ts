@@ -26,7 +26,7 @@ import { ArtifactBodyEnvelopeV1Schema } from '@happier-dev/protocol/artifacts/ar
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import { LocalHistoryStatusResultV1Schema } from '@happier-dev/protocol/storage/localHistoryV1';
-import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
+import { createRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import type { Fastify as AppFastify } from '../../../../server/sources/app/api/types';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { preparePlainAccountApiTokenLabel } from '../../../../server/sources/testkit/privateLabelFixture';
@@ -304,6 +304,8 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       const accountContentRoot = resolveCliAccountScopedCryptoMaterial(installed)?.contentRoot;
       return accountContentRoot && { accountContentRoot };
     };
+    const resource = 'https://home.happier.example/mcp';
+    const scope = 'mcp:tools';
     const oauthToken = async (personId: string, consent?: Consent) => {
       const tokenId = randomUUID();
       const person = await auth.createToken(personId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
@@ -311,10 +313,11 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       const authorization = await app.inject({ method: 'POST', url: '/oauth/mcp/authorize', headers: { authorization: `Bearer ${person}` },
         payload: { decision: 'approve', response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
           code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
-          scope: 'mcp:tools', resource: 'https://home.happier.example/mcp', grant: API_TOKEN_FULL_GRANT_V1,
+          scope, resource, grant: API_TOKEN_FULL_GRANT_V1,
           ...(consent ? { encrypted_content: 'via_home', token_id: tokenId,
-            encrypted_content_proof: createRemoteAssistantConsentProofV1({ accountContentRoot: consent.accountContentRoot,
-              serverIdentityId, accountId: personId, tokenId: consent.proofTokenId ?? tokenId }) } : {}) } });
+            encrypted_content_proof: createRemoteAssistantConsentProofV2({ accountContentRoot: consent.accountContentRoot,
+              serverIdentityId, accountId: personId, tokenId: consent.proofTokenId ?? tokenId,
+              grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource, scope, encryptedContent: 'via_home' } } }) } : {}) } });
       expect(authorization.statusCode, authorization.body).toBe(200);
       const token = await app.inject({ method: 'POST', url: '/oauth/mcp/token', headers: { 'content-type': 'application/x-www-form-urlencoded' },
         payload: new URLSearchParams({ grant_type: 'authorization_code', code: authorization.json().code, redirect_uri: redirectUri,
@@ -685,8 +688,10 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
         openedArtifact = undefined;
         const before = pluginRuns;
         const refused = await call(unproven);
-        expect(refused).toMatchObject({ isError: true, value: { errorCode: 'e2ee_machine_required' } });
-        expect(await getOwn(unproven)).toMatchObject({ isError: true, value: { errorCode: 'e2ee_machine_required' } });
+        const refusal = { isError: true, value: { errorCode: 'client_required',
+          message: 'This assistant connection needs to be saved again. Open it in Happier and save its access.' } };
+        expect(refused).toMatchObject(refusal);
+        expect(await getOwn(unproven)).toMatchObject(refusal);
         expect(JSON.stringify(refused)).not.toContain('Social kit');
         expect(openedArtifact).toBeUndefined();
         expect(pluginRuns).toBe(before);
@@ -694,7 +699,10 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       // An ordinary connection stays as before, and withdrawing the consent returns this one to it.
       openedArtifact = undefined;
       expect(await call(token)).toMatchObject({ isError: true, value: { errorCode: 'e2ee_machine_required' } });
-      await auth.updateApiToken({ accountId, tokenId: consentedTokenId, oauthEncryptedContent: null });
+      const oauthEncryptedContentProof = createRemoteAssistantConsentProofV2({ accountContentRoot: consent!.accountContentRoot,
+        serverIdentityId, accountId, tokenId: consentedTokenId,
+        grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource, scope } } });
+      await auth.updateApiToken({ accountId, tokenId: consentedTokenId, oauthEncryptedContent: null, oauthEncryptedContentProof });
       expect(await call(consented)).toMatchObject({ isError: true, value: { errorCode: 'e2ee_machine_required' } });
       expect(openedArtifact).toBeUndefined();
       expect(artifactRequests.some(request => request.hasInstalledBearer)).toBe(false);

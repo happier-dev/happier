@@ -1070,9 +1070,14 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         }
     });
 
-    it("lets only Connect and Manage give an assistant the encrypted-content consent", async () => {
+    it("stores an assistant connection proof with and without encrypted-content consent", async () => {
         const { createRotatedE2eeAccount } = await import("@/testkit/rotatedAccount");
-        const account = { id: (await createRotatedE2eeAccount({ seed: 91 })).accountId };
+        const { rotatedRoot: accountContentRoot, accountId } = await createRotatedE2eeAccount({ seed: 91 });
+        const { getOrCreateServerIdentityId } = await import("@/app/serverIdentity/serverIdentity");
+        const { createRemoteAssistantConsentProofV2, verifyRemoteAssistantConsentProofV2 } =
+            await import("@happier-dev/protocol/crypto/remoteAssistantConsentProof");
+        const serverIdentityId = await getOrCreateServerIdentityId();
+        const account = { id: accountId };
         const signIn = (accountId: string) => auth.createToken(accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
         const person = await signIn(account.id);
         const app = createTestApp({ oauth: { fetchClientMetadata: async () => VALID_CIMD_DOCUMENT } });
@@ -1082,6 +1087,12 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         // Home stores the person's proof without being able to check it; the daemon checks it (CLI composed tests).
         const proof = "p".repeat(43);
         const consent = { ...binding, encryptedContent: "via_home", encryptedContentProof: proof };
+        const sign = (tokenId: string, grant: ReturnType<typeof ApiTokenGrantV1Schema.parse>) =>
+            createRemoteAssistantConsentProofV2({ accountContentRoot, serverIdentityId, accountId, tokenId, grant });
+        const initialGrant = { ...API_TOKEN_FULL_GRANT_V1, oauth: binding };
+        const withContent = (grant: typeof initialGrant) => ({
+            ...grant, oauth: { ...binding, encryptedContent: "via_home" as const },
+        });
         const give = { oauthEncryptedContent: "via_home", oauthEncryptedContentProof: proof };
         const begin = () => {
             const { codeVerifier, codeChallenge } = createPkcePair();
@@ -1141,23 +1152,26 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
 
             // Connect: the separate approval field gives it, and a grant alone can't smuggle it in.
             const connectedId = crypto.randomUUID();
+            const connectedProof = sign(connectedId, withContent(initialGrant));
             const connected = await connect(
-                { encrypted_content: "via_home", encrypted_content_proof: proof, token_id: connectedId },
+                { encrypted_content: "via_home", encrypted_content_proof: connectedProof, token_id: connectedId },
                 true,
             );
             expect(connected.tokenId).toBe(connectedId);
-            expect((await readGrant(connected.tokenId)).oauth).toEqual({ ...consent, labelSource: "app" });
+            expect((await readGrant(connected.tokenId)).oauth).toEqual({ ...consent, labelSource: "app", encryptedContentProof: connectedProof });
             // The consent comes with its proof and the token id the proof names, or not at all.
             for (const partial of [{ encrypted_content: "via_home" }, { encrypted_content: "via_home", token_id: crypto.randomUUID() },
-                { encrypted_content_proof: proof, token_id: crypto.randomUUID() }]) {
+                { encrypted_content_proof: proof }, { token_id: crypto.randomUUID() }]) {
                 const refusedConnect = await decide({ ...begin().parameters, ...partial });
                 expect(refusedConnect.statusCode, JSON.stringify(partial)).toBe(400);
             }
             const grantConsent = await decide({ ...begin().parameters, grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: consent } });
             expect(grantConsent.statusCode).toBe(400);
             expect(grantConsent.json()).toMatchObject({ reason: "invalid_access_selection" });
-            const withoutConsent = await connect({});
-            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual({ ...binding, labelSource: "app" });
+            const withoutConsentId = crypto.randomUUID();
+            const withoutContentProof = sign(withoutConsentId, initialGrant);
+            const withoutConsent = await connect({ encrypted_content_proof: withoutContentProof, token_id: withoutConsentId });
+            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual({ ...binding, labelSource: "app", encryptedContentProof: withoutContentProof });
 
             // Manage: only the separate operand changes it, and only on a connected assistant.
             for (const grant of [{ ...API_TOKEN_FULL_GRANT_V1, oauth: consent },
@@ -1166,26 +1180,39 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             }
             expect((await update(withoutConsent.tokenId, give, connected.token)).statusCode).toBe(403);
             expect((await update(withoutConsent.tokenId, { oauthEncryptedContent: "via_home" })).statusCode).toBe(400);
-            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual({ ...binding, labelSource: "app" });
-            expect((await update(withoutConsent.tokenId, give)).statusCode).toBe(200);
-            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual({ ...consent, labelSource: "app" });
+            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual({ ...binding, labelSource: "app", encryptedContentProof: withoutContentProof });
+            const allowedProof = sign(withoutConsent.tokenId, withContent(initialGrant));
+            expect((await update(withoutConsent.tokenId, { ...give, oauthEncryptedContentProof: allowedProof })).statusCode).toBe(200);
+            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual({ ...consent, labelSource: "app", encryptedContentProof: allowedProof });
 
             // A permissions edit keeps the connection's limit and consent; withdrawing keeps the edited permissions.
             const actions = { families: [], ids: ["projects.list"] };
-            expect((await update(connected.tokenId, { grant: { ...API_TOKEN_FULL_GRANT_V1, actions } })).statusCode).toBe(200);
-            expect(await readGrant(connected.tokenId)).toMatchObject({ actions, oauth: consent });
+            const changeRules = { grant: { ...API_TOKEN_FULL_GRANT_V1, actions } };
+            expect((await update(connected.tokenId, changeRules)).statusCode).toBe(403);
+            const editedGrant = { ...initialGrant, actions };
+            const editedProof = sign(connected.tokenId, withContent(editedGrant));
+            expect((await update(connected.tokenId, { ...changeRules, oauthEncryptedContentProof: connectedProof })).statusCode).toBe(403);
+            expect((await update(connected.tokenId, { ...changeRules, oauthEncryptedContentProof: editedProof })).statusCode).toBe(200);
+            expect(await readGrant(connected.tokenId)).toMatchObject({ actions, oauth: { ...consent, encryptedContentProof: editedProof } });
 
             // The child route accepts an OAuth parent, but a child cannot carry the person's consent.
             const embed = await child(connected.token, await readGrant(connected.tokenId));
             expect(embed.statusCode).toBe(403);
             expect(embed.json()).toEqual({ error: "credential_scope_denied" });
-            for (const change of [{ oauthEncryptedContent: null }, give, { oauthEncryptedContent: null }]) {
+            const withdrawnProof = sign(connected.tokenId, editedGrant);
+            const withdraw = { oauthEncryptedContent: null, oauthEncryptedContentProof: withdrawnProof };
+            for (const change of [withdraw, { ...give, oauthEncryptedContentProof: editedProof }, withdraw]) {
                 const changed = await update(connected.tokenId, change);
                 expect(changed.statusCode, `${JSON.stringify(change)} ${changed.body}`).toBe(200);
             }
             const withdrawn = await readGrant(connected.tokenId);
             expect(withdrawn).toMatchObject({ actions });
-            expect(withdrawn.oauth).toEqual({ ...binding, labelSource: "app" });
+            expect(withdrawn.oauth).toEqual({ ...binding, labelSource: "app", encryptedContentProof: withdrawnProof });
+            for (const tokenId of [connected.tokenId, withoutConsent.tokenId]) {
+                const grant = await readGrant(tokenId);
+                expect(verifyRemoteAssistantConsentProofV2({ accountContentRoot, serverIdentityId, accountId, tokenId,
+                    grant, proof: grant.oauth?.encryptedContentProof })).toBe(true);
+            }
 
             // Ordinary tokens, embed parents and children never gain it, whatever their parent holds.
             const createOrdinary = async (grant: object) => {

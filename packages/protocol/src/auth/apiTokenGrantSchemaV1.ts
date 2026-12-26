@@ -136,12 +136,16 @@ export const ApiTokenApprovalProfileBindingV1Schema = lazyZodSchema(() => z.unio
   }),
 ]));
 
+const grantActionsSchema = lazyZodSchema(() => z.nullable(z.strictObject({ families: z.array(ActionIdFamilyV1Schema), ids: z.array(GrantIdSchema) })));
+const grantActionPolicySchema = lazyZodSchema(() => z.optional(z.record(GrantIdSchema, ApprovalProfileActionRowV1Schema)));
+const grantDeployApprovalSchema = z.optional(z.literal('automatic'));
+
 /** Preserve every restriction when carrying a previously stored grant. */
 export const ApiTokenGrantReadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
-  actions: z.nullable(z.strictObject({ families: z.array(ActionIdFamilyV1Schema), ids: z.array(GrantIdSchema) })),
+  actions: grantActionsSchema,
   approvalProfile: z.optional(ApiTokenApprovalProfileBindingV1Schema),
-  actionPolicy: z.optional(z.record(GrantIdSchema, ApprovalProfileActionRowV1Schema)),
+  actionPolicy: grantActionPolicySchema,
   /**
    * The profile's rules changed since. Home took what the change removed out of the rules above, or all of them when it
    * couldn't read the change; the rest of it waits until the owner's app applies the current revision.
@@ -166,15 +170,21 @@ export const ApiTokenGrantReadV1Schema = lazyZodSchema(() => z.strictObject({
      */
     encryptedContent: z.optional(z.literal('via_home')),
     /**
-     * The person's app proves the consent with its Account content key
-     * (`createRemoteAssistantConsentProofV1`). Home stores and forwards it; the daemon checks it.
+     * The person's app proves the connection's rules with its Account content key
+     * (`createRemoteAssistantConsentProofV2`). Home stores and forwards it; the daemon checks it.
      */
     encryptedContentProof: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
+    /** The profile's rules before Home narrowed them. Only used to verify the previous proof. */
+    profileProofRules: z.optional(z.strictObject({
+      actions: grantActionsSchema,
+      actionPolicy: grantActionPolicySchema,
+      deployApproval: grantDeployApprovalSchema,
+    })),
     labelSource: z.optional(AccountApiTokenLabelSourceV1Schema),
   })),
   approve: z.boolean(),
   /** Absent means Ask. Every grant that names the deploy, by its id or its group, may save Automatic. */
-  deployApproval: z.optional(z.literal('automatic')),
+  deployApproval: grantDeployApprovalSchema,
   /** Home marks this while admitting a token whose Actions nobody picked: one made by another token, or an Embed. */
   followsApprovalSettings: z.optional(z.literal(true)),
   origins: z.array(ApiTokenGrantOriginV1Schema),

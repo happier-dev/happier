@@ -20,7 +20,7 @@ import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, wr
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
+import { createRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
@@ -489,8 +489,9 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         payload: { decision: 'approve', response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
           code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
           scope: 'mcp:tools', resource, grant: API_TOKEN_FULL_GRANT_V1,
-          ...(person ? { encrypted_content: 'via_home', token_id: tokenId, encrypted_content_proof: createRemoteAssistantConsentProofV1({
-            accountContentRoot: person.encryption.contentRoot, serverIdentityId, accountId: person.id, tokenId }) } : {}) } });
+          ...(person ? { encrypted_content: 'via_home', token_id: tokenId, encrypted_content_proof: createRemoteAssistantConsentProofV2({
+            accountContentRoot: person.encryption.contentRoot, serverIdentityId, accountId: person.id, tokenId,
+            grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource, scope: 'mcp:tools', encryptedContent: 'via_home' } } }) } : {}) } });
       expect(approved.statusCode, approved.body).toBe(200);
       const issued = await app.inject({ method: 'POST', url: '/oauth/mcp/token', headers: { 'content-type': 'application/x-www-form-urlencoded' },
         payload: new URLSearchParams({ grant_type: 'authorization_code', code: approved.json().code, redirect_uri: redirectUri,

@@ -6,7 +6,7 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
+import { createRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { prepareApiTokenDeploymentAccountProjection, readRequesterAccountEncryptionMaterialSnapshot } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedMachinePresetContentV1Schema, openManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -49,11 +49,13 @@ describe('local isolation saved preset reference', () => {
     const rootOnly = scenario === 'requester-root-only';
     const contentRoot = new Uint8Array(32).fill(17);
     const tokenId = '00000000-0000-4000-8000-000000000001';
+    const grant = { ...API_TOKEN_FULL_GRANT_V1,
+      oauth: { resource: 'https://home.test/mcp', scope: 'mcp:tools', encryptedContent: 'via_home' as const } };
     const accountAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
       serverIdentityId: 'home', accountId: 'requester', principalId: 'principal', credentialId: tokenId,
-      grant: rootOnly ? { ...API_TOKEN_FULL_GRANT_V1, oauth: {
-        resource: 'https://home.test/mcp', scope: 'mcp:tools', encryptedContent: 'via_home',
-        encryptedContentProof: createRemoteAssistantConsentProofV1({ accountContentRoot: contentRoot, serverIdentityId: 'home', accountId: 'requester', tokenId }),
+      grant: rootOnly ? { ...grant, oauth: { ...grant.oauth,
+        encryptedContentProof: createRemoteAssistantConsentProofV2({
+          accountContentRoot: contentRoot, serverIdentityId: 'home', accountId: 'requester', tokenId, grant }),
       } } : API_TOKEN_FULL_GRANT_V1, machineId: 'host', custodianAccountId: rootOnly ? 'requester' : 'owner', installationId: 'install',
       ...(rootOnly ? { homeMcp: true, accountEncryptionMode: 'e2ee' } : {}),
       actionId: 'machines.isolation.set', requestId: 'save', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'host' } } });

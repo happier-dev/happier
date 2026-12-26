@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { verifyRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
+import { verifyRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
@@ -61,6 +61,7 @@ const response = {
     nameOrigin: 'app',
     returnsTo: { host: '127.0.0.1:48231', loopback: true },
     resource: `${homeUrl}/mcp`,
+    scope: 'mcp:tools',
     expiresAt: '2035-02-01T10:00:00.000Z',
     tokenLifetimeDays: 30,
 };
@@ -111,7 +112,28 @@ async function ready() {
 }
 
 describe('writing encrypted-content consent', () => {
-    it.each(['e2ee', 'plain'] as const)('sends an Account-bound consent proof only when an %s Account enables content', async mode => {
+    it('asks the person to try again when a named approval profile cannot be opened here', async () => {
+        await setupHome('e2ee');
+        installBrowser(entry());
+        homes.answer(serverId, `POST ${MCP_OAUTH_AUTHORIZE_PATH}`, { body: { redirectUrl: `${loopback}?code=accepted` } });
+        const hook = await ready();
+        try {
+            const review = hook.getCurrent();
+            if (review.kind !== 'review') throw new Error('Consent did not open');
+            await act(() => review.submit({ decision: 'approve', grant: {
+                v: 1, actions: { families: [], ids: ['session.message.send'] },
+                targets: null, models: null, permissionModes: null, origins: [], approve: false, create: null,
+                approvalProfile: { profileId: 'missing-profile', profileRevision: { headerVersion: 1, bodyVersion: 1 } },
+            } }));
+            expect(homes.requestsFor(MCP_OAUTH_AUTHORIZE_PATH).filter(request => request.method === 'POST')).toEqual([]);
+            expect(hook.getCurrent()).toMatchObject({ kind: 'review', submitting: false, refusal: { reason: 'encrypted_content_unavailable' } });
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it.each([['e2ee', true], ['e2ee', false], ['plain', false]] as const)(
+        'proves the connection for %s mode with encrypted content %s', async (mode, content) => {
         const encrypted = mode === 'e2ee';
         await setupHome(mode);
         const replace = installBrowser(entry());
@@ -120,24 +142,27 @@ describe('writing encrypted-content consent', () => {
         try {
             const review = hook.getCurrent();
             if (review.kind !== 'review') throw new Error('Consent did not open');
+            const chosen = { v: 1, actions: null, targets: null, models: null, permissionModes: null, origins: [], approve: false, create: null } as const;
             await act(() => review.submit({
                 decision: 'approve',
-                grant: { v: 1, actions: null, targets: null, models: null, permissionModes: null, origins: [], approve: false, create: null },
-                ...(encrypted ? { encryptedContent: true as const } : {}),
+                grant: { ...chosen, origins: [] },
+                ...(content ? { encryptedContent: true as const } : {}),
             }));
             expect(replace).toHaveBeenCalledWith(`${loopback}?code=accepted`);
             const posts = homes.requestsFor(MCP_OAUTH_AUTHORIZE_PATH).filter(request => request.method === 'POST');
             expect(posts).toHaveLength(1);
             const body = posts[0]?.input as { encrypted_content?: string; encrypted_content_proof?: string; token_id?: string };
             if (encrypted) {
-                expect(body.encrypted_content).toBe('via_home');
+                expect(body.encrypted_content).toBe(content ? 'via_home' : undefined);
                 expect(typeof body.token_id).toBe('string');
                 const accountContentRoot = deriveAccountContentRootV2(proofSecret);
-                expect(verifyRemoteAssistantConsentProofV1({
-                    accountContentRoot, serverIdentityId, accountId, tokenId: body.token_id!, proof: body.encrypted_content_proof,
+                const grant = { ...chosen, origins: [], oauth: { resource: response.resource, scope: response.scope,
+                    ...(content ? { encryptedContent: 'via_home' as const } : {}) } };
+                expect(verifyRemoteAssistantConsentProofV2({
+                    accountContentRoot, serverIdentityId, grant, accountId, tokenId: body.token_id!, proof: body.encrypted_content_proof,
                 })).toBe(true);
-                expect(verifyRemoteAssistantConsentProofV1({
-                    accountContentRoot, serverIdentityId, accountId: 'other-account', tokenId: body.token_id!, proof: body.encrypted_content_proof,
+                expect(verifyRemoteAssistantConsentProofV2({
+                    accountContentRoot, serverIdentityId, grant, accountId: 'other-account', tokenId: body.token_id!, proof: body.encrypted_content_proof,
                 })).toBe(false);
             } else {
                 expect(body).not.toHaveProperty('encrypted_content');

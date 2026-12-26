@@ -601,7 +601,7 @@ export function createAccountServerActionDeps(input: Readonly<{
   /** Undefined when this computer can't prove it; a null proof when the current one of the Embed or limited token no longer counts. */
   const prepareEmbedSessionRecipientBinding = async (
     { tokenId, grant: chosen, profileUpdate }: AccountApiTokensUpdateHttpInputV1, context: ActionExecutorContext, signal?: AbortSignal,
-  ): Promise<Pick<AccountApiTokensUpdateHttpInputV1, 'grant' | 'embedSessionRecipientBinding'> | undefined> => {
+  ): Promise<Pick<AccountApiTokensUpdateHttpInputV1, 'grant' | 'embedSessionRecipientBinding' | 'oauthEncryptedContentProof'> | undefined> => {
     const credentials = input.credentials?.token === input.token ? input.credentials : undefined;
     if (!credentials || !serverIdentityId || credentials.requesterSessionCredentialScope) return undefined;
     const [{ readAccountE2eeCustody }, { resolveCliAccountScopedCryptoMaterial }, { getRandomBytes }, { resealEmbedSessionRecipientBindingV1 }] = await Promise.all([
@@ -615,7 +615,14 @@ export function createAccountServerActionDeps(input: Readonly<{
     const listed = await deps.accountApiTokensListAction!({ input: { tokenId }, context, ...(signal ? { signal } : {}) });
     const parsed = AccountApiTokensListActionOutputV1Schema.safeParse(listed);
     const embed = parsed.success ? parsed.data.tokens.find(token => token.tokenId === tokenId) : undefined;
-    if (!embed?.embedSessionRecipient) return undefined;
+    if (!embed) return undefined;
+    if (profileUpdate && embed.grant.oauth) {
+      const { renewRemoteAssistantProfileProofV2 } = await import('@happier-dev/protocol/crypto/remoteAssistantConsentProof');
+      const proof = await renewRemoteAssistantProfileProofV2({ accountContentRoot: contentRoot, serverIdentityId,
+        tokenId, accountId, grant: embed.grant }, profileUpdate);
+      return proof ? { oauthEncryptedContentProof: proof } : undefined;
+    }
+    if (!embed.embedSessionRecipient) return undefined;
     if (!embed.embedConfig || embed.embedSessionRecipient.binding?.startsWith('v2.')) {
       // The statement of a limited token or Embed names all its rules and the person's own computers.
       const [{ readChosenApiTokenGrantV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 }, { readOwnMachineRecipientV1 },
@@ -641,8 +648,9 @@ export function createAccountServerActionDeps(input: Readonly<{
       // Choosing a profile changes only its part of what the person signed before.
       const stated = chosen ? null : verifyEmbedSessionRecipientBindingV2({ binding, contentRoot, expected });
       const changed = chosen ?? (stated && profileUpdate ? { ...readChosenApiTokenGrantV2(stated), approvalProfile: profileUpdate.binding } : undefined);
-      const grant = changed && await resolveOwnApiTokenGrantV1(changed, async profileId =>
-        (await prepareOwnApprovalProfileUpdate('retry', profileId, context, signal)).prepared);
+      const grant = changed && await resolveOwnApiTokenGrantV1(changed, async profileId => profileUpdate
+        ? { ok: true, update: profileUpdate }
+        : (await prepareOwnApprovalProfileUpdate('retry', profileId, context, signal)).prepared);
       // A computer's own sign-in may only choose the profile, so that choice goes with its proof.
       return grant ? { ...(chosen ? { grant } : {}), embedSessionRecipientBinding: renewEmbedSessionRecipientBindingV2({ binding, grant, computers, contentRoot, expected,
         ...(chosen ? { editedFrom: embed } : {}) }) }
@@ -838,9 +846,12 @@ export function createAccountServerActionDeps(input: Readonly<{
   const updateAccountApiToken: typeof dispatchAccountApiTokenUpdate = async (effectActionId, body, context, signal, assertCurrent) => {
     const send = (change: AccountApiTokensUpdateHttpInputV1) => dispatchAccountApiTokenUpdate(effectActionId, change, context, signal, assertCurrent);
     const isRefused = (result: Awaited<ReturnType<typeof send>>) => 'errorCode' in result && result.errorCode === EMBED_SESSION_BINDING_REQUIRED_ERROR;
+    if (body.profileUpdate) {
+      const proof = await prepareEmbedSessionRecipientBinding(body, context, signal);
+      return await send({ ...body, ...proof });
+    }
     let result = await send(body);
-    // Home stores an approval profile's new rules without a proof, so that one follows.
-    if ((body.grant || body.profileUpdate) && (isRefused(result) || 'apiToken' in result && !isApiTokenStatementCurrentV2(result.apiToken))) {
+    if (body.grant && (isRefused(result) || 'apiToken' in result && !isApiTokenStatementCurrentV2(result.apiToken))) {
       const proof = await prepareEmbedSessionRecipientBinding(body, context, signal);
       if (proof) result = await send({ ...body, ...proof });
     }

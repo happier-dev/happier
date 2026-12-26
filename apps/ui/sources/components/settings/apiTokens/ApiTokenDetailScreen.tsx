@@ -223,7 +223,7 @@ function EligibleApiTokenEncryptedContent(props: Readonly<{ token: ApiTokenSetti
 function ApiTokenEncryptedContentSwitch(props: Readonly<{ token: ApiTokenSettingsToken; resource: string }>) {
     const controller = useApiTokenSettingsScopeController();
     const scope = useActiveServerAccountScope();
-    const consent = useEncryptedContentConsentWrite(controller, props.token.tokenId, scope);
+    const consent = useEncryptedContentConsentWrite(controller, props.token, scope);
     const serverId = scope?.serverId ?? '';
     const home = resolveHomeSentenceLabel(serverId ? getServerProfileById(serverId) : null, serverId);
     const oauth = props.token.grant.oauth;

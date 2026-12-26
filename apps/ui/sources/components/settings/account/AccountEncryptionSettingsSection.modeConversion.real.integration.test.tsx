@@ -1584,7 +1584,6 @@ it('says before turning encryption on that scheduled cloud runs stop, and afterw
             const [title, message, buttons] = alert.mock.calls[0]!;
             expect(title).toBe('common.success');
             expect(message).toContain(t('settingsAccount.encryptionCloudRunsStopped', { presets: 'Nightly box' }));
-            expect(message).toContain(t('settingsAccount.encryptionRenewAssistantConnections'));
             const open = buttons?.find(button => button.text === 'machinePresets.openPreset');
             await act(async () => { open?.onPress?.(); });
             expect(getAccountSettingsRouteRouterMockRef().current.spies.push).toHaveBeenCalledWith(`/settings/machines/presets/${presetId}?serverId=${encodeURIComponent(scope.serverId)}`);

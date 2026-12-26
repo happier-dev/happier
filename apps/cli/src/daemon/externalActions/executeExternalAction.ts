@@ -17,6 +17,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from
 import { allowsApiTokenContentDelegation, API_TOKEN_NEW_TOKEN_REQUIRED_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import type { StoredCredentials } from '@/persistence';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { admitOwnApiTokenAccountRoot, assertRequesterActionPolicy, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -1379,7 +1380,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
           ...(invocationSessionKey ? { exactSessionKey: invocationSessionKey } : {}),
           ...(openedOwnAccountRoot ? { openedOwnAccountRoot } : {}), resolveEncryption: input.resolveEncryption });
     } catch (error) {
-      homeRefusal = parseActionExecuteFailure(error);
+      homeRefusal = error instanceof PairingContentRelinkRequiredError
+        ? { ok: false, errorCode: error.code, error: error.message }
+        : parseActionExecuteFailure(error);
       if (!homeRefusal) throw error;
     }
     // The projection refused. Home's typed refusal passes through; an encrypted

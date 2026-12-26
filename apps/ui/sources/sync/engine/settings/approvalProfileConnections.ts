@@ -124,7 +124,8 @@ async function runProfileUpdate(account: Account, prepared: ReturnType<typeof pr
     finish: ReturnType<typeof startRun>, signal?: AbortSignal): Promise<void> {
     if (!prepared.ok) return finish({ failure: failureReason(prepared) });
     const updated = await reapplyCurrentAccountApiTokensProfile({ profileUpdate: { ...prepared.update, kind: 'retry' } }, { accountContext: account, signal });
-    if (!('ok' in updated)) return finish({ updatedCount: updated.updatedCount });
+    if (!('ok' in updated)) return finish({ updatedCount: updated.updatedCount,
+        ...(updated.notUpdatedCount > 0 ? { failure: 'failed' } : {}) });
     // An older Home has no such update; each key's stored grant still says where it stands.
     finish(updated.errorCode === 'unsupported' ? {} : { failure: failureReason(updated) });
 }

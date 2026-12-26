@@ -6,7 +6,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import { Server } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
-import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
+import { createRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { ExternalActionDaemonDispatchRequestSchema } from '@happier-dev/protocol/actions';
@@ -141,8 +141,9 @@ it.each(['approved', 'consent withdrawn'] as const)('holds an assistant write as
       payload: { decision: 'approve', response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
         code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
         scope: 'mcp:tools', resource, grant: API_TOKEN_FULL_GRANT_V1, encrypted_content: 'via_home', token_id: consentTokenId,
-        encrypted_content_proof: createRemoteAssistantConsentProofV1({ accountContentRoot: account.rotatedRoot,
-          serverIdentityId, accountId, tokenId: consentTokenId }) } });
+        encrypted_content_proof: createRemoteAssistantConsentProofV2({ accountContentRoot: account.rotatedRoot,
+          serverIdentityId, accountId, tokenId: consentTokenId,
+          grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource, scope: 'mcp:tools', encryptedContent: 'via_home' } } }) } });
     expect(approved.statusCode, approved.body).toBe(200);
     const issued = await app.inject({ method: 'POST', url: '/oauth/mcp/token', headers: { 'content-type': 'application/x-www-form-urlencoded' },
       payload: new URLSearchParams({ grant_type: 'authorization_code', code: approved.json().code, redirect_uri: redirectUri,
@@ -167,7 +168,10 @@ it.each(['approved', 'consent withdrawn'] as const)('holds an assistant write as
     expect(Buffer.from(hold!.body).toString('base64')).not.toContain(Buffer.from(CANARY).toString('base64').slice(0, 24));
 
     if (outcome === 'consent withdrawn') {
-      await auth.updateApiToken({ accountId, tokenId: issued.json().token_id, oauthEncryptedContent: null });
+      const oauthEncryptedContentProof = createRemoteAssistantConsentProofV2({ accountContentRoot: account.rotatedRoot,
+        serverIdentityId, accountId, tokenId: consentTokenId,
+        grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource, scope: 'mcp:tools' } } });
+      await auth.updateApiToken({ accountId, tokenId: consentTokenId, oauthEncryptedContent: null, oauthEncryptedContentProof });
     }
     const decide = () => runWithServerHttpBaseUrl(address, () => executor.execute('approval.request.decide',
       { artifactId: hold!.id, decision: 'approve' }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },

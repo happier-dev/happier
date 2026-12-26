@@ -4,7 +4,7 @@ export const MCP_OAUTH_AUTHORIZE_PATH = '/oauth/mcp/authorize';
 export const MCP_OAUTH_APPROVAL_PROFILE_ELIGIBILITY_PATH = '/oauth/mcp/approval-profile-eligibility';
 
 export const McpOAuthWebConsentEncryptedContentV1Schema = z.strictObject({
-    encrypted_content: z.literal('via_home'),
+    encrypted_content: z.optional(z.literal('via_home')),
     encrypted_content_proof: z.string().check(z.minLength(1), z.maxLength(128)),
     token_id: z.string().check(z.uuid()),
 });
@@ -31,6 +31,7 @@ export const McpOAuthWebConsentInfoV1Schema = z.object({
     nameOrigin: z.literal('app'),
     returnsTo: z.object({ host: z.string(), loopback: z.boolean() }),
     resource: z.string(),
+    scope: z.optional(z.string()),
     expiresAt: z.string(),
     tokenLifetimeDays: z.number().check(z.int(), z.positive()),
 });

@@ -74,7 +74,7 @@ import { readRequesterWorkspaceSyncRows } from './requesterAccountActionContext'
 import { isPlainDeploymentReadInvocationTransportV1, isReviewedMachineSetupCodecV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1,
   type ExternalActionRequesterAccountContextPurposeV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { verifyRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
+import { verifyHeldRemoteAssistantProfileProofV2, verifyRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { createCliAccountScopedCryptoMaterialSnapshot, resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import type { PrepareExternalActionRequesterAccountContext, ResolveExternalActionEncryption } from '../externalActions/executeExternalAction';
@@ -212,20 +212,19 @@ async function createRequesterAuthoringMemoryRowCipher(
   return createAuthoringMemoryRowCipher(input);
 }
 
-/** Whether the signed grant records the person's consent for this remote assistant, on their own Machine.
- * Home can't forge the consent: with this Machine's Account key, `hasRemoteAssistantContentConsent` also
- * recomputes the proof only the person's app could write for this token. */
+/** Whether the grant records the content choice for this connection on the person's own Machine. */
 function hasRecordedRemoteAssistantContentConsent(root: ExternalActionExecutionAuthorizationBindingV1) {
   return 'grant' in root && root.accountId === root.custodianAccountId && hasApiTokenEncryptedContentConsentV1(root.grant);
 }
 
-function hasRemoteAssistantContentConsent(root: ExternalActionExecutionAuthorizationBindingV1,
-  encryption: NonNullable<StoredCredentials['encryption']>) {
-  if (!hasRecordedRemoteAssistantContentConsent(root) || !('credentialId' in root) || !('grant' in root)) return false;
-  const accountContentRoot = resolveCliAccountScopedCryptoMaterial({ encryption })?.contentRoot;
-  return accountContentRoot !== undefined && verifyRemoteAssistantConsentProofV1({ accountContentRoot,
-    serverIdentityId: root.serverIdentityId, accountId: root.accountId, tokenId: root.credentialId,
-    proof: root.grant.oauth?.encryptedContentProof });
+/** Whether the person's own Machine can verify the connection's rules. */
+function hasProvenRemoteAssistantConnection(root: ExternalActionExecutionAuthorizationBindingV1, accountContentRoot: Uint8Array) {
+  if (!('credentialId' in root) || !('grant' in root) || root.accountId !== root.custodianAccountId
+    || !root.grant.oauth?.encryptedContentProof) return false;
+  const subject = { accountContentRoot, serverIdentityId: root.serverIdentityId, accountId: root.accountId,
+    tokenId: root.credentialId, grant: root.grant };
+  return root.grant.approvalProfileUpdating ? verifyHeldRemoteAssistantProfileProofV2(subject)
+    : verifyRemoteAssistantConsentProofV2({ ...subject, proof: root.grant.oauth.encryptedContentProof });
 }
 
 /** Remote assistants can use Plain Session custody with an admitted token.
@@ -242,12 +241,20 @@ function readRemoteAssistantContentRefusal(authorization: ExternalActionExecutio
 /** A copy of this Machine's own Account keys, for a remote assistant the same person connected and allowed.
  * The daemon must prove it is signed in as that person; nothing here lends its sign-in. */
 async function openOwnAccountEncryptionForConsentedMcp(authorization: ExternalActionExecutionAuthorizationV1,
-  resolveEncryption: ResolveExternalActionEncryption | undefined, signal?: AbortSignal): Promise<StoredCredentials['encryption']> {
+  resolveEncryption: ResolveExternalActionEncryption | undefined, signal: AbortSignal | undefined, metadataOnly?: true): Promise<StoredCredentials['encryption']> {
   const root = authorization.binding;
-  const own = await resolveEncryption?.(signal, authorization);
+  const own = await resolveEncryption?.(signal, authorization).catch(() => undefined);
   if (!own?.accountContentEncryption || own.serverIdentityId !== root.serverIdentityId
-    || await own.resolveAuthenticatedOwnAccountId?.(signal) !== root.accountId
-    || !hasRemoteAssistantContentConsent(root, own.accountContentEncryption)) return null;
+    || await own.resolveAuthenticatedOwnAccountId?.(signal).catch(() => undefined) !== root.accountId) return null;
+  const contentRoot = resolveCliAccountScopedCryptoMaterial({ encryption: own.accountContentEncryption })?.contentRoot;
+  if (!contentRoot) {
+    if (metadataOnly) return null;
+    throw new PairingContentRelinkRequiredError();
+  }
+  if (!hasProvenRemoteAssistantConnection(root, contentRoot)) {
+    throw createActionExecuteFailureError(apiTokenEncryptionAccessRequired(
+      "This assistant connection needs to be saved again. Open it in Happier and save its access."));
+  }
   return structuredClone(own.accountContentEncryption);
 }
 
@@ -450,9 +457,8 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     if (options?.openedOwnAccountRoot) {
       encryption = structuredClone(options.openedOwnAccountRoot.encryption);
     } else if (consentedMcp) {
-      // Content reads declare no content demand of their own, so the consent opens custody for every call.
-      // A failed proof counts as none: content stays refused below and other calls still answer.
-      encryption = await openOwnAccountEncryptionForConsentedMcp(authorization, options?.resolveEncryption, signal).catch(() => null);
+      // Open custody when available, including for reads without declared content demand.
+      encryption = await openOwnAccountEncryptionForConsentedMcp(authorization, options?.resolveEncryption, signal, options?.metadataOnly);
     } else if ('credentialId' in root && mode === 'e2ee' && !encryptedMcp && !options?.metadataOnly) {
       const access = readApiTokenDeploymentContentAccess(authorization);
       if (!access) return null;
@@ -577,7 +583,7 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     retained = true;
     return { dispose: retain() };
   } catch (error) {
-    if (parseActionExecuteFailure(error)) throw error;
+    if (error instanceof PairingContentRelinkRequiredError || parseActionExecuteFailure(error)) throw error;
     return null;
   } finally {
     if (!retained) dispose();

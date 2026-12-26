@@ -688,7 +688,8 @@ describe('monotonic child attenuation', () => {
       expect(ApiTokenGrantV1Schema.parse(authorized)).toEqual(authorized);
       const reopened = StoredApiTokenGrantV1Schema.parse(authorized);
       expect(reopened).toEqual(authorized);
-      expect(within(reopened, readOnly)).toBe(false);
+      // The proof alone gives nothing; only the recorded choice widens a grant.
+      expect(within(reopened, readOnly)).toBe(!('encryptedContent' in consent));
       expect(within(readOnly, reopened)).toBe(true);
       expect(within(reopened, reopened)).toBe(true);
     }

@@ -305,8 +305,9 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             if (request.body.authorizeUnattendedTeamAccess === true && !request.authTokenAuthenticationEvidence?.length) {
                 return reply.code(409).send({ error: "credential_authentication_evidence_unavailable" });
             }
-            // The consent is the person's own choice in Manage, never an Action's signed call.
-            if (request.body.oauthEncryptedContent !== undefined && request.externalActionExecutionAuthorized) {
+            // A signed profile edit may carry the owner's new proof, while Manage owns the content choice.
+            if (request.externalActionExecutionAuthorized && (request.body.oauthEncryptedContent !== undefined
+                || request.body.oauthEncryptedContentProof !== undefined && !profileAuthorized)) {
                 return reply.code(403).send({ error: "credential_scope_denied" });
             }
             const { authorizeUnattendedTeamAccess, ...update } = request.body;
@@ -338,15 +339,18 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
         preHandler: [app.authenticate, requireNonMachinePresentUserSignIn], attachValidation: true,
         schema: { body: AccountApiTokensReapplyProfileHttpInputV1Schema, response: {
             200: AccountApiTokensReapplyProfileHttpOutputV1Schema, 400: AccountApiTokensServerErrorV1Schema,
-            403: z.union([PresentUserRequiredResponseSchema, AccountApiTokensServerErrorV1Schema]),
+            403: z.union([PresentUserRequiredResponseSchema, AccountApiTokensServerErrorV1Schema]), 409: AccountApiTokensServerErrorV1Schema,
         } },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
         try {
-            const { tokenIds } = await auth.reapplyApprovalProfileToApiTokens({ accountId: request.userId, profileUpdate: request.body.profileUpdate });
+            const { tokenIds } = await auth.reapplyApprovalProfileToApiTokens({ accountId: request.userId, ...request.body });
             app.disconnectApiTokenSockets?.(tokenIds);
             return reply.send({ updatedCount: tokenIds.length });
         } catch (error) {
+            if (error instanceof ApiTokenOperationError && error.code === EMBED_SESSION_BINDING_REQUIRED_ERROR) {
+                return reply.code(409).send({ error: error.code });
+            }
             if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied' || isApprovalProfileBindingRefusal(error.code))) {
                 return reply.code(403).send({ error: error.code });
             }

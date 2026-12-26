@@ -119,7 +119,7 @@ describe('API token consent write traffic', () => {
             expect(harness.controller.getState().tokens[0]?.grant.oauth?.encryptedContent).toBe('via_home');
             const before = harness.requests.length;
             const { useEncryptedContentConsentWrite } = await import('./encryptedContent/useEncryptedContentConsentWrite');
-            const consent = await renderHook(() => useEncryptedContentConsentWrite(harness.controller, tokenId, harness.scope));
+            const consent = await renderHook(() => useEncryptedContentConsentWrite(harness.controller, harness.controller.getState().tokens[0]!, harness.scope));
             await React.act(async () => { await consent.getCurrent().write(false); });
             expect(consent.getCurrent()).toMatchObject({ pending: false, failure: errorCode ? { ok: false, errorCode } : null });
             expect(harness.controller.getState().tokens[0]?.grant.oauth?.encryptedContent).toBe(updateFailure === 'unsupported' ? 'via_home' : undefined);
@@ -127,12 +127,30 @@ describe('API token consent write traffic', () => {
             expect(harness.requests.slice(before).filter(({ path }) => path === '/v1/auth/api-tokens/list')).toHaveLength(listCount);
         });
 
+    it.each([true, false])('keeps an unproven connection unchanged when switching encrypted content to %s', async allow => {
+        const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.status.get'] },
+            oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp', ...(!allow ? { encryptedContent: 'via_home' } : {}) } };
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'e2ee' });
+        const { createCurrentAccountApiTokenEncryptedContentProof } = await import('@/sync/api/account/apiTokens');
+        const proof = await createCurrentAccountApiTokenEncryptedContentProof(tokenId, grant);
+        const row = { tokenId, grant: { ...grant, actions: { families: [], ids: ['session.status.get', 'session.message.send'] },
+            oauth: { ...grant.oauth!, encryptedContentProof: proof! } } } satisfies Pick<import('@happier-dev/protocol/auth/accountApiTokens').AccountApiTokenSummaryV1, 'tokenId' | 'grant'>;
+        const { useEncryptedContentConsentWrite } = await import('./encryptedContent/useEncryptedContentConsentWrite');
+        const consent = await renderHook(() => useEncryptedContentConsentWrite(harness.controller, row, harness.scope));
+        await React.act(async () => { await consent.getCurrent().write(allow); });
+        expect(harness.requests.filter(({ path }) => path === '/v1/auth/api-tokens/update')).toEqual([]);
+        expect(consent.getCurrent()).toMatchObject({ pending: false, failure: { errorCode: 'client_required' } });
+    });
+
     it('shows the Home refusal when lending encrypted content is unavailable', async () => {
         const token = apiTokenReadWireFixture({ tokenId, label: 'Assistant', displayPrefix: 'hap_v1_11111111',
             createdAt: '2026-09-06T00:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false,
             hasUnattendedTeamAccess: false, grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp' } },
             parentTokenId: null, activeChildCount: 0, embedConfig: null });
-        const harness = await createApiTokenSettingsControllerHarness({ mode: 'e2ee', rows: [token], updateFailure: 'encryption-unavailable' });
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'e2ee', updateFailure: 'encryption-unavailable' });
+        const { createCurrentAccountApiTokenEncryptedContentProof } = await import('@/sync/api/account/apiTokens');
+        const proof = await createCurrentAccountApiTokenEncryptedContentProof(tokenId, token.grant);
+        harness.putRow({ ...token, grant: { ...token.grant, oauth: { ...token.grant.oauth!, encryptedContentProof: proof! } } });
         const { InjectedAuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
         const { ApiTokenSettingsScope } = await import('./collection/ApiTokenSettingsScope');
         const { ApiTokenDetailScreen } = await import('./ApiTokenDetailScreen');

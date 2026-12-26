@@ -185,6 +185,11 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
             response = { token: `hap_v1_${tokenId}_${'A'.repeat(43)}`, apiToken: row };
             if (failure === 'malformed') response = { token: 'malformed', apiToken: row };
         }
+        if (url.pathname === '/v1/auth/api-tokens/reapply-profile') {
+            const proofs = body.proofs as { tokenId: string; oauthEncryptedContentProof?: string }[] | undefined;
+            response = { updatedCount: rows.filter(row => proofs?.some(proof => proof.tokenId === row.tokenId
+                && proof.oauthEncryptedContentProof)).length };
+        }
         if (url.pathname === '/v1/auth/api-tokens/update') {
             if (options.updateFailure === 'network') throw new Error('update failed');
             if (options.updateFailure === 'unsupported') return new Response(null, { status: 501 });

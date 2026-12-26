@@ -114,11 +114,18 @@ export function prepareApiTokenApprovalProfileUpdateV1(
   return { ok: true, update: { kind, binding, ...rules } };
 }
 
+function withoutRemoteAssistantProfileProofRulesV2(oauth: NonNullable<ApiTokenGrantV1['oauth']>) {
+  const { profileProofRules: _previous, ...connection } = oauth;
+  return connection;
+}
+
 /** The profile's rules replace the key's own, end whatever stopped it, and keep its other restrictions. */
 export function applyApiTokenApprovalProfileUpdateV1(stored: ApiTokenGrantV1, update: AccountApiTokenApprovalProfileUpdateV1): ApiTokenGrantV1 {
-  const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _oldPolicy, ...base } = stored;
+  const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _oldPolicy, oauth, ...base } = stored;
+  const connection = oauth && withoutRemoteAssistantProfileProofRulesV2(oauth);
   return withCurrentApiTokenDeployChoiceV1({
-    ...base, approvalProfile: update.binding, actions: update.actions,
+    ...base, ...(connection ? { oauth: connection } : {}),
+    approvalProfile: update.binding, actions: update.actions,
     ...(update.actionPolicy === undefined ? {} : { actionPolicy: update.actionPolicy }),
   });
 }
@@ -129,10 +136,13 @@ export function applyApiTokenApprovalProfileUpdateV1(stored: ApiTokenGrantV1, up
  */
 export function holdApiTokenGrantForProfileUpdateV1(stored: ApiTokenGrantV1,
   next: ReturnType<typeof projectApprovalProfileCredentialRulesV1> | null): ApiTokenGrantV1 {
-  const { approvalProfile: binding, actions, actionPolicy } = stored;
+  const { approvalProfile: binding, actions, actionPolicy, oauth, deployApproval } = stored;
   if (!binding) return stored;
   const rules = next ? restrictApprovalProfileCredentialRulesV1({ actions, actionPolicy }, next) : { actions: { families: [], ids: [] } };
-  return { ...applyApiTokenApprovalProfileUpdateV1(stored, { kind: 'retry', binding, ...rules }), approvalProfileUpdating: true };
+  const held = applyApiTokenApprovalProfileUpdateV1(stored, { kind: 'retry', binding, ...rules });
+  return { ...held, approvalProfileUpdating: true, ...(oauth?.encryptedContentProof ? { oauth: { ...oauth,
+    profileProofRules: oauth.profileProofRules ?? { actions, ...(actionPolicy ? { actionPolicy } : {}), ...(deployApproval ? { deployApproval } : {}) },
+  } } : {}) };
 }
 
 /** What the token's owner may sign: an approval profile's rules come from the profile they open, never from the token's row on the Home. */
@@ -372,9 +382,9 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
 }
 
 /** Whether the grant records the consent to relay encrypted content through Home. The daemon lends
- * keys only after it also verifies the person's proof (`verifyRemoteAssistantConsentProofV1`). */
+ * keys only after it also verifies the person's proof (`verifyRemoteAssistantConsentProofV2`). */
 export function hasApiTokenEncryptedContentConsentV1(grant: ApiTokenGrantV1): boolean {
-  return grant.oauth?.encryptedContent === 'via_home' || grant.oauth?.encryptedContentProof !== undefined;
+  return grant.oauth?.encryptedContent === 'via_home';
 }
 
 /**

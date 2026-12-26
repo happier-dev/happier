@@ -7,7 +7,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecut
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext, sealExternalActionTransportCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
-import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
+import { createRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
@@ -257,19 +257,32 @@ it('reads the original Plain MCP requester’s Project recency through its signe
   await expect(read()).rejects.toMatchObject({ code: 'authoring_memory_unavailable' });
 });
 
-it('reads Project recency through a consented E2EE MCP requester’s signed Account transport', async () => {
+it.each(['proven', 'widened', 'missing-root', 'held', 'held-unchanged', 'held-with-removed-ask', 'held-with-changed-base', 'held-with-added-action'] as const)(
+  'opens consented Project content only with the proven rules (%s)', async scenario => {
   const contentRoot = new Uint8Array(32).fill(17);
   const material = { type: 'contentRoot', contentRoot } as const;
+  const held = scenario.startsWith('held');
+  const approvalProfile = { profileId: 'project-profile', profileRevision: { headerVersion: 1, bodyVersion: 1 } };
+  const actionPolicy = { 'projects.list': { approvalRequiredSurfaces: ['mcp' as const] } };
+  const grant: ApiTokenGrantV1 = {
+    ...API_TOKEN_FULL_GRANT_V1,
+    actions: { families: [], ids: held ? ['projects.list', 'session.status.get'] : ['projects.list'] },
+    ...(held ? { approvalProfile, actionPolicy } : {}),
+    oauth: { resource: 'https://token.test/mcp', scope: 'mcp:tools', encryptedContent: 'via_home' as const },
+  };
   const { authorization, release } = createTokenRoot({
     actionId: 'projects.list',
     grant: {
-      ...API_TOKEN_FULL_GRANT_V1,
-      oauth: {
-        resource: 'https://token.test/mcp', scope: 'mcp:tools', encryptedContent: 'via_home',
-        encryptedContentProof: createRemoteAssistantConsentProofV1({
-          accountContentRoot: contentRoot, serverIdentityId: 'srv_home', accountId, tokenId,
-        }),
-      },
+      ...grant,
+      actions: { families: [], ids: scenario === 'widened' || scenario === 'held-with-added-action'
+        ? ['projects.list', 'session.spawn_new'] : scenario === 'held-unchanged' ? grant.actions!.ids : ['projects.list'] },
+      ...(held ? { approvalProfileUpdating: true } : {}),
+      ...(scenario === 'held-with-removed-ask' ? { actionPolicy: {} } : {}),
+      oauth: { ...grant.oauth!, ...(held && scenario !== 'held-unchanged' ? { profileProofRules: {
+        actions: scenario === 'held-with-changed-base' ? { families: [], ids: ['projects.list'] } : grant.actions, actionPolicy,
+      } } : {}), encryptedContentProof: createRemoteAssistantConsentProofV2({
+        accountContentRoot: contentRoot, serverIdentityId: 'srv_home', accountId, tokenId, grant,
+      }) },
     },
   });
   release();
@@ -286,20 +299,37 @@ it('reads Project recency through a consented E2EE MCP requester’s signed Acco
     expect(options?.headers).not.toHaveProperty('Authorization');
     return { status: 200, data: { rows: [{ key, revision: 1, content: { t: 'encrypted', c: ciphertext } }] } };
   });
-  const custody = await prepareApiTokenDeploymentAccountProjection(authorization, undefined, {
+  const prepare = (metadataOnly?: true) => prepareApiTokenDeploymentAccountProjection(authorization, undefined, {
+    metadataOnly,
     resolveEncryption: async () => ({
       serverIdentityId: 'srv_home', material,
-      accountContentEncryption: { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(18) },
+      accountContentEncryption: scenario === 'missing-root'
+        ? { type: 'dataKey', machineKey: contentPrivateKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey }
+        : { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(18) },
       resolveAuthenticatedOwnAccountId: async () => accountId,
     }),
   });
-  const read = () => readProjectLastOpenedMemoryMap({ authorization, effectActionId: 'projects.list' });
+  if (scenario !== 'proven' && scenario !== 'held' && scenario !== 'held-unchanged') {
+    await expect(prepare()).rejects.toMatchObject({ code: scenario === 'missing-root' ? 're_link_required' : 'client_required' });
+    if (scenario === 'missing-root') {
+      const metadata = await prepare(true);
+      try {
+        expect(metadata).not.toBeNull();
+        expect(authorization.requesterAccountProjection?.accountId).toBe(accountId);
+        expect(hasAdmittedRequesterApiTokenContentCustody(authorization)).toBe(false);
+      }
+      finally { metadata?.dispose(); }
+    }
+    expect(hasAdmittedRequesterApiTokenContentCustody(authorization)).toBe(false);
+    expect(readRows).not.toHaveBeenCalled();
+    return;
+  }
+  const custody = await prepare();
   try {
     expect(hasAdmittedRequesterApiTokenContentCustody(authorization)).toBe(true);
-    await expect(read()).resolves.toEqual(new Map([[key, 42]]));
+    await expect(readProjectLastOpenedMemoryMap({ authorization, effectActionId: 'projects.list' })).resolves.toEqual(new Map([[key, 42]]));
+    expect(readRows).toHaveBeenCalledTimes(1);
   } finally { custody?.dispose(); }
-  await expect(read()).rejects.toMatchObject({ code: 'authoring_memory_unavailable' });
-  expect(readRows).toHaveBeenCalledTimes(1);
 });
 
 it('keeps metadata-only MCP custody out of credential-backed content callers', async () => {

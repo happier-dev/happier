@@ -19697,12 +19697,16 @@ describe("external Action execution authorization", () => {
     });
 
     it('keeps the encrypted Artifact update preparation read after a Connect rules refresh', async () => {
+        const { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1 } = await import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess');
+        const { isApiTokenStatementCurrentV2, signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } =
+            await import('@happier-dev/protocol/embed/embedSessionRecipientBindingV2');
+        const { prepareCurrentE2eeAccountApiTokenLabel } = await import('@/testkit/privateLabelFixture');
         const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
-        const { createRemoteAssistantConsentProofV1 } = await import('@happier-dev/protocol/crypto/remoteAssistantConsentProof');
+        const { createRemoteAssistantConsentProofV2, renewRemoteAssistantProfileProofV2 } = await import('@happier-dev/protocol/crypto/remoteAssistantConsentProof');
         const { executeApprovalProfileArtifactChangeV1 } = await import('@happier-dev/protocol/actions/approvalProfileArtifactV1');
-        const { materializeApiTokenApprovalProfileGrantV1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
-        const { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
-            AccountApiTokensListActionOutputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } = await import('@happier-dev/protocol/auth/accountApiTokens');
+        const { materializeApiTokenApprovalProfileGrantV1, prepareApiTokenApprovalProfileUpdateV1, applyApiTokenApprovalProfileUpdateV1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
+        const { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+            ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1, AccountApiTokensListActionOutputV1Schema } = await import('@happier-dev/protocol/auth/accountApiTokens');
         const { createCredentialedAccountArtifactStore } = await import('../../../../../../cli/src/api/artifacts/accountArtifactStore');
         const { createSignedRootActionApprovalAcknowledgement } = await import('../../../../../../cli/src/daemon/externalActions/signedRootActionApproval');
         const { projectInstalledAccountEncryption } = await import('../../../../../../cli/src/daemon/externalActions/installedAccountEncryption');
@@ -19800,24 +19804,42 @@ describe("external Action execution authorization", () => {
             }));
             const profileFor = (ask: boolean) => ({ name: 'Artifact writer', unlistedDefault: 'off' as const, actions: {
                 [actionId]: { enabled: true, approvalRequiredSurfaces: ask ? ['mcp' as const] : [] },
+                ...(ask ? { 'session.status.get': { enabled: true } } : {}),
             } });
             const saved = await own(() => executeApprovalProfileArtifactChangeV1(store, { kind: 'create', profile: profileFor(true) }));
             if (!saved.ok || !saved.profile) throw new Error(`Could not save profile: ${JSON.stringify(saved)}`);
             const linkedProfile = saved.profile;
             const tokenId = crypto.randomUUID();
-            const consentProof = createRemoteAssistantConsentProofV1({ accountContentRoot: rotatedRoot,
-                serverIdentityId: homeId, accountId, tokenId });
+            const grant = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, linkedProfile);
+            const consentProof = createRemoteAssistantConsentProofV2({ accountContentRoot: rotatedRoot,
+                serverIdentityId: homeId, accountId, tokenId,
+                grant: { ...grant, oauth: { resource, scope: 'mcp:tools', encryptedContent: 'via_home' } } });
             const verifier = `connect-refresh-${crypto.randomUUID()}-${crypto.randomUUID()}`;
             const approved = await app.inject({ method: 'POST', url: '/oauth/mcp/authorize', headers: person,
                 payload: { decision: 'approve', response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
                     code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
-                    scope: 'mcp:tools', resource, grant: materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, linkedProfile),
+                    scope: 'mcp:tools', resource, grant,
                     encrypted_content: 'via_home', token_id: tokenId, encrypted_content_proof: consentProof } });
             expect(approved.statusCode, approved.body).toBe(200);
             const issued = await app.inject({ method: 'POST', url: '/oauth/mcp/token', headers: { 'content-type': 'application/x-www-form-urlencoded' },
                 payload: new URLSearchParams({ grant_type: 'authorization_code', code: approved.json().code, redirect_uri: redirectUri,
                     client_id: clientId, code_verifier: verifier, resource }).toString() });
             expect(issued.statusCode, issued.body).toBe(200);
+            const limitedTokenId = crypto.randomUUID();
+            const wrappingSecret = randomBytes(32);
+            const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
+            const recipientPublicKey = encodeProtocolBase64(recipient.publicKey, 'base64url');
+            const limitedGrant = { ...grant, targets: { sessions: [], machines: [machineId] } };
+            const limitedSubject = { homeId, accountId, tokenId: limitedTokenId };
+            const statement = { v: 2 as const, ...limitedSubject, recipientPublicKey, expiresAt: null, computers: [],
+                proofPublicKey: encodeProtocolBase64(deriveApiTokenProofKeyPairV1(wrappingSecret).publicKey, 'base64url'), grant: limitedGrant };
+            const limited = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers: person,
+                payload: { tokenId: limitedTokenId, grant: limitedGrant,
+                    label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, limitedTokenId, 'Limited'),
+                    encryption: { access: { v: 3, serverIdentityId: homeId, contentPublicKey: encodeProtocolBase64(retiredContent.publicKey, 'base64'),
+                        embedSessionRecipientPublicKey: recipientPublicKey,
+                        embedSessionRecipientBinding: signEmbedSessionRecipientBindingV2({ contentRoot: rotatedRoot, payload: statement }) } } } });
+            expect(limited.statusCode, limited.body).toBe(200);
             const header = { title: 'Private draft' };
             const { artifactId } = await own(() => store.create({ header, body: 'original' }));
             const path = `/v1/artifacts/${artifactId}`;
@@ -19856,9 +19878,44 @@ describe("external Action execution authorization", () => {
             if (!connection?.grant.approvalProfileUpdating) throw new Error('The saved profile did not stop the original connection for refresh');
             const updateToken = (payload: object) => app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
                 headers: person, payload: { tokenId, ...payload } });
-            const refreshed = await updateToken({ grant: materializeApiTokenApprovalProfileGrantV1(connection.grant, edited.profile) });
+            const prepared = prepareApiTokenApprovalProfileUpdateV1('retry', edited.profile.id, edited.profile);
+            if (!prepared.ok) throw new Error(prepared.error);
+            const profileUpdate = prepared.update;
+            expect(connection.grant.actions?.ids).not.toContain('session.status.get');
+            const subject = { accountContentRoot: rotatedRoot, serverIdentityId: homeId, accountId, tokenId };
+            const homeOnlyGrant = { ...connection.grant, permissionModes: ['default'] };
+            await db.accountApiToken.update({ where: { id: tokenId }, data: { accessGrant: homeOnlyGrant } });
+            const readConnection = async () => AccountApiTokensListActionOutputV1Schema.parse((await app.inject({ method: 'POST',
+                url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, headers: person, payload: { tokenId } })).json()).tokens[0]!.grant;
+            expect(await renewRemoteAssistantProfileProofV2({ ...subject, grant: await readConnection() }, profileUpdate)).toBeUndefined();
+            await db.accountApiToken.update({ where: { id: tokenId }, data: { accessGrant: connection.grant } });
+            const reapply = (payload: object) => app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1,
+                headers: person, payload: { profileUpdate, ...payload } });
+            const waiting = await reapply({});
+            expect(waiting.json()).toEqual({ updatedCount: 0 });
+            expect(await write('must wait for profile renewal')).toMatchObject({ isError: true,
+                payload: { errorCode: 'credential_grant_updating' } });
+            expect(await read()).toMatchObject({ body: 'after Inbox' });
+            const proof = await renewRemoteAssistantProfileProofV2({ ...subject, grant: await readConnection() }, profileUpdate);
+            if (!proof) throw new Error('The previous connection proof did not verify');
+            const listLimited = async () => AccountApiTokensListActionOutputV1Schema.parse((await app.inject({ method: 'POST',
+                url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, headers: person, payload: { tokenId: limitedTokenId } })).json()).tokens[0]!;
+            const previousLimited = verifyEmbedSessionRecipientBindingV2({ expected: limitedSubject, contentRoot: rotatedRoot,
+                binding: (await listLimited()).embedSessionRecipient?.binding });
+            if (!previousLimited) throw new Error('The previous limited-token statement did not verify');
+            const limitedBinding = signEmbedSessionRecipientBindingV2({ contentRoot: rotatedRoot,
+                payload: { ...previousLimited, grant: applyApiTokenApprovalProfileUpdateV1(previousLimited.grant, profileUpdate) } });
+            const refreshed = await reapply({ proofs: [{ tokenId, oauthEncryptedContentProof: proof },
+                { tokenId: limitedTokenId, embedSessionRecipientBinding: limitedBinding }] });
             expect(refreshed.statusCode, refreshed.body).toBe(200);
-            const storedGrant = AccountApiTokensUpdateActionOutputV1Schema.parse(refreshed.json()).apiToken.grant;
+            expect(refreshed.json()).toEqual({ updatedCount: 2 });
+            const renewedLimited = await listLimited();
+            expect(renewedLimited.embedSessionRecipient?.binding).toBe(limitedBinding);
+            expect(isApiTokenStatementCurrentV2(renewedLimited)).toBe(true);
+            const listed = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
+                headers: person, payload: { tokenId } });
+            const storedGrant = AccountApiTokensListActionOutputV1Schema.parse(listed.json()).tokens[0]!.grant;
+            const refreshedProof = storedGrant.oauth?.encryptedContentProof;
             expect(storedGrant).toMatchObject({ approvalProfile: { profileId: edited.profile.id, profileRevision: edited.profile.revision },
                 actions: { families: [], ids: [actionId] } });
             expect(storedGrant.actionPolicy?.[actionId]?.approvalRequiredSurfaces ?? []).not.toContain('mcp');
@@ -19868,7 +19925,7 @@ describe("external Action execution authorization", () => {
             if (!root) throw new Error('The receiver did not get a signed update root');
             const authorization = root;
             expect(authorization.binding).toMatchObject({ actionId, accountId, custodianAccountId: accountId,
-                target, grant: { oauth: { encryptedContent: 'via_home', encryptedContentProof: consentProof } } });
+                target, grant: { oauth: { encryptedContent: 'via_home', encryptedContentProof: refreshedProof } } });
             const signedRead = (effectActionId: string, options?: { privateKey?: Uint8Array; target?: typeof target; path?: string }) => {
                 const url = options?.path ?? path;
                 return app.inject({ method: 'GET', url, headers: createExternalActionAuthorizedRequestHeaders({
@@ -19884,8 +19941,39 @@ describe("external Action execution authorization", () => {
             const foreign = await createFixture({ qualifiedPat: false });
             expect((await signedRead('artifact.get', { privateKey: foreign.keyPair.secretKey })).statusCode).toBe(401);
             expect((await signedRead('artifact.get', { target: { kind: 'machine', machineId: foreign.machine.id } })).statusCode).toBe(401);
-            const withdrawn = await updateToken({ oauthEncryptedContent: null });
+            await db.accountApiToken.update({ where: { id: tokenId }, data: { accessGrant: { ...storedGrant, permissionModes: homeOnlyGrant.permissionModes } } });
+            const altered = await write('must not land');
+            expect(altered).toMatchObject({ isError: true, payload: { errorCode: 'client_required',
+                message: 'This assistant connection needs to be saved again. Open it in Happier and save its access.' } });
+            expect(await read()).toMatchObject({ body: 'after rules refresh' });
+            await db.accountApiToken.update({ where: { id: tokenId }, data: { accessGrant: storedGrant } });
+
+            const expanded = await own(() => executeApprovalProfileArtifactChangeV1(store, { kind: 'update',
+                id: edited.profile!.id, expectedRevision: edited.profile!.revision,
+                profile: { ...profileFor(false), actions: { ...profileFor(false).actions, 'session.status.get': { enabled: true } } } }));
+            expect(expanded.ok).toBe(true);
+            expect(await readConnection()).toMatchObject({ approvalProfileUpdating: true, actions: { families: [], ids: [actionId] } });
+            expect(await write('while the added rule awaits renewal')).toMatchObject({ isError: false });
+            expect(await read()).toMatchObject({ body: 'while the added rule awaits renewal' });
+
+            const rebound = await own(() => executeApprovalProfileArtifactChangeV1(store, { kind: 'create', profile: profileFor(false) }));
+            if (!rebound.ok || !rebound.profile) throw new Error('Could not save another profile');
+            const terminalToken = await auth.createToken(accountId, undefined, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
+            const terminal = createActionExecutor(createAccountServerActionDeps({ token: terminalToken,
+                credentials: { ...installed, token: terminalToken }, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: address }));
+            const cli = await terminal.execute('account.apiTokens.approvalProfile.bind', { tokenId, profileId: rebound.profile.id },
+                { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true,
+                    serverId: homeId, serverIdentityId: homeId, runtimeAccountId: accountId });
+            expect(cli, JSON.stringify(cli)).toMatchObject({ ok: true, result: { apiToken: { grant: { approvalProfile: { profileId: rebound.profile.id } } } } });
+            expect(await write('after binding another profile')).toMatchObject({ isError: false });
+            const finalGrant = await readConnection();
+            if (!finalGrant.oauth) throw new Error('The saved connection is missing');
+            const { encryptedContent: _content, ...withdrawnOAuth } = finalGrant.oauth;
+            const withdrawnProof = createRemoteAssistantConsentProofV2({ accountContentRoot: rotatedRoot,
+                serverIdentityId: homeId, accountId, tokenId, grant: { ...finalGrant, oauth: withdrawnOAuth } });
+            const withdrawn = await updateToken({ oauthEncryptedContent: null, oauthEncryptedContentProof: withdrawnProof });
             expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect((await readConnection()).oauth?.encryptedContent).toBeUndefined();
             const beforeWithdrawalWrite = await read();
             expect.soft(await write('must not land')).toMatchObject({ isError: true, payload: { errorCode: 'e2ee_machine_required' } });
             expect(await read()).toEqual(beforeWithdrawalWrite);

@@ -1,8 +1,8 @@
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensReapplyProfileHttpInputV1Schema, AccountApiTokensReapplyProfileHttpOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, AccountApiTokensUpdateHttpInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, type AccountApiTokenSummaryV1, type AccountApiTokensCreateHttpInputV1, type AccountApiTokensCreateActionOutputV1, type AccountApiTokensListActionInputV1, type AccountApiTokensListActionOutputV1, type AccountApiTokensReapplyProfileHttpInputV1, type AccountApiTokensReapplyProfileHttpOutputV1, type AccountApiTokensRevokeActionInputV1, type AccountApiTokensRevokeActionOutputV1, type AccountApiTokensRevokeAllActionInputV1, type AccountApiTokensRevokeAllActionOutputV1, type AccountApiTokensUpdateHttpInputV1, type AccountApiTokensUpdateActionOutputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { resealEmbedSessionRecipientBindingV1, verifyEmbedSessionRecipientBindingV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import { isApiTokenStatementCurrentV2, readChosenApiTokenGrantV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
-import { resolveOwnApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
+import { resolveApiTokenDeploymentGrantV1, resolveOwnApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { createRemoteAssistantConsentProofV2, verifyRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { z } from 'zod/mini';
 
@@ -246,12 +246,12 @@ async function withCurrentAccountContentRoot<T>(
     options: CurrentAccountContentRootOptions | undefined,
     use: (root: Readonly<{ contentRoot: Uint8Array; serverIdentityId: string; accountId: string;
         scope: ServerAccountScope; request: ServerAccountRequestAuthority['request']; signal: AbortSignal }>) => T | Promise<T>,
+    plain?: (context: Readonly<{ scope: ServerAccountScope; signal: AbortSignal }>) => T | Promise<T>,
 ): Promise<T> {
     const lifetime = options?.lifetime ?? captureActiveAccountApiTokens()?.lifetime;
     if (!lifetime?.isCurrent()) return unavailable();
     const scope = lifetime.scope;
     const serverIdentityId = resolvePortableServerIdentityForRoutingId(scope.serverId);
-    if (!serverIdentityId) return unavailable();
 
     const retired = new AbortController();
     const retirement = lifetime.onRetire(() => retired.abort());
@@ -267,6 +267,10 @@ async function withCurrentAccountContentRoot<T>(
         const credentials = authority.context.credentials;
         if (!credentials) return unavailable();
         const currentness = await fetchAccountEncryptionCurrentness(credentials, { request: authority.request, signal });
+        signal.throwIfAborted();
+        if (!lifetime.isCurrent()) return unavailable();
+        if (currentness.mode === 'plain' && plain) return await plain({ scope, signal });
+        if (!serverIdentityId) return unavailable();
         const material = await resolveTerminalProvisioningMaterial(credentials, currentness);
         if (material.type !== 'dataKey' && material.type !== 'rotatedContent') return unavailable();
         try {
@@ -283,13 +287,26 @@ async function withCurrentAccountContentRoot<T>(
     }
 }
 
-/** Write the person's encrypted-content consent for one OAuth token using this Account's current content root. */
+/** Prove the rules of one connection on an encrypted Account. Plain Accounts have no content root. */
 export async function createCurrentAccountApiTokenEncryptedContentProof(
     tokenId: string,
+    grant: ApiTokenGrantV1 | undefined,
     options?: CurrentAccountContentRootOptions,
-): Promise<string> {
+): Promise<string | null> {
+    return await withCurrentAccountContentRoot<string | null>(options, ({ contentRoot, serverIdentityId, accountId }) => {
+        if (!grant?.oauth) return unavailable();
+        return createRemoteAssistantConsentProofV2({ accountContentRoot: contentRoot, serverIdentityId, accountId, tokenId, grant });
+    }, () => null);
+}
+
+/** Whether the connection's rules are still the ones signed with the current Account key. */
+export async function isCurrentAccountRemoteAssistantGrantProven(
+    { tokenId, grant }: Pick<AccountApiTokenSummaryV1, 'tokenId' | 'grant'>,
+    options?: CurrentAccountContentRootOptions,
+): Promise<boolean> {
     return await withCurrentAccountContentRoot(options, ({ contentRoot, serverIdentityId, accountId }) =>
-        createRemoteAssistantConsentProofV1({ accountContentRoot: contentRoot, serverIdentityId, accountId, tokenId }));
+        verifyRemoteAssistantConsentProofV2({ accountContentRoot: contentRoot, serverIdentityId, accountId, tokenId,
+            grant, proof: grant.oauth?.encryptedContentProof }), () => true);
 }
 
 type EmbedKeyFacts = Pick<AccountApiTokenSummaryV1, 'tokenId' | 'grant' | 'embedSessionRecipient'> & Partial<Pick<AccountApiTokenSummaryV1, 'embedConfig'>>;
@@ -320,6 +337,28 @@ async function resolveOwnGrant(grant: ApiTokenGrantV1, { serverId, accountId }: 
     } finally { account.dispose(); }
 }
 
+/** Resolve an assistant's named rules from the Account before sending and, on E2EE, signing them. */
+export async function prepareCurrentAccountRemoteAssistantGrant(
+    tokenId: string,
+    grant: ApiTokenGrantV1,
+    options?: CurrentAccountContentRootOptions,
+    deployment?: AccountApiTokensUpdateHttpInputV1['deployment'],
+): Promise<Readonly<{ grant: ApiTokenGrantV1; proof: string | null }>> {
+    const resolve = async (scope: ServerAccountScope, signal: AbortSignal) => {
+        const own = await resolveOwnGrant(grant, scope, signal);
+        // Home checks this connection's stored OAuth fields on an access edit.
+        return resolveApiTokenDeploymentGrantV1(grant.oauth ? { ...own, oauth: grant.oauth } : own, deployment);
+    };
+    return await withCurrentAccountContentRoot<Readonly<{ grant: ApiTokenGrantV1; proof: string | null }>>(options,
+        async ({ scope, signal, contentRoot, serverIdentityId, accountId }) => {
+            if (!grant.oauth) return unavailable();
+            const resolved = await resolve(scope, signal);
+            return { grant: resolved, proof: createRemoteAssistantConsentProofV2({
+                accountContentRoot: contentRoot, serverIdentityId, accountId, tokenId, grant: resolved,
+            }) };
+        }, async ({ scope, signal }) => ({ grant: await resolve(scope, signal), proof: null }));
+}
+
 /**
  * A limited token's rules as its person last signed them, with the current rules of its approval profile. An edit starts
  * from these, not from the Home's row. Null when the statement no longer counts for this Account.
@@ -336,9 +375,49 @@ export async function readCurrentAccountApiTokenOwnGrant(
     });
 }
 
+/** Prepare the proofs for an already opened profile with the Account whose connections it edits. */
+async function prepareAccountApiTokenProfileProofs(
+    profileUpdate: NonNullable<AccountApiTokensUpdateHttpInputV1['profileUpdate']>,
+    options?: CurrentAccountApiTokensOptionsV1,
+    tokenId?: string,
+): Promise<Readonly<{ proofs: NonNullable<AccountApiTokensReapplyProfileHttpInputV1['proofs']>; waitingCount: number }>> {
+    return await withCurrentAccountContentRoot({
+        lifetime: options?.accountContext?.accountLifetime, signal: options?.signal,
+    }, async ({ contentRoot, serverIdentityId: homeId, accountId, request, signal }) => {
+        const listed = await listCurrentAccountApiTokens(tokenId ? { tokenId } : {}, options);
+        if (!('tokens' in listed)) return unavailable();
+        const { renewRemoteAssistantProfileProofV2 } = await import('@happier-dev/protocol/crypto/remoteAssistantConsentProof');
+        const proofs: NonNullable<AccountApiTokensReapplyProfileHttpInputV1['proofs']> = [];
+        let computers: Promise<Awaited<ReturnType<typeof readOwnApiTokenComputers>> | null> | undefined;
+        const waiting = tokenId ? listed.tokens : listed.tokens.filter(token =>
+            token.grant.approvalProfileUpdating && token.grant.approvalProfile?.profileId === profileUpdate.binding.profileId);
+        for (const token of waiting) {
+            const subject = { accountContentRoot: contentRoot, serverIdentityId: homeId, accountId, tokenId: token.tokenId, grant: token.grant };
+            const oauthEncryptedContentProof = await renewRemoteAssistantProfileProofV2(subject, profileUpdate);
+            if (oauthEncryptedContentProof) {
+                proofs.push({ tokenId: token.tokenId, oauthEncryptedContentProof });
+                continue;
+            }
+            const binding = token.embedSessionRecipient?.binding;
+            const expected = { homeId, accountId, tokenId: token.tokenId };
+            const stated = verifyEmbedSessionRecipientBindingV2({ binding, contentRoot, expected });
+            if (!stated) continue;
+            const grant = await resolveOwnApiTokenGrantV1({ ...readChosenApiTokenGrantV2(stated), approvalProfile: profileUpdate.binding },
+                async () => ({ ok: true, update: profileUpdate }));
+            if (!grant) continue;
+            computers ??= readOwnApiTokenComputers({ request, homeId, accountId, contentRoot, signal }).catch(() => null);
+            const ownedComputers = await computers;
+            if (!ownedComputers) continue;
+            const embedSessionRecipientBinding = renewEmbedSessionRecipientBindingV2({ binding, expected, contentRoot, grant, computers: ownedComputers });
+            if (embedSessionRecipientBinding) proofs.push({ tokenId: token.tokenId, embedSessionRecipientBinding });
+        }
+        return { proofs, waitingCount: waiting.length };
+    }, () => ({ proofs: [], waitingCount: 0 }));
+}
+
 /** Prove changed rules, or an older Embed's changed targets, or drop a proof this Account can no longer renew. */
 async function prepareEmbedSessionRecipientBinding(
-    { tokenId, grant: chosen, profileUpdate }: AccountApiTokensUpdateHttpInputV1,
+    { tokenId, grant: chosen }: AccountApiTokensUpdateHttpInputV1,
     options?: CurrentAccountApiTokensOptionsV1,
 ): Promise<Pick<AccountApiTokensUpdateHttpInputV1, 'grant' | 'embedSessionRecipientBinding'>> {
     const listed = await listCurrentAccountApiTokens({ tokenId }, options);
@@ -354,10 +433,7 @@ async function prepareEmbedSessionRecipientBinding(
             targets: (chosen ?? embed.grant).targets, contentRoot, randomBytes: getRandomBytes,
         }) };
         const expected = { homeId, accountId, tokenId };
-        // Choosing a profile changes only its part of what the person signed before.
-        const stated = chosen ? null : verifyEmbedSessionRecipientBindingV2({ binding: recipient.binding, contentRoot, expected });
-        const changed = chosen ?? (stated && profileUpdate ? { ...readChosenApiTokenGrantV2(stated), approvalProfile: profileUpdate.binding } : unavailable());
-        const grant = await resolveOwnGrant(changed, scope, signal);
+        const grant = await resolveOwnGrant(chosen ?? unavailable(), scope, signal);
         return { grant, embedSessionRecipientBinding: renewEmbedSessionRecipientBindingV2({ binding: recipient.binding, expected, contentRoot, grant,
             ...(chosen ? { editedFrom: embed } : {}),
             computers: await readOwnApiTokenComputers({ request, homeId, accountId, contentRoot, signal }) }) };
@@ -377,10 +453,28 @@ export async function updateCurrentAccountApiToken(
         'write',
         request.grant === undefined ? undefined : deliverToProvenEmbed,
     );
-    const result = await send(input);
-    // An Embed or limited token whose rules change is refused without a new proof. The Home stores
-    // an approval profile's new rules without one, so that proof follows. Every other update stays one request.
-    if (!input.grant && !input.profileUpdate || ('errorCode' in result
+    if (input.profileUpdate) {
+        const { proofs: [proof] } = await prepareAccountApiTokenProfileProofs(input.profileUpdate, options, input.tokenId)
+            .catch(() => ({ proofs: [] }));
+        return await send(proof ? { ...input, ...proof } : input);
+    }
+    let proofRequest = input;
+    if (input.grant?.oauth && input.oauthEncryptedContentProof === undefined) {
+        const lifetime = options?.accountContext?.accountLifetime ?? captureActiveAccountApiTokens()?.lifetime;
+        let prepared: Awaited<ReturnType<typeof prepareCurrentAccountRemoteAssistantGrant>>;
+        try {
+            if (!lifetime) return { ok: false, errorCode: 'api_token_encryption_not_ready', error: 'api_token_encryption_not_ready' };
+            prepared = await prepareCurrentAccountRemoteAssistantGrant(input.tokenId, input.grant,
+                { lifetime, signal: options?.signal }, input.deployment);
+        } catch {
+            return { ok: false, errorCode: 'api_token_encryption_not_ready', error: 'api_token_encryption_not_ready' };
+        }
+        if (!lifetime.isCurrent()) return { ok: false, errorCode: 'account_changed', error: 'account_changed' };
+        proofRequest = { ...input, grant: prepared.grant, ...(prepared.proof === null ? {} : { oauthEncryptedContentProof: prepared.proof }) };
+    }
+    const result = await send(proofRequest);
+    // An Embed or limited token whose rules change is refused without a new proof.
+    if (!input.grant || ('errorCode' in result
         ? result.errorCode !== EMBED_SESSION_BINDING_REQUIRED_ERROR : isApiTokenStatementCurrentV2(result.apiToken))) return result;
     let proof: Awaited<ReturnType<typeof prepareEmbedSessionRecipientBinding>>;
     try {
@@ -389,21 +483,22 @@ export async function updateCurrentAccountApiToken(
         // This device can't prove the change, so the first answer and its reason stand.
         return result;
     }
-    const { profileUpdate: _applied, ...change } = input;
-    return await send({ ...change, ...proof });
+    return await send({ ...input, ...proof });
 }
 
-/** One write for every key a saved profile stopped. */
+/** Apply a saved profile and its renewed connection proofs together. */
 export async function reapplyCurrentAccountApiTokensProfile(
     input: AccountApiTokensReapplyProfileHttpInputV1,
     options?: CurrentAccountApiTokensOptionsV1,
-): Promise<CurrentAccountApiTokensResult<AccountApiTokensReapplyProfileHttpOutputV1>> {
-    return await requestCurrentAccountApiTokens(
+): Promise<CurrentAccountApiTokensResult<AccountApiTokensReapplyProfileHttpOutputV1 & { notUpdatedCount: number }>> {
+    const { proofs, waitingCount } = await prepareAccountApiTokenProfileProofs(input.profileUpdate, options);
+    const result = await requestCurrentAccountApiTokens(
         ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1,
-        input,
+        proofs.length ? { ...input, proofs } : input,
         AccountApiTokensReapplyProfileHttpInputV1Schema,
         AccountApiTokensReapplyProfileHttpOutputV1Schema,
         options,
         'write',
     );
+    return 'ok' in result ? result : { ...result, notUpdatedCount: Math.max(0, waitingCount - result.updatedCount) };
 }

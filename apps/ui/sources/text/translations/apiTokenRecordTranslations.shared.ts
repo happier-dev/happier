@@ -41,6 +41,7 @@ export type ApiTokenRecordCopy = Readonly<{
     reconnect: string;
     disconnect: string;
     disconnectDetail: string;
+    saveAccessToChangeEncryptedContent: string;
     revokeNamed: string;
     ownSelection: string;
     savedNotUsed: string;

@@ -192,7 +192,9 @@ describe('Connect & Action Pages performance cost contracts', () => {
 
         let triggerWrite!: (allow: boolean) => Promise<void>;
         function Harness() {
-            const { write } = useEncryptedContentConsentWrite(controller, 'tok-consent', TEST_SCOPE);
+            const { write } = useEncryptedContentConsentWrite(controller, {
+                tokenId: updatedSummary.tokenId, grant: { ...updatedSummary.grant, oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp:tools' } },
+            }, TEST_SCOPE);
             triggerWrite = write;
             return null;
         }
