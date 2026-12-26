@@ -7,10 +7,12 @@ import { tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { readProcessInstanceFingerprintSync } from '../processInstance.mjs';
-import { createWindowsProtectedAclBoundarySync } from '../src/fs/windowsProtectedAcl.ts';
-import { createHappierTempDir, getHappierTempRoot, getHappierTempDirOwnerPath, readHappierTempDirOwner,
-  readHappierTempDirOwnerLiveness, removeHappierTempDir } from '../src/tempDirs/createHappierTempDir.ts';
+import { readProcessHostIdentitySync, readProcessInstanceFingerprintSync } from '../processInstance.mjs';
+import '../registerSourceRuntime.mjs';
+
+const { createWindowsProtectedAclBoundarySync } = await import('../src/fs/windowsProtectedAcl.ts');
+const { createHappierTempDir, getHappierTempRoot, getHappierTempDirOwnerPath, readHappierTempDirOwner,
+  readHappierTempDirOwnerLiveness, removeHappierTempDir } = await import('../src/tempDirs/createHappierTempDir.ts');
 
 test('native temporary ownership secures user root, empty payload and marker, and removes both', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'happier-native-temp-test-'));
@@ -25,8 +27,10 @@ test('native temporary ownership secures user root, empty payload and marker, an
     assert.deepEqual(readdirSync(directory), []);
     assert.equal(statSync(root).mode, rootMode);
     const owner = readHappierTempDirOwner(directory);
+    const pidNamespace = readProcessHostIdentitySync()?.pidNamespace;
     assert.deepEqual(owner, { v: 1, purpose: 'native-fixture', pid: process.pid,
-      processInstanceFingerprint: readProcessInstanceFingerprintSync(process.pid) });
+      processInstanceFingerprint: readProcessInstanceFingerprintSync(process.pid),
+      ...(pidNamespace ? { pidNamespace } : {}) });
     assert.equal(readHappierTempDirOwnerLiveness(owner), owner.processInstanceFingerprint ? 'alive' : 'unknown');
     t.diagnostic(JSON.stringify({ platform: process.platform, owner,
       liveness: readHappierTempDirOwnerLiveness(owner) }));
