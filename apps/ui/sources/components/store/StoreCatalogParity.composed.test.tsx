@@ -182,6 +182,74 @@ it('uses a pinned Store Workflow bundle in the recipient Home without creating a
     expect(fixture.requests.filter(request => request.path.startsWith('/v3/automations'))).toEqual([]);
 });
 
+it('brings both referenced Prompt documents to a clean Account when it takes a Workflow bundle', async () => {
+    const { fixture: publisher, answer: publisherAnswer } = await setup('workflow-prompt-publisher', 'workflow');
+    for (const path of ['/v3/automations', '/v3/automations/query']) {
+        publisherAnswer(path, { body: { automations: [], nextCursor: null } });
+    }
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { buildMentionRefForKindV1, MENTION_KIND_V1 } = await import('@happier-dev/protocol/runtime/input/mentionRefV1');
+    const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
+    const { freezeArtifactForStore } = await import('./publish/freezeArtifactForStore');
+    const { openStorePayloadPreview, isStoreArtifactPayload } = await import('./catalog/storePayloadPreview');
+    const { projectStoredRegistryWorkflowPublicationV1 } = await import('@happier-dev/protocol/registries');
+    const { WORKFLOW_STORE_ACTION_IDS_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    const account = await captureLazyActionAccountContext(publisher.home.id);
+    const prompts = [
+        { title: 'Review guide', markdown: 'Read the contribution guide before reviewing.' },
+        { title: 'Release checklist', markdown: 'Compare the build number with the release list.' },
+    ];
+    const references = [];
+    let payload: unknown;
+    try {
+        for (const [index, { title, markdown }] of prompts.entries()) {
+            const artifactId = index === 0 ? '3f4455fb-7fb7-43dd-aa25-c79b9f1f065f' : '511d99de-548e-44be-96bc-1a9d2afd3101';
+            await account.createArtifactDocument({ artifactId, header: { kind: 'prompt_doc.v2', v: 1, title, favorite: true },
+                body: JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 1 }) });
+            const kind = MENTION_KIND_V1.artifact;
+            const ref = buildMentionRefForKindV1(kind, artifactId);
+            references.push({ kind, ref, token: formatInlineReferenceTokenV1({ label: title, ref }), label: title });
+        }
+        const definitionId = 'c56b8ebd-8712-49e8-92a5-c16ee222c9dc';
+        await createWorkflowDefinition({ definitionId, accountLifetime: account.accountLifetime, metadata: { title: 'Release bundle' },
+            definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'checklists',
+                document: { text: references.map(row => row.token).join(' '), references, attachments: [] } }] } });
+        const frozen = await freezeArtifactForStore(account.accountLifetime.scope, definitionId, new AbortController().signal);
+        const content = frozen?.publication.payload;
+        if (!content || !isStoreArtifactPayload(content) || content.kind !== 'workflow' || !('format' in content)) {
+            throw new Error('Expected the frozen Workflow');
+        }
+        const review = await openStorePayloadPreview(content, 'Release bundle');
+        for (const { markdown } of prompts) expect(review?.exactText).toContain(markdown);
+        payload = projectStoredRegistryWorkflowPublicationV1(content);
+    } finally { account.dispose(); }
+
+    const { answer, fixture, sourceId } = await setup('workflow-prompt-recipient', 'workflow');
+    const source = { sourceId, itemId: 'release-bundle', version: '1' };
+    answer('/v1/community-index/listings/release-bundle/versions/1', { body: { fetchedAt: 1,
+        summary: { ...source, kind: 'workflow', title: 'Release bundle' }, payload } });
+    expect(fixture.boundary.list()).toEqual([]);
+    const adoption = await scopedHomeActionExecutor({ serverId: fixture.home.id, accountId: 'alice' }).confirmed(
+        WORKFLOW_STORE_ACTION_IDS_V1.adopt, { source }, { surface: 'ui', authority: 'present_user' });
+    expect(adoption).toMatchObject({ ok: true });
+    const copied = fixture.boundary.list().flatMap(row => {
+        const header = decodePlainArtifactStoredContent(row.header);
+        return (header as { kind?: string }).kind === 'prompt_doc.v2'
+            ? [{ id: row.id, header, body: JSON.parse(fixture.boundary.readPlainBody(row.id)!) }] : [];
+    });
+    expect(copied.map(row => row.body.markdown)).toEqual(expect.arrayContaining(prompts.map(prompt => prompt.markdown)));
+    expect(copied).toHaveLength(2);
+    for (const row of copied) expect(row.header).not.toHaveProperty('favorite');
+    expect(references.some(row => JSON.stringify(payload).includes(row.ref))).toBe(false);
+    const root = fixture.boundary.list().find(row => !copied.some(prompt => prompt.id === row.id));
+    expect(root).toBeDefined();
+    for (const row of copied) expect(fixture.boundary.readPlainBody(root!.id)).toContain(row.id);
+    expect(fixture.requests.filter(request => request.path.startsWith('/v3/automations'))).toEqual([]);
+});
+
 it('opens a Store Bot copy against its exact Community source', async () => {
     const { answer, fixture, sourceId } = await setup('bot-template-source', 'botTemplate');
     const { BotTemplateArtifactV1Schema, BotTemplateArtifactHeaderV1Schema, BotTemplateContentV1Schema,

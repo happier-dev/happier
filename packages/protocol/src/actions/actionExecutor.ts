@@ -1,3 +1,4 @@
+import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../artifacts/artifactKindV1.js';
 import { adoptStoreWorkflow, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, applyStoreCopyWorkflowUpdate, type WorkflowStorePorts } from './executor/workflowStoreActions.js';
 import { readShownProviderAddressChangeV1 } from '../providers/connections/endpointPolicyReviewV1.js';
 import { materializeStoreItemCopyV1, replaceStoreItemCopyV1, StoreAdoptInputV1Schema } from '../registries/registryStoreCopyV1.js';
@@ -299,7 +300,7 @@ import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSharedSetupV1Schema } from '../p
 import { PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 } from './projectActionIdsV1.js';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from './specs/projectStartersActionIdsV1.js';
 import { isProjectSetupSetChildInputV1 } from '../projects/projectSetupSetV1.js';
-import { ANALYTICS_VIEWS_PLUGIN_ID, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactCurrentReadParentActionIdV1 } from '../artifacts/artifactActionIdsV1.js';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_DELETE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactCurrentReadParentActionIdV1 } from '../artifacts/artifactActionIdsV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, isWorkflowPublicationHeaderV1, readArtifactKindFromHintV1 } from '../artifacts/artifactKindV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { resolveActionOriginationPreferenceFailureV1 } from './executor/actionOriginationPreferences.js';
@@ -7448,6 +7449,28 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               };
               const ports: WorkflowStorePorts = {
                 newId: deps.randomUUID,
+                createPrompt: async (prompt, artifactId) => {
+                  const artifactAction = deps.artifactAction;
+                  if (!artifactAction) throw createActionExecuteFailureError({
+                    ok: false, errorCode: 'unsupported_action', error: 'unsupported_action', effectAttempted: false,
+                  });
+                  const now = Date.now();
+                  const input = {
+                    artifactId,
+                    header: { kind: PROMPT_DOC_ARTIFACT_KIND_V2, v: 1, title: prompt.title, origin: 'imported' },
+                    body: JSON.stringify({ v: 1, markdown: prompt.markdown, createdAtMs: now, updatedAtMs: now }),
+                  };
+                  const refusal = readActionAccountChangeRefusalV1(ARTIFACT_CREATE_ACTION_ID_V1, input, ctx);
+                  if (refusal) throw createActionExecuteFailureError(refusal);
+                  ctx.signal?.throwIfAborted();
+                  const receipt = ArtifactActionOutputSchemasV1[ARTIFACT_CREATE_ACTION_ID_V1].parse(requireResult(
+                    await artifactAction({ actionId: ARTIFACT_CREATE_ACTION_ID_V1, input, context: ctx, signal: ctx.signal })));
+                  if (receipt.artifactId !== artifactId) throw createActionExecuteFailureError(invalidActionOutputFailure());
+                  return async () => {
+                    requireResult(await artifactAction({ actionId: ARTIFACT_DELETE_ACTION_ID_V1, context: ctx,
+                      input: { artifactId, expectedRevision: receipt.revision }, admittedDeleteKind: PROMPT_DOC_ARTIFACT_KIND_V2 }));
+                  };
+                },
                 executeRegistry: async (id, input) => completeActionResult(await deps.registryActionExecute!({ actionId: id, input, context: ctx })),
                 getWorkflowDefinition: async ({ definitionId, signal }) => WorkflowDefinitionGetResultV1Schema.parse(requireResult(
                   workflowAction.readStoredDefinition

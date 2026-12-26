@@ -5,6 +5,7 @@ import { buildStoreWorkflowCopyMetadataV1, materializeRegistryWorkflowV1 } from 
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../../registries/registryActionsV1.js';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../../registries/registryActionIdsV1.js';
 import type { RegistryItemPointerV1 } from '../../registries/registryContentRefV1.js';
+import type { RegistryWorkflowPublicationV1 } from '../../registries/registryWorkflowPublicationV1.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { assertRevisionMatches } from './workflowDefinitions.js';
 import type { WorkflowDefinitionCreateRequestV1, WorkflowDefinitionCreateResultV1, WorkflowDefinitionUpdateRequestV1, WorkflowDefinitionUpdateResultV1, WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
@@ -17,7 +18,11 @@ import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { normalizeActionExecutorThrownError } from './normalizeActionExecutorThrownError.js';
 import type { ActionExecuteResult } from './types.js';
 
+type StorePromptMember = NonNullable<RegistryWorkflowPublicationV1['prompts']>[number];
+type CreateStorePrompt = (prompt: StorePromptMember, artifactId: string) => Promise<() => Promise<void>>;
+
 export type WorkflowStorePorts = Readonly<{
+  createPrompt: CreateStorePrompt;
   executeRegistry: (actionId: typeof REGISTRY_ITEMS_READ_ACTION_ID_V1 | typeof REGISTRY_UPDATES_CHECK_ACTION_ID_V1, input: unknown) => Promise<ActionExecuteResult>;
   getWorkflowDefinition: (input: { definitionId: string; signal?: AbortSignal }) => Promise<WorkflowDefinitionGetResultV1>;
   createWorkflowDefinition: (input: Omit<WorkflowDefinitionCreateRequestV1, 'definition'> & { definition: WorkflowDefinitionV1; signal?: AbortSignal }) => Promise<WorkflowDefinitionCreateResultV1>;
@@ -36,14 +41,16 @@ type StoreCopyWorkflowUpdateResult =
 async function withStoreWorkflowCopyCleanup<T>(ports: WorkflowStorePorts, copy: (
   createMember: WorkflowStorePorts['createWorkflowDefinition'],
   writeRoot: <R>(write: () => Promise<R>) => Promise<R>,
+  createPrompt: (prompt: StorePromptMember, artifactId: string) => Promise<void>,
 ) => Promise<T>): Promise<T> {
-  const pendingCreates: Promise<WorkflowDefinitionCreateResultV1>[] = [];
-  const createdIds: string[] = [];
+  const pendingCreates: Promise<unknown>[] = [];
+  const created: { subject: { definitionId: string } | { artifactId: string }; remove: () => Promise<void> }[] = [];
   let rootWriteStarted = false;
   try {
     return await copy(input => {
       const pending = ports.createWorkflowDefinition(input).then(receipt => {
-        createdIds.push(receipt.definitionId);
+        const subject = { definitionId: receipt.definitionId };
+        created.push({ subject, remove: () => ports.deleteWorkflowDefinition(subject) });
         return receipt;
       });
       pendingCreates.push(pending);
@@ -51,6 +58,12 @@ async function withStoreWorkflowCopyCleanup<T>(ports: WorkflowStorePorts, copy: 
     }, async write => {
       rootWriteStarted = true;
       return write();
+    }, (prompt, artifactId) => {
+      const pending = ports.createPrompt(prompt, artifactId).then(remove => {
+        created.push({ subject: { artifactId }, remove });
+      });
+      pendingCreates.push(pending);
+      return pending;
     });
   } catch (error) {
     // Promise.all can reject while another member is still being written.
@@ -60,12 +73,12 @@ async function withStoreWorkflowCopyCleanup<T>(ports: WorkflowStorePorts, copy: 
     // Transport conflicts may follow a retried, committed write. Only the owner's
     // explicit pre-effect refusal proves that no root can reference these members.
     if (rootWriteStarted && failure?.effectAttempted !== false) throw error;
-    const cleanupFailures: { definitionId: string; errorCode: string }[] = [];
-    for (const definitionId of createdIds) {
+    const cleanupFailures: ((typeof created)[number]['subject'] & { errorCode: string })[] = [];
+    for (const { subject, remove } of created) {
       try {
-        await ports.deleteWorkflowDefinition({ definitionId });
+        await remove();
       } catch (cleanupError) {
-        cleanupFailures.push({ definitionId, errorCode: readActionFailureEnvelope(cleanupError)?.errorCode ?? 'action_failed' });
+        cleanupFailures.push({ ...subject, errorCode: readActionFailureEnvelope(cleanupError)?.errorCode ?? 'action_failed' });
       }
     }
     if (cleanupFailures.length) {
@@ -303,13 +316,15 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
   const read = await readStoreCopyWorkflowPublication({ ...input, source: nextSource });
   const publication = read.publication;
   const idsByMember = new Map((publication.members ?? []).map(member => [member.key, input.ports.newId()]));
-  const bundle = materializeRegistryWorkflowV1(publication, idsByMember);
+  const idsByPrompt = new Map(publication.prompts?.map(prompt => [prompt.key, input.ports.newId()]));
+  const bundle = materializeRegistryWorkflowV1(publication, idsByMember, idsByPrompt);
   if (!bundle) throw new Error('invalid_payload');
   const definition = keepRecipientAgent(bundle.definition, saved.definition);
 
-  return withStoreWorkflowCopyCleanup(input.ports, async (createMember, writeRoot) => {
-    await Promise.all(
-      bundle.members.map(member =>
+  return withStoreWorkflowCopyCleanup(input.ports, async (createMember, writeRoot, createPrompt) => {
+    await Promise.all([
+      ...(publication.prompts ?? []).map(prompt => createPrompt(prompt, idsByPrompt.get(prompt.key)!)),
+      ...bundle.members.map(member =>
         createMember({
           definitionId: idsByMember.get(member.key)!,
           definition: member.definition,
@@ -323,7 +338,7 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
           ...(input.signal ? { signal: input.signal } : {}),
         }),
       ),
-    );
+    ]);
 
     const receipt = await writeRoot(() => input.ports.updateWorkflowDefinition({
       definitionId: input.definitionId,
@@ -357,10 +372,11 @@ export async function adoptStoreWorkflow(
     throw createActionExecuteFailureError({ ok: false, errorCode: 'listing_unavailable', error: 'The pinned Store Workflow is unavailable.' });
   }
   const idsByMember = new Map((publication.members ?? []).map(member => [member.key, ports.newId()]));
-  const bundle = materializeRegistryWorkflowV1(publication, idsByMember);
+  const idsByPrompt = new Map(publication.prompts?.map(prompt => [prompt.key, ports.newId()]));
+  const bundle = materializeRegistryWorkflowV1(publication, idsByMember, idsByPrompt);
   if (!bundle) throw new Error('invalid_payload');
 
-  return withStoreWorkflowCopyCleanup(ports, async (createMember, writeRoot) => {
+  return withStoreWorkflowCopyCleanup(ports, async (createMember, writeRoot, createPrompt) => {
     const save = (create: WorkflowStorePorts['createWorkflowDefinition'], definitionId: string, title: string, published: WorkflowDefinitionV1, memberKey?: string, definition = published) =>
       create({
         definitionId, definition, intendedTriggers: [],
@@ -370,9 +386,10 @@ export async function adoptStoreWorkflow(
         },
       });
 
-    await Promise.all(
-      bundle.members.map(member => save(createMember, idsByMember.get(member.key)!, member.title, member.definition, member.key)),
-    );
+    await Promise.all([
+      ...(publication.prompts ?? []).map(prompt => createPrompt(prompt, idsByPrompt.get(prompt.key)!)),
+      ...bundle.members.map(member => save(createMember, idsByMember.get(member.key)!, member.title, member.definition, member.key)),
+    ]);
     const { definitionId } = await writeRoot(() => save(ports.createWorkflowDefinition, ports.newId(), item.summary.title, bundle.definition,
       undefined, previous && keepRecipientAgent(bundle.definition, previous)));
     return definitionId;

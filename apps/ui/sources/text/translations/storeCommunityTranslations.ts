@@ -59,6 +59,7 @@ export type StoreCommunityTranslation = Readonly<{
     previewTitle: string;
     previewHint: string;
     contentTitle: string;
+    alsoPublished: (params: Readonly<{ titles: string }>) => string;
     contentHint: string;
     visibility: string;
     visibilityValue: string;
@@ -242,6 +243,7 @@ const en: StoreCommunityTranslation = {
     previewTitle: 'Preview',
     previewHint: 'How it appears in the Store',
     contentTitle: 'What gets published',
+    alsoPublished: ({ titles }) => `Also published: ${titles}`,
     contentHint: 'The exact copy people will open.',
     visibility: 'Visibility',
     visibilityValue: 'Public · not encrypted',
@@ -426,6 +428,7 @@ const ca: StoreCommunityTranslation = {
     previewTitle: 'Previsualització',
     previewHint: 'Com es veu a la Store',
     contentTitle: 'Què es publica',
+    alsoPublished: ({ titles }) => `També es publica: ${titles}`,
     contentHint: 'La còpia exacta que obrirà la gent.',
     visibility: 'Visibilitat',
     visibilityValue: 'Públic · sense xifrar',
@@ -609,6 +612,7 @@ const de: StoreCommunityTranslation = {
     previewTitle: 'Vorschau',
     previewHint: 'So erscheint es im Store',
     contentTitle: 'Was veröffentlicht wird',
+    alsoPublished: ({ titles }) => `Wird ebenfalls veröffentlicht: ${titles}`,
     contentHint: 'Die genaue Kopie, die andere öffnen.',
     visibility: 'Sichtbarkeit',
     visibilityValue: 'Öffentlich · nicht verschlüsselt',
@@ -792,6 +796,7 @@ const es: StoreCommunityTranslation = {
     previewTitle: 'Vista previa',
     previewHint: 'Cómo se ve en la Store',
     contentTitle: 'Qué se publica',
+    alsoPublished: ({ titles }) => `También se publica: ${titles}`,
     contentHint: 'La copia exacta que abrirá la gente.',
     visibility: 'Visibilidad',
     visibilityValue: 'Pública · sin cifrar',
@@ -975,6 +980,7 @@ const fr: StoreCommunityTranslation = {
     previewTitle: 'Aperçu',
     previewHint: 'Tel qu’il apparaît dans le Store',
     contentTitle: 'Ce qui est publié',
+    alsoPublished: ({ titles }) => `Tu publies aussi : ${titles}`,
     contentHint: 'La copie exacte que les gens ouvriront.',
     visibility: 'Visibilité',
     visibilityValue: 'Public · non chiffré',
@@ -1158,6 +1164,7 @@ const it: StoreCommunityTranslation = {
     previewTitle: 'Anteprima',
     previewHint: 'Come appare nello Store',
     contentTitle: 'Cosa viene pubblicato',
+    alsoPublished: ({ titles }) => `Anche questi contenuti saranno pubblicati: ${titles}`,
     contentHint: 'La copia esatta che le persone apriranno.',
     visibility: 'Visibilità',
     visibilityValue: 'Pubblico · non cifrato',
@@ -1341,6 +1348,7 @@ const ja: StoreCommunityTranslation = {
     previewTitle: 'プレビュー',
     previewHint: 'Store での見え方',
     contentTitle: '公開される内容',
+    alsoPublished: ({ titles }) => `一緒に公開されるもの：${titles}`,
     contentHint: 'ほかの人が開くそのままのコピーです。',
     visibility: '公開範囲',
     visibilityValue: '公開 · 暗号化なし',
@@ -1524,6 +1532,7 @@ const pl: StoreCommunityTranslation = {
     previewTitle: 'Podgląd',
     previewHint: 'Tak wygląda w Store',
     contentTitle: 'Co zostanie opublikowane',
+    alsoPublished: ({ titles }) => `Opublikujemy też: ${titles}`,
     contentHint: 'Dokładna kopia, którą otworzą inni.',
     visibility: 'Widoczność',
     visibilityValue: 'Publiczne · bez szyfrowania',
@@ -1735,6 +1744,7 @@ const pt: StoreCommunityTranslation = {
     previewTitle: 'Pré-visualização',
     previewHint: 'Como aparece na Store',
     contentTitle: 'O que é publicado',
+    alsoPublished: ({ titles }) => `Também vai ser publicado: ${titles}`,
     contentHint: 'A cópia exata que as pessoas vão abrir.',
     visibility: 'Visibilidade',
     visibilityValue: 'Pública · sem criptografia',
@@ -1918,6 +1928,7 @@ const ru: StoreCommunityTranslation = {
     previewTitle: 'Предпросмотр',
     previewHint: 'Как это выглядит в Store',
     contentTitle: 'Что будет опубликовано',
+    alsoPublished: ({ titles }) => `Также публикуется: ${titles}`,
     contentHint: 'Точная копия, которую откроют люди.',
     visibility: 'Видимость',
     visibilityValue: 'Публично · без шифрования',
@@ -2121,6 +2132,7 @@ const zhHans: StoreCommunityTranslation = {
     previewTitle: '预览',
     previewHint: '在 Store 中的显示效果',
     contentTitle: '发布的内容',
+    alsoPublished: ({ titles }) => `一并发布：${titles}`,
     contentHint: '别人将打开的完整副本。',
     visibility: '可见性',
     visibilityValue: '公开 · 未加密',
@@ -2294,6 +2306,7 @@ const zhHant: StoreCommunityTranslation = {
     previewTitle: '預覽',
     previewHint: '在 Store 中的顯示效果',
     contentTitle: '發布的內容',
+    alsoPublished: ({ titles }) => `一併發布：${titles}`,
     contentHint: '別人將開啟的完整副本。',
     visibility: '可見性',
     visibilityValue: '公開 · 未加密',

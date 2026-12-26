@@ -45,6 +45,7 @@ import { StoreItemMark } from '../catalog/StoreItemMark';
 import { StorePublishedListingActions, usePublishedListingTarget } from '../community/StorePublishedListingActions';
 import { StorePayloadPreview } from '../catalog/StorePayloadPreviewView';
 import { isStoreArtifactPayload, isStoreExactDocumentPayload } from '../catalog/storePayloadPreview';
+import { joinList } from '@/utils/text/joinList';
 import { storeKindWord } from '../catalog/storeKindCopy';
 import { StoreFrozenDesignGalleryCapture, type StoreFrozenDesignGalleryCaptureProps, type StoreFrozenDesignGalleryFailure } from './StoreFrozenDesignGalleryCapture';
 import { StoreListingGalleryField } from './StoreListingGalleryField';
@@ -376,6 +377,9 @@ export function StorePublishSheet(
   }} />;
 
   const { payload } = publication;
+  const companionTitles = payload.kind === 'workflow' && 'format' in payload
+    ? [...(payload.prompts ?? []).map(prompt => prompt.title), ...(payload.members ?? []).map(member => member.title)]
+    : [];
   const { crew } = publication;
   const crewCopy = crew?.copy;
   const crewNeeds = crew ? <ListPresentationProvider value="page" pageInsets="contained">
@@ -609,6 +613,9 @@ export function StorePublishSheet(
           </View>
           {/* The card fills its parent; here it keeps its own height instead of the column's. */}
           <View>{preview}</View>
+          {companionTitles.length > 0 ? <Text variant="meta" style={styles.quiet} testID="store.publish.also-published">
+            {t('capabilities.store.community.publish.alsoPublished', { titles: joinList(companionTitles) })}
+          </Text> : null}
           <HappierMetadata theme={pluginTheme} entries={facts} />
           {crewCopy ? <View testID="store.publish.included" style={styles.section}>
             <Text variant="label" emphasis="semiBold">{t('crews.included')}</Text>

@@ -1,4 +1,4 @@
-import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { PROMPT_DOC_ARTIFACT_KIND_V2, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readCrewArtifactV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { projectPortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import { readCrewPublicationSources } from './readCrewPublicationSources';
@@ -10,9 +10,10 @@ import {
   readBotTemplateArtifactV1,
   type BotTemplateArtifactV1,
 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { encodeBase64 } from '@/encryption/base64';
 import { decodeRegistryAssetPackBodyV1, freezeRegistryWorkflowV1, freezeStoreWorkflowAutomationV1,
-  isWave2CommunityArtifactKindV1, StorePublishedAsV1Schema, type StorePublishedAsV1, type StoreWorkflowAutomationV1 } from '@happier-dev/protocol/registries';
+  isWave2CommunityArtifactKindV1, readStoreWorkflowPromptCandidatesV1, StorePublishedAsV1Schema, type StorePublishedAsV1, type StoreWorkflowAutomationV1 } from '@happier-dev/protocol/registries';
 import { parseThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { retargetWorkflowDefinitionArtifactHeaderV1, WorkflowDefinitionArtifactBodyV1ReadSchema,
   WorkflowDefinitionArtifactHeaderV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -40,11 +41,13 @@ async function freezeWorkflow(account: LazyActionAccountContext, artifact: Decry
   const root = readOwnedWorkflow(artifact);
   if (!root) return null;
   const members: { sourceRef: string; key: string; title: string; definition: WorkflowDefinitionV1 }[] = [];
+  const promptCandidates = new Set<string>();
   const automations: StoreWorkflowAutomationV1[] = [];
   const visited = new Map<string, 'visiting' | 'included'>();
 
   async function visit(artifactId: string, workflow: NonNullable<ReturnType<typeof readOwnedWorkflow>>, memberKey?: string) {
     visited.set(artifactId, 'visiting');
+    for (const id of readStoreWorkflowPromptCandidatesV1(workflow.definition)) promptCandidates.add(id);
     for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(workflow.definition))) {
       if (block.kind !== 'workflow') continue;
       const ref = parseWorkflowDefinitionRefV1(block.workflowRef);
@@ -74,7 +77,16 @@ async function freezeWorkflow(account: LazyActionAccountContext, artifact: Decry
   }
 
   if (!await visit(artifact.id, root)) return null;
-  return freezeRegistryWorkflowV1({ version, definition: root.definition, members, automations });
+  const prompts = [];
+  for (const sourceRef of promptCandidates) {
+    const prompt = await account.readArtifact(sourceRef, { fresh: true, ownerOnly: true, signal });
+    if (prompt?.access !== 'owner' || prompt.rawHeader?.kind !== PROMPT_DOC_ARTIFACT_KIND_V2 || typeof prompt.body !== 'string') continue;
+    const { title } = PromptDocArtifactHeaderV1Schema.parse(prompt.rawHeader);
+    const { markdown } = PromptDocBodyV1Schema.parse(JSON.parse(prompt.body));
+    const key = `00000000-0000-8000-8001-${prompts.length.toString(16).padStart(12, '0')}`;
+    prompts.push({ sourceRef, key, title, markdown });
+  }
+  return freezeRegistryWorkflowV1({ version, definition: root.definition, members, prompts, automations });
 }
 
 function readArtifactPublishedAs(header: Readonly<Record<string, unknown>>): StorePublishedAsV1 | undefined {

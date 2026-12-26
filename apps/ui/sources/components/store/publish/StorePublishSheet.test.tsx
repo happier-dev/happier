@@ -387,10 +387,53 @@ describe('Publish to Store', () => {
     try {
       await vi.waitFor(() => expect(screen.findByTestId('store.payload.exact')).not.toBeNull());
       expect(screen.getTextContent()).not.toContain('Ping ops@acme.test');
+      expect(screen.findByTestId('store.publish.also-published')).toBeNull();
       await screen.pressByTestIdAsync('store.payload.exact');
       expect(screen.findByTestId('store.payload.exact.text')).not.toBeNull();
       expect(screen.getTextContent()).toContain('Ping ops@acme.test before shipping');
       expect(screen.getTextContent()).toContain('Morning timer');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('names the Prompt documents and member Workflows that go along before Publish', async () => {
+    const { buildMentionRefForKindV1, MENTION_KIND_V1 } = await import('@happier-dev/protocol/runtime/input/mentionRefV1');
+    const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
+    const guides = [
+      { sourceRef: '3f4455fb-7fb7-43dd-aa25-c79b9f1f065f', key: '17fb82ed-345c-461a-a587-86538a696789',
+        title: 'Review guide', markdown: 'Read the contribution guide.' },
+      { sourceRef: '511d99de-548e-44be-96bc-1a9d2afd3101', key: '6a77abc5-228b-44c3-921b-641d021c3df1',
+        title: 'Release checklist', markdown: 'Check the release number.' },
+    ];
+    const references = guides.map(({ sourceRef, title }) => {
+      const kind = MENTION_KIND_V1.artifact;
+      const ref = buildMentionRefForKindV1(kind, sourceRef);
+      return { kind, ref, token: formatInlineReferenceTokenV1({ label: title, ref }), label: title };
+    });
+    const memberRef = '2a14018c-10cc-4bc6-8cec-cf5f7c25e831';
+    const payload = freezeRegistryWorkflowV1({
+      version: '1',
+      definition: { version: 1, inputs: [], defaults: {},
+        blocks: [{ kind: 'workflow', id: 'release-review', workflowRef: memberRef, input: {} }] },
+      members: [{ sourceRef: memberRef, key: '2e6b5368-15d2-48bc-b2f4-bee5f67bd03f', title: 'Release review',
+        definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'review',
+          document: { text: references.map(row => row.token).join(' '), references, attachments: [] } }] } }],
+      prompts: guides,
+    });
+    if (!payload) throw new Error('Expected the frozen bundle');
+    served = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }], route: () => undefined });
+    showStorePublishSheet({ scope: { serverId: served.homes.home!.id, accountId }, name: 'Release flow',
+      publication: { registryKind: 'workflow', payload } });
+    const screen = await renderScreen(<ModalProvider />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.content')).not.toBeNull());
+      expect(screen.findByTestId('store.payload.exact.text')).toBeNull();
+      const line = screen.findByTestId('store.publish.also-published');
+      expect(line).not.toBeNull();
+      for (const title of ['Review guide', 'Release checklist', 'Release review']) {
+        expect(line?.props.children).toContain(title);
+      }
     } finally {
       await screen.unmount();
     }

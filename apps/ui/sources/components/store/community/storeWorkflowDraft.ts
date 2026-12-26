@@ -14,10 +14,10 @@ export function storeWorkflowNeedsChoices(payload: RegistryItemV1['payload']): b
   return definitions.some(definition => !validateWorkflowDefinition(definition).valid);
 }
 
-/** The unsaved copy, or `null` when it holds further Workflows, which have no place in one draft. */
+/** The unsaved copy, or `null` when it holds documents that have no place in one draft. */
 export function openStoreWorkflowDraft(item: RegistryItemV1, source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime) {
   const { payload } = item;
-  if (payload.kind !== 'workflow' || !('format' in payload) || payload.members?.length) return null;
+  if (payload.kind !== 'workflow' || !('format' in payload) || payload.members?.length || payload.prompts?.length) return null;
   const copy = materializeRegistryWorkflowV1(payload, new Map());
   if (!copy) return null;
   const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: item.summary.title, definition: copy.definition,
