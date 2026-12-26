@@ -49,7 +49,8 @@ import {
 } from './workflowStepOccurrence';
 
 type InputMode = 'schema' | 'values';
-const ALL_GROUPS = 'all';
+const ALL_INPUTS = 'all';
+const producerFilterId = (blockId: string): string => `step:${blockId}`;
 
 function readLoopRepetitionInput(draft: WorkflowEditorDraft, blockId: string): Readonly<{
   kind: 'items' | 'count';
@@ -208,7 +209,7 @@ export function WorkflowStepIoInputPane(
     [optionsDraft, draft, draftOptions, props.blockId, props.valueContext, props.runDefinition, props.runDetail?.triggerEventValues],
   );
   const [query, setQuery] = React.useState('');
-  const [group, setGroup] = React.useState<string>(ALL_GROUPS);
+  const [filterId, setFilterId] = React.useState(ALL_INPUTS);
   const [folded, setFolded] = React.useState<ReadonlySet<string>>(
     () => new Set([t('workflows.workspace.title')]),
   );
@@ -221,11 +222,29 @@ export function WorkflowStepIoInputPane(
     () => [...new Set(options.map((option) => option.group))],
     [options],
   );
-  const activeGroup =
-    group === ALL_GROUPS || groups.includes(group) ? group : ALL_GROUPS;
-  const scopedOptions = React.useMemo(() => activeGroup === ALL_GROUPS
-    ? options
-    : options.filter(option => option.group === activeGroup), [activeGroup, options]);
+  const filters = React.useMemo(() => {
+    const producers = new Map<string, Readonly<{ title: string; id: string; testIdSuffix: string }>>();
+    for (const option of options) {
+      if (option.reference.kind !== 'result' || option.unavailableReason !== undefined) continue;
+      const { blockId, scope } = option.reference.producer;
+      const id = producerFilterId(blockId);
+      if (scope.kind === 'previous_iteration' && producers.has(id)) continue;
+      producers.set(id, { id, title: option.category, testIdSuffix: id });
+    }
+    return [
+      { id: ALL_INPUTS, title: t('workflows.run.stepIo.allSteps'), testIdSuffix: 'all' },
+      ...groups.map((title, index) => ({ id: `group:${title}`, title, testIdSuffix: String(index) })),
+      ...producers.values(),
+    ];
+  }, [groups, options]);
+  const activeFilter = filters.find(filter => filter.id === filterId) ?? filters[0]!;
+  const scopedOptions = React.useMemo(() => {
+    if (activeFilter.id === ALL_INPUTS) return options;
+    return options.filter(option =>
+      `group:${option.group}` === activeFilter.id
+      || (option.reference.kind === 'result' && option.unavailableReason === undefined
+        && producerFilterId(option.reference.producer.blockId) === activeFilter.id));
+  }, [activeFilter.id, options]);
   const { pins } = props;
   const runDetail = props.runDetail ?? null;
   const search = query.trim().toLocaleLowerCase();
@@ -312,30 +331,25 @@ export function WorkflowStepIoInputPane(
           placeholder={t('workflows.run.stepIo.search')}
           testID={`${testIDPrefix}-input-search`}
         />
-        {groups.length > 1 ? (
+        {filters.length > 2 ? (
           <View style={styles.filter}>
             <DropdownMenu
               testID={`${testIDPrefix}-input-filter`}
               open={filterOpen}
               onOpenChange={setFilterOpen}
-              selectedId={activeGroup}
+              selectedId={activeFilter.id}
               matchTriggerWidth={false}
-              items={[ALL_GROUPS, ...groups].map((id) => ({
+              items={filters.map(({ id, title, testIdSuffix }) => ({
                 id,
-                title:
-                  id === ALL_GROUPS ? t('workflows.run.stepIo.allSteps') : id,
-                checked: id === activeGroup,
-                testID: `${testIDPrefix}-input-filter-${id === ALL_GROUPS ? 'all' : groups.indexOf(id)}`,
+                title,
+                checked: id === activeFilter.id,
+                testID: `${testIDPrefix}-input-filter-${testIdSuffix}`,
               }))}
               trigger={({ toggle }) => (
                 <SessionAuthoringFieldSelectTrigger
                   anchorRef={filterAnchorRef}
                   title={t('workflows.run.stepIo.allSteps')}
-                  label={
-                    activeGroup === ALL_GROUPS
-                      ? t('workflows.run.stepIo.allSteps')
-                      : activeGroup
-                  }
+                  label={activeFilter.title}
                   open={filterOpen}
                   onPress={toggle}
                   testID={`${testIDPrefix}-input-filter-trigger`}
@@ -343,7 +357,7 @@ export function WorkflowStepIoInputPane(
               )}
               onSelect={(id) => {
                 setFilterOpen(false);
-                setGroup(id);
+                setFilterId(id);
               }}
             />
           </View>

@@ -461,7 +461,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
             {
               kind: 'step',
               id: 'producer',
-              name: 'Producer',
+              name: 'Read files',
               document: { text: 'Produce', references: [], attachments: [] },
               input: [],
               result: { kind: 'text' },
@@ -469,7 +469,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
             {
               kind: 'step',
               id: 'consumer',
-              name: 'Consumer',
+              name: 'Read files',
               document: { text: 'Consume', references: [], attachments: [] },
               input: [],
               result: { kind: 'text' },
@@ -541,7 +541,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
           resultContract: { kind: 'json', schema: { type: 'object', properties: {
             checked: { type: 'string', title: 'Checks recorded on this run' },
           } } },
-        } : {}),
+        } : item === 0 ? { result: 'Consumer output 0' } : {}),
       });
       const seal = (index: typeof producerIndex, progress: typeof producerProgress) =>
         serializeWorkflowStoredContentEnvelopeV1(
@@ -696,7 +696,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       // Schema mode must not eagerly open producer bodies.
       expect(progressRequests()).toEqual([]);
 
-      const selectInputGroup = async (group: '0' | 'all') => {
+      const selectInputGroup = async (group: '0' | 'all' | 'step:producer' | 'step:consumer') => {
         await screen.pressByTestIdAsync('editor-step-io-input-filter-trigger');
         await flushHookEffects({ frames: 1 });
         await act(async () => { reportPopoverContentLayout(screen, { width: 260, height: 240 }); });
@@ -747,6 +747,18 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
         items[0]!.producerIndex.id,
         items[1]!.producerIndex.id,
       ].sort());
+
+
+      expect(screen.getTextContent()).toContain('Consumer output 0');
+      await selectInputGroup('step:consumer');
+      expect(screen.getTextContent()).toContain('Consumer output 0');
+      expect(screen.getTextContent()).not.toContain('Producer output 1');
+      await selectInputGroup('step:producer');
+      expect(screen.getTextContent()).toContain('Producer output 1');
+      expect(screen.getTextContent()).not.toContain('Consumer output 0');
+      await screen.pressByTestIdAsync('editor-step-io-input-mode:schema');
+      expect(screen.getTextContent()).toContain('1 · Read files');
+      expect(screen.getTextContent()).not.toContain('2 · Read files');
 
       // The exact recorded Output uses the contract opened with the invocation.
       await screen.pressByTestIdAsync('editor-step-io-tabs:output');
