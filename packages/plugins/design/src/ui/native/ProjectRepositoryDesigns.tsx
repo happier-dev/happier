@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useReducer, useState } from 'react';
 import { Badge, EmptyState, ErrorState, Icon, Item, ItemGroup, List, LoadingState, usePluginSurfaceActivity, useProjectRepositoryCatalogChanges } from '@happier-dev/plugin-ui';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import type { z } from 'zod/v4';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import { DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DesignRepoListResultSchema, type DesignRepoRef } from '../../actions/designRepoContracts.js';
+import { DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DesignRepoListResultSchema, type DesignRepoListResult, type DesignRepoRef } from '../../actions/designRepoContracts.js';
 import { designActionFailureWords, failureText, readableDesignMessage } from '../designMessages.js';
 import type { DesignStudioProject } from '../designStudioRoutes.js';
 import { say } from '../designText.js';
 
-type RepoWork = z.infer<typeof DesignRepoListResultSchema>['works'][number];
+type RepoWork = DesignRepoListResult['works'][number];
 type Catalog = Readonly<{ rows: readonly RepoWork[]; error?: string | null }>;
 const EMPTY: readonly RepoWork[] = [];
 const repoWorkKey = (work: RepoWork) => work.ref.path;
@@ -18,7 +17,9 @@ function retainRows(previous: readonly RepoWork[], next: readonly RepoWork[]): r
   const byPath = new Map(previous.map((work) => [work.ref.path, work]));
   const rows = next.map((work) => {
     const prior = byPath.get(work.ref.path);
-    return prior && prior.title === work.title ? prior : work;
+    const same = 'title' in work ? prior && 'title' in prior && prior.title === work.title
+      : prior && 'errorCode' in prior && prior.errorCode === work.errorCode;
+    return same ? prior : work;
   });
   return rows.length === previous.length && rows.every((row, index) => row === previous[index]) ? previous : rows;
 }
@@ -63,7 +64,10 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
     return () => controller.abort();
   }, [active, attempt, hostApi, machineId, workspaceId]);
 
-  const renderWork = useCallback((work: RepoWork) => (
+  const renderWork = useCallback((work: RepoWork) => 'errorCode' in work ? (
+    <Item title={say('plugins.design.failure.design_repo_file_invalid', 'This design file in the repository can’t be read.')}
+      subtitle={work.ref.path} identifier="subtitle" />
+  ) : (
     <Item title={work.title} subtitle={work.ref.path} identifier="subtitle"
       icon={<Icon name="edit" size="small" />} showChevron onPress={() => onOpen(work.ref)}>
       <Badge tone="neutral">{say('plugins.design.ui.inRepo', 'In repo')}</Badge>

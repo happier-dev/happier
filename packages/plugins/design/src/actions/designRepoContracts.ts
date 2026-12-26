@@ -275,4 +275,8 @@ export const DesignRepoFrameEditResultSchema = DesignRepoSaveResultSchema.extend
     }) }).optional(),
 });
 
-export const DesignRepoListResultSchema = z.strictObject({ works: z.array(z.strictObject(repoWorkSummary)) });
+export const DesignRepoListResultSchema = z.strictObject({ works: z.array(z.union([
+    z.strictObject(repoWorkSummary),
+    z.strictObject({ ref: DesignRepoRefSchema, errorCode: z.literal('design_repo_file_invalid') }),
+])) });
+export type DesignRepoListResult = z.output<typeof DesignRepoListResultSchema>;

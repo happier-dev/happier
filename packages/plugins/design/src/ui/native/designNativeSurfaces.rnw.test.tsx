@@ -1843,7 +1843,8 @@ describe('Project Design tab (native)', () => {
       kind: 'repo', workspaceId: 'checkout', machineId: 'machine', path: '.happier/designs/launch/work.json',
     };
     let change: (() => void) | undefined;
-    let title = 'Launch checkout';
+    let unreadable = true;
+    const second = { ...ref, path: '.happier/designs/review/work.json' };
     const presentationHost = {
       renderMarkdown: () => null,
       renderCodeBlock: () => null,
@@ -1859,7 +1860,8 @@ describe('Project Design tab (native)', () => {
         {renderProject(context)}
       </PluginUiHostPresentationScope>
     ), respond({
-      [DESIGN_ACTION_IDS.listRepo]: () => ({ works: [{ ref, title }] }),
+      [DESIGN_ACTION_IDS.listRepo]: () => ({ works: [{ ref, title: 'Launch checkout' },
+        unreadable ? { ref: second, errorCode: 'design_repo_file_invalid' } : { ref: second, title: 'Launch review' }] }),
     }), { target });
 
     expect(view.text()).toContain('Account Works');
@@ -1869,6 +1871,8 @@ describe('Project Design tab (native)', () => {
     expect(repoRow?.querySelector('[data-glyph="edit"]')).toBeTruthy();
     expect(repoRow?.textContent).toContain(ref.path);
     expect(repoRow?.textContent).toContain('In repo');
+    expect(view.text()).toContain(second.path);
+    expect(view.text()).toMatch(/design file in the repository can.t be read/i);
     expect(view.text().indexOf('In repository')).toBeLessThan(view.text().indexOf('Account Works'));
     await view.pressStarting('Launch checkout');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.listRepo)).toEqual([
@@ -1881,11 +1885,12 @@ describe('Project Design tab (native)', () => {
 
     const accountReads = view.calls.filter((call) => call.id === 'artifact.list');
     expect(change).toBeTypeOf('function');
-    title = 'Launch review';
+    unreadable = false;
     await act(async () => change?.());
     await view.settle();
     expect(view.text()).toContain('Launch review');
-    expect(view.text()).not.toContain('Launch checkout');
+    expect(view.text()).not.toMatch(/design file in the repository can.t be read/i);
+    expect(view.text()).toContain('Launch checkout');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.listRepo)).toHaveLength(2);
     expect(view.calls.filter((call) => call.id === 'artifact.list')).toEqual(accountReads);
   });

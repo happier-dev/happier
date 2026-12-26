@@ -865,7 +865,7 @@ it('stages independent frame and asset writes concurrently before the atomic man
     expect(maxConcurrent).toBe(7);
 });
 
-it('routes public listRepo through the real repoList daemon handler for empty and populated checkouts', async () => {
+it('lists valid and unreadable repository Works together through the public Action', async () => {
     const io = await checkout();
     const address = { workspaceId: ref.workspaceId, machineId: ref.machineId };
     let kit!: Awaited<ReturnType<typeof createPluginTestkit>>;
@@ -894,9 +894,15 @@ it('routes public listRepo through the real repoList daemon handler for empty an
         expect(Object.keys(empty as Record<string, unknown>)).toEqual(['works']);
 
         await copyDesignWorkToRepo(io.port, { ref, title: 'Catalog hero', work, media: { assets: [image] } });
+        const invalidRef = { ...ref, path: ref.path.replace('/launch/', '/unreadable/') };
+        await copyDesignWorkToRepo(io.port, { ref: invalidRef, title: 'Unreadable', work, media: { assets: [image] } });
+        const invalidManifest = join(root, invalidRef.path);
+        await writeFile(invalidManifest, JSON.stringify({
+            ...JSON.parse(await readFile(invalidManifest, 'utf8')), unexpected: true,
+        }));
         const populated = await kit.invokeAction(DESIGN_ACTION_IDS.listRepo, address, { surface: 'cli' });
-        expect(DesignRepoListResultSchema.parse(populated)).toEqual({
-            works: [{ ref, title: 'Catalog hero' }],
+        expect(populated).toEqual({
+            works: [{ ref, title: 'Catalog hero' }, { ref: invalidRef, errorCode: 'design_repo_file_invalid' }],
         });
         expect(Object.keys(populated as Record<string, unknown>)).toEqual(['works']);
     } finally {

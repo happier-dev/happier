@@ -18,7 +18,7 @@ import { applyDesignFrameOperations, checkAfterEdit } from './designFrameEditing
 import {
     DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoRefSchema,
     type DesignRepoAssetChunkRequest, type DesignRepoAssetChunkResult, type DesignRepoAssetDemand,
-    type DesignRepoFrameEditInputSchema, type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis, type DesignRepoSaveResult,
+    type DesignRepoFrameEditInputSchema, type DesignRepoListResult, type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis, type DesignRepoSaveResult,
 } from './designRepoContracts.js';
 
 type AdmitCheckout = NonNullable<NonNullable<PluginInvocationContext['services']['worktreeEnvironment']>['admitCheckout']>;
@@ -215,7 +215,7 @@ export async function readDesignRepoAssetChunk(
     };
 }
 
-export async function listDesignRepoWorks(checkout: DesignRepoCheckout, address: CheckoutAddress) {
+export async function listDesignRepoWorks(checkout: DesignRepoCheckout, address: CheckoutAddress): Promise<DesignRepoListResult['works']> {
     const dirs = await checkout.listDirectory(DESIGN_REPO_DIRECTORY);
     const refs = (dirs ?? []).flatMap(entry => {
         if (entry.kind !== 'directory') return [];
@@ -226,13 +226,13 @@ export async function listDesignRepoWorks(checkout: DesignRepoCheckout, address:
     }).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     if (!refs.length) return [];
     const manifests = await checkout.readFiles(refs.map(ref => ref.path));
-    return refs.flatMap((ref, index) => {
+    return refs.flatMap((ref, index): DesignRepoListResult['works'] => {
         const bytes = manifests[index];
         if (!bytes) return [];
         try {
             return [{ ref, title: decodeDesignRepoManifest(bytes).value.title }];
         } catch (error) {
-            if (error instanceof PluginError && error.code === 'design_repo_file_invalid') return [];
+            if (error instanceof PluginError && error.code === 'design_repo_file_invalid') return [{ ref, errorCode: error.code }];
             throw error;
         }
     });
