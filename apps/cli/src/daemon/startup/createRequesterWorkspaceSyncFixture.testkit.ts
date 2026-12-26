@@ -112,7 +112,9 @@ import { PROJECT_WORKER_COPY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/
 import { ActionIdSchema, WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS, isWorkspaceSyncRelationshipControlActionId, isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
-import type { ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { projectRequesterActionChoicesV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { prepareRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createDaemonSessionAccountActionAuthorizationPreparer } from './createDaemonSessionAccountActionAuthorizationPreparer';
 
@@ -153,6 +155,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   targetKeyNeedsAccountKey?: boolean;
   workerCleanCopy?: boolean;
   allowRelationshipAction?: boolean;
+  guestAgentPolicy?: 'ask' | 'allow';
   allowRelationshipControls?: boolean;
   isolateInstalledProjectRows?: boolean;
   remoteSeed?: boolean;
@@ -379,11 +382,14 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       'workspace.sync.relationship.terminate': ['cli'], 'workspace.sync.relationship.flush': ['cli'],
     } },
   } : {};
+  const guestAgentSettings: ActionsSettingsV1 = options.guestAgentPolicy === 'allow'
+    ? { v: 1, actions: {}, approvalWaivedSurfaces: { 'workspace.sync.relationship.create': ['agent'] } }
+    : { v: 1, actions: { 'workspace.sync.relationship.create': { approvalRequiredSurfaces: ['agent'] } } };
   const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: options.allowRelationshipAction
     ? { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
       'workspace.sync.relationship.create': ['ui'], ...controlSettings.actionsSettingsV1?.approvalWaivedSurfaces,
     } } }
-    : controlSettings, envelopeKind: accountMode === 'e2ee' ? 'encrypted' : 'plain' });
+    : options.guestAgentPolicy ? { actionsSettingsV1: guestAgentSettings } : controlSettings, envelopeKind: accountMode === 'e2ee' ? 'encrypted' : 'plain' });
   const originalHomePost = vi.mocked(axios.post).getMockImplementation();
   const selectedRoot = role === 'use' && !options.isolationOff ? member.workspaceRoot : installed.directory;
   const sourcePath = join(selectedRoot, 'source-parent-ref');
@@ -462,7 +468,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       accountId: 'member-a', custodianAccountId: sourceCustodianAccountId, serverIdentityId: installed.homeServerIdentityId,
       machineId: installed.machineId, installationId: installed.installation.installationId,
       actionId, accountEncryptionMode: accountMode, admittedMachineRole: role,
-      authentication: { kind: session ? 'terminal' : 'account', tokenEpoch: 0 }, requestId: envelope.requestId,
+      authentication: { kind: session && !options.guestAgentPolicy ? 'terminal' : 'account', tokenEpoch: 0 }, requestId: envelope.requestId,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target,
       // Home signs what an encrypted request says it needs from the computer.
       ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}), ...session } });
@@ -746,7 +752,8 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
               && installationProof !== undefined
               && verifyMachineInstallationProof({ publicKey: installed.installation.publicKey, proof: installationProof,
                 payload: { version: 1, machineId: installed.machineId, installationId: installed.installation.installationId,
-                  accountId: sourceCustodianAccountId, externalActionOrigin: { homeId: installed.homeServerIdentityId,
+                  accountId: options.guestAgentPolicy ? 'member-a' : sourceCustodianAccountId,
+                  externalActionOrigin: { homeId: installed.homeServerIdentityId,
                     actionId: 'workspace.sync.relationship.create', requestId,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), origin: session.sessionActionOrigin } } });
             if (!valid) return { status: 403, data: { error: 'access_denied' } };
@@ -1210,14 +1217,35 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   };
   const askAsSessionAgent = async (request: WorkspaceSyncRelationshipCreateRpcRequestV1) => {
     const { createExecutor, resolveOrigin } = await prepareActionIngress();
-    const sessionCredentials = await installTerminalSignIn();
     const isCurrent = async () => installed.isHomeCurrent();
+    const prepared = options.guestAgentPolicy ? await prepareRequesterSessionBootstrap({
+      ownRequestEvidence: { kind: 'admitted' }, credentials,
+      attribution: { serverId: installed.serverId, accountId: 'member-a', machineId: installed.machineId,
+        installationId: installed.installation.installationId },
+      homeServerIdentityId: installed.homeServerIdentityId, preparedSessionId: agentSessionId, boundSessionId: agentSessionId,
+      boundary: { serverId: installed.serverId, serverHttpBaseUrl: installed.serverHttpBaseUrl, happyHomeDir: configuration.happyHomeDir },
+      verifyMachineAdmissionCurrent: isCurrent,
+      ...(accountMode === 'e2ee' ? { actionChoices: projectRequesterActionChoicesV1(guestAgentSettings, 1) } : {}),
+      machineAdmission: { actorAccountId: 'member-a', custodianAccountId: sourceCustodianAccountId, machineId: installed.machineId,
+        installationId: installed.installation.installationId, role, encryptionMode: sourceResourceMode },
+    }) : null;
+    if (options.guestAgentPolicy && !prepared) throw new Error('Missing guest Session bootstrap');
+    if (prepared) onTestFinished(() => prepared.cleanupOnFailure());
+    const requesterRuntime = prepared ? { bootstrap: prepared.admitted, isCurrent: prepared.admitted.isCurrent,
+      readAccountSettingsSnapshot: () => {
+        const snapshot = prepared.admitted.savedSecretOperationContext.readSnapshot();
+        if (!snapshot) throw new Error('Missing guest Settings');
+        return snapshot;
+      } } : null;
+    const sessionCredentials = prepared?.admitted.credentials ?? await installTerminalSignIn();
     const execute = createDaemonSessionAccountActionExecutor({ machineId: installed.machineId, serverId: installed.serverId,
       serverHttpBaseUrl: installed.serverHttpBaseUrl, token: sessionCredentials.token, credentials: sessionCredentials,
-      readAccountEncryptionMode: async () => accountMode,
-      createExecutor: (getCurrentTurnWorkDepth, isCallerCurrent) => createExecutor(sessionCredentials, getCurrentTurnWorkDepth, isCallerCurrent),
+      readAccountEncryptionMode: async () => accountMode, requesterRuntime, anotherAccountSession: prepared !== null,
+      createExecutor: (workDepth, isCallerCurrent, postAgentDiscussionMessage, knownExecutionPlacement) =>
+        createExecutor(sessionCredentials, workDepth, isCallerCurrent, undefined, requesterRuntime, undefined, undefined,
+          postAgentDiscussionMessage, knownExecutionPlacement),
       prepareExternalActionAuthorization: createDaemonSessionAccountActionAuthorizationPreparer({ credentials: sessionCredentials,
-        requesterRuntime: null, serverHttpBaseUrl: installed.serverHttpBaseUrl, serverId: installed.serverId, machineId: installed.machineId,
+        requesterRuntime, serverHttpBaseUrl: installed.serverHttpBaseUrl, serverId: installed.serverId, machineId: installed.machineId,
         externalActionAccountId: sourceCustodianAccountId, resolveCurrentMachineExecutionOriginContext: resolveOrigin,
         isSessionCallerCurrent: async ({ caller }) => caller.sessionId === agentSessionId,
         isRuntimeCurrent: () => installed.isHomeCurrent(), readTrackedSessionAttribution: () => undefined }),

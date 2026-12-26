@@ -184,6 +184,7 @@ import {
   stopRetainedWorkspaceSyncNativeProcesses,
 } from './workspaceSyncNativeProcessLaunchers';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterWorkspaceSyncRows } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { admitRequesterAccountActionContext, readOriginalRequesterSessionCustodyId } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
 import { PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 
@@ -644,17 +645,33 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   const refreshInstalledProjectRows = (signal?: AbortSignal) => refreshRows({
     credentials: input.credentials, serverId: localProfileId, publication: 'installed', ...(signal ? { signal } : {}),
   });
+  const readRequesterAuthorization = (context?: RpcHandlerContext) =>
+    context?.callerInputAuthorization ?? context?.localActionContext?.externalActionExecutionAuthorization;
+  const readLocalPlainSyncSession = (context?: RpcHandlerContext) => {
+    const authorization = readRequesterAuthorization(context);
+    const admission = context?.machineAdmission;
+    const binding = authorization?.binding;
+    if (!authorization || !binding || !admission || binding.accountEncryptionMode !== 'plain'
+      || !isWorkspaceSyncRelationshipWriteActionId(binding.actionId)
+      || !readOriginalRequesterSessionCustodyId(binding)
+      || binding.machineId !== input.localMachineId || binding.machineId !== admission.machineId
+      || binding.installationId !== admission.installationId || binding.accountId !== admission.actorAccountId) return null;
+    return readRequesterAccountActionTransportContext(authorization);
+  };
   const readRequesterProjectRowsAuthority = (context?: RpcHandlerContext) => {
-    const authorization = context?.callerInputAuthorization;
-    const requester = readRequesterAccountActionContext(authorization);
+    const authorization = readRequesterAuthorization(context);
     const accountId = context?.machineAdmission?.actorAccountId;
-    if (!requester || !accountId) return null;
+    if (!accountId) return null;
+    const ingress = readRequesterAccountActionContext(authorization);
+    // The local Session's sign-in reads the same Project rows as the person's CLI.
+    const requester = ingress ?? readLocalPlainSyncSession(context);
+    if (!requester) return null;
     if (authorization?.binding.accountId !== accountId) {
       throw compositionError('project_requester_authority_unavailable', 'Requester Account admission changed');
     }
     return { credentials: requester.credentials, serverId: semanticServerId,
       sessionCustody: { serverId: semanticServerId, accountId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
-        isCurrent: requester.isCustodyCurrent ?? requester.isCurrent } };
+        isCurrent: ingress?.isCustodyCurrent ?? requester.isCurrent } };
   };
   const refreshPrivateRows = async (capture: WorkspaceSyncPrivateExecution, signal?: AbortSignal, context?: RpcHandlerContext) => {
     // An encrypted guest's device brought these rows; the Account can't be read from here.
@@ -3186,11 +3203,41 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   };
   const createRequesterRelationship = async (request: WorkspaceSyncRelationshipCreateRpcRequestV1,
     context: RpcHandlerContext, signal = context.signal, admittedSnapshot?: ActiveProjectAccountRowsSnapshot | null) => {
-    const requester = readRequesterAccountActionContext(context.callerInputAuthorization);
     const admission = context.machineAdmission;
-    if (!requester?.retainCustody || !admission) {
-      throw compositionError('project_requester_authority_unavailable', 'Requester Sync custody is unavailable');
+    const authorization = readRequesterAuthorization(context);
+    const ingress = readRequesterAccountActionContext(authorization);
+    const session = ingress ? null : readLocalPlainSyncSession(context);
+    // Creating the link transfers custody to SOURCE, whose lifetime is the
+    // installation's, even if the initiating Session ends.
+    const borrowed = session && input.isCurrent ? await admitRequesterAccountActionContext({
+      authorization: session.authorization, credentials: session.credentials,
+      serverId: session.credentials.requesterSessionCredentialScope?.serverId ?? localProfileId,
+      serverIdentityId: session.authorization.binding.serverIdentityId, serverHttpBaseUrl: session.serverHttpBaseUrl, isCurrent: session.isCurrent,
+      isRetainedCustodyCurrent: input.isCurrent, signal,
+    }) : null;
+    const requester = ingress ?? borrowed;
+    try {
+      if (!requester?.retainCustody || !admission || !authorization) {
+        throw compositionError('project_requester_authority_unavailable', 'Requester Sync custody is unavailable');
+      }
+      return await createRelationshipWithCustody(requester, requester.retainCustody, admission, request,
+        { ...context, callerInputAuthorization: authorization }, signal, admittedSnapshot);
+    } finally {
+      if (borrowed) {
+        try { await borrowed.dispose(); }
+        catch (error) { factories.warn('Failed to release Sync creation custody', error); }
+      }
     }
+  };
+  const createRelationshipWithCustody = async (
+    requester: NonNullable<ReturnType<typeof readRequesterAccountActionContext>>,
+    retainCustody: NonNullable<NonNullable<ReturnType<typeof readRequesterAccountActionContext>>['retainCustody']>,
+    admission: NonNullable<RpcHandlerContext['machineAdmission']>,
+    request: WorkspaceSyncRelationshipCreateRpcRequestV1,
+    context: RpcHandlerContext,
+    signal: AbortSignal,
+    admittedSnapshot?: ActiveProjectAccountRowsSnapshot | null,
+  ) => {
     const deviceRows = selectWorkspaceSyncRequesterRows(context.callerInputAuthorization).kind === 'device';
     // After a restart the link is known by its own id only; the same request must find it again.
     const existingCapture = executionRegistry()?.getByOperationId(request.operationId) ?? (deviceRows
@@ -3215,7 +3262,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       snapshot: input.agentIsolation?.read() }) !== 'member')) {
       throw compositionError('agent_isolation_unavailable', 'Requester native Sync execution is unavailable');
     }
-    const custody = requester.retainCustody();
+    const custody = retainCustody();
     const accountRowsCustody = { serverId: semanticServerId, accountId: admission.actorAccountId,
       serverHttpBaseUrl: requester.serverHttpBaseUrl, isCurrent: custody.isCurrent };
     let checkout: Awaited<ReturnType<typeof preparePrivateProjectOpenCheckout>> | undefined;
@@ -3426,8 +3473,6 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       ? current : await refreshInstalledProjectRows(context.signal);
   };
   /** Creation arrives with the person's sign-in; pause, resume, flush and Stop run in this process without one. */
-  const readRequesterAuthorization = (context?: RpcHandlerContext) =>
-    context?.callerInputAuthorization ?? context?.localActionContext?.externalActionExecutionAuthorization;
   const readRequesterDeviceSnapshot = async (context?: RpcHandlerContext) => {
     const authorization = readRequesterAuthorization(context);
     const selected = selectWorkspaceSyncRequesterRows(authorization);

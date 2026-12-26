@@ -2043,6 +2043,59 @@ it.skipIf(process.platform !== 'linux')('reads requester rows at the SOURCE pref
     isCurrent: full.isCurrent, resolveEncryption: full.resolveEncryption }))).toBe('workspace_sync_client_required');
 });
 
+it.skipIf(process.platform !== 'linux').each([
+  { policy: 'ask', source: 'guest' },
+  { policy: 'allow', source: 'guest' },
+  { policy: 'allow', source: 'owner' },
+] as const)('uses the guest Project for a Sync from a guest Session ($policy, $source Project)', async ({ policy, source }) => {
+  executionBoundary.member = false;
+  const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', socketIo, sourceCustodianAccountId: 'requester',
+    guestAgentPolicy: policy, originalActionHomeHttp: true });
+  const request = source === 'owner' ? { ...setup.request,
+    actionInput: { ...setup.request.actionInput, sourceWorkspaceRefId: setup.custodianRef.id } } : setup.request;
+  const result = await setup.askAsSessionAgent(request);
+  if (source === 'owner') {
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'workspace_ref_not_ready' });
+    expect(setup.approvalArtifacts.size).toBe(0);
+    expect(setup.custodianRows).toEqual(setup.custodianBefore);
+    await expect(readdir(setup.targetPath)).resolves.toEqual([]);
+    return;
+  }
+  if (policy === 'ask') {
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    if (!result.ok || !result.result || typeof result.result !== 'object'
+      || !('artifactId' in result.result) || typeof result.result.artifactId !== 'string') throw new Error('Missing Sync question');
+    expect(setup.approvalArtifacts.size).toBe(1);
+    await expect(readdir(setup.targetPath)).resolves.toEqual([]);
+    const decision = await setup.executeApprovalDecision(result.result.artifactId, {
+      request, envelope: setup.envelope, authorization: setup.authorization });
+    expect(decision).toMatchObject({ ok: true, result: { execution: { ok: true, result: { created: true } } } });
+  } else {
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+    if (!result.ok || !result.result || typeof result.result !== 'object'
+      || !('operationId' in result.result) || typeof result.result.operationId !== 'string') throw new Error('Missing Sync operation');
+    const completed = await setup.installed.machine.waitForActionOperationCompletion({
+      accountId: 'member-a', machineId: setup.installed.machineId,
+    }, result.result.operationId);
+    expect(completed, JSON.stringify(completed)).toMatchObject({ state: 'succeeded' });
+    expect(setup.approvalArtifacts.size).toBe(0);
+  }
+  await expect(readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).resolves.toBe('before quiesce');
+  expect(setup.custodianRows).toEqual(setup.custodianBefore);
+});
+
+it.skipIf(process.platform !== 'linux').each(['ask', 'allow'] as const)(
+  'keeps encrypted Project rows on the guest device when a guest Session requests Sync (%s)', async (policy) => {
+    executionBoundary.member = false;
+    const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', socketIo, sourceCustodianAccountId: 'requester',
+      sourceResourceMode: 'e2ee', accountMode: 'e2ee', guestAgentPolicy: policy, originalActionHomeHttp: true });
+    const result = await setup.askAsSessionAgent(setup.request);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'workspace_sync_client_required' });
+    expect(setup.approvalArtifacts.size).toBe(0);
+    expect(setup.custodianRows).toEqual(setup.custodianBefore);
+    await expect(readdir(setup.targetPath)).resolves.toEqual([]);
+  });
+
 // An Agent asks for a Worker clean copy from a Session on the person's own
 // Machine. The ask inspects only the destination and the deferred approval
 // keeps that proof; the person's approval replays exactly that proof. The
