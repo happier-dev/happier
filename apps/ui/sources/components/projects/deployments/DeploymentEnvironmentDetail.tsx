@@ -791,7 +791,9 @@ export const DeploymentEnvironmentDetail = React.memo(
     const platformName = platform?.title ?? null;
     const platformResourceName = readPlatformResourceName(runtimeContent);
     // Where it runs, what defines it, then where people reach it (lab d1 header): vps-2 · Compose · compose.yaml · address.
-    const ownServerHosted = runtime ? runtime.source.kind === 'host' : definition !== null || railpack !== undefined;
+    // A computer runs a Compose file, stored here or in the repository, or a Railpack build.
+    const ownServerHosted = runtime ? runtime.source.kind === 'host'
+      : definition !== null || railpack !== undefined || detail.content.definition.kind === 'stored';
     const meta: PageHeaderMetaFact[] = [
       ...(platformName ? [{ key: 'platform', text: platformName }] : []),
       ...(platformResourceName && !isSameDeploymentName(platformResourceName, detail.content.name)
@@ -1481,16 +1483,16 @@ export const DeploymentEnvironmentDetail = React.memo(
               testID="project-deployments.environment.unavailable.noTarget"
               tone="neutral"
               title={t('projects.deployments.deployUnavailableTitle')}
-              description={definition
+              description={ownServerHosted
                 ? t('projects.deployments.deployNoTarget')
                 : t('projects.deployments.platformLink.deployNoPlatform')}
               // The rail's Machine is the controller; deploying needs a runtime link, which the Link a machine sheet makes.
-              // A Machine runs a Compose file, so an Environment without one is offered only a platform.
-              {...(openLink && definition
+              // An Environment a Machine can't run is offered only a platform.
+              {...(openLink && ownServerHosted
                 ? { action: { label: t('projects.deployments.linkMachine'), onPress: openLink } }
                 : {})}
               {...(openPlatform
-                ? definition
+                ? ownServerHosted
                   ? { secondaryAction: { label: t('projects.deployments.platformLink.usePlatform'), onPress: () => openPlatform() } }
                   : { action: { label: t('projects.deployments.platformLink.usePlatform'), onPress: () => openPlatform() } }
                 : {})}
@@ -1626,7 +1628,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               catalog={templateRef && props.lifetime ? { pin: templateRef, scope: props.lifetime.scope } : null}
               fallback={platformRef ? <DeploymentEnvironmentMark size="page" platform={{ pluginId: platformRef.pluginId,
                 title: platform?.title ?? t('projects.deployments.platformLink.platform') }} />
-                : <PageHeaderMarkIcon name={runtime?.source.kind === 'host' || (!runtime && definition) ? 'hard-drives' : 'cloud'} />} />}
+                : <PageHeaderMarkIcon name={ownServerHosted ? 'hard-drives' : 'cloud'} />} />}
             titleAccessory={
               // A Production named "Production" says it once, in its name (PAGE-ACCEPT-176 R11-D9).
               detail.environment.protection === 'production'

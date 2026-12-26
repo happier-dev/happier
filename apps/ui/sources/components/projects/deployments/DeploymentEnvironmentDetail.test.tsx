@@ -4327,9 +4327,10 @@ describe('Project deployments page', () => {
     } finally { await screen.unmount(); controller.retire(); account.dispose(); }
   });
 
-  it('links a Machine from where Deploy says it needs one, in a sheet that makes the link', async () => {
+  it.each(['repository', 'stored'] as const)('links a Machine from where Deploy says it needs one, in a sheet that makes the link (%s Compose file)', async (kind) => {
     const base = environmentDetailForHome();
-    const detail = { ...base, targetLinks: [] };
+    const detail = { ...base, targetLinks: [], ...(kind === 'stored' ? { content: { ...base.content,
+      definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`, document: 'services:\n  app:\n    image: nginx\n', profiles: [], services: ['app'] } } } : {}) };
     const { controller } = controllerFor({ detail });
     const { ModalProvider } = await import('@/modal');
     const { storage } = await import('@/sync/domains/state/storage');

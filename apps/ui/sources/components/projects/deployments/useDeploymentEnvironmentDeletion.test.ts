@@ -743,6 +743,25 @@ describe('Environment deletion client over the Action owner', () => {
         expect(homes.requestsFor('/v1/actions/deployments.teardown')).toHaveLength(running ? 0 : 1);
     });
 
+    it('calls a lost answer while reading the volumes a dropped connection, not an unconfirmed change', async () => {
+        const { ModalProvider } = await import('@/modal');
+        const { showDeploymentDispositionSheet } = await import('./DeploymentDispositionSheet');
+        const screen = await renderScreen(React.createElement(ModalProvider));
+        await act(async () => { showDeploymentDispositionSheet({
+            subject: { kind: 'target', targetLinkId: 'link' }, name: 'Shop', machine: 'Server', running: true,
+            hasRetainedAssociations: true, canRemove: true,
+            reviewVolumes: async () => { throw { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' }; },
+            run: async () => { throw new Error('Nothing was confirmed'); },
+            onApproval: () => { throw new Error('Nothing was confirmed'); }, onDone: () => {},
+        }); });
+        await screen.pressByTestIdAsync('project-deployments.disposition.choice:remove');
+        const errorId = 'project-deployments.disposition.volumes.error';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(errorId)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${errorId}-details-toggle`);
+        expect(screen.getTextContent()).toContain('server_unreachable');
+        expect(screen.getTextContent()).not.toContain('outcome_unknown');
+    });
+
     it('can delete a same-named Fleet volume on one Machine and keep it on the other', async () => {
         const { ModalProvider } = await import('@/modal');
         const { showDeploymentDispositionSheet } = await import('./DeploymentDispositionSheet');

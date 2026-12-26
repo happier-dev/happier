@@ -20,6 +20,7 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { t } from '@/text';
 import { Modal } from '@/modal';
 
@@ -139,8 +140,11 @@ function DeploymentDispositionSheet(
     void props.reviewVolumes(controller.signal).then(volumes => {
       if (!controller.signal.aborted) setNativeReview(volumes);
     }, error => {
-      if (!controller.signal.aborted) setVolumeError({ ok: false,
-        ...normalizeActionExecutorThrownError(error, 'deployment.teardown.preview') });
+      if (controller.signal.aborted) return;
+      const cause = normalizeActionExecutorThrownError(error, 'deployment.teardown.preview');
+      // This only reads. A lost answer leaves no change to look for, so it is a dropped connection.
+      setVolumeError({ ok: false, ...(cause.errorCode === 'outcome_unknown'
+        ? { errorCode: SERVER_UNREACHABLE_ERROR_CODE, error: SERVER_UNREACHABLE_ERROR_CODE } : cause) });
     });
     return () => controller.abort();
   }, [choice, props.reviewVolumes, volumeReview, volumeError]);
