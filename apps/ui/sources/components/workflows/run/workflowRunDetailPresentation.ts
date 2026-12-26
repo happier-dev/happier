@@ -197,7 +197,7 @@ export type WorkflowInvocationRecoveryPresentation = Readonly<{
     /** A required manual repair the person completes before starting another attempt. */
     repairGuidance?: string | null;
     /** Connectivity is separate from the recorded failure and exact recovery eligibility. */
-    unavailableMachine?: Readonly<{ name: string; lastSeenAt: number | null }> | null;
+    unavailableMachine?: Readonly<{ name: string; lastSeenAt: number | null; ended?: true }> | null;
     canInspectExecution: boolean;
     canReattach: boolean;
     canRetrySameConversation: boolean;
@@ -338,7 +338,8 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
     const lastSeenAt = params.machine?.lastSeenAt;
     const unavailableMachine = params.machine?.reachable === false
         ? { name: params.machine.name, lastSeenAt: typeof lastSeenAt === 'number' && Number.isFinite(lastSeenAt) && lastSeenAt > 0
-            ? lastSeenAt : null } : null;
+            ? lastSeenAt : null,
+            ...(params.run.errorCode === WORKFLOW_RUN_MACHINE_ENDED_V1 ? { ended: true as const } : {}) } : null;
     // A step runs in its Workflow's own Session: the person retries the step or the Run, never restarts that Session.
     const issue = presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: 'unavailable' });
     const reportedMessage = issue.message ?? params.progress?.reason?.message ?? null;
@@ -545,7 +546,7 @@ export function resolveWorkflowRecoveryChoices(recovery: WorkflowInvocationRecov
         || (recovery.remainingNotStartedSiblingCount ?? 0) > 0);
     // With nothing to choose yet, the one line saying when choices appear: a usage limit's reset, else the Machine's
     // return. The step's recovery card and the Run page (a phone, or no step open beside it) both read it.
-    const waitLine = !noChoices ? null : recovery.usageLimitWait ?? (recovery.unavailableMachine
+    const waitLine = !noChoices ? null : recovery.usageLimitWait ?? (recovery.unavailableMachine && !recovery.unavailableMachine.ended
         ? t('workflows.recovery.choicesOnReconnect', { machine: recovery.unavailableMachine.name }) : null);
     return { prepared, reattach, retrySame, retryFresh, retry, replacement, restore, reviewed, another, offered, choiceOffered,
         noChoices, waitLine };

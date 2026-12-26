@@ -47,6 +47,7 @@ import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } 
 import {
   WorkflowMaterializedLeafV1Schema} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import {
+  WORKFLOW_RUN_MACHINE_ENDED_V1,
   WorkflowProgressEnvelopeV1Schema,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
@@ -1178,6 +1179,20 @@ describe('WorkflowRunContent', () => {
     const open = await renderContent({ ...offline, selectedInvocationId: invocation.id, selectedInvocationProgress: progress });
     expect(open.findByTestId('workflow-run-failure-next')).toBeNull();
     expect(open.getTextContent()).toContain(reconnect);
+  });
+
+  it.each([390, 1440])('shows the recorded machine end without promising recovery on reconnect at width %i', async (width) => {
+    const invocation = createWorkflowInvocationIndexFixture({ id: 'ended', parentRecordId: 'root', lifecycle: 'outcome_uncertain' });
+    viewport.window = { width, height: 900 };
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'outcome_uncertain', workflowCustodyState: 'settled',
+        errorCode: WORKFLOW_RUN_MACHINE_ENDED_V1 }),
+      machineName: 'Build box', machineReachable: false, invocations: [invocation],
+      firstFailedInvocationId: invocation.id, firstFailedInvocationResolution: 'resolved',
+      selectedInvocationId: width > 600 ? invocation.id : null,
+    });
+    expect(screen.getTextContent()).not.toContain('workflows.recovery.choicesOnReconnect');
+    expect(screen.getTextContent()).toContain('workflows.run.machineEnded');
   });
 
   it('says a live Run lost its Machine once, not as a reconnect line and a lost-contact line (FIN-DESIGN-ACCEPT-4 G)', async () => {
