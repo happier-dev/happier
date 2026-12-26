@@ -828,7 +828,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                     {...(presentation === 'chips' ? { icon: sessionAuthoringChipMark('approvalProfileId') } : {})}
                     onChange={value => props.onChangeField('approvalProfileId', value)} disabled={props.disabled}
                     titleMeta={props.fieldMeta?.approvalProfileId} testID={`${testIDPrefix}-approvalProfileId`} />));
-                if (presentation !== 'chips' && field === 'profileId' && !props.values.profileId) return null;
+                if (presentation !== 'chips' && field === 'profileId' && !props.values.profileId && props.inheritsUnsetValues !== true) return null;
                 if (engineField !== undefined && (field === 'acpSessionModeId' || field === 'sessionConfigOptionOverrides')) return null;
                 if (engineField !== undefined && (field === 'agentTarget' || field === 'modelSelection')) {
                     if (field !== engineField) return null;

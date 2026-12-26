@@ -58,7 +58,8 @@ import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentat
  * "Who runs it" when every step chooses its own engine: what steps still inherit that no engine decides.
  * The connected service and permissions belong to an Agent, so without the workflow's engine they say nothing.
  */
-const SESSION_FIELDS_WITHOUT_ENGINE: typeof SESSION_COMPOSER_CHIP_FIELDS = Object.freeze(['approvalProfileId']);
+const SESSION_FIELDS_WITHOUT_ENGINE: typeof SESSION_COMPOSER_CHIP_FIELDS = Object.freeze(['approvalProfileId', 'profileId']);
+const SESSION_FIELDS_WITH_ENGINE: typeof SESSION_COMPOSER_CHIP_FIELDS = Object.freeze([...SESSION_COMPOSER_CHIP_FIELDS, 'profileId']);
 
 const styles = StyleSheet.create((theme) => ({
   /** One meaning per group (lab round 1116: Where it runs, Who runs it, Each step, Workflow inputs), a hairline between them. */
@@ -319,7 +320,7 @@ export function WorkflowHowAndWhereCard(
               inheritsUnsetValues
               {...(unsetApproval === null ? {} : { inheritedApprovalLabel: unsetApproval.label })}
               disabled={readOnly}
-              fields={props.showsWorkflowAgent ? SESSION_COMPOSER_CHIP_FIELDS : SESSION_FIELDS_WITHOUT_ENGINE}
+              fields={props.showsWorkflowAgent ? SESSION_FIELDS_WITH_ENGINE : SESSION_FIELDS_WITHOUT_ENGINE}
               values={values}
               engine={readWorkflowEngineChoiceV1(defaults)}
               workflowRoles={roles}

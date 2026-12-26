@@ -878,6 +878,31 @@ describe('How and where it runs sentence (QA-WAVE-1115)', () => {
         expect(screen.findByTestId('sentence-header-engine-agentTarget')).toBeNull();
     });
 
+    it('sets the first default Preset for a step that selects its own Role', async () => {
+        const { AgentInputChipPickerPopover } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPopover');
+        const { readWorkflowBlockShape, resolveEffectiveWorkflowStepExecution } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const base = buildWorkflowEditorDraftFromDefinition({ draftId: 'default-preset', name: 'Workflow',
+            definition: { ...definition, blocks: definition.blocks.map(block => block.kind === 'step'
+                ? { ...block, execution: { roleId: 'local_builder' } } : block) } });
+        const step = base.blocks[0];
+        if (step?.kind !== 'step') throw new Error('Expected the Builder step');
+        const changed = vi.fn<(draft: typeof base) => void>();
+        const screen = await renderScreen(<WorkflowHowAndWhereCard draftStore={createWorkflowEditorReadable(base)}
+            onChange={changed} documentEditable {...readWorkflowBlockShape(base)} accountLifetime={null} whereRef={React.createRef()}
+            projectTarget={null} machineName={null} projectMachines={undefined} onChangeProjectTarget={undefined}
+            executionTarget={undefined} runAsTargets={undefined} onChangeExecutionTarget={undefined}
+            authoringFacts={{ profiles: [{ id: 'guest-preset', label: 'Guest OpenCode' }] }}
+            testIDPrefix="defaults" />);
+        await screen.pressByTestIdAsync('defaults-header-engine-profileId');
+        const picker = screen.findAllByType(AgentInputChipPickerPopover).find(node => node.props.open);
+        expect(picker?.props.options).toContainEqual(expect.objectContaining({ id: 'guest-preset', label: 'Guest OpenCode' }));
+        await act(async () => picker?.props.onSelect('guest-preset'));
+        const saved = changed.mock.lastCall?.[0];
+        expect(saved?.defaults.profileId).toBe('guest-preset');
+        expect(saved?.blocks[0]).toMatchObject({ execution: { roleId: 'local_builder' } });
+        expect(saved && resolveEffectiveWorkflowStepExecution(saved, step).profileId).toBe('guest-preset');
+    });
+
     it('leaves the Agent out until the workflow chooses one, and when no step uses it', async () => {
         expect(summary(await renderCard({}, true))).toBe('workflows.page.sections.howWhereNoMachineSession|agent=none');
         expect(summary(await renderCard({ agentTarget: claude }, false))).toBe('workflows.page.sections.howWhereNoMachineSession|agent=none');
