@@ -80,7 +80,8 @@ export function recordApprovedPermissionAnswer(allowedIdentifiers: Set<string>, 
   applyUpdatedPermissionsToAllowlist(allowedIdentifiers, answer.updatedPermissions);
   applyAllowedToolsToAllowlist(allowedIdentifiers, answer.allowedTools);
   if (!Array.isArray(answer.allowedTools) && answer.decision === 'approved_for_session') {
-    allowedIdentifiers.add(makeToolIdentifier(answer.toolName, answer.input));
+    const identifier = makeToolIdentifier(answer.toolName, answer.input);
+    if (identifier !== null) allowedIdentifiers.add(identifier);
   }
 }
 

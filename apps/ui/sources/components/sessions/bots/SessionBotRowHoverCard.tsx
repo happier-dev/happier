@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
-import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { buildAgentRequestSemanticSummary, describeAgentRequestSubject } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
 
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
@@ -249,7 +249,7 @@ function SessionBotRowHoverRequest(
       : question?.header?.trim() || null;
   const body =
     request.kind === 'permission'
-      ? (summary.permissionTitle ?? summary.shellCommand)
+      ? (describeAgentRequestSubject(summary) ?? (summary.shellCommandMissing ? t('tools.common.permissionSummary.commandUnstated') : null))
       : summary.firstQuestionText;
   const age =
     typeof request.createdAt === 'number'

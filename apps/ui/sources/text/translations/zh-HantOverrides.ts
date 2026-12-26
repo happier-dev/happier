@@ -10311,6 +10311,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             permissionSummary: {
                 required: ({ tool }: { tool: string }) => `需要權限：${tool}`,
                 requiredWithoutDetails: ({ tool }: { tool: string }) => `需要權限：${tool}（無法取得詳細資料）`,
+                commandUnstated: 'Agent 沒有說明它想執行什麼',
+                agentSays: ({ words }: { words: string }) => `Agent 的說明：${words}`,
                 run: ({ command }: { command: string }) => `執行：${command}`,
                 read: ({ path }: { path: string }) => `讀取：${path}`,
                 write: ({ path }: { path: string }) => `寫入：${path}`,

@@ -1,5 +1,4 @@
 import { maybeParseJson } from './parseJson.js';
-import { isShellToolNameAlias } from '../tools/v2/aliases.js';
 import { tokenizeShellWords } from '../tools/shellWords.js';
 
 type UnknownRecord = Record<string, unknown>;
@@ -7,44 +6,6 @@ type UnknownRecord = Record<string, unknown>;
 function asRecord(value: unknown): UnknownRecord | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   return value as UnknownRecord;
-}
-
-const GENERIC_EXECUTE_TITLES = new Set([
-  'execute',
-  'shell',
-  'bash',
-  'run shell command',
-  'run terminal command',
-  'run command',
-  'execute shell command',
-  'execute terminal command',
-  'execute command',
-  'shell command',
-]);
-
-function normalizeExecuteTitleLabel(value: string): string {
-  return value.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
-}
-
-function normalizeTitleSourcedCommand(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const command = value.trim().replace(/\s+/g, ' ');
-  if (!command) return null;
-  if (GENERIC_EXECUTE_TITLES.has(normalizeExecuteTitleLabel(command))) return null;
-
-  const prefixed = command.match(
-    /^(shell|bash|execute|run shell command|run terminal command|run command|execute shell command|execute terminal command|execute command)\s*:\s*(.+)$/i,
-  );
-  const stripped = prefixed?.[2]?.trim();
-  if (stripped && !GENERIC_EXECUTE_TITLES.has(normalizeExecuteTitleLabel(stripped))) return stripped;
-  return command;
-}
-
-function isShellLikeToolCall(value: UnknownRecord): boolean {
-  const kind = typeof value.kind === 'string' ? value.kind.trim().toLowerCase() : '';
-  if (kind === 'execute') return true;
-  const toolName = typeof value.toolName === 'string' ? value.toolName.trim() : '';
-  return isShellToolNameAlias(toolName);
 }
 
 function extractCommandArrayLike(value: unknown): string[] | null {
@@ -59,7 +20,7 @@ function extractCommandArrayLike(value: unknown): string[] | null {
 
 function unwrapShellWrapper(argv: readonly string[]): string | null {
   if (
-    argv.length >= 3 &&
+    argv.length === 3 &&
     (argv[0] === 'bash' || argv[0] === '/bin/bash' || argv[0] === 'zsh' || argv[0] === '/bin/zsh') &&
     argv[1] === '-lc' &&
     typeof argv[2] === 'string'
@@ -69,11 +30,17 @@ function unwrapShellWrapper(argv: readonly string[]): string | null {
   return null;
 }
 
+/** An argument list as one line that still shows where each argument begins and ends. */
+export function formatShellArgv(argv: readonly string[]): string {
+  return unwrapShellWrapper(argv)
+    ?? argv.map(word => /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`).join(' ');
+}
+
 function extractStringCommand(command: string): string {
   const trimmed = command.trim();
   const argv = tokenizeShellWords(trimmed);
   // Decode only a complete literal wrapper; never hide trailing operations or arguments.
-  return (argv?.length === 3 ? unwrapShellWrapper(argv) : null) ?? trimmed;
+  return (argv ? unwrapShellWrapper(argv) : null) ?? trimmed;
 }
 
 // Plain values set for the command that follows them. An assignment that stands alone (`A=1 && …`) or runs a
@@ -107,7 +74,7 @@ export function extractShellCommand(input: unknown): string | null {
 
   const rawArgvArray = extractCommandArrayLike(parsed);
   if (rawArgvArray && rawArgvArray.length > 0) {
-    return unwrapShellWrapper(rawArgvArray) ?? rawArgvArray.join(' ');
+    return formatShellArgv(rawArgvArray);
   }
 
   const obj = asRecord(parsed);
@@ -120,7 +87,7 @@ export function extractShellCommand(input: unknown): string | null {
 
   const commandArray = extractCommandArrayLike(command);
   if (commandArray && commandArray.length > 0) {
-    return unwrapShellWrapper(commandArray) ?? commandArray.join(' ');
+    return formatShellArgv(commandArray);
   }
 
   const cmd = obj.cmd;
@@ -143,18 +110,7 @@ export function extractShellCommand(input: unknown): string | null {
     return extractShellCommand({ command: itemsArray });
   }
 
-  const toolCall = asRecord(obj.toolCall);
-  if (toolCall) {
-    const rawInput = toolCall ? asRecord(toolCall.rawInput) : null;
-    if (rawInput) {
-      const rawInputCommand = extractShellCommand(rawInput);
-      if (rawInputCommand) return rawInputCommand;
-    }
-
-    if (isShellLikeToolCall(toolCall)) {
-      return normalizeTitleSourcedCommand(toolCall.title);
-    }
-  }
-
-  return null;
+  // A nested call names its command in its input only; its title is what the Agent says about it.
+  const rawInput = asRecord(asRecord(obj.toolCall)?.rawInput);
+  return rawInput ? extractShellCommand(rawInput) : null;
 }

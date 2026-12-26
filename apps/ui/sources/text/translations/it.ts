@@ -12734,6 +12734,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         permissionSummary: {
           required: ({ tool }: { tool: string }) => `Autorizzazione richiesta: ${tool}`,
           requiredWithoutDetails: ({ tool }: { tool: string }) => `Autorizzazione richiesta: ${tool} (dettagli non disponibili)`,
+          commandUnstated: 'L’agente non ha detto cosa vuole eseguire',
+          agentSays: ({ words }: { words: string }) => `L’agente dice: ${words}`,
           run: ({ command }: { command: string }) => `Esegui: ${command}`,
           read: ({ path }: { path: string }) => `Leggi: ${path}`,
           write: ({ path }: { path: string }) => `Scrivi: ${path}`,

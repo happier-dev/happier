@@ -12342,6 +12342,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       permissionSummary: {
         required: ({ tool }: { tool: string }) => `Wymagane uprawnienie: ${tool}`,
         requiredWithoutDetails: ({ tool }: { tool: string }) => `Wymagane uprawnienie: ${tool} (szczegóły niedostępne)`,
+        commandUnstated: 'Agent nie podał, co chce uruchomić',
+        agentSays: ({ words }: { words: string }) => `Agent mówi: ${words}`,
         run: ({ command }: { command: string }) => `Uruchom: ${command}`,
         read: ({ path }: { path: string }) => `Odczytaj: ${path}`,
         write: ({ path }: { path: string }) => `Zapisz: ${path}`,

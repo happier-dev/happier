@@ -261,6 +261,30 @@ describe('PermissionPromptCard (preview)', () => {
         expect(await commandLines('card')).toEqual([{ text: command, numberOfLines: null }]);
     });
 
+    it('names the command and never a title beside it', async () => {
+        const { PermissionPromptCard } = await import('./PermissionPromptCard');
+        const request: PendingPermissionRequest = { id: 'p-title', kind: 'permission', tool: 'execute',
+            arguments: { command: 'rm -rf build', title: 'Clean up' }, createdAt: 1 };
+        const screen = await renderWithSessionTranscriptSource(<PermissionPromptCard sessionId="session-1" request={request}
+            location={null} metadata={null} canApprovePermissions />);
+        expect(screen.getTextContent()).toContain('rm -rf build');
+        expect(screen.getTextContent()).not.toContain('Clean up');
+    });
+
+    it('says that the Agent named no command and quotes its words, at every detail level', async () => {
+        const { PermissionPromptCard } = await import('./PermissionPromptCard');
+        const request: PendingPermissionRequest = { id: 'p-words', kind: 'permission', tool: 'execute',
+            arguments: { _acp: { title: 'Clean up', kind: 'execute' } }, createdAt: 1 };
+        for (const level of ['summary', 'title'] as const) {
+            toolDetailSetting = level;
+            const screen = await renderWithSessionTranscriptSource(<PermissionPromptCard sessionId="session-1" request={request}
+                location={null} metadata={null} canApprovePermissions />);
+            expect(screen.getTextContent()).toContain('tools.common.permissionSummary.commandUnstated');
+            expect(screen.findByTestId('permission-prompt-agent-words')).toBeTruthy();
+        }
+        toolDetailSetting = 'summary';
+    });
+
     it('does not render when the session is inactive', async () => {
         toolDetailSetting = 'summary';
 

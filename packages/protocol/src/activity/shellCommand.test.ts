@@ -51,72 +51,18 @@ describe('extractShellCommand', () => {
     ).toBe('git status');
   });
 
-  it('extracts command text from execute toolCall titles', () => {
-    expect(
-      extractShellCommand({
-        toolCall: {
-          kind: 'execute',
-          title: 'git status --short',
-        },
-      }),
-    ).toBe('git status --short');
+  it.each([
+    ['an execute call', { kind: 'execute', title: 'git status --short' }],
+    ['a shell tool', { kind: 'other', toolName: 'Bash', title: 'pnpm test' }],
+    ['shell metadata', { kind: 'execute', rawInput: { title: 'Shell' }, title: 'Run terminal command: git status' }],
+  ])('never reads the title of %s as its command', (_name, toolCall) => {
+    expect(extractShellCommand({ toolCall })).toBeNull();
   });
 
-  it('falls back to execute toolCall titles when rawInput has no command', () => {
-    expect(
-      extractShellCommand({
-        toolCall: {
-          kind: 'execute',
-          rawInput: {
-            title: 'Shell',
-            description: 'Shell',
-          },
-          title: 'git status --short',
-        },
-      }),
-    ).toBe('git status --short');
-  });
-
-  it('extracts command text from shell-like toolCall titles', () => {
-    expect(
-      extractShellCommand({
-        toolCall: {
-          kind: 'other',
-          toolName: 'Bash',
-          title: 'pnpm test',
-        },
-      }),
-    ).toBe('pnpm test');
-  });
-
-  it('does not extract command text from generic execute titles', () => {
-    expect(
-      extractShellCommand({
-        toolCall: {
-          kind: 'execute',
-          title: 'Run shell command',
-        },
-      }),
-    ).toBeNull();
-    expect(
-      extractShellCommand({
-        toolCall: {
-          kind: 'execute',
-          title: 'bash',
-        },
-      }),
-    ).toBeNull();
-  });
-
-  it('extracts command text from prefixed execute toolCall titles', () => {
-    expect(
-      extractShellCommand({
-        toolCall: {
-          kind: 'execute',
-          title: 'Run terminal command: git status --short',
-        },
-      }),
-    ).toBe('git status --short');
+  it('shows where each argument of an argument list begins and ends', () => {
+    expect(extractShellCommand({ argv: ['rm', '-rf', 'my build', "it's; ls"] })).toBe("rm -rf 'my build' 'it'\\''s; ls'");
+    expect(extractShellCommand({ argv: ['bash', '-lc', '"$0" "$1"', 'rm', 'notes.txt'] }))
+      .toBe(`bash -lc '"$0" "$1"' rm notes.txt`);
   });
 
   it('extracts a command from raw argv arrays', () => {

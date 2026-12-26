@@ -33,7 +33,7 @@ export {
   type LiveActivityRemoteTransportMode,
   type LiveActivityRemoteUpdateEvent,
 } from './remoteUpdateKinds.js';
-import { buildAgentRequestSemanticSummary, formatAgentRequestAskHeadline, type AgentRequestSemanticSummary } from '../agentRequestSummary.js';
+import { buildAgentRequestSemanticSummary, describeAgentRequestSubject, formatAgentRequestAskHeadline, type AgentRequestSemanticSummary } from '../agentRequestSummary.js';
 
 export const HAPPIER_FOCUS_LIVE_ACTIVITY_NAME = 'HappierFocusLiveActivity';
 
@@ -101,7 +101,7 @@ export function projectLiveActivityAsk(input: Readonly<{
     toolInput: input.tool.input,
   }));
   const summary = (kind === 'question' ? details?.firstQuestionText
-    : details?.permissionTitle ?? details?.shellCommand ?? details?.filePath) ?? input.summary ?? null;
+    : details && describeAgentRequestSubject(details)) ?? input.summary ?? null;
   const sessionTarget = createActivityLiveSessionTarget(input.sessionId, input.serverId);
   const choices: LiveActivityAsk['choices'][number][] = [];
   let pickedPrimary = false;

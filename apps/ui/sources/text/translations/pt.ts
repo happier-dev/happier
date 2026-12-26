@@ -12616,6 +12616,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       permissionSummary: {
         required: ({ tool }: { tool: string }) => `Permissão necessária: ${tool}`,
         requiredWithoutDetails: ({ tool }: { tool: string }) => `Permissão necessária: ${tool} (detalhes indisponíveis)`,
+        commandUnstated: 'O agente não disse o que quer executar',
+        agentSays: ({ words }: { words: string }) => `O agente diz: ${words}`,
         run: ({ command }: { command: string }) => `Executar: ${command}`,
         read: ({ path }: { path: string }) => `Ler: ${path}`,
         write: ({ path }: { path: string }) => `Gravar: ${path}`,

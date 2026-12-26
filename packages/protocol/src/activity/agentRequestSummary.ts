@@ -83,8 +83,12 @@ export type AgentRequestSemanticSummary = Readonly<{
    */
   toolLabel: string;
   permissionTitle: string | null;
+  /** What the Agent says about a call it sent no details of. Its account, never the operation itself. */
+  agentWords: string | null;
   permissionAction: 'run_command' | 'change_files' | 'access_file' | 'use_tool';
   shellCommand: string | null;
+  /** A shell tool was asked for without its command. Withheld or absent details say nothing about that. */
+  shellCommandMissing: boolean;
   filePath: string | null;
   firstQuestionText: string | null;
   questionCount: number;
@@ -95,6 +99,8 @@ export type AgentRequestSemanticSummary = Readonly<{
 export type PermissionRequestSummaryLabels = Readonly<{
   required: (tool: string) => string;
   requiredWithoutDetails: (tool: string) => string;
+  /** A command the Agent asked to run without naming it. */
+  commandUnstated: () => string;
   run: (command: string) => string;
   read: (path: string) => string;
   write: (path: string) => string;
@@ -104,6 +110,7 @@ export type PermissionRequestSummaryLabels = Readonly<{
 const defaultPermissionSummaryLabels: PermissionRequestSummaryLabels = {
   required: tool => `Permission required: ${tool}`,
   requiredWithoutDetails: tool => `Permission required: ${tool} (details unavailable)`,
+  commandUnstated: () => 'The Agent didn’t say what it wants to run',
   run: command => `Run: ${command}`,
   read: path => `Read: ${path}`,
   write: path => `Write: ${path}`,
@@ -282,6 +289,20 @@ function isReadOnlyShellCommand(command: string): boolean {
   return /^(?:pwd|ls(?:\s|$)|cat\s|head\s|tail\s|rg\s|grep\s|git\s+(?:status|diff|log|show)(?:\s|$)|git\s+branch(?:\s+--show-current|\s+--contains)?\s*$)/i.test(normalized);
 }
 
+/** Input keys that describe a call without naming what it does. */
+const AGENT_ACCOUNT_KEYS = new Set(['_acp', 'title', 'description']);
+
+/** An Agent's title and text about a call, in the `_acp` form, when the call itself has nothing else to show. */
+function extractAgentWords(input: Record<string, unknown> | null, shellCommandMissing: boolean): string | null {
+  const acp = asRecord(input?._acp);
+  if (!input || !acp) return null;
+  if (!shellCommandMissing && Object.keys(input).some((key) => !AGENT_ACCOUNT_KEYS.has(key))) return null;
+  const texts = Array.isArray(acp.content)
+    ? acp.content.map((item) => firstString(asRecord(asRecord(item)?.content)?.text)) : [];
+  const words = [firstString(acp.title), ...texts].filter((text): text is string => text !== null);
+  return [...new Set(words)].join('\n') || null;
+}
+
 export function buildAgentRequestSemanticSummary(params: Readonly<{
   kind: AgentRequestKind;
   toolName: string;
@@ -302,14 +323,18 @@ export function buildAgentRequestSemanticSummary(params: Readonly<{
       : filePath ? 'access_file' : 'use_tool';
 
   const normalizedToolLabel = normalizeToolLabel(params.toolName);
+  const shellCommandMissing = obj !== null && isShellToolNameAlias(params.toolName.trim()) && !shellCommand;
+  const agentWords = extractAgentWords(obj, shellCommandMissing);
   return {
     kind: params.kind,
     rawToolName: params.toolName,
     normalizedToolLabel,
     toolLabel: params.toolLabel?.trim() || normalizedToolLabel,
-    permissionTitle: firstString(permission?.title) ?? firstString(obj?.title) ?? null,
+    permissionTitle: agentWords ? null : firstString(permission?.title) ?? firstString(obj?.title) ?? null,
+    agentWords,
     permissionAction,
     shellCommand,
+    shellCommandMissing,
     filePath,
     firstQuestionText: questions[0]?.question ?? null,
     questionCount: questions.length,
@@ -317,14 +342,24 @@ export function buildAgentRequestSemanticSummary(params: Readonly<{
   };
 }
 
+/**
+ * The operation a short line names: the command, else the file, else the title the request carries. A title beside a
+ * command is the Agent's account of it, so the command always wins; null when a command was asked for but not named.
+ */
+export function describeAgentRequestSubject(summary: AgentRequestSemanticSummary): string | null {
+  if (summary.shellCommandMissing) return null;
+  return summary.shellCommand ?? summary.filePath ?? summary.permissionTitle;
+}
+
 /** The short question shown before opening a pending request's full details. */
 export function formatAgentRequestAskHeadline(summary: AgentRequestSemanticSummary): string | null {
   if (summary.kind === 'user_action') return summary.firstQuestionText;
+  if (summary.shellCommand) return `Allow running ${summary.shellCommand}?`;
+  if (summary.shellCommandMissing) return 'Allow a command the Agent didn’t name?';
+  if (summary.filePath) return `Allow access to ${summary.filePath}?`;
   const title = summary.permissionTitle;
   if (title?.endsWith('?')) return title;
   if (title) return `Allow ${title}?`;
-  if (summary.shellCommand) return `Allow running ${summary.shellCommand}?`;
-  if (summary.filePath) return `Allow access to ${summary.filePath}?`;
   return `Allow ${summary.toolLabel}?`;
 }
 
@@ -354,7 +389,7 @@ export function classifyPermissionRequestRisk(
 }
 
 /**
- * What a permission request asks, as a verb and its subject ("Run: …", "Edit: <path>"), or the
+ * What a permission request asks, as a verb and its subject ("Run: …", "Edit: <path>"), or, without either, the
  * agent's own permission title. Null when only the generic "Permission required" line applies, so a
  * host keeps its own name for the tool. The one decision behind the summary line and a card title.
  */
@@ -368,12 +403,13 @@ export function formatPermissionRequestHeadline(params: FormatPermissionRequestS
   const labels = { ...defaultPermissionSummaryLabels, ...params.labels };
   const lower = summary.normalizedToolLabel.toLowerCase();
 
-  if (summary.permissionTitle) {
-    return summary.permissionTitle;
-  }
+  // An MCP tool is named by its server and tool; what its arguments call themselves names nothing.
+  if (lower.startsWith('mcp__')) return null;
 
-  if (summary.shellCommand && (lower === 'bash' || lower === 'execute' || lower === 'shell')) {
-    return labels.run(summary.shellCommand);
+  if (summary.shellCommandMissing) return labels.commandUnstated();
+  if (summary.shellCommand) {
+    // Another tool may take a `command` of its own; it is then named by the tool, never by a title beside the command.
+    return isShellToolNameAlias(params.toolName.trim()) ? labels.run(summary.shellCommand) : null;
   }
 
   if (summary.filePath && (lower === 'read' || lower === 'write' || lower === 'edit' || lower === 'multiedit')) {
@@ -381,7 +417,7 @@ export function formatPermissionRequestHeadline(params: FormatPermissionRequestS
     return verb(summary.filePath);
   }
 
-  return null;
+  return summary.permissionTitle;
 }
 
 export function formatPermissionRequestSummary(params: FormatPermissionRequestSummaryParams): string {
@@ -391,7 +427,7 @@ export function formatPermissionRequestSummary(params: FormatPermissionRequestSu
   const labels = { ...defaultPermissionSummaryLabels, ...params.labels };
   const toolLabel = params.toolLabel?.trim() || normalizeToolLabel(params.toolName);
   const obj = asRecord(params.toolInput);
-  if (!obj || Object.keys(obj).length === 0) {
+  if (!obj || Object.keys(obj).length === 0 || extractAgentWords(obj, false)) {
     return labels.requiredWithoutDetails(toolLabel);
   }
 
@@ -408,6 +444,8 @@ export function extractFirstUserActionQuestion(toolName: string, toolInput: unkn
 
 export type RequestNotificationLabels = Readonly<{
   command: string;
+  commandUnstated: string;
+  agentSays: (words: string) => string;
   file: string;
   selectOne: string;
   selectMultiple: string;
@@ -418,7 +456,8 @@ export type RequestNotificationLabels = Readonly<{
 }>;
 
 const defaultLabels: RequestNotificationLabels = {
-  command: 'Command', file: 'File', selectOne: 'Select one',
+  command: 'Command', commandUnstated: 'The Agent didn’t say what it wants to run',
+  agentSays: words => `The Agent says: ${words}`, file: 'File', selectOne: 'Select one',
   selectMultiple: 'Select multiple', customAnswer: 'Custom answer allowed',
   localMessages: 'Local messages', remoteMessages: 'Remote messages',
   answerAll: count => `Answer all ${count} in Happier`,
@@ -468,9 +507,10 @@ export function summarizeToolInputForNotification(toolName: string, toolInput: u
   const command = summary.shellCommand ?? extractShellCommand({ command: record?.script });
   const details = [
     ...actionDetails,
-    summary.permissionTitle,
-    command ? `${display.command}: ${command}` : null,
+    command ? `${display.command}: ${command}` : summary.shellCommandMissing ? display.commandUnstated : null,
     summary.filePath ? `${display.file}: ${summary.filePath}` : null,
+    summary.permissionTitle,
+    summary.agentWords ? display.agentSays(summary.agentWords) : null,
     firstString(permission?.description) ?? firstString(record?.description),
     firstString(permission?.justification) ?? firstString(record?.justification),
     firstString(permission?.reason) ?? firstString(record?.reason),

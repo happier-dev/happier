@@ -13421,6 +13421,8 @@ const enTools = {
     permissionSummary: {
       required: ({ tool }: { tool: string }) => `Permission required: ${tool}`,
       requiredWithoutDetails: ({ tool }: { tool: string }) => `Permission required: ${tool} (details unavailable)`,
+      commandUnstated: 'The Agent didn’t say what it wants to run',
+      agentSays: ({ words }: { words: string }) => `The Agent says: ${words}`,
       run: ({ command }: { command: string }) => `Run: ${command}`,
       read: ({ path }: { path: string }) => `Read: ${path}`,
       write: ({ path }: { path: string }) => `Write: ${path}`,

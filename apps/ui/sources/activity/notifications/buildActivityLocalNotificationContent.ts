@@ -36,6 +36,8 @@ function resolveSessionNotificationTitle(session: Session | null | undefined): s
 function summarizeAgentRequestBody(requestKind: AgentRequestKind, toolName: string, toolArgs: unknown, includeMessageText: boolean): string {
     const details = includeMessageText ? summarizeToolInputForNotification(toolName, toolArgs, {
         command: t('notifications.activity.requestLabels.command'),
+        commandUnstated: t('tools.common.permissionSummary.commandUnstated'),
+        agentSays: words => t('tools.common.permissionSummary.agentSays', { words }),
         file: t('notifications.activity.requestLabels.file'),
         selectOne: t('notifications.activity.requestLabels.selectOne'),
         selectMultiple: t('notifications.activity.requestLabels.selectMultiple'),

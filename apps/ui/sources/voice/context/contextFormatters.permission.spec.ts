@@ -31,6 +31,14 @@ describe('formatPermissionRequest privacy', () => {
     expect(question).toContain('La sesión de código necesita tu respuesta');
     expect(question).toContain('Keep this exact authored question?');
   });
+  it('reads an Agent\'s words as its words, never as the operation', () => {
+    const spoken = (tool: string, args: unknown) => summarizeAgentRequestForVoiceHuman('permission', 'req_words', tool, args, SHARE_ALL);
+    const unnamed = spoken('execute', { _acp: { title: 'Clean up', kind: 'execute' } });
+    expect(unnamed).toContain('The Agent didn’t say what it wants to run');
+    expect(unnamed).toContain('The Agent says: Clean up');
+    expect(spoken('Write', { title: 'Write notes.txt', _acp: { title: 'Write notes.txt' } })).toContain('The Agent says: Write notes.txt');
+  });
+
   it('includes tool args when sharing is explicitly enabled', () => {
     const result = formatPermissionRequest(
       'sess_1',

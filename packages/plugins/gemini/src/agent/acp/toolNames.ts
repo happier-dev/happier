@@ -19,7 +19,16 @@ export function buildGeminiAcpToolNameResolver(
   const keys = Object.keys(request.mcpServers ?? {});
   const named = keys.flatMap(server => Object.keys(request.mcpToolPolicy?.[server]?.tools ?? {})
     .map(tool => ({ native: geminiMcpFunctionName(server, tool), canonical: formatMcpToolWireNameV1(server, tool) })));
-  return ({ toolName, toolCallId }) => {
+  return ({ toolName, toolCallId, input }) => {
+    // Gemini CLI sends no rawInput. Its one tool of kind `execute` is the shell, whose title is the unchanged command
+    // (0.50.0 to 0.74.1 packages/core/src/tools/shell.ts getDisplayTitle, sent by packages/cli/src/acp/acpSession.ts
+    // runTool). 0.34.0 always wrote the folder behind the command in that title: such a title isn't the command alone.
+    const acp = input._acp;
+    if (acp && typeof acp === 'object' && 'kind' in acp && acp.kind === 'execute'
+      && 'title' in acp && typeof acp.title === 'string' && acp.title.trim()
+      && !/ \[(?:in|current working directory) [^\]]*\](?: \([^\n]*\))?(?: \[background\])?$/.test(acp.title)) {
+      return { toolName: 'execute', input: { command: acp.title } };
+    }
     switch (toolName) {
       case 'GeminiPatch': return 'Patch';
       case 'GeminiDiff': return 'Diff';

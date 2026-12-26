@@ -11816,6 +11816,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
               permissionSummary: {
                 required: ({ tool }: { tool: string }) => `Cal permís: ${tool}`,
                 requiredWithoutDetails: ({ tool }: { tool: string }) => `Cal permís: ${tool} (detalls no disponibles)`,
+                commandUnstated: 'L’agent no ha dit què vol executar',
+                agentSays: ({ words }: { words: string }) => `L’agent diu: ${words}`,
                 run: ({ command }: { command: string }) => `Executa: ${command}`,
                 read: ({ path }: { path: string }) => `Llegeix: ${path}`,
                 write: ({ path }: { path: string }) => `Escriu: ${path}`,

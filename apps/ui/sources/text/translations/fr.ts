@@ -12346,6 +12346,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         permissionSummary: {
           required: ({ tool }: { tool: string }) => `Autorisation requise : ${tool}`,
           requiredWithoutDetails: ({ tool }: { tool: string }) => `Autorisation requise : ${tool} (détails indisponibles)`,
+          commandUnstated: 'L’agent n’a pas dit ce qu’il veut exécuter',
+          agentSays: ({ words }: { words: string }) => `L’agent dit : ${words}`,
           run: ({ command }: { command: string }) => `Exécuter : ${command}`,
           read: ({ path }: { path: string }) => `Lire : ${path}`,
           write: ({ path }: { path: string }) => `Écrire : ${path}`,

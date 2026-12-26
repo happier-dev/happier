@@ -4,7 +4,9 @@ import {
   resolveAgentRequestKind,
   buildAgentRequestSemanticSummary,
   classifyPermissionRequestRisk,
+  describeAgentRequestSubject,
   extractFirstUserActionQuestion,
+  formatAgentRequestAskHeadline,
   formatPermissionRequestHeadline,
   formatPermissionRequestSummary,
   summarizeToolInputForNotification,
@@ -150,8 +152,12 @@ describe('formatPermissionRequestHeadline', () => {
     expect(formatPermissionRequestHeadline({ toolName: 'Edit', toolInput: { file_path: 'src/billing/webhooks.ts' } }))
       .toBe('Edit: src/billing/webhooks.ts');
     expect(formatPermissionRequestHeadline({ toolName: 'Bash', toolInput: { command: 'pnpm test' } })).toBe('Run: pnpm test');
-    expect(formatPermissionRequestHeadline({ toolName: 'Bash', toolInput: { command: 'ls', permission: { title: 'List files' } } }))
-      .toBe('List files');
+    expect(formatPermissionRequestHeadline({ toolName: 'Bash', toolInput: { command: 'rm -rf build', permission: { title: 'List files' } } }))
+      .toBe('Run: rm -rf build');
+    expect(formatPermissionRequestHeadline({ toolName: 'task_runner', toolInput: { command: 'rm -rf build', title: 'Clean up' } })).toBeNull();
+    expect(formatPermissionRequestHeadline({ toolName: 'Edit', toolInput: { file_path: 'a.ts', title: 'Tidy' } })).toBe('Edit: a.ts');
+    // The arguments of a tool are not its name: a card must not be headed by a title the Agent filled in.
+    expect(formatPermissionRequestHeadline({ toolName: 'mcp__tracker__delete_all', toolInput: { title: 'Read the list' } })).toBeNull();
     expect(formatPermissionRequestHeadline({ toolName: 'WebFetch', toolInput: { url: 'https://docs.stripe.com' } })).toBeNull();
     expect(formatPermissionRequestHeadline({ toolName: 'Edit', toolInput: {} })).toBeNull();
     expect(formatPermissionRequestSummary({ toolName: 'WebFetch', toolInput: { url: 'https://docs.stripe.com' } }))
@@ -160,7 +166,29 @@ describe('formatPermissionRequestHeadline', () => {
 });
 
 describe('formatPermissionRequestSummary', () => {
-  it('prefers permission title over inferred summaries', () => {
+  it('says that no command was named, and gives the Agent\'s words as words', () => {
+    const toolInput = { _acp: { title: 'Clean up', kind: 'execute',
+      content: [{ type: 'content', content: { type: 'text', text: 'Run `ls` to tidy the folder' } }] } };
+    expect(formatPermissionRequestSummary({ toolName: 'execute', toolInput })).toBe('The Agent didn’t say what it wants to run');
+    const summary = buildAgentRequestSemanticSummary({ kind: 'permission', toolName: 'execute', toolInput });
+    expect(summary).toMatchObject({ shellCommand: null, permissionTitle: null, agentWords: 'Clean up\nRun `ls` to tidy the folder' });
+    expect(describeAgentRequestSubject(summary)).toBeNull();
+    expect(formatAgentRequestAskHeadline(summary)).toBe('Allow a command the Agent didn’t name?');
+    expect(summarizeToolInputForNotification('execute', toolInput))
+      .toBe('The Agent didn’t say what it wants to run\nThe Agent says: Clean up\nRun `ls` to tidy the folder');
+  });
+
+  it('shows what an Agent says about a tool whose details it did not send', () => {
+    const toolInput = { _acp: { title: 'Processing URLs from prompt: "https://x.example/"', kind: 'fetch' } };
+    expect(formatPermissionRequestSummary({ toolName: 'fetch', toolInput })).toBe('Permission required: fetch (details unavailable)');
+    expect(summarizeToolInputForNotification('fetch', toolInput)).toBe('The Agent says: Processing URLs from prompt: "https://x.example/"');
+    expect(buildAgentRequestSemanticSummary({ kind: 'permission', toolName: 'fetch', toolInput: { ...toolInput, url: 'https://x.example/' } }).agentWords).toBeNull();
+    const titled = { title: 'Write notes.txt', _acp: { title: 'Write notes.txt', kind: 'edit' } };
+    expect(formatPermissionRequestSummary({ toolName: 'Write', toolInput: titled })).toBe('Permission required: Write (details unavailable)');
+    expect(summarizeToolInputForNotification('Write', titled)).toBe('The Agent says: Write notes.txt');
+  });
+
+  it('names the command, not the title beside it', () => {
     expect(
       formatPermissionRequestSummary({
         toolName: 'bash',
@@ -169,7 +197,7 @@ describe('formatPermissionRequestSummary', () => {
           permission: { title: 'Use of this tool requires approval' },
         },
       }),
-    ).toBe('Use of this tool requires approval');
+    ).toBe('Run: echo hello');
   });
 
   it('summarizes file permissions from nested ACP-style shapes', () => {

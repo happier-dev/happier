@@ -85,7 +85,7 @@ export function buildVoiceBrief(input: Readonly<{ inbox: VoiceBriefSource; setti
         if (!kind || !request) return null;
         const semantic = buildAgentRequestSemanticSummary({ kind, toolName: request.tool, toolInput: request.arguments });
         if (kind === 'user_action') return semantic.firstQuestionText;
-        if (semantic.permissionTitle) return semantic.permissionTitle;
+        if (semantic.permissionTitle && semantic.permissionAction === 'use_tool') return semantic.permissionTitle;
         const action = semantic.shellCommand ? t('voiceMoments.briefRunCommand', { command: semantic.shellCommand })
             : semantic.filePath ? t('voice.readiness.permissionAccessFile', { path: semantic.filePath })
                 : semantic.permissionAction === 'run_command' ? t('voice.readiness.permissionRunCommand')

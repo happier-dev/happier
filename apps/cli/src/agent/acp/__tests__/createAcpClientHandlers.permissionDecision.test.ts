@@ -5,7 +5,7 @@ import { DefaultTransport } from '@/agent/transport';
 import { createAcpClientHandlers } from '../createAcpClientHandlers';
 import { createAcpTransportHandlerFromDefinition } from '../runtime/definition/transport';
 import type { AcpPermissionHandler } from '../permissions/acpPermissionHandler';
-import type { HandlerContext } from '../sessionUpdateHandlers';
+import { handleToolCall, type HandlerContext } from '../sessionUpdateHandlers';
 import { createLegacyHandlerContextFixture } from './legacyToolRuntimeFixture';
 
 function createHandlerContext(): HandlerContext {
@@ -41,6 +41,42 @@ describe('createAcpClientHandlers permission pre-prompt decisions', () => {
     expect(observed).toEqual({ toolName: 'Bash', input: { command: 'echo projected' } });
     expect(emitted).toContainEqual(expect.objectContaining({ type: 'tool-call', toolName: 'Bash',
       args: expect.objectContaining({ command: 'echo projected' }) }));
+  });
+
+  // Shape of a recorded ACP approval (Agent registry, ask before each command): the earlier row carries the command,
+  // the request repeats only a title and a sentence.
+  it.each([
+    { name: 'the command of the same call, not the title or a quoted word in the text', rawInput: { command: 'rm -rf build && ls' },
+      expected: { command: 'rm -rf build && ls' } },
+    { name: 'no command when the Agent named none', rawInput: undefined, expected: undefined },
+  ])('asks about $name', async ({ rawInput, expected }) => {
+    const transport = new DefaultTransport('test');
+    const handlerContext = createLegacyHandlerContextFixture({ transport });
+    let observed: Record<string, unknown> = {};
+    const client = createAcpClientHandlers({
+      onSessionUpdate: () => undefined, transport, emit: () => undefined,
+      permissionHandler: { handleToolCall: async (_id, _toolName, input) => {
+        observed = input as Record<string, unknown>; return { decision: 'denied' };
+      } },
+      createHandlerContext: () => handlerContext,
+      getToolNameContext: () => ({ recentPromptHadChangeTitle: false, toolCallCountSincePrompt: 0 }),
+      getActiveSessionId: () => 'session-1',
+      capturePermissionRequest: () => ({ scope: 'turn', isCurrent: () => true, cancel: async () => undefined }),
+      emitPermissionResponse: async () => undefined, clearTrackedToolCall: () => undefined,
+      incrementToolCallCountSincePrompt: () => undefined, toolCalls: handlerContext.toolCalls,
+      lastSelectedPermissionOptionIdByToolCallId: new Map(),
+    });
+    handleToolCall({ sessionUpdate: 'tool_call', toolCallId: 'probe', title: 'Clean up', kind: 'execute', status: 'pending',
+      ...(rawInput ? { rawInput } : {}) }, handlerContext);
+    await client.requestPermission({ sessionId: 'session-1', toolCall: {
+      toolCallId: 'probe', title: 'Clean up', kind: 'execute', status: 'pending',
+      content: [{ type: 'content', content: { type: 'text', text: 'Run `ls` to tidy the folder' } }],
+    }, options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }] });
+    expect(observed.command).toEqual(expected?.command);
+    if (!expected) {
+      expect(observed._acp).toEqual({ title: 'Clean up', kind: 'execute',
+        content: [{ type: 'content', content: { type: 'text', text: 'Run `ls` to tidy the folder' } }] });
+    }
   });
 
   it('returns a cancelled response when the provider cannot establish permission ownership', async () => {

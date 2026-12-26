@@ -12505,6 +12505,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         permissionSummary: {
           required: ({ tool }: { tool: string }) => `Se necesita permiso: ${tool}`,
           requiredWithoutDetails: ({ tool }: { tool: string }) => `Se necesita permiso: ${tool} (detalles no disponibles)`,
+          commandUnstated: 'El agente no ha dicho qué quiere ejecutar',
+          agentSays: ({ words }: { words: string }) => `El agente dice: ${words}`,
           run: ({ command }: { command: string }) => `Ejecutar: ${command}`,
           read: ({ path }: { path: string }) => `Leer: ${path}`,
           write: ({ path }: { path: string }) => `Escribir: ${path}`,

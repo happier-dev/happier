@@ -31,6 +31,20 @@ describe('Gemini ACP tool names', () => {
     }
   });
 
+  it('reads the command of the shell tool from its title, unchanged, and of no other tool', () => {
+    const resolve = buildGeminiAcpToolNameResolver({});
+    const command = "printf ' [in here] '\n  rm -rf build";
+    expect(resolve({ toolName: 'execute', toolCallId: 'run_shell_command__1792745103000_0',
+      input: { _acp: { title: command, kind: 'execute' } }, context: { toolCallCountSincePrompt: 0 } }))
+      .toEqual({ toolName: 'execute', input: { command } });
+    // 0.34.0 wrote the folder and its own description behind the command in the title.
+    expect(resolve({ toolName: 'execute', toolCallId: 'run_shell_command-1792745103000-1',
+      input: { _acp: { title: 'ls [current working directory /work] (List files)', kind: 'execute' } },
+      context: { toolCallCountSincePrompt: 0 } })).toBeNull();
+    expect(resolve({ toolName: 'other', toolCallId: 'team_tool__1792745103000_0',
+      input: { _acp: { title: command, kind: 'other' } }, context: { toolCallCountSincePrompt: 0 } })).toBeNull();
+  });
+
   it('refuses ambiguous sanitized server identities', () => {
     const resolve = buildGeminiAcpToolNameResolver({ mcpServers: {
       'team/docs': { command: 'bridge' }, team_docs: { command: 'bridge' },

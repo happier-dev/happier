@@ -12497,6 +12497,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             permissionSummary: {
                 required: ({ tool }: { tool: string }) => `Berechtigung erforderlich: ${tool}`,
                 requiredWithoutDetails: ({ tool }: { tool: string }) => `Berechtigung erforderlich: ${tool} (Details nicht verfügbar)`,
+                commandUnstated: 'Der Agent hat nicht gesagt, was er ausführen will',
+                agentSays: ({ words }: { words: string }) => `Der Agent sagt: ${words}`,
                 run: ({ command }: { command: string }) => `Ausführen: ${command}`,
                 read: ({ path }: { path: string }) => `Lesen: ${path}`,
                 write: ({ path }: { path: string }) => `Schreiben: ${path}`,

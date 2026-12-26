@@ -37,6 +37,7 @@ const PERMISSION_SUMMARY_LABELS: PermissionRequestSummaryLabels = {
   required: (tool) => t('tools.common.permissionSummary.required', { tool }),
   requiredWithoutDetails: (tool) =>
     t('tools.common.permissionSummary.requiredWithoutDetails', { tool }),
+  commandUnstated: () => t('tools.common.permissionSummary.commandUnstated'),
   run: (command) => t('tools.common.permissionSummary.run', { command }),
   read: (path) => t('tools.common.permissionSummary.read', { path }),
   write: (path) => t('tools.common.permissionSummary.write', { path }),

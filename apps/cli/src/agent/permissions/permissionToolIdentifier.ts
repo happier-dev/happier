@@ -11,12 +11,11 @@ import {
 
 export { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 
-export function makeToolIdentifier(toolName: string, input: unknown): string {
+/** What one answer covers. A shell call that named no command has none: its bare tool name would cover every command. */
+export function makeToolIdentifier(toolName: string, input: unknown): string | null {
+  if (!isShellToolName(toolName)) return toolName;
   const command = extractShellCommand(input);
-  if (command && isShellToolName(toolName)) {
-    return `${toolName}(${command})`;
-  }
-  return toolName;
+  return command ? `${toolName}(${command})` : null;
 }
 
 export function isToolAllowedForSession(

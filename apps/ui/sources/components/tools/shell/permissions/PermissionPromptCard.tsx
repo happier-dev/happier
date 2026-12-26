@@ -14,6 +14,7 @@ import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permiss
 import { buildPermissionToolCallRoute, canOpenPermissionToolCallRoute } from '@/utils/sessions/permissions/buildPermissionToolCallRoute';
 import { t } from '@/text';
 import { usePermissionPromptModel } from '@/components/tools/shell/permissions/presentation/usePermissionPromptModel';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { formatPermissionRequestDisplayHeadline } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ActionApprovalFieldsCard } from '@/components/approvals/ActionApprovalFieldsCard';
@@ -66,6 +67,9 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
     const headline = React.useMemo(() => formatPermissionRequestDisplayHeadline({
         toolName: props.request.tool, toolInput: props.request.arguments, metadata: props.metadata }),
     [props.metadata, props.request.arguments, props.request.tool]);
+    // A call that came without its own details: the Agent's words stand there as its words, never as the operation.
+    const agentWords = React.useMemo(() => buildAgentRequestSemanticSummary({ kind: 'permission',
+        toolName: props.request.tool, toolInput: props.request.arguments }).agentWords, [props.request.arguments, props.request.tool]);
     const mcpFacts = React.useMemo(() => mcp ? { unrepresentable: null, rows: mcp.argumentFacts.map(fact => ({
         kind: 'value' as const, path: fact.key, title: fact.label, value: fact.value })) } : null, [mcp]);
     const mcpEffect = mcp?.badges.includes('destructive') ? 'destructive' as const : mcp?.badges.includes('read_only') ? 'read' as const : null;
@@ -221,6 +225,10 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                         </View>
                     ) : null}
                 </View>
+            ) : agentWords ? (
+                <Text variant="meta" testID="permission-prompt-agent-words" selectable style={styles.agentWords}>
+                    {t('tools.common.permissionSummary.agentSays', { words: agentWords })}
+                </Text>
             ) : isPreviewVisible ? (
                 // In the composer tray a command is one quiet row; the card gives it its own block. Both show all of it.
                 <CommandViewPresentationProvider presentation={chrome === 'inline' ? 'line' : 'block'}>
@@ -256,6 +264,10 @@ const styles = StyleSheet.create((theme) => ({
     },
     viewButtonPressed: {
         backgroundColor: theme.colors.surface.pressedOverlay,
+    },
+    agentWords: {
+        color: theme.colors.text.secondary,
+        marginBottom: theme.space.s8,
     },
     mcpBody: {
         gap: theme.space.s8,

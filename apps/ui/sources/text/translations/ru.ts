@@ -12363,6 +12363,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       permissionSummary: {
         required: ({ tool }: { tool: string }) => `Требуется разрешение: ${tool}`,
         requiredWithoutDetails: ({ tool }: { tool: string }) => `Требуется разрешение: ${tool} (подробности недоступны)`,
+        commandUnstated: 'Агент не сообщил, что хочет выполнить',
+        agentSays: ({ words }: { words: string }) => `Агент сообщает: ${words}`,
         run: ({ command }: { command: string }) => `Выполнить: ${command}`,
         read: ({ path }: { path: string }) => `Прочитать: ${path}`,
         write: ({ path }: { path: string }) => `Записать: ${path}`,

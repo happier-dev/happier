@@ -105,35 +105,6 @@ function isMetadataOnlyRecord(value: Record<string, unknown>): boolean {
   return keys.every((key) => key === 'title' || key === 'description' || key === '_acp' || key === 'locations');
 }
 
-function extractCommandHintFromLabel(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const label = value.trim().replace(/\s+/g, ' ');
-  if (!label) return null;
-
-  const codeBlockMatch = label.match(/`([^`]+)`/);
-  if (codeBlockMatch && typeof codeBlockMatch[1] === 'string' && codeBlockMatch[1].trim().length > 0) {
-    return codeBlockMatch[1].trim();
-  }
-
-  if (/^(?:bash|zsh|sh)\b/i.test(label)) return label;
-  return null;
-}
-
-function extractCommandHintFromContentItems(value: unknown): string | null {
-  if (!Array.isArray(value)) return null;
-
-  for (const item of value) {
-    const record = asRecord(item);
-    if (!record) continue;
-    const content = asRecord(record.content);
-    const text = typeof content?.text === 'string' ? content.text : typeof record.text === 'string' ? record.text : null;
-    const candidate = extractCommandHintFromLabel(text);
-    if (candidate) return candidate;
-  }
-
-  return null;
-}
-
 function readAcpTextContent(item: unknown): string | null {
   const record = asRecord(item);
   const content = asRecord(record?.content);
@@ -159,89 +130,17 @@ function extractExecuteDisplay(content: unknown): { command: string; cwd?: strin
 
 function normalizePermissionInputCandidate(value: unknown): Record<string, unknown> | null {
   if (Array.isArray(value)) {
-    const argv: string[] = [];
-    for (const item of value) {
-      if (typeof item === 'string') {
-        argv.push(item);
-        continue;
-      }
-      argv.length = 0;
-      break;
-    }
-    if (argv.length > 0) return { command: argv };
-
-    const contentCommand = extractCommandHintFromContentItems(value);
-    if (contentCommand) return { command: contentCommand };
-    return null;
+    return value.length > 0 && value.every((item) => typeof item === 'string') ? { command: value } : null;
   }
-
   if (typeof value === 'string') {
     const command = value.trim();
-    if (command.length > 0) return { command };
-    return null;
+    return command ? { command } : null;
   }
-
   const record = asRecord(value);
-  if (!record) return null;
-
-  // A string `content` is tool data (e.g. a Write tool's file text), not a nested command.
-  if ('content' in record && typeof record.content !== 'string') {
-    const nestedContent = normalizePermissionInputCandidate(record.content);
-    if (nestedContent) return nestedContent;
-  }
-
-  if ('items' in record) {
-    const nestedItems = normalizePermissionInputCandidate(record.items);
-    if (nestedItems) return nestedItems;
-  }
-
-  if (Object.keys(record).length > 0 && !isMetadataOnlyRecord(record)) {
-    return record;
-  }
-
-  const titleCommand = extractCommandHintFromLabel(record.title);
-  if (titleCommand) return { command: titleCommand };
-
-  const acp = asRecord(record._acp);
-  const acpTitleCommand = extractCommandHintFromLabel(acp?.title);
-  if (acpTitleCommand) return { command: acpTitleCommand };
-
-  return null;
+  return record && !isMetadataOnlyRecord(record) ? record : null;
 }
 
 const SHELL_LIKE_PERMISSION_TOOL_NAMES = new Set(['bash', 'execute', 'shell']);
-const GENERIC_EXECUTE_TITLES = new Set([
-  'execute',
-  'shell',
-  'bash',
-  'run shell command',
-  'run terminal command',
-  'run command',
-  'execute shell command',
-  'execute terminal command',
-  'execute command',
-  'shell command',
-]);
-
-function normalizeExecuteTitleLabel(value: string): string {
-  return value.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
-}
-
-function normalizePermissionTitleCommand(value: unknown): Record<string, unknown> | null {
-  if (typeof value !== 'string') return null;
-  const command = value.trim().replace(/\s+/g, ' ');
-  if (!command) return null;
-  if (GENERIC_EXECUTE_TITLES.has(normalizeExecuteTitleLabel(command))) return null;
-
-  const prefixed = command.match(
-    /^(shell|bash|execute|run shell command|run terminal command|run command|execute shell command|execute terminal command|execute command)\s*:\s*(.+)$/i,
-  );
-  const stripped = prefixed?.[2]?.trim();
-  if (stripped && !GENERIC_EXECUTE_TITLES.has(normalizeExecuteTitleLabel(stripped))) {
-    return { command: stripped };
-  }
-  return { command };
-}
 
 function isExecuteLikeToolCall(toolCall: PermissionToolCallLike | null | undefined, toolNameHint: string): boolean {
   const kind = typeof toolCall?.kind === 'string' ? toolCall.kind.trim().toLowerCase() : '';
@@ -250,37 +149,25 @@ function isExecuteLikeToolCall(toolCall: PermissionToolCallLike | null | undefin
   return SHELL_LIKE_PERMISSION_TOOL_NAMES.has(toolName || (kind ? '' : toolNameHint.toLowerCase()));
 }
 
+/**
+ * What this call will run: the request's own input, else the input the same call showed earlier. A title or a sentence
+ * is never an input: it is the Agent's account of the call, not the call.
+ */
 function extractPermissionInput(
   params: PermissionRequestLike,
-  execute: boolean,
-  executeDisplay: ReturnType<typeof extractExecuteDisplay>,
+  fallbackInput: unknown,
 ): Record<string, unknown> {
   const toolCall = params.toolCall ?? undefined;
-  const candidates = [
+  const inputs = [
     toolCall?.rawInput,
     toolCall?.input,
     toolCall?.arguments,
-    executeDisplay,
-    toolCall?.content,
     params.rawInput,
     params.input,
     params.arguments,
-    params.content,
-  ];
-
-  for (const candidate of candidates) {
-    const normalized = normalizePermissionInputCandidate(candidate);
-    if (normalized) {
-      return normalized;
-    }
-  }
-
-  if (execute) {
-    const titleCommand = normalizePermissionTitleCommand(toolCall?.title);
-    if (titleCommand) return titleCommand;
-  }
-
-  return {};
+    fallbackInput,
+  ].flatMap((candidate) => normalizePermissionInputCandidate(candidate) ?? []);
+  return inputs[0] ?? {};
 }
 
 /** The transcript's canonical input normalizers for the families whose permission cards read canonical keys. */
@@ -312,23 +199,42 @@ function extractFileDisplay(toolCall: PermissionToolCallLike | null | undefined)
 /** Publish canonical command and file fields for approval cards while preserving provider-supplied input. */
 export function extractPermissionInputWithFallback(
   params: PermissionRequestLike,
-  fallbackInput?: Readonly<Record<string, unknown>>,
+  fallbackInput?: unknown,
 ): Record<string, unknown> {
   const toolNameHint = extractPermissionToolNameHint(params);
   const execute = isExecuteLikeToolCall(params.toolCall, toolNameHint);
   const executeDisplay = execute ? extractExecuteDisplay(params.toolCall?.content) : null;
-  const extracted = extractPermissionInput(params, execute, executeDisplay);
-
-  const input = Object.keys(extracted).length === 0 && fallbackInput && typeof fallbackInput === 'object' && !Array.isArray(fallbackInput)
-    ? fallbackInput
-    : extracted;
+  const input = extractPermissionInput(params, fallbackInput);
   const normalize = resolveCanonicalPermissionInputNormalizer(input, params, toolNameHint, execute);
   if (!normalize) return { ...input };
 
-  const display = execute ? { cwd: executeDisplay?.cwd } : extractFileDisplay(params.toolCall);
+  const commandIsKnown = execute && normalizeBashInput(input).command !== undefined;
+  const display = !execute ? extractFileDisplay(params.toolCall)
+    : commandIsKnown ? { cwd: executeDisplay?.cwd } : { ...executeDisplay };
   const canonical = normalize({ ...display, ...input });
   const added = Object.entries(canonical).filter(([key, value]) => !(key in input) && typeof value === 'string');
   return { ...input, ...Object.fromEntries(added) };
+}
+
+/**
+ * The Agent's own words about a call whose input nobody named, in the transcript's `_acp` form. They are shown as words,
+ * and no rule reads them as the command.
+ */
+export function describeUnstatedPermissionInput(
+  params: PermissionRequestLike,
+  toolName: string,
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  const { title, kind, content } = params.toolCall ?? {};
+  const unstated = isMetadataOnlyRecord(input)
+    || (SHELL_LIKE_PERMISSION_TOOL_NAMES.has(toolName.trim().toLowerCase()) && normalizeBashInput(input).command === undefined);
+  if (!unstated) return input;
+  const described = {
+    ...(typeof title === 'string' && title.trim() ? { title: title.trim() } : {}),
+    ...(typeof kind === 'string' ? { kind } : {}),
+    ...(Array.isArray(content) && content.length > 0 ? { content } : {}),
+  };
+  return Object.keys(described).length === 0 ? input : { ...input, _acp: { ...asRecord(input._acp), ...described } };
 }
 
 export function extractPermissionToolNameHint(params: PermissionRequestLike): string {

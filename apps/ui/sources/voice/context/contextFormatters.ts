@@ -104,8 +104,9 @@ function resolvePrefs(prefs?: VoiceContextFormatterPrefs): ResolvedVoiceContextF
 function formatSessionReference(
     sessionId: SessionAddress | string,
     prefs: Readonly<{ voiceShareSessionSummary: boolean; voiceShareFilePaths: boolean }>,
+    fallbackLabel?: string,
 ): string {
-    const label = resolveVoiceSessionLabel(sessionId, prefs);
+    const label = resolveVoiceSessionLabel(sessionId, prefs, { fallbackLabel });
     return label.startsWith('the ') ? label : `“${label}”`;
 }
 
@@ -196,7 +197,9 @@ export function summarizeAgentRequestForVoiceHuman(
         // reconstruct another command from the offered response payload.
         const detail = semantic.shellCommand
             ?? permissionReadback?.nativeChoices?.choices.find(choice => choice.rulePreview)?.rulePreview
-            ?? semantic.permissionTitle;
+            ?? ([semantic.shellCommandMissing ? t('tools.common.permissionSummary.commandUnstated') : null,
+                semantic.agentWords ? t('tools.common.permissionSummary.agentSays', { words: semantic.agentWords }) : null]
+                .filter(Boolean).join('. ') || semantic.permissionTitle);
         const sharedDetail = detail && (resolved.voiceShareFilePaths ? detail : redactVoicePathLikeString(detail));
         const describedSummary = resolved.voiceShareToolNames && includeArguments
             ? `${summary} (${semantic.toolLabel}${sharedDetail ? `: ${sharedDetail}` : ''})`
@@ -309,7 +312,7 @@ export function formatPermissionRequest(
         : null;
     const args = argsObj !== null ? JSON.stringify(argsObj) : null;
     const sharedToolName = resolved.voiceShareToolNames ? toolName : null;
-    const sessionReference = formatSessionReference(sessionId, resolved);
+    const sessionReference = formatSessionReference(sessionId, resolved, 'the Session with this request');
     return trimIdent(`
         Coding assistant is requesting permission to use ${sharedToolName ?? 'a tool'} in ${sessionReference}:
         <request_id>${requestId}</request_id>
@@ -341,7 +344,7 @@ export function formatUserActionRequest(
     const redactedActionGuidance = !summary && !args
         ? 'Review the request and approve, reject, or request changes based on the user intent.'
         : '';
-    const sessionReference = formatSessionReference(sessionId, resolved);
+    const sessionReference = formatSessionReference(sessionId, resolved, 'the Session with this request');
     return trimIdent(`
         Coding assistant needs user input to continue in ${sessionReference}:
         <request_id>${requestId}</request_id>

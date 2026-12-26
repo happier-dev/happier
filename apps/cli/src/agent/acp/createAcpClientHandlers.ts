@@ -27,6 +27,7 @@ import { buildAcpToolNameResolverInput } from './toolCalls/toolNameResolverInput
 import { normalizeResolvedToolName } from './runtime/definition/transport';
 import { isWorkflowInteractionCapacityError } from '@/agent/permissions/interactionPersistenceError';
 import {
+  describeUnstatedPermissionInput,
   extractPermissionInputWithFallback,
   extractPermissionToolNameHint,
   refinePermissionToolNameWithInput,
@@ -186,13 +187,10 @@ export function createAcpClientHandlers(params: Readonly<{
           errorType: error instanceof Error ? 'Error' : typeof error,
         }));
       };
-      const fallbackInput = knownCall?.rawInput && typeof knownCall.rawInput === 'object' && !Array.isArray(knownCall.rawInput)
-        ? knownCall.rawInput as Record<string, unknown>
-        : undefined;
 
       let input: Record<string, unknown> = planReview ?? extractPermissionInputWithFallback(
         extendedParams as PermissionRequestLike,
-        fallbackInput,
+        knownCall?.rawInput,
       );
       let toolName = 'ExitPlanMode';
 
@@ -258,6 +256,8 @@ export function createAcpClientHandlers(params: Readonly<{
         logger.debug(`[AcpBackend] Detected tool name: ${toolName} from toolCallId: ${toolCallId}`);
       }
 
+      const askedInput = planReview ? input : describeUnstatedPermissionInput(extendedParams as PermissionRequestLike, toolName, input);
+
       if (tracksForeground) {
         params.toolCalls.observePermission({ toolCallId, toolName, input });
         markToolCallWaitingForPermission(toolCallId, params.createHandlerContext());
@@ -299,7 +299,7 @@ export function createAcpClientHandlers(params: Readonly<{
             permissionId,
             toolCallId,
             toolName,
-            input,
+            input: askedInput,
             options: options.map((opt) => ({
               id: opt.optionId,
               name: opt.name,
@@ -312,7 +312,7 @@ export function createAcpClientHandlers(params: Readonly<{
         const abandonment = tracksForeground ? params.trackUnansweredPermission?.(toolCallId) : undefined;
         try {
           const result = await params.permissionHandler.handleToolCall(
-            toolCallId, toolName, input, {
+            toolCallId, toolName, askedInput, {
               ...(abandonment ? { signal: abandonment.signal } : {}),
               nativeChoices,
               ...(planReview ? { nativePlanReview: true as const } : {}),

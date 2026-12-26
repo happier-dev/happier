@@ -1,3 +1,4 @@
+import { formatShellArgv } from '@happier-dev/protocol/activity/shellCommand';
 import { parseHappierToolsShellBridgeCommand } from '@happier-dev/protocol/tools/happierToolsShellBridge';
 
 type UnknownRecord = Record<string, unknown>;
@@ -51,7 +52,7 @@ function extractTextFromContentBlocks(value: unknown): string | null {
 }
 
 function stripShellWrapper(argv: string[]): string | null {
-    if (argv.length >= 3 && argv[1] === '-lc') {
+    if (argv.length === 3 && argv[1] === '-lc') {
         const shell = argv[0];
         if (shell.includes('bash') || shell.includes('zsh') || shell.includes('sh')) {
             const cmd = argv[2];
@@ -99,7 +100,7 @@ export function normalizeBashInput(rawInput: unknown): { command?: string; timeo
     } else if (fromString) {
         out.command = fromString;
     } else if (fromArray && fromArray.length > 0) {
-        out.command = fromArray.join(' ');
+        out.command = formatShellArgv(fromArray);
     }
 
     if (typeof out.command === 'string') {

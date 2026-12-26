@@ -24,6 +24,9 @@ describe('extractPermissionInputWithFallback', () => {
     };
 
     expect(extractPermissionInputWithFallback(request)).toEqual({ command, cwd: 'C:\\Work Space' });
+    // The input the same call already named wins; the approval's text then only adds the folder.
+    expect(extractPermissionInputWithFallback(request, { command: 'rm -rf build' }))
+      .toEqual({ command: 'rm -rf build', cwd: 'C:\\Work Space' });
   });
 
   it('passes a file-only approval location to the canonical file renderer input', () => {
@@ -62,6 +65,16 @@ describe('extractPermissionInputWithFallback', () => {
     ).toEqual({ filePath: '/tmp/a' });
   });
 
+  it.each([['a string', 'rm -rf build', 'rm -rf build'], ['an argument list', ['rm', 'my build'], ['rm', 'my build']]])(
+    'uses the input the same call sent earlier as %s', (_name, earlier, command) => {
+      expect(extractPermissionInputWithFallback({ toolCall: { kind: 'execute', title: 'Clean up' } }, earlier)).toEqual({ command });
+    });
+
+  it('names one operation for an argument list, whichever field carries it', () => {
+    const argv = ['rm', 'my build'];
+    expect(extractPermissionInputWithFallback({ toolCall: { kind: 'execute', rawInput: { argv } } })).toEqual({ argv, command: "rm 'my build'" });
+  });
+
   it('wraps raw argv arrays as a command record', () => {
     expect(
       extractPermissionInputWithFallback(
@@ -98,39 +111,20 @@ describe('extractPermissionInputWithFallback', () => {
     expect(extractPermissionInputWithFallback({})).toEqual({});
   });
 
-  it('uses execute toolCall titles as command input before permission option labels', () => {
-    expect(
-      extractPermissionInputWithFallback(
-        {
-          toolCall: {
-            kind: 'execute',
-            title:
-              "node apps/cli/src/index.ts tools call --source happier --tool change_title --args-json '{\"title\":\"Done\"}' --json",
-          },
-          options: [
-            { optionId: 'proceed_always', kind: 'allow_always', name: 'Allow for this session' },
-            { optionId: 'proceed_once', kind: 'allow_once', name: 'Allow' },
-            { optionId: 'cancel', kind: 'reject_once', name: 'Reject' },
-          ],
-        } as any,
-      ),
-    ).toEqual({
-      command:
-        "node apps/cli/src/index.ts tools call --source happier --tool change_title --args-json '{\"title\":\"Done\"}' --json",
-    });
+  it.each([
+    ['a title', { title: 'git status --short' }],
+    ['a title with a command prefix', { title: 'Run terminal command: git status --short' }],
+    ['a quoted word in the text', { content: [{ type: 'content', content: { type: 'text', text: 'Run `git status`' } }] }],
+    ['shell metadata', { rawInput: { title: 'bash -lc ls', description: 'Shell', _acp: { title: 'bash -lc ls' } } }],
+  ])('never takes %s for the command', (_name, words) => {
+    expect(extractPermissionInputWithFallback({ toolCall: { kind: 'execute', ...words } })).toEqual({});
+    expect(extractPermissionInputWithFallback({ toolCall: { kind: 'execute', ...words } }, { command: 'rm -rf build' }))
+      .toEqual({ command: 'rm -rf build' });
   });
 
-  it('strips generic execute prefixes from execute toolCall titles', () => {
-    expect(
-      extractPermissionInputWithFallback(
-        {
-          toolCall: {
-            kind: 'execute',
-            title: 'Run terminal command: git status --short',
-          },
-        } as any,
-      ),
-    ).toEqual({ command: 'git status --short' });
+  it('keeps a command whose input also carries text content or items', () => {
+    const rawInput = { command: 'rm -rf build', content: [{ text: '`ls`' }], items: ['ls'] };
+    expect(extractPermissionInputWithFallback({ toolCall: { kind: 'execute', rawInput } })).toEqual(rawInput);
   });
 
   it('does not turn non-execute titles into command input', () => {
@@ -185,36 +179,6 @@ describe('extractPermissionInputWithFallback', () => {
         { command: 'git status --porcelain' },
       ),
     ).toEqual({ command: 'git status --porcelain' });
-  });
-
-  it('prefers rich toolCall content when rawInput only contains shell metadata', () => {
-    expect(
-      extractPermissionInputWithFallback(
-        {
-          toolCall: {
-            kind: 'execute',
-            rawInput: {
-              title: 'Shell',
-              description: 'Shell',
-              _acp: { title: 'Shell' },
-            },
-            content: [
-              {
-                type: 'content',
-                content: {
-                  type: 'text',
-                  text:
-                    "Requesting approval to perform: Run command `node apps/cli/src/index.ts tools call --source happier --tool change_title --args-json '{\"title\":\"Get QA Marker\"}' --json`",
-                },
-              },
-            ],
-          },
-        } as any,
-      ),
-    ).toEqual({
-      command:
-        "node apps/cli/src/index.ts tools call --source happier --tool change_title --args-json '{\"title\":\"Get QA Marker\"}' --json",
-    });
   });
 });
 

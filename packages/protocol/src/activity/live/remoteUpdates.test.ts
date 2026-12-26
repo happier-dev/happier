@@ -28,7 +28,7 @@ it.each(['workflow', 'review', 'triage'])('projects only %s display fields throu
 
 it('exposes the Ask headline only when preview privacy permits the request content', () => {
   const semanticSummary = buildAgentRequestSemanticSummary({
-    kind: 'permission', toolName: 'Bash', toolInput: { permission: { title: 'a test run in happier' } },
+    kind: 'permission', toolName: 'runTests', toolInput: { permission: { title: 'a test run in happier' } },
   });
   const request = { sinceMs: 950, semanticSummary };
   expect(projectLocalActivityAskFacts(request, 'include_preview', true))

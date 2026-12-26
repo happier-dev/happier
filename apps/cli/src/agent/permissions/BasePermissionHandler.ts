@@ -1498,6 +1498,7 @@ export abstract class BasePermissionHandler {
             return false;
         }
         const identifier = makeToolIdentifier(toolName, input);
+        if (identifier === null) return false;
         for (const grant of this.activeRemoteMediationGrants.values()) {
             if (grant.identity.sessionId !== sessionId) continue;
             const record = grant.record;
@@ -1644,7 +1645,7 @@ export abstract class BasePermissionHandler {
             && result.decision === 'approved_for_session';
         const derivedAllowTools = Array.isArray(responseAllowedTools)
             ? responseAllowedTools
-            : (wantsDerivedAllowTools ? [makeToolIdentifier(requestSource.toolName, requestSource.input)] : undefined);
+            : (wantsDerivedAllowTools ? [makeToolIdentifier(requestSource.toolName, requestSource.input)].filter(identifier => identifier !== null) : undefined);
 
         return {
             status: response.approved ? 'approved' : 'denied',
@@ -4194,7 +4195,7 @@ export abstract class BasePermissionHandler {
         }>,
     ): Promise<boolean> {
         const allowedTools = decision === 'approved_for_session'
-            ? [makeToolIdentifier(toolName, input)]
+            ? [makeToolIdentifier(toolName, input)].filter(identifier => identifier !== null)
             : undefined;
         const owner = normalizePermissionRequestOwner(options?.owner);
         const source = typeof options?.source === 'string' ? options.source.trim() : '';
