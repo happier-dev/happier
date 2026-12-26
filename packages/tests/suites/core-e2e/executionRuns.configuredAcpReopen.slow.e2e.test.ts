@@ -2,15 +2,20 @@ import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
+import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 
-it.each([true, false])('keeps the authored selection policy after a detached ACP Run reopens (%s)', async explicit => {
-  const testDir = run.testDir(explicit ? 'configured-acp-run-model-reopen-explicit' : 'configured-acp-run-model-reopen-automatic');
+it.each([
+  { name: 'reconciles an explicit model', explicit: true, structuredAnswer: false },
+  { name: 'reopens an automatically selected model', explicit: false, structuredAnswer: false },
+  { name: 'keeps a valid answer with an error field after host loss', explicit: false, structuredAnswer: true },
+])('$name on a detached ACP Run', async ({ explicit, name, structuredAnswer }) => {
+  const testDir = run.testDir(`configured-acp-${name.replaceAll(' ', '-')}`);
   const script = join(testDir, 'model-provider.mjs');
   const nativeLog = join(testDir, 'native-model.log');
   const command = join(testDir, process.platform === 'win32' ? 'model-provider.cmd' : 'model-provider');
@@ -42,7 +47,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         case 'session/prompt':
             log(model);
             send({ method: 'session/update', params: { sessionId: request.params.sessionId,
-                update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Completed.' } } } });
+                update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ${JSON.stringify(structuredAnswer
+                    ? '{"error":"lint finding"}' : 'Completed.')} } } } });
             ok({ stopReason: 'end_turn' });
             break;
         default:
@@ -70,23 +76,59 @@ for await (const line of createInterface({ input: process.stdin })) {
     const cwd = machine.workspaceDir;
     const target = { executionRunTargetMachineId: machineId,
       externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: cwd } } } as const;
+    const localInputId = randomUUID();
     const started = await execute('execution.run.start', {
       sessionId: null, cwd, intent: 'agent', backendTarget: { kind: 'configuredAcpBackend', backendId },
-      instructions: 'Open with the initial model.', localInputId: randomUUID(), permissionMode: 'read_only',
+      instructions: 'Open with the initial model.', localInputId, permissionMode: 'read_only',
       ...(explicit ? { modelId: 'native-selected' } : { modelSelection: null }), connectedServices: 'native',
       capabilitySelection: { mcp: { managedServersEnabled: false, happierToolsEnabled: false,
         forceIncludeServerIds: [], forceExcludeServerIds: [] },
       skills: { v: 1, forceIncludeSkillIds: [], forceExcludeSkillIds: ['happier:happier'] } },
-      retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      retentionPolicy: 'resumable', runClass: structuredAnswer ? 'long_lived' : 'bounded', ioMode: 'request_response',
+      ...(structuredAnswer ? { resultContract: { kind: 'json', schema: { type: 'object',
+        properties: { error: { type: 'string' } }, required: ['error'], additionalProperties: false } } } : {}),
     }, target);
     if (!started.ok) throw new Error(JSON.stringify(started));
     const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+    const address = { sessionId: null, runId };
+    if (structuredAnswer) {
+      const expected = { error: 'lint finding' };
+      await waitFor(async () => {
+        const observed = await execute('execution.run.get', { ...address, waitForInputId: localInputId }, target);
+        if (!observed.ok) throw new Error(JSON.stringify(observed));
+        expect(ExecutionRunGetResponseSchema.parse(observed.result)).toMatchObject({
+          run: { status: 'running', turnInFlight: false,
+            inputTurns: { last: { state: 'completed', inputIds: [localInputId] } } },
+          latestToolResult: expected,
+        });
+        return true;
+      }, { context: 'Agent result published' });
+      const hostPid = machine.daemon.state.pid;
+      expect(machine.daemon.proc.child.pid).toBe(hostPid);
+      // The fixture hard-kills its exact daemon PID and waits for exit before starting the replacement.
+      await machine.restart(async () => {});
+      expect(machine.daemon.state.pid).not.toBe(hostPid);
+      const lost = await execute('execution.run.wait', { ...address, condition: 'terminal', timeoutSeconds: 30 }, target);
+      expect(lost, JSON.stringify(lost)).toMatchObject({
+        ok: true, result: { ok: true, status: 'succeeded', result: { run: { runId, status: 'succeeded' }, latestToolResult: expected } },
+      });
+      const nextInputId = randomUUID();
+      const sent = await execute('execution.run.send', { ...address, message: 'Continue on the same thread.',
+        delivery: 'prompt', resume: true, localInputId: nextInputId }, target);
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+      const next = await execute('execution.run.get', { ...address, waitForInputId: nextInputId }, target);
+      if (!next.ok) throw new Error(JSON.stringify(next));
+      expect(ExecutionRunGetResponseSchema.parse(next.result).run).toMatchObject({
+        runId, inputTurns: { last: { state: 'completed', inputIds: [nextInputId] } },
+      });
+      await expect(readFile(nativeLog, 'utf8')).resolves.toBe('session/new\nnative-default\nsession/load\nnative-default\n');
+      return;
+    }
     const initialWait = await execute('execution.run.wait', { sessionId: null, runId, timeoutSeconds: 30 }, target);
     expect(initialWait, JSON.stringify(initialWait)).toMatchObject({ ok: true, result: { ok: true, status: 'succeeded' } });
     const initial = `session/new\n${explicit ? 'native-selected' : 'native-default'}\n`;
     await expect(readFile(nativeLog, 'utf8')).resolves.toBe(initial);
     await machine.restart();
-    const address = { sessionId: null, runId };
     const sent = await execute('execution.run.send', { ...address, message: 'Continue on the admitted model.',
       delivery: 'prompt', resume: true, localInputId: randomUUID() }, target);
     const settled = sent.ok ? await execute('execution.run.wait', { ...address, timeoutSeconds: 30 }, target) : sent;

@@ -364,6 +364,12 @@ export type ExecutionRunState = Readonly<{
   summary?: string;
   structuredMeta?: ExecutionRunStructuredMeta;
   latestToolResult?: unknown;
+  /** The profile's verdict for the turn whose answer was published. */
+  publishedTurn?: Readonly<{
+    occurrenceId: string;
+    turnId: string;
+    status: import('@/agent/executionRuns/profiles/ExecutionRunIntentProfile').ExecutionRunProfileBoundedCompleteResult['status'];
+  }>;
   /** What a Run started by a Workflow has reported using, for that Workflow's step. Never persisted. */
   workflowUsage?: import('@/usage/exactTurnUsage').ExactTurnUsageAccumulator;
   /** Canonical current/last exact input result retained beyond controller settlement. */

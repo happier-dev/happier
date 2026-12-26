@@ -71,6 +71,20 @@ export function projectExecutionRunInputTurn({ committedResultLocalId: _localId,
     return awaitsResult ? { ...turn, state: 'active' } : turn;
 }
 
+function readCurrentOccurrence(controller: ExecutionRunController | undefined): ExecutionRunOccurrenceWitnessV1 | null {
+    const occurrence = controller?.executionRunOccurrence;
+    return occurrence?.isCurrent() ? occurrence : null;
+}
+
+export function readExecutionRunInputOccurrenceId(
+    controller: ExecutionRunController,
+    occurrence = readCurrentOccurrence(controller),
+): string {
+    return occurrence?.occurrenceId
+        ?? (controller.kind === 'backend' ? controller.inputTurnOccurrenceId : undefined)
+        ?? controller.controllerOccurrenceId;
+}
+
 /**
  * The one exact-input observation every reader shares: public state, the
  * blocking exact-input wait and stop's final witness capture.
@@ -90,9 +104,7 @@ export function projectExecutionRunInputTurns(params: Readonly<{
 }>): ExecutionRunInputTurnsProjectionV1 | undefined {
     const controller = params.controller;
     if (!controller) return params.retained;
-    const occurrenceId = params.reader.readCurrentRunOccurrence(params.runId)?.occurrenceId
-        ?? (controller.kind === 'backend' ? controller.inputTurnOccurrenceId : undefined)
-        ?? controller.controllerOccurrenceId;
+    const occurrenceId = readExecutionRunInputOccurrenceId(controller, params.reader.readCurrentRunOccurrence(params.runId));
     if (!occurrenceId) return params.retained;
     return {
         occurrenceId,
@@ -112,11 +124,7 @@ export function createExecutionRunOccurrenceWitnessRegistry(
     controllers: ReadonlyMap<string, ExecutionRunController>,
 ): ExecutionRunOccurrenceWitnessRegistry {
     const reader: ExecutionRunOccurrenceWitnessReaderV1 = Object.freeze({
-        readCurrentRunOccurrence: (runId) => {
-            const controller = controllers.get(runId);
-            const occurrence = controller?.executionRunOccurrence;
-            return occurrence && occurrence.isCurrent() ? occurrence : null;
-        },
+        readCurrentRunOccurrence: (runId) => readCurrentOccurrence(controllers.get(runId)),
     });
 
     return Object.freeze({

@@ -1252,6 +1252,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       controllers: this.controllers,
     });
     const publishTurn = async (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number;
+      resultContract?: ExecutionRunBackendController['turnResultContract'];
       failure?: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-failed' }> }>): Promise<void> => {
       const { failure, ...finishedTurn } = turn;
       const published = await publishExecutionRunTurn({

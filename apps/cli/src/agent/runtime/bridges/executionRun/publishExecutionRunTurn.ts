@@ -6,6 +6,7 @@ import {
 } from '@/agent/executionRuns/profiles/intentRegistry';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
+import type { ExecutionRunProfileResultContract } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
@@ -16,6 +17,7 @@ import { ScmDiffSummaryResultErrorCodeSchema, ScmDiffSummaryPublicationReceiptSc
 import { readReviewNarration } from '@/agent/executionRuns/profiles/review/reviewWalkthroughTurn';
 import { readScmDiffSummaryIntent } from './kinds/scmDiffSummary/readScmDiffSummaryIntent';
 import { buildExecutionRunProfileStartParams } from './profileStart';
+import { readExecutionRunInputOccurrenceId } from './runOccurrenceWitness';
 import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
 import { createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
 import { logger } from '@/ui/logger';
@@ -26,6 +28,7 @@ export async function publishExecutionRunTurn(args: Readonly<{
   turnId: string;
   inputIds?: readonly string[];
   rawText: string;
+  resultContract?: ExecutionRunProfileResultContract;
   finishedAtMs: number;
   diagnostic?: AgentRuntimeDiagnosticDataV1 | Readonly<{ code: string; message?: string }>;
   started?: boolean;
@@ -56,7 +59,7 @@ export async function publishExecutionRunTurn(args: Readonly<{
     ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog, run.intent, run.profileId, run.profileSourceCustody)
     : resolveExecutionRunIntentProfile(run.intent);
   const params = {
-    start: { ...run, ...buildExecutionRunProfileStartParams(run) },
+    start: { ...run, ...buildExecutionRunProfileStartParams(run), resultContract: args.resultContract },
     turnId: args.turnId,
     rawText,
     finishedAtMs: args.finishedAtMs,
@@ -148,6 +151,11 @@ export async function publishExecutionRunTurn(args: Readonly<{
     ...latest,
     summary: completion.summary,
     latestToolResult: completion.toolResultOutput,
+    publishedTurn: args.started ? undefined : {
+      occurrenceId: readExecutionRunInputOccurrenceId(args.controller),
+      turnId: args.turnId,
+      status: completion.status,
+    },
     ...(publicationRefusal.success ? { error: { code: publicationRefusal.data, message: completion.summary } } : {}),
     ...(turnError ? { error: turnError } : {}),
     ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}),
@@ -191,7 +199,7 @@ export async function publishExecutionRunTurn(args: Readonly<{
       const message = admission.message ?? `Analysis part admission ${admission.status}: ${admission.code ?? code}`;
       if (admission.status === 'rejected') {
         if (args.controller.pendingHostInput === completion.nextInput.localId) args.controller.pendingHostInput = undefined;
-        await publishExecutionRunTurn({ ...args, started: false, rawText: '',
+        await publishExecutionRunTurn({ ...args, started: false, rawText: '', resultContract: undefined,
           inputIds: [completion.nextInput.localId], diagnostic: { code, message } });
       }
       const latest = args.runs.get(args.runId);

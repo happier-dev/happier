@@ -637,7 +637,7 @@ describe('canonical review Run comments', () => {
         execute: transport(), reviewRecords });
       // Complete the admitted reviewer through the real Run publication and settlement path.
       const runs = new Map([[admittedRun.runId, admittedRun]]);
-      const controller = { kind: 'backend', cancelled: false } as ExecutionRunBackendController;
+      const controller = { kind: 'backend', controllerOccurrenceId: 'review-occurrence', cancelled: false } as ExecutionRunBackendController;
       expect(await publishExecutionRunTurn({ runId: admittedRun.runId, turnId: 'first-review-turn', controller,
         controllers: new Map([[admittedRun.runId, controller]]), runs, rawText: JSON.stringify({
           reviewOutcome: 'complete', summary: 'Clean', overviewMarkdown: 'Clean', findings: [], questions: [], assumptions: [],
@@ -960,7 +960,7 @@ describe('canonical review Run comments', () => {
       intentInput: { reviewRound, reviewRoundSettlement: 'execution', reviewReviewerId: 'claude' } };
     const runs = new Map([[initial.runId, initial]]);
     // Provider identity and output are the native runtime boundary.
-    const controller = { kind: 'backend', cancelled: false } as ExecutionRunBackendController;
+    const controller = { kind: 'backend', controllerOccurrenceId: 'review-occurrence', cancelled: false } as ExecutionRunBackendController;
     const comments = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute: transport(), reviewRecords: records });
     await publishExecutionRunTurn({ runId: initial.runId, turnId: 'review-turn', controller,
       controllers: new Map([[initial.runId, controller]]), runs, rawText: JSON.stringify({
@@ -1022,7 +1022,7 @@ describe('canonical review Run comments', () => {
     const initial = { ...run(), runClass: 'long_lived' as const, retentionPolicy: 'resumable' as const,
       launch: { cwd: fixture.rootPath },
       intentInput: { cwd: fixture.rootPath, comparisonId: captured.comparison.id, comparison: captured.comparison } };
-    const controller = { kind: 'backend', cancelled: false } as ExecutionRunBackendController;
+    const controller = { kind: 'backend', controllerOccurrenceId: 'review-occurrence', cancelled: false } as ExecutionRunBackendController;
     const runs = new Map([[initial.runId, initial]]);
     await publishExecutionRunTurn({ runId: initial.runId, turnId: 'historical-review', controller,
       controllers: new Map([[initial.runId, controller]]), runs,
@@ -1055,7 +1055,7 @@ describe('canonical review Run comments', () => {
     const manager = new ExecutionRunHostBridge({ cwd: root, parentProvider: 'claude', sendAcp: async () => {} });
     const host = manager as unknown as { runs: Map<string, ExecutionRunState>; controllers: Map<string, ExecutionRunBackendController> };
     // Provider output is the native boundary; profile, findings, comment transport and Run reads are real.
-    const controller = { kind: 'backend', cancelled: false, backend: { readPendingPermissionRequestIds: () => [] } } as unknown as ExecutionRunBackendController;
+    const controller = { kind: 'backend', controllerOccurrenceId: 'review-occurrence', cancelled: false, backend: { readPendingPermissionRequestIds: () => [] } } as unknown as ExecutionRunBackendController;
     host.runs.set(initial.runId, initial);
     host.controllers.set(initial.runId, controller);
     // The runner registers the launch's Project secret while the Agent process lives.
@@ -1122,7 +1122,7 @@ describe('canonical review Run comments', () => {
       intentInput: { cwd: fixture.rootPath, comparisonId: captured.comparison.id, comparison: captured.comparison } };
     const manager = new ExecutionRunHostBridge({ cwd: root, parentProvider: 'claude', sendAcp: async () => {} });
     const host = manager as unknown as { runs: Map<string, ExecutionRunState>; controllers: Map<string, ExecutionRunBackendController> };
-    const controller = { kind: 'backend', cancelled: false, backend: { readPendingPermissionRequestIds: () => [] } } as unknown as ExecutionRunBackendController;
+    const controller = { kind: 'backend', controllerOccurrenceId: 'review-occurrence', cancelled: false, backend: { readPendingPermissionRequestIds: () => [] } } as unknown as ExecutionRunBackendController;
     host.runs.set(initial.runId, initial);
     host.controllers.set(initial.runId, controller);
     const releases = ['native', 'postgres', '1', 'secret', 'true'].map(registerTranscriptSecret);
@@ -1256,7 +1256,7 @@ describe('canonical review Run comments', () => {
       return { status: 200, data: { comment: stored, replayed: true } };
     });
     // Native provider lifetime is the boundary; controller, materializer, signer and strict schema are real.
-    const controller = { kind: 'backend', cancelled: false, backend: {}, workflowRunId: 'workflow-1', workflowScope } as ExecutionRunBackendController;
+    const controller = { kind: 'backend', controllerOccurrenceId: 'review-occurrence', cancelled: false, backend: {}, workflowRunId: 'workflow-1', workflowScope } as ExecutionRunBackendController;
     const runs = new Map([[initial.runId, initial]]);
     const controllers = new Map([[initial.runId, controller]]);
     if (mode === 'retained') {
@@ -1309,7 +1309,7 @@ describe('canonical review Run comments', () => {
     const manager = new ExecutionRunHostBridge({ cwd: root, parentProvider: 'claude', sendAcp: async () => {} });
     const host = manager as unknown as { runs: Map<string, ExecutionRunState>; controllers: Map<string, ExecutionRunBackendController> };
     // Provider identity/permission ports are the boundary; profile, saved CAS and public RPC projection are real.
-    const controller = { kind: 'backend', cancelled: false, backend: { readPendingPermissionRequestIds: () => [] } } as unknown as ExecutionRunBackendController;
+    const controller = { kind: 'backend', controllerOccurrenceId: 'review-occurrence', cancelled: false, backend: { readPendingPermissionRequestIds: () => [] } } as unknown as ExecutionRunBackendController;
     host.runs.set(initial.runId, initial);
     host.controllers.set(initial.runId, controller);
     const rpc = createExecutionRunRpcActionDeps({ manager, context: { sessionId: 'session-1', cwd: root }, isExecutionRunsEnabled: () => true,
@@ -1352,7 +1352,7 @@ describe('canonical review Run comments', () => {
     const initial = { ...run(), runClass: 'long_lived' as const, retentionPolicy: 'resumable' as const };
     const runs = new Map([[initial.runId, initial]]);
     // The provider controller is an external runtime boundary; its identity scopes publication.
-    const controller = { kind: 'backend', cancelled: false } as ExecutionRunBackendController;
+    const controller = { kind: 'backend', controllerOccurrenceId: 'review-occurrence', cancelled: false } as ExecutionRunBackendController;
     const published: unknown[] = [];
     await publishExecutionRunTurn({ runId: initial.runId, turnId: 'review-turn', controller, controllers: new Map([[initial.runId, controller]]), runs,
       rawText: JSON.stringify({ summary: 'Findings', findings }), finishedAtMs: 2, parentProvider: 'claude', reviewComments: service(),
@@ -1380,7 +1380,7 @@ describe('canonical review Run comments', () => {
         sourceKey: comparison.id, metadata: { source: comparison.source, sourceKey: comparison.id }, outputs: ['walkthrough'] } };
     const runs = new Map([[initial.runId, initial]]);
     // Identity only: provider controller behavior remains outside this publisher boundary.
-    const controller = { kind: 'backend', cancelled: false } as ExecutionRunBackendController;
+    const controller = { kind: 'backend', controllerOccurrenceId: 'review-occurrence', cancelled: false } as ExecutionRunBackendController;
     await publishExecutionRunTurn({ runId: initial.runId, turnId: 'review-turn', controller, controllers: new Map([[initial.runId, controller]]), runs,
       rawText: JSON.stringify({ summary: 'Findings', findings: [findings[0], { ...findings[1], filePath: 'missing.ts' }] }),
       finishedAtMs: 2, parentProvider: 'claude', reviewComments: service(), sendAcp: async () => {},
@@ -1405,7 +1405,7 @@ describe('canonical review Run comments', () => {
         source: comparison.source, sourceKey: comparison.id, metadata: { source: comparison.source, sourceKey: comparison.id }, outputs: ['walkthrough'] } };
     const runs = new Map([[initial.runId, initial]]);
     // The native controller and HTTP service are genuine external boundaries; both profiles and publishers remain real.
-    const controller = { kind: 'backend', cancelled: false } as ExecutionRunBackendController;
+    const controller = { kind: 'backend', controllerOccurrenceId: 'review-occurrence', cancelled: false } as ExecutionRunBackendController;
     const controllers = new Map([[initial.runId, controller]]);
     let nextLocalId = '';
     const publications: unknown[] = [];
@@ -1432,7 +1432,7 @@ describe('canonical review Run comments', () => {
     vi.mocked(axios.post).mockImplementation(async (_url, body) => ({ status: 200, data: { comment: commentForCreate(body), replayed: false } }));
     const initial = { ...run(), runClass: 'long_lived' as const, retentionPolicy: 'resumable' as const };
     const runs = new Map([[initial.runId, initial]]);
-    const controller = { kind: 'backend', cancelled: false } as ExecutionRunBackendController;
+    const controller = { kind: 'backend', controllerOccurrenceId: 'review-occurrence', cancelled: false } as ExecutionRunBackendController;
     await publishExecutionRunTurn({ runId: initial.runId, turnId: 'failed-review', controller, controllers: new Map([[initial.runId, controller]]), runs,
       rawText: JSON.stringify({ status: 'failed', summary: 'Incomplete review', findings }), finishedAtMs: 2,
       parentProvider: 'claude', reviewComments: service(), sendAcp: async () => {},
@@ -1835,7 +1835,7 @@ describe('canonical review Run comments', () => {
       findings, questions: [], assumptions: [] };
     if (attached) {
       // Only the native provider is substituted. The retained publisher receives its real output.
-      const controller = { kind: 'backend', cancelled: false } as ExecutionRunBackendController;
+      const controller = { kind: 'backend', controllerOccurrenceId: 'review-occurrence', cancelled: false } as ExecutionRunBackendController;
       await publishExecutionRunTurn({ runId: initial.runId, turnId: 'review-turn', controller,
         controllers: new Map([[initial.runId, controller]]), runs, rawText: JSON.stringify(output),
         finishedAtMs: 2, parentProvider: 'claude', reviewComments, sendAcp: async () => {} });
@@ -1895,7 +1895,7 @@ describe('canonical review Run comments', () => {
     const written: string[] = [];
     const sendAcp: Parameters<typeof finishExecutionRun>[0]['sendAcp'] = async (_provider, body) => { written.push(body.type); };
     if (attached) {
-      const controller = { kind: 'backend', cancelled: false } as ExecutionRunBackendController;
+      const controller = { kind: 'backend', controllerOccurrenceId: 'review-occurrence', cancelled: false } as ExecutionRunBackendController;
       await publishExecutionRunTurn({ runId: initial.runId, turnId: 'review-turn', controller,
         controllers: new Map([[initial.runId, controller]]), runs, rawText: JSON.stringify(output),
         finishedAtMs: 2, parentProvider: 'claude', reviewComments, sendAcp });

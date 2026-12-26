@@ -71,7 +71,8 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     agentId?: string;
     controller: ExecutionRunBackendController;
     onInputTurnUpdated?: () => void;
-    onTurnComplete?: (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number }>) => Promise<void>;
+    onTurnComplete?: (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number;
+        resultContract?: ExecutionRunBackendController['turnResultContract'] }>) => Promise<void>;
     onTurnFailed?: (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number;
         failure: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-failed' }> }>) => Promise<void>;
     onTurnCancelled?: (event: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-cancelled' }>) => Promise<void>;
@@ -132,10 +133,10 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
         beginExecutionRunTurn(controller, options.takeResultContract?.());
     };
     /** Reads the finished turn's answer in the form that was asked for; until then the turn counts as working. */
-    const settleTurnResult = (turnId: string, rawText: string) => {
+    const settleTurnResult = (turnId: string, rawText: string, resultContract: ExecutionRunBackendController['turnResultContract']) => {
         if (controller.lastInputTurn?.turnId !== turnId || !controller.lastInputTurn.awaitsResult) return;
         const { awaitsResult: _awaitsResult, ...turn } = controller.lastInputTurn;
-        const answered = readExecutionRunTurnResult(rawText.trim(), controller.turnResultContract);
+        const answered = readExecutionRunTurnResult(rawText.trim(), resultContract);
         controller.lastInputTurn = { ...turn, ...(answered.error ? { state: 'failed' as const } : {}), ...answered };
     };
     const unsubscribeRuntimeEvents = controller.backend.subscribeRuntimeEvents?.((event) => {
@@ -171,14 +172,14 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
             // Earlier model deltas can still be queued behind input acceptance on this barrier.
             if (event.kind === 'turn-complete' && activeTurnId === event.turnId && options.onTurnComplete) {
                 const completed = { turnId: event.turnId, finishedAtMs: event.emittedAtMs,
-                    inputIds: acceptedInput?.inputIds };
+                    inputIds: acceptedInput?.inputIds, resultContract: controller.turnResultContract };
                 const publication = appendExecutionRunControllerHostBarrier(
                     controller, async () => {
                         const rawText = controller.buffer;
                         try {
                             await options.onTurnComplete!({ ...completed, rawText });
                         } finally {
-                            settleTurnResult(completed.turnId, rawText);
+                            settleTurnResult(completed.turnId, rawText, completed.resultContract);
                         }
                     }, options.onInputTurnUpdated,
                 );

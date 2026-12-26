@@ -573,7 +573,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         publishInputTurns();
       }
       const structuredPublished = await publishExecutionRunTurn({
-        runId: args.runId, turnId: completedTurnId, rawText, finishedAtMs: args.getNowMs(), controller: ctrl2,
+        runId: args.runId, turnId: completedTurnId, rawText, resultContract: args.params.resultContract,
+        finishedAtMs: args.getNowMs(), controller: ctrl2,
         controllers: args.controllers, runs: args.runs, profileCatalog: args.profileCatalog,
         sendAcp: args.sendAcp, parentProvider: args.parentProvider,
         reviewComments: args.reviewComments,
@@ -607,7 +608,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           publishInputTurns();
         }
         if (await publishExecutionRunTurn({ runId: args.runId, turnId, rawText: ctrl2.buffer,
-          diagnostic: turnDiagnostic, finishedAtMs: args.getNowMs(), controller: ctrl2,
+          diagnostic: turnDiagnostic, resultContract: args.params.resultContract, finishedAtMs: args.getNowMs(), controller: ctrl2,
           controllers: args.controllers, runs: args.runs, profileCatalog: args.profileCatalog,
           sendAcp: args.sendAcp, parentProvider: args.parentProvider,
           reviewComments: args.reviewComments,

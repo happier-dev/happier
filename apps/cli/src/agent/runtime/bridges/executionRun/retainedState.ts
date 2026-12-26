@@ -82,6 +82,9 @@ const RetainedRunStateSchema = z.strictObject({
   error: z.optional(z.strictObject(ExecutionRunErrorSchema.shape)),
   summary: z.optional(z.string()), structuredMeta: z.optional(z.pipe(z.strictObject({ kind: z.string(), payload: z.unknown() }), z.transform((value) => ({ kind: value.kind, payload: value.payload })))),
   latestToolResult: z.optional(z.unknown()),
+  publishedTurn: z.optional(z.strictObject({
+    occurrenceId: z.string().check(z.minLength(1)), turnId: z.string().check(z.minLength(1)), status: z.enum(['succeeded', 'failed']),
+  })),
   inputTurns: z.optional(z.strictObject({ occurrenceId: z.string().check(z.minLength(1)), current: z.optional(ExecutionRunInputTurnV1Schema), last: z.optional(ExecutionRunInputTurnV1Schema) })),
   resumeHandle: z.optional(z.nullable(ExecutionRunResumeHandleSchema)),
   voiceAgentConfig: z.optional(z.strictObject({
@@ -122,25 +125,15 @@ export function projectRetainedExecutionRunState(run: ExecutionRunState): Retain
 /** Begins the occurrence id of every Run whose host was lost before it could end the Run. */
 export const EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX = 'host-loss:';
 
-/**
- * Whether a turn's saved result says that the turn failed. An Agent or task Run saves the answer itself, a text or the
- * value asked for, and only the error when the answer missed its shape. The other kinds save a report with its status.
- */
-function isFailedTurnResult(run: Pick<ExecutionRunState, 'intent' | 'latestToolResult'>): boolean {
-  const result = run.latestToolResult;
-  if (result === null || typeof result !== 'object') return false;
-  const keys = Object.keys(result);
-  if (keys.length === 1 && keys[0] === 'error') return true;
-  if (run.intent === 'agent' || run.intent === 'task') return false;
-  return ('status' in result && result.status !== 'succeeded') || ('success' in result && result.success !== true);
-}
-
-/** The last turn's result is kept and nothing else was going on: the host's end takes nothing from this Run. */
+/** The last turn finished and its profile published a successful answer. */
 export function isExecutionRunResultSettled(
-  run: Pick<ExecutionRunState, 'intent' | 'inputTurns' | 'latestToolResult' | 'error'>,
+  run: Pick<ExecutionRunState, 'inputTurns' | 'publishedTurn' | 'error'>,
 ): boolean {
-  return run.inputTurns?.current?.state !== 'active' && run.inputTurns?.last?.state === 'completed' && !run.error
-    && run.latestToolResult !== undefined && !isFailedTurnResult(run);
+  const { inputTurns, publishedTurn } = run;
+  const last = inputTurns?.last;
+  return inputTurns?.current?.state !== 'active' && last?.state === 'completed' && !run.error
+    && publishedTurn?.turnId === last.turnId && publishedTurn.occurrenceId === inputTurns?.occurrenceId
+    && publishedTurn.status === 'succeeded';
 }
 
 export function projectInterruptedExecutionRun(run: Pick<ExecutionRunState, 'runId' | 'callId' | 'sidechainId'>, finishedAtMs: number) {
