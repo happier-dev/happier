@@ -320,10 +320,13 @@ export const ProjectSetupScopeChoice = React.memo(function ProjectSetupScopeChoi
     /** An update choice has no Skip: Keep current setup is its way out. */
     allowSkip?: boolean;
     /** A Session keeps Skip for all its Runs; elsewhere it counts for one start. */
-    skipHoldsForSession?: boolean }>,
+    skipHoldsForSession?: boolean;
+    purpose?: 'teardown' }>,
 ) {
   const { theme } = useUnistyles();
   const allowSkip = props.allowSkip !== false;
+  const teardown = props.purpose === 'teardown';
+  const reviewLabel = t(teardown ? 'projects.scripts.output.purpose.teardown' : 'projects.scripts.setup.approve');
   // A phone has the room for the three choices to share the width; a wide host keeps them compact.
   const phone = useDeviceType() === 'phone';
   const tabs = React.useMemo(() => [
@@ -335,22 +338,24 @@ export const ProjectSetupScopeChoice = React.memo(function ProjectSetupScopeChoi
     <View style={[styles.scope, phone ? styles.scopePhone : null]}>
       <SegmentedTabBar
         role="radiogroup"
-        accessibilityLabel={t('projects.scripts.setup.approve')}
+        accessibilityLabel={reviewLabel}
         tabs={tabs}
         activeTabId={props.scope}
         onSelectTab={props.onChange}
         segmentSizing={phone ? 'equal' : 'content'}
         testIDPrefix={`${props.testID}.scope`}
       />
-      <Text
-        accessibilityLiveRegion="polite"
-        style={[styles.body, { color: theme.colors.text.secondary }]}
-      >
-        {props.scope === 'thisTime'
-          ? t('projects.scripts.setup.consequenceThisTime')
-          : props.scope === 'untilChanged' ? t('projects.scripts.setup.consequenceUntilChanged')
-          : t(props.skipHoldsForSession ? 'projects.scripts.setup.consequenceSkipSession' : 'projects.scripts.setup.consequenceSkip')}
-      </Text>
+      {(!teardown || props.scope === 'untilChanged') && (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={[styles.body, { color: theme.colors.text.secondary }]}
+        >
+          {props.scope === 'thisTime'
+            ? t('projects.scripts.setup.consequenceThisTime')
+            : props.scope === 'untilChanged' ? t('projects.scripts.setup.consequenceUntilChanged')
+            : t(props.skipHoldsForSession ? 'projects.scripts.setup.consequenceSkipSession' : 'projects.scripts.setup.consequenceSkip')}
+        </Text>
+      )}
     </View>
   );
 });

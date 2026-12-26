@@ -14,6 +14,7 @@ import {
     projectActionOperationListSnapshotV1, type ActionOperationSnapshotV1,
 } from '@happier-dev/protocol/actions/operations/v1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
 import { createScmOperationUnknownOutcome, SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -94,13 +95,14 @@ afterEach(async () => {
 const { ActionOperationDetailModal } = await import('./ActionOperationDetailModal');
 
 describe('ActionOperationDetailModal', () => {
-    it('opens the exact held Project setup review inside the operation detail', async () => {
-        const serverId = await homes.addHome({ name: 'Setup Home', serverUrl: 'https://modal-setup.test', accountId: 'account-1' });
+    it.each(['setup', 'teardown'] as const)('names the held Project %s review inside the operation detail', async (purpose) => {
+        const serverId = await homes.addHome({ name: 'Setup Home', serverUrl: `https://modal-project-${purpose}.test`, accountId: 'account-1' });
         const snapshot = ActionOperationSnapshotV1Schema.parse({
-            version: 1, operationId: 'team-source-setup', revision: 1, actionId: 'projects.prepare',
+            version: 1, operationId: 'team-source-setup', revision: 1,
+            actionId: purpose === 'teardown' ? SCM_WORKTREE_REMOVE_ACTION_ID_V1 : 'projects.prepare',
             state: 'accepted', scope: { accountId: 'account-1', machineId: 'machine-1' },
-            title: 'Set up a project', createdAt: 100, cancellation: 'supported',
-            domainRef: { kind: 'projectCommand', purpose: 'setup', serverId, machineId: 'machine-1',
+            title: purpose === 'teardown' ? 'Remove worktree' : 'Set up a project', createdAt: 100, cancellation: 'supported',
+            domainRef: { kind: 'projectCommand', purpose, serverId, machineId: 'machine-1',
                 workspaceRefId: 'checkout', cwd: '/repo',
                 sourceWorkspace: { serverId, machineId: 'machine-1', workspaceId: 'checkout', rootPath: '/repo' } },
             setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required',
@@ -115,13 +117,21 @@ describe('ActionOperationDetailModal', () => {
         // The open review leads the dialog, named after its project, as a sheet on a phone: no status pill, Machine,
         // elapsed time, output or Collapse restate what its question and its own Run setup / Deny already say.
         const text = screen.getTextContent();
+        if (purpose === 'teardown') {
+            expect(text).toContain('common.run');
+            expect(text).not.toContain('projects.authoring.sessionAsk');
+            expect(text).not.toContain('projects.scripts.setup.consequenceThisTime');
+            expect(text).not.toContain('projects.scripts.setup.run');
+        }
         expect(text).not.toContain('inbox.actionOperations.elapsed');
         expect(text).not.toContain('inbox.actionOperations.machine');
         expect(text).not.toContain('projects.scripts.output.title');
         expect(screen.findByTestId('action-operation-collapse')).toBeNull();
         expect(setChrome).toHaveBeenLastCalledWith(expect.objectContaining({
-            title: 'inbox.actionOperations.setupReviewTitle', phonePresentation: 'sheet',
+            title: purpose === 'teardown' ? 'repo · projects.scripts.output.purpose.teardown' : 'inbox.actionOperations.setupReviewTitle',
+            phonePresentation: 'sheet',
         }));
+        await screen.unmount();
     });
 
     it('keeps the ordinary detail for a live Project preparation without an open setup review', async () => {

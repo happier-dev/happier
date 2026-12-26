@@ -182,7 +182,12 @@ export const ProjectSetupConsentReviewCard = React.memo(
       decision,
       approval.requestApproval,
     ]);
-    const title = t('projects.authoring.sessionAsk', { machine: machineName });
+    const teardown = operation.snapshot.domainRef?.kind === 'projectCommand'
+      && operation.snapshot.domainRef.purpose === 'teardown';
+    const title = teardown ? `${t('projects.scripts.output.purpose.teardown')} · ${machineName}`
+      : t('projects.authoring.sessionAsk', { machine: machineName });
+    const approveLabel = decision === 'skip' ? t('common.skip')
+      : teardown ? t('common.run') : projectSetupRunLabel(machineName, sharedRunAs);
     if (props.decided) {
       if (isFailedProjectSetup(operation.snapshot)) return (
         <ProjectSetupFailedBanner operation={operation} machineName={machineName} testID={testID} />
@@ -206,6 +211,7 @@ export const ProjectSetupConsentReviewCard = React.memo(
                 ]}
               >
                 {props.decided === 'untilChanged' ? t('projects.authoring.allowedUntilChanged')
+                  : teardown ? t(props.decided === 'skip' ? 'common.skip' : 'approvals.status.approved')
                   : t(props.decided === 'skip' ? 'projects.scripts.setup.consequenceSkipSession' : 'projects.scripts.setup.consequenceThisTime')}
               </Text>
             </View>
@@ -246,7 +252,7 @@ export const ProjectSetupConsentReviewCard = React.memo(
               disabled={!props.canApprovePermissions}
               approveDisabled={!attachment?.sourceWorkspace}
               isDeciding={deciding || stop.pending}
-              approveLabel={decision === 'skip' ? t('common.skip') : projectSetupRunLabel(machineName, sharedRunAs)}
+              approveLabel={approveLabel}
               rejectLabel={t('projects.authoring.deny')}
               onApprove={() => {
                 void allow();
@@ -263,7 +269,8 @@ export const ProjectSetupConsentReviewCard = React.memo(
           sharedRunAs={sharedRunAs}
           sharedTrustDetail={sharedTrustDetail}
         />
-        <ProjectSetupScopeChoice testID={testID} scope={decision} onChange={setDecision} skipHoldsForSession />
+        <ProjectSetupScopeChoice testID={testID} scope={decision} onChange={setDecision}
+          skipHoldsForSession purpose={teardown ? 'teardown' : undefined} />
       </ApprovalPromptChrome>
     );
   },

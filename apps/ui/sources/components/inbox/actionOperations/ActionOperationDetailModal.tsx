@@ -224,6 +224,8 @@ export const ActionOperationDetailModal = React.memo(
       ? refs.find((ref) => ref.id === reviewWorkspace.workspaceId) ?? null : null, [reviewWorkspace?.workspaceId]));
     const reviewProject = reviewWorkspaceRef ? resolveWorkspaceRefDisplayName(reviewWorkspaceRef)
       : reviewWorkspace ? resolveWorkspacePathBasenameV1(reviewWorkspace.rootPath) ?? null : null;
+    const reviewIsTeardown = operation?.snapshot.domainRef?.kind === 'projectCommand'
+      && operation.snapshot.domainRef.purpose === 'teardown';
     const session = useSessionListRenderableWithServerScope(
       exactServerId,
       exactServerId && sessionId ? sessionId : '',
@@ -269,12 +271,15 @@ export const ActionOperationDetailModal = React.memo(
     }, [props.operationId, props.serverId]);
 
     const operationTitle = useActionOperationTitle(operation?.snapshot);
+    const detailTitle = reviewProject
+      ? reviewIsTeardown
+        ? `${reviewProject} · ${t('projects.scripts.output.purpose.teardown')}`
+        : t('inbox.actionOperations.setupReviewTitle', { project: reviewProject })
+      : operationTitle ?? t('inbox.actionOperations.unavailableTitle');
     React.useEffect(() => {
       props.setChrome?.({
         kind: 'card',
-        title: reviewProject
-          ? t('inbox.actionOperations.setupReviewTitle', { project: reviewProject })
-          : operationTitle ?? t('inbox.actionOperations.unavailableTitle'),
+        title: detailTitle,
         testID: 'action-operation-detail',
         titleTestID: 'action-operation-detail-heading',
         // The dialog preset's own height bound holds the card in the window; its body scrolls inside (FIN P4).
@@ -285,7 +290,7 @@ export const ActionOperationDetailModal = React.memo(
         ...(reviewLeads ? { phonePresentation: 'sheet' as const } : {}),
       });
       return () => props.setChrome?.(null);
-    }, [operationTitle, props.setChrome, reviewLeads, reviewProject]);
+    }, [detailTitle, props.setChrome, reviewLeads]);
 
     const previousOperation = React.useRef(operation);
     React.useEffect(() => {
