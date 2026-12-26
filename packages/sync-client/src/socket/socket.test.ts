@@ -97,8 +97,11 @@ describe('shared Socket.IO transport', () => {
       response.writeHead(200, { 'Content-Type': 'text/html' });
       response.end('<!doctype html><title>Shared root</title>');
     });
-    server.on('connection', socket => {
-      socket.on('fixture-echo', (value, ack) => ack(value));
+    const peerDisconnected = new Promise<void>(resolve => {
+      server.on('connection', socket => {
+        socket.on('fixture-echo', (value, ack) => ack(value));
+        socket.once('disconnect', () => resolve());
+      });
     });
     const { socket, transport } = createHappierSocket({
       endpoint: `${origin}${prefix}/`, token: 'test', clientType: 'user-scoped', clientPurpose: 'scoped-rpc',
@@ -107,6 +110,58 @@ describe('shared Socket.IO transport', () => {
     disposers.push(() => transport.destroy());
     await transport.connect();
     expect(await socket.emitWithAck('fixture-echo', 'exact Home')).toBe('exact Home');
+    await transport.disconnect({ intentional: true });
+    await peerDisconnected;
+  });
+
+  it.each(['disconnect', 'destroy', 'raw disconnect'] as const)('aborts a waiting scoped polling read and write on %s', async close => {
+    let reads = 0;
+    let readSignal: AbortSignal | null | undefined;
+    let writeSignal: AbortSignal | null | undefined;
+    let notifyRead!: () => void;
+    let notifyWrite!: () => void;
+    const reading = new Promise<void>(resolve => { notifyRead = resolve; });
+    const writing = new Promise<void>(resolve => { notifyWrite = resolve; });
+    let sentClosePacket = false;
+    const { socket, transport } = createHappierSocket({
+      endpoint: 'https://polling.example.test', token: 'test', clientType: 'user-scoped', transports: ['polling'],
+      resolveSocketTransport: async () => ({
+        pollingFetch(_url, init) {
+          if (init.method === 'GET') {
+            reads++;
+            if (reads === 1) return Promise.resolve(new Response('0{"sid":"engine","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}'));
+            if (reads === 2) return Promise.resolve(new Response('40{"sid":"namespace"}'));
+          } else if (typeof init.body === 'string' && init.body.startsWith('40')) {
+            return Promise.resolve(new Response('ok'));
+          } else if (init.body === '1') {
+            sentClosePacket = true;
+            return Promise.resolve(new Response('ok'));
+          }
+          return new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+            if (init.method === 'POST') {
+              writeSignal = init.signal;
+              notifyWrite();
+            } else {
+              readSignal = init.signal;
+              notifyRead();
+            }
+          });
+        },
+      }),
+    });
+    disposers.push(() => transport.destroy());
+    await transport.connect();
+    const engine = socket.io.engine;
+    socket.emit('fixture-message');
+    await Promise.all([reading, writing]);
+
+    if (close === 'destroy') await transport.destroy();
+    else if (close === 'raw disconnect') socket.disconnect();
+    else await transport.disconnect({ intentional: true });
+    expect([readSignal?.aborted, writeSignal?.aborted, engine.readyState]).toEqual([true, true, 'closed']);
+    expect(sentClosePacket).toBe(true);
+    await transport.destroy();
   });
 
   it('uses the scoped WebSocket factory for the upgrade after protected polling', async () => {
@@ -259,7 +314,8 @@ describe('shared Socket.IO transport', () => {
     server.on('connection', socket => { handshakes.push(String(socket.handshake.auth.token)); });
     let currentToken = 'first';
     const { transport } = createHappierSocket({ endpoint, token: 'first', clientType: 'session-scoped',
-      sessionId: 'live-session', resolveToken: async () => currentToken });
+      sessionId: 'live-session', resolveToken: async () => currentToken, transports: ['polling'],
+      resolveSocketTransport: async () => ({ pollingFetch: fetch }) });
     disposers.push(() => transport.destroy());
     await transport.connect();
     await transport.disconnect({ intentional: true });

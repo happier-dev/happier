@@ -2,15 +2,35 @@ import { Fetch } from 'socket.io-client';
 
 type PollingFetch = (url: string, init: RequestInit) => Promise<Response>;
 
-export function scopedPollingTransport(fetchPolling: PollingFetch): typeof Fetch {
+export function scopedPollingTransport(
+  fetchPolling: PollingFetch,
+): new (...args: ConstructorParameters<typeof Fetch>) => Fetch & { finishLocalClose(): void } {
   // Engine.IO owns polling packets, pauses, and the WebSocket upgrade. Use
   // the admitted fetch for its requests instead of NodeXHR's redirect path.
   return class ScopedPolling extends Fetch {
     private readonly pollLifetime = new AbortController();
+    private sendingClosePacket = false;
+
+    finishLocalClose(): void {
+      this.close();
+      // Engine.IO's Transport.close skips polling while it is pausing for an upgrade.
+      if (!this.pollLifetime.signal.aborted) this.onClose();
+    }
+
+    override doClose(): void {
+      // Engine.IO synchronously encodes its terminal close packet. Keep that
+      // best-effort notification independent of the requests it is retiring.
+      this.sendingClosePacket = true;
+      try {
+        super.doClose();
+      } finally {
+        this.sendingClosePacket = false;
+      }
+    }
 
     override doPoll(): void {
       const { signal } = this.pollLifetime;
-      void this.request().then(async response => {
+      void this.request(signal).then(async response => {
         const data = await response.text();
         if (!signal.aborted) this.onData(data);
       }).catch(error => {
@@ -19,11 +39,12 @@ export function scopedPollingTransport(fetchPolling: PollingFetch): typeof Fetch
     }
 
     override doWrite(data: string, callback: () => void): void {
-      void this.request(data).then(async response => {
+      const { signal } = this.pollLifetime;
+      void this.request(this.sendingClosePacket ? undefined : signal, data).then(async response => {
         await response.body?.cancel();
-        callback();
+        if (!signal.aborted) callback();
       }).catch(error => {
-        if (this.readyState !== 'closed') this.onError('polling fetch write error', error);
+        if (!signal.aborted) this.onError('polling fetch write error', error);
       });
     }
 
@@ -32,13 +53,15 @@ export function scopedPollingTransport(fetchPolling: PollingFetch): typeof Fetch
       super.onClose(details);
     }
 
-    private async request(data?: string): Promise<Response> {
+    private async request(signal: AbortSignal | undefined, data?: string): Promise<Response> {
+      signal?.throwIfAborted();
       const headers = new Headers(this.opts.extraHeaders);
       if (data !== undefined) headers.set('content-type', 'text/plain;charset=UTF-8');
       this.socket._cookieJar?.appendCookies(headers);
       const response = await fetchPolling(this.uri(), {
         method: data === undefined ? 'GET' : 'POST',
-        ...(data === undefined ? { signal: this.pollLifetime.signal } : { body: data }),
+        signal,
+        body: data,
         headers,
         credentials: this.opts.withCredentials ? 'include' : 'omit',
         redirect: 'error',

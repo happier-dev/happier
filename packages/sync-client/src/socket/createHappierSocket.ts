@@ -56,6 +56,17 @@ export function createHappierSocket(params: CreateHappierSocketParams): Readonly
   const resolveSocketTransport = params.resolveSocketTransport;
   const originalAgent = socket.io.opts.agent;
   const originalTransports = socket.io.opts.transports;
+  let polling: ReturnType<typeof scopedPollingTransport> | undefined;
+  if (resolveSocketTransport) {
+    socket.io.on('close', reason => {
+      const engine = socket.io.engine;
+      // Manager close also covers raw Socket.IO disconnects. Engine.IO may
+      // still be waiting for a polling write or an upgrade to finish here.
+      if (reason === 'forced close' && engine?.readyState === 'closing' && polling && engine.transport instanceof polling) {
+        engine.transport.finishLocalClose();
+      }
+    });
+  }
   const prepareConnect = resolveToken || resolveSocketTransport ? async (signal: AbortSignal) => {
     const currentToken = resolveToken ? await resolveToken() : undefined;
     signal.throwIfAborted();
@@ -64,15 +75,17 @@ export function createHappierSocket(params: CreateHappierSocketParams): Readonly
       signal.throwIfAborted();
       socket.io.opts.agent = (resolved?.agent ?? originalAgent) as typeof originalAgent;
       if (resolved?.pollingFetch) {
-        const polling = scopedPollingTransport(resolved.pollingFetch);
+        const scopedPolling = scopedPollingTransport(resolved.pollingFetch);
+        polling = scopedPolling;
         const factory = params.websocketFactory ?? resolved.websocketFactory;
         const websocket = factory ? websocketFactoryTransport(factory)[0]! : NodeWebSocket;
         socket.io.opts.transports = (params.websocketFactory ? ['websocket'] : params.transports ?? ['polling', 'websocket']).map(name => {
-          if (name === 'polling') return polling;
+          if (name === 'polling') return scopedPolling;
           if (name === 'websocket') return websocket;
           throw new Error('Unsupported Home socket transport');
         });
       } else {
+        polling = undefined;
         socket.io.opts.transports = originalTransports;
       }
     }
