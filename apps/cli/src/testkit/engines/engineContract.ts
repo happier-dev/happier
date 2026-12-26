@@ -231,11 +231,10 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       await waitFor(() => expect(vendor.prompts).toHaveLength(2));
       expect({ steers: vendor.steers, stops: vendor.stops }).toEqual({ steers: [], stops: 1 });
       expect(vendor.prompts[1]).toMatchObject({ text: expect.stringContaining('Do this instead'), conversation: vendor.prompts[0]!.conversation });
-      if (surface === 'background Run') {
-        await vendor.say('The replacement answer');
-        await waitFor(() => expect(conversation.working).toBe(true));
-      }
+      await vendor.say('The replacement answer');
+      if (surface === 'background Run') await waitFor(() => expect(conversation.working).toBe(true));
       await vendor.finishTurn();
+      await waitFor(() => expect(conversation.shown()).toContain('The replacement answer'));
       if (surface === 'background Run') {
         await waitFor(() => expect(conversation.working).toBe(false));
         expect(await conversation.outcome()).toEqual(COMPLETED);
