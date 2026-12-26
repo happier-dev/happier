@@ -35,7 +35,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
     isCurrent: input.isCurrent, custodianAccountId: input.custodianAccountId });
   const { machineId, toolServersServerId } = input;
   const agentTarget = input.spawnInput.agentTarget;
-  const capabilities = createCliStartCapabilityReads(input, readOperation);
+  const { toolServers, ...capabilities } = createCliStartCapabilityReads(input, readOperation);
   const readRequesterRoles = async (roleId?: string) => {
     const { readCliRequesterRoles } = await import('@/session/roles/roleSources');
     return readCliRequesterRoles({ credentials, serverHttpBaseUrl, readOperation, roleIds: roleId, signal });
@@ -43,7 +43,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   const prepared = await prepareRestrictedSessionStartV1({
     spawnInput: input.spawnInput,
     admittedPreset: input.admittedPreset,
-    ...(machineId && toolServersServerId ? { toolServers: capabilities.toolServers(agentTarget, toolServersServerId, input.bringsSignIn === true) } : {}),
+    ...(machineId && toolServersServerId ? { toolServers: toolServers(agentTarget, toolServersServerId, input.bringsSignIn === true) } : {}),
     readAgentDefinition,
     readLaunchProfile,
     readApprovalProfile: async id => {
@@ -104,6 +104,8 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
       return pool?.activeConnectedAccountId ?? null;
     },
   });
+  return prepared.ok ? { ...prepared, readRequesterRoles,
+    readRequesterAccountSettings: async () => (await readOperation()).readSnapshot()?.settings } : prepared;
 }
 
 
@@ -200,6 +202,4 @@ export function prepareCliRestrictedRunStartContentOmissions(input: StartCapabil
     },
     toolServers: agentTarget => capabilities.toolServers(agentTarget, input.serverIdentityId, false),
   });
-  return prepared.ok ? { ...prepared, readRequesterRoles,
-    readRequesterAccountSettings: async () => (await readOperation()).readSnapshot()?.settings } : prepared;
 }
