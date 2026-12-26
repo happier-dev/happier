@@ -13,7 +13,7 @@ import { fetchEncryptedTranscriptMessages } from '@/session/replay/fetchEncrypte
 import { extractSemanticTranscriptItemFromDecryptedPayload } from '@/session/services/transcript/extractSemanticTranscriptItem';
 import { fetchLatestMemorySynopsisSystemRecord } from '@/session/systemRecords/memory/fetchMemorySystemRecords';
 import {
-  resolveSessionEncryptionContextFromCredentials,
+  openSessionReadEncryptionContext,
   resolveSessionStoredContentEncryptionMode,
   tryDecryptSessionMetadata,
   type SessionEncryptionContext,
@@ -92,8 +92,8 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
   });
   if (!rows) return null;
 
-  const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials, session as any);
-  const encryptionMode = resolveSessionStoredContentEncryptionMode(session as any);
+  const encryptionMode = resolveSessionStoredContentEncryptionMode(session);
+  const ctx = encryptionMode === 'e2ee' ? await openSessionReadEncryptionContext(params.credentials, session) : null;
   if (encryptionMode === 'e2ee' && !ctx) return null;
   const sourceAgentTargetKey = readReplaySourceAgentTargetKey(tryDecryptSessionMetadata({
     credentials: params.credentials,

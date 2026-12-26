@@ -477,6 +477,9 @@ describe('Memory process placement composition', () => {
       settled: () => { settlements.push(boundary.children.every(child => child.closed)); },
       readExternalSources: async () => ({ sources: [], configuredSourceKeys: [], changes: [] }),
       observeSessions: async ids => ids,
+      readRetainedLocality: async () => false,
+      readRetainedIndexPage: async () => { throw new Error('Unexpected retained index page'); },
+      readRetainedSemanticPage: async () => { throw new Error('Unexpected retained semantic page'); },
       runHint: async () => { throw new Error('Unexpected hint'); }, commitHint: async () => {},
       ...hostOverrides,
     };
@@ -608,6 +611,9 @@ describe('Memory process placement composition', () => {
     // policy, persistence and explicit refresh path remain real.
     const engine = await createMemoryIndexer({ credentials: { token: 'fixture', encryption: null }, machineId: 'machine_1',
       host: { publish: snapshot => { snapshots.push(snapshot); }, failed(error) { throw error; }, observeSessions: async ids => ids,
+        readRetainedLocality: async () => false,
+        readRetainedIndexPage: async () => { throw new Error('Unexpected retained index page'); },
+        readRetainedSemanticPage: async () => { throw new Error('Unexpected retained semantic page'); },
         runHint: async () => { throw new Error('Unexpected hint'); }, commitHint: async () => {},
         readExternalSources: async () => ({ configuredSourceKeys: [JSON.stringify(['fixture', 'root'])], changes: [],
           sources: [{ agentId: 'fixture', sourceKey: 'root', source: { kind: 'fixture' }, occurrenceId: 'fixture-occurrence' }] }) },
@@ -1094,6 +1100,9 @@ describe('Memory process placement composition', () => {
     const engine = await createMemoryIndexer({ credentials: { token: 'fixture', encryption: null }, machineId: 'machine_1',
       host: { publish: snapshot => { serialized.push(JSON.stringify(snapshot)); }, failed(error) { throw error; },
         observeSessions: async ids => ids, readExternalSources: async () => ({ sources: [], configuredSourceKeys: [], changes: [] }),
+        readRetainedLocality: async () => false,
+        readRetainedIndexPage: async () => { throw new Error('Unexpected retained index page'); },
+        readRetainedSemanticPage: async () => { throw new Error('Unexpected retained semantic page'); },
         runHint: async () => { throw new Error('Unexpected hint'); }, commitHint: async () => {} },
       resolveExternalReader: async () => null,
     });

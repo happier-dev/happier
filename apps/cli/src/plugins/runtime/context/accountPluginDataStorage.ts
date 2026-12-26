@@ -803,15 +803,21 @@ function parseStoredCollectionValue<TValue extends PluginAccountCollectionValue<
     return parsed.data as TValue;
 }
 
-async function openCollectionRowResourceDataKey(row: PluginCollectionRowV1, credentials: StoredCredentials): Promise<Uint8Array | undefined> {
-    if (row.content.t !== 'encrypted' || row.content.k !== 'collection') return undefined;
-    return await openCollectionResourceDataKey(row.encryptedDataKey ?? null, credentials);
-}
-
-async function openCollectionResourceDataKey(envelope: string | null, credentials: StoredCredentials): Promise<Uint8Array> {
-    const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: envelope, purpose: 'collection' });
-    if (opened.mode === 'e2ee') return opened.dataKey;
-    throw collectionDecodeFailureError('content-mode-mismatch');
+async function openCollectionResourceDataKeyForWrite(
+    envelope: string | null,
+    credentials: StoredCredentials,
+    refreshOwnCopy: () => Promise<Uint8Array | null>,
+): Promise<Uint8Array> {
+    try {
+        const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: envelope, purpose: 'collection' });
+        if (opened.mode === 'e2ee') return opened.dataKey;
+        throw collectionDecodeFailureError('content-mode-mismatch');
+    } catch (error) {
+        if (!(error instanceof ResourceDataKeyUnavailableError)) throw error;
+        const refreshed = await refreshOwnCopy();
+        if (!refreshed) throw error;
+        return refreshed;
+    }
 }
 
 async function mergeLogicalRow<TValue extends PluginAccountCollectionValue<PluginAccountCollectionDefinition>>(input: Readonly<{
@@ -1589,6 +1595,55 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 unavailableMessage: 'Account Collection transport is unavailable',
             });
         };
+        const createSharingClient = async <TValue extends PluginAccountCollectionValue<PluginAccountCollectionDefinition>>(
+            collection: BoundCollection, operationSignal?: AbortSignal, writerDemand?: 'key-preparation' | 'mutation',
+        ) => {
+            const credentials = await currentCredentials(operationSignal);
+            const encryption = await currentEncryption(credentials, operationSignal);
+            const accountId = readAccountIdFromToken(credentials.token);
+            if (!accountId) throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Collection sharing requires an authenticated Account identity');
+            const writerRefusal = writerDemand ? await ensureWriterClaim(credentials, operationSignal, writerDemand) : null;
+            return createPluginCollectionSharingClientV1<TValue>({
+                accountId,
+                accountMode: encryption.mode,
+                readHomeId: async () => readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
+                    serverUrl: accountBaseUrl(), signal: operationSignal,
+                })),
+                contract: collection.contract,
+                isValidLogicalValue: (value): value is TValue => isValidPluginJsonSchemaValue(collection.validate, value),
+                parseStoredLogicalValue: value => parseStoredCollectionValue<TValue>(collection, value),
+                requireCurrent: () => assertCurrentAccount(credentials, operationSignal),
+                isTypedError: isPluginError,
+                openShareRecord: async () => encryption.mode === 'plain' ? { mode: 'plain' }
+                    : await openItemShareRecordForPress({ credentials, serverBaseUrl: accountBaseUrl(), signal: operationSignal }, 'collection'),
+                request: async (path, body, options) => ({ status: 200, body: await post({
+                    path, body, kind: options.kind, credentials, operationSignal,
+                    diagnosticCollectionId: collection.contract.collectionId,
+                    parseError: value => {
+                        const collectionError = parseCollectionError(value, options.kind, writerRefusal);
+                        if (collectionError) return collectionError;
+                        const parsed = PluginCollectionSharingErrorV1Schema.safeParse(value);
+                        return parsed.success ? dataError(parsed.data.error, 'Collection sharing request was refused') : null;
+                    },
+                    unavailableMessage: 'Collection sharing transport is unavailable',
+                }) }),
+                crypto: {
+                    accountMaterial: encryption.material,
+                    readPredecessorHistory: readStoredCollectionHistory(encryption, credentials, operationSignal),
+                    readWritePolicy: async () => encryption.writePolicy,
+                    randomBytes,
+                    readOwnXWingPublicKey: () => readOwnAccountXWingPublicKey(credentials),
+                    openKey: async (encryptedDataKey, history) => {
+                        const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey,
+                            purpose: 'collection', history });
+                        return opened.mode === 'e2ee' ? opened : null;
+                    },
+                },
+                // The code alone: a page shows its plugin's text for it.
+                createError: (code, outcome) => new PluginError({ code: outcome === 'uncertain' ? 'plugin_collection_outcome_unknown' : code,
+                    ...(outcome === 'failed' ? { retryable: true } : {}) }),
+            });
+        };
         return Object.freeze({
             accountBaseUrl,
             accountScopeKey,
@@ -1605,6 +1660,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             captureWriterClaimBeforeDelete,
             readLayoutRefusal,
             prepareCollectionWriterClaim,
+            createSharingClient,
             post,
             request,
             sentPluginData: readRequestPluginData(authorization, context?.requesterSessionBootstrap)
@@ -2169,7 +2225,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     try {
                         for (const sourceRow of sourceRows) {
                             await assertBoundCurrent(lifecycle);
-                            const resourceDataKey = await openCollectionRowResourceDataKey(sourceRow, credentials);
+                            const resourceDataKey = sourceRow.content.t === 'encrypted' && sourceRow.content.k === 'collection'
+                                ? await openCollectionResourceDataKeyForWrite(sourceRow.encryptedDataKey ?? null, credentials,
+                                    async () => (await requestContext.createSharingClient(source)).openOwnKeyForWrite(sourceRow.rowId))
+                                : undefined;
                             const logical = await mergeLogicalRow<PluginAccountCollectionValue<PluginAccountCollectionDefinition>>({
                                 collection: source,
                                 row: sourceRow,
@@ -2379,6 +2438,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 currentCredentials,
                 currentEncryption,
                 readStoredCollectionHistory,
+                createSharingClient,
                 ensureWriterClaim,
                 captureWriterClaimBeforeDelete,
                 readLayoutRefusal,
@@ -2925,13 +2985,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             : row?.content.t === 'encrypted' && row.content.k === 'collection'
                                 ? row.encryptedDataKey ?? null : undefined;
                         if (resourceEnvelope !== undefined) {
-                            resourceDataKeys.set(rowId, await openCollectionResourceDataKey(resourceEnvelope, credentials).catch(async (error: unknown) => {
-                                if (!(error instanceof ResourceDataKeyUnavailableError)) throw error;
-                                // The shared row's key may still be sealed to a recovery key its owner has replaced.
-                                const refreshed = await (await sharingClient(operationSignal, 'key-preparation')).openOwnKeyForWrite(rowId);
-                                if (!refreshed) throw error;
-                                return refreshed;
-                            }));
+                            resourceDataKeys.set(rowId, await openCollectionResourceDataKeyForWrite(resourceEnvelope, credentials,
+                                async () => (await sharingClient(operationSignal, 'key-preparation')).openOwnKeyForWrite(rowId)));
                         }
                         // Only a live exact revision can be reused. The server
                         // compares it before applying a write and key promotion
@@ -3151,53 +3206,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     }
                 };
 
-                const sharingClient = async (operationSignal?: AbortSignal, writerDemand?: 'key-preparation' | 'mutation') => {
-                    const credentials = await currentCredentials(operationSignal);
-                    const encryption = await currentEncryption(credentials, operationSignal);
-                    const accountId = readAccountIdFromToken(credentials.token);
-                    if (!accountId) throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Collection sharing requires an authenticated Account identity');
-                    const writerRefusal = writerDemand ? await ensureWriterClaim(credentials, operationSignal, writerDemand) : null;
-                    return createPluginCollectionSharingClientV1<PluginAccountCollectionValue<TDefinition>>({
-                        accountId,
-                        accountMode: encryption.mode,
-                        readHomeId: async () => readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
-                            serverUrl: accountBaseUrl(), signal: operationSignal,
-                        })),
-                        contract: collection.contract,
-                        isValidLogicalValue: (value): value is PluginAccountCollectionValue<TDefinition> => isValidPluginJsonSchemaValue(collection.validate, value),
-                        parseStoredLogicalValue: value => parseStoredCollectionValue<PluginAccountCollectionValue<TDefinition>>(collection, value),
-                        requireCurrent: () => assertCurrentAccount(credentials, operationSignal),
-                        isTypedError: isPluginError,
-                        openShareRecord: async () => encryption.mode === 'plain' ? { mode: 'plain' }
-                            : await openItemShareRecordForPress({ credentials, serverBaseUrl: accountBaseUrl(), signal: operationSignal }, 'collection'),
-                        request: async (path, body, options) => ({ status: 200, body: await post({
-                            path, body, kind: options.kind, credentials, operationSignal,
-                            diagnosticCollectionId: collection.contract.collectionId,
-                            parseError: value => {
-                                const collectionError = parseCollectionError(value, options.kind, writerRefusal);
-                                if (collectionError) return collectionError;
-                                const parsed = PluginCollectionSharingErrorV1Schema.safeParse(value);
-                                return parsed.success ? dataError(parsed.data.error, 'Collection sharing request was refused') : null;
-                            },
-                            unavailableMessage: 'Collection sharing transport is unavailable',
-                        }) }),
-                        crypto: {
-                            accountMaterial: encryption.material,
-                            readPredecessorHistory: readStoredCollectionHistory(encryption, credentials, operationSignal),
-                            readWritePolicy: async () => encryption.writePolicy,
-                            randomBytes,
-                            readOwnXWingPublicKey: () => readOwnAccountXWingPublicKey(credentials),
-                            openKey: async (encryptedDataKey, history) => {
-                                const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey,
-                                    purpose: 'collection', history });
-                                return opened.mode === 'e2ee' ? opened : null;
-                            },
-                        },
-                        // The code alone: a page shows its plugin's text for it.
-                        createError: (code, outcome) => new PluginError({ code: outcome === 'uncertain' ? 'plugin_collection_outcome_unknown' : code,
-                            ...(outcome === 'failed' ? { retryable: true } : {}) }),
-                    });
-                };
+                const sharingClient = (operationSignal?: AbortSignal, writerDemand?: 'key-preparation' | 'mutation') =>
+                    createSharingClient<PluginAccountCollectionValue<TDefinition>>(collection, operationSignal, writerDemand);
                 const sharing: PluginCollectionSharing<PluginAccountCollectionValue<TDefinition>> = Object.freeze({
                     async setGrant(rowId, input, options) { return await (await sharingClient(options?.signal, 'mutation')).setGrant(rowId, input); },
                     async listGrants(rowId, options) { return await (await sharingClient(options?.signal)).listGrants(rowId); },

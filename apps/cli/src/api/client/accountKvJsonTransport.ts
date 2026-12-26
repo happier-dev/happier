@@ -66,7 +66,7 @@ export async function resolveCliAccountContentStorageContext(params: Readonly<{
 
 /** The signed recovery history this sign-in may borrow, or null where it has none; reads lease it once per operation. */
 export async function readCliAccountPredecessorHistory(
-  params: Omit<Parameters<typeof resolveCliAccountContentStorageContext>[0], 'predecessor' | 'usage'> & Readonly<{
+  params: Omit<Parameters<typeof resolveCliAccountContentStorageContext>[0], 'predecessor'> & Readonly<{
     /** The Account identity this operation already admitted; the history then needs no second currentness read. */
     admittedCurrentness?: AccountEncryptionIdentity;
     /** A page can still present rows that open with current custody while the history endpoint is unavailable. */
@@ -74,24 +74,26 @@ export async function readCliAccountPredecessorHistory(
   }>,
 ): Promise<RecoverySelectedResealHistory | null> {
   const { admittedCurrentness, allowUnavailableHistory, ...read } = params;
-  const storage = await (admittedCurrentness
-    ? resolveCliAccountContentStorageForIdentity({ ...read, currentness: admittedCurrentness, predecessor: 'read',
-      predecessorHistoryHome: { serverBaseUrl: read.serverBaseUrl ?? resolveServerHttpBaseUrl(),
-        authorizationHeaders: read.authorizationHeaders } })
-    : resolveCliAccountContentStorageContext({ ...read, predecessor: 'read', usage: 'identity' })
-  ).catch(error => {
-    // Custody that doesn't match this Account has no history to borrow; transport and sign-in failures keep their cause.
-    if (error instanceof AccountKvJsonTransportError && error.code === 'account_storage_currentness_unavailable') return null;
-    if (allowUnavailableHistory && admittedCurrentness) read.signal?.throwIfAborted();
-    throw error;
-  });
-  return await storage?.readPredecessorHistory?.().catch(error => {
+  const settleUnavailableHistory = (error: unknown): null => {
     if (!allowUnavailableHistory) throw error;
     read.signal?.throwIfAborted();
     const { kind } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
     if (kind === 'network' || kind === 'timeout' || kind === 'server_error') return null;
     throw error;
-  }) ?? null;
+  };
+  const storage = await (admittedCurrentness
+    ? resolveCliAccountContentStorageForIdentity({ ...read, currentness: admittedCurrentness, predecessor: 'read',
+      predecessorHistoryHome: { serverBaseUrl: read.serverBaseUrl ?? resolveServerHttpBaseUrl(),
+        authorizationHeaders: read.authorizationHeaders } })
+    : resolveCliAccountContentStorageContext({ ...read, predecessor: 'read', usage: read.usage ?? 'identity' })
+  ).catch(error => {
+    // Custody that doesn't match this Account has no history to borrow.
+    if (error instanceof AccountKvJsonTransportError && error.code === 'account_storage_currentness_unavailable') return null;
+    if (read.usage === 'fresh-authority') return settleUnavailableHistory(error);
+    if (allowUnavailableHistory && admittedCurrentness) read.signal?.throwIfAborted();
+    throw error;
+  });
+  return await storage?.readPredecessorHistory?.().catch(settleUnavailableHistory) ?? null;
 }
 
 /**

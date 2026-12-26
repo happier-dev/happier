@@ -51,6 +51,13 @@ export function captureServerHttpBaseUrl(): () => string {
   return () => runtimePublication?.serverId === serverId ? runtimePublication.origin : origin;
 }
 
+/** A saved profile's sign-in can only use that profile's Home in the current invocation. */
+export function resolveStoredProfileHttpBaseUrl(serverId: string, profileOrigin: string): string | undefined {
+  const origin = runtimePublication?.serverId === serverId ? runtimePublication.origin : normalizeServerHttpBaseUrl(profileOrigin);
+  const invocationOrigin = invocationServerHttpBaseUrl.getStore();
+  return invocationOrigin === undefined || invocationOrigin === origin ? origin : undefined;
+}
+
 /**
  * Runs one finite request/invocation against an immutable resolved Home endpoint.
  * This does not change process configuration or publish a runtime carrier.

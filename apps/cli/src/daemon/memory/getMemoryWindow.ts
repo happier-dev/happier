@@ -4,7 +4,7 @@ import type { AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sd
 
 import type { StoredCredentials } from '@/persistence';
 import {
-  resolveSessionEncryptionContextFromCredentials,
+  openSessionReadEncryptionContext,
   resolveSessionStoredContentEncryptionMode,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
@@ -205,8 +205,10 @@ export async function getMemoryWindow(params: SessionMemoryWindowRequest | Exter
     };
   }
 
-  const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials, rawSession);
-  if (resolveSessionStoredContentEncryptionMode(rawSession) === 'e2ee' && !ctx) {
+  const encryptionMode = resolveSessionStoredContentEncryptionMode(rawSession);
+  const ctx = encryptionMode === 'e2ee' ? await openSessionReadEncryptionContext(params.credentials, rawSession) : null;
+  params.signal?.throwIfAborted();
+  if (encryptionMode === 'e2ee' && !ctx) {
     throw Object.assign(new Error('Session encryption material is unavailable'), {
       code: 'encryption_material_unavailable',
     });

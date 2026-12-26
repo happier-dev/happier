@@ -5,7 +5,6 @@ import * as ownerEnvelopes from '@happier-dev/protocol/sessions/metadata/session
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import * as persistence from '@/persistence';
-import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { persistTerminalEnrollmentCredential } from '@/auth/persistTerminalEnrollmentCredential';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -107,15 +106,10 @@ describe('memory on a Machine paired again after two recovery-key replacements',
       // Change only the access projection. The same envelope is recoverable for its owner.
       const { effectiveAccess } = createSessionRuntimeManagedSubtreeRecordFixture({ id: session.id });
       const input = { credentials: d.credentials, machineId, accountEncryptionMode: 'e2ee' as const };
-      await withCliReadRecoveryHistory({ credentials: d.credentials }, async history => {
-        const reads = vi.spyOn(history, 'read');
-        try {
-          expect(await readMemorySessionLocality({ ...input, session: { ...session, effectiveAccess } }, history)).toBe(false);
-          expect(reads.mock.calls.length).toBe(0);
-          expect(await readMemorySessionLocality({ ...input, session }, history)).toBe(true);
-          expect(reads.mock.calls.length).toBe(1);
-        } finally { reads.mockRestore(); }
-      });
+      expect(await d.counted(() => readMemorySessionLocality({ ...input, session: { ...session, effectiveAccess } })))
+        .toEqual({ result: false, historyReads: 0 });
+      expect(await d.counted(() => readMemorySessionLocality({ ...input, session })))
+        .toEqual({ result: true, historyReads: 1 });
     });
   });
 
@@ -139,6 +133,24 @@ describe('memory on a Machine paired again after two recovery-key replacements',
       await d.worker.reconcileRetainedSessionAccess();
       expect(d.searchable()).toEqual(['retained']);
       expect(d.home.state.unexpected).toEqual([]);
+    });
+  });
+
+  it('keeps an indexed Session during a temporary Home history outage', async () => {
+    await withTempDir('rotated-memory-', async dir => {
+      const d = await pairedMemoryDaemon(dir);
+      await d.store('retained', d.original);
+      d.indexed('retained');
+      d.home.state.historyStatus = 503;
+      const attempt = await d.counted(() => d.worker.reconcileRetainedSessionAccess());
+      expect(attempt.historyReads).toBeGreaterThan(0);
+      expect(d.searchable()).toEqual(['retained']);
+      await d.worker.noteSessionChanged!({ sessionId: 'retained' });
+      await d.worker.ensureUpToDate('retained');
+      expect(d.searchable()).toEqual(['retained']);
+      d.home.state.historyStatus = 200;
+      await d.worker.reconcileRetainedSessionAccess();
+      expect(d.searchable()).toEqual(['retained']);
     });
   });
 

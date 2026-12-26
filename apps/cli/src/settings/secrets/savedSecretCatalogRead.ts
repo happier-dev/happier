@@ -3,8 +3,9 @@ import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, isHomeRefusalBody } from '@/api/client/httpStatusError';
 
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
-import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import { openResourceDataKey, ResourceDataKeyUnavailableError } from '@/api/encryption/resourceDataKey';
+import { withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { PairingContentRelinkRequiredError } from "@happier-dev/protocol/crypto/pairingProvisioning";
 
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -18,7 +19,7 @@ import { SAVED_SECRET_VAULT_READ_PHASE_V1 } from '@happier-dev/protocol/plugins/
 import type { RestrictedStartSecretRevisionsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
-import { resolveServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -179,14 +180,17 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
     const credentials = materialRows.some(row => row.encryptionMode === 'e2ee')
       ? context?.credentials ?? input.credentials ?? await readStoredCredentials().catch(() => null)
       : null;
-    const openRows = async (history?: ResourceDataKeyHistory) => {
+    const ownerAccountId = credentials && readAccountIdFromToken(credentials.token);
+    const openRows = async () => {
       for (const row of materialRows) {
         let resourceDataKey: Uint8Array | null = null;
         let resourceKeyFailureCause: ActionFailureCauseV1 | undefined;
         if (row.encryptionMode === 'e2ee' && row.recipientEnvelope && credentials?.token === input.token) {
           try {
             ({ dataKey: resourceDataKey } = await openResourceDataKey({
-              mode: 'e2ee', dataEncryptionKey: row.recipientEnvelope.encryptedDataKey, credentials, purpose: 'saved-secret', history,
+              mode: 'e2ee', dataEncryptionKey: row.recipientEnvelope.encryptedDataKey, credentials, purpose: 'saved-secret',
+              ...(input.predecessor !== 'exclude' && row.entry.relationship === 'owner' && row.entry.ownerAccountId === ownerAccountId
+                ? { access: 'owner-read' } : {}),
             }));
           } catch (error) {
             if (!(error instanceof PairingContentRelinkRequiredError || error instanceof ResourceDataKeyUnavailableError)) throw error;
@@ -213,7 +217,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
       }
     };
     if (input.predecessor !== 'exclude' && credentials?.token === input.token) {
-      await withCliReadRecoveryHistory({ credentials, serverBaseUrl, signal: input.signal }, openRows);
+      await runWithServerHttpBaseUrl(serverBaseUrl, () => withStoredCredentialRecoveryHistory(credentials, openRows));
     } else {
       await openRows();
     }

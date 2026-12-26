@@ -29,7 +29,8 @@ function readMemoryServices(value: unknown): MemoryIndexerProcessServices {
     || !('getBootstrap' in value) || typeof value.getBootstrap !== 'function'
     || !('serve' in value) || typeof value.serve !== 'function'
     || !('host' in value) || typeof value.host !== 'object' || value.host === null
-    || !['publish', 'failed', 'readExternalSources', 'observeSessions', 'runHint', 'commitHint'].every(
+    || !['publish', 'failed', 'readExternalSources', 'observeSessions', 'readRetainedLocality',
+      'readRetainedIndexPage', 'readRetainedSemanticPage', 'runHint', 'commitHint'].every(
       name => typeof Reflect.get(value.host as object, name) === 'function')) {
     throw new Error('memory_indexer_process_services_unavailable');
   }
@@ -69,6 +70,9 @@ export async function runMemoryIndexerService(context: HostBackgroundServiceProc
     failed: error => notify(memory.host.failed(error)),
     readExternalSources: (refresh, signal) => memory.host.readExternalSources(refresh, signal),
     observeSessions: ids => memory.host.observeSessions(ids),
+    readRetainedLocality: (session, mode, signal) => memory.host.readRetainedLocality(session, mode, signal),
+    readRetainedIndexPage: (request, signal) => memory.host.readRetainedIndexPage(request, signal),
+    readRetainedSemanticPage: (request, signal) => memory.host.readRetainedSemanticPage(request, signal),
     runHint: (request, signal) => memory.host.runHint(request, signal),
     commitHint: (request, signal) => memory.host.commitHint(request, signal),
   };

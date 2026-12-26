@@ -14,7 +14,7 @@ import { PersistedProviderResumeBindingError } from '@/providers/lifecycle/readP
 import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { openSessionForRead, openSessionMessageContent, SessionMessageContentError,
+import { hasRetiredSessionOwnerMetadata, openSessionForRead, openSessionMessageContent, SessionMessageContentError,
   tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
@@ -312,7 +312,10 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     // and Session authority before allowing the refreshed metadata to authorize spawn.
     finalSnapshot = await readAuthorizedActivationSnapshot(activationMode);
   }
-  if (finalSnapshot.ok && !finalSnapshot.metadata && !params.requester && params.credentials.encryption) {
+  if (finalSnapshot.ok && !params.requester && params.credentials.encryption && (!finalSnapshot.metadata
+    || finalSnapshot.ownEncrypted && hasRetiredSessionOwnerMetadata({
+      credentials: params.credentials, rawSession: finalSnapshot.finalRawSession, accountEncryptionMode: activationMode,
+    }))) {
     // An own Session from before a recovery-key replacement: its write owner seals the metadata with the current key.
     await resolveSessionTransportContext({ reason: 'manual-recovery', credentials: params.credentials,
       idOrPrefix: params.sessionId, exact: true, session: finalSnapshot.finalRawSession });

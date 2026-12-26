@@ -22,6 +22,7 @@ import {
   type SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { LoadedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
+import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import {
   adoptSessionMediaMetadataForManagedSession,
   countStagedSessionMediaMetadata,
@@ -80,15 +81,24 @@ function sanitizeHistoricalImportRaw(params: Readonly<{
   return { ...params.raw, meta };
 }
 
-export function resolveExternalSessionHistoricalImportCryptoContext(params: Readonly<{
+function readCurrentImportCryptoContext(params: Readonly<{
   rawSession: RawSessionRecord;
   credentials: StoredCredentials;
-}>): SessionStoredContentCryptoContext {
+}>): SessionStoredContentCryptoContext | null {
   const mode = resolveSessionStoredContentEncryptionMode(params.rawSession);
   if (mode !== 'e2ee') return { mode: 'plain', ctx: null };
   const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials, params.rawSession);
-  if (!ctx) throw new Error('session_encryption_material_unavailable');
-  return { mode, ctx };
+  return ctx ? { mode, ctx } : null;
+}
+
+export async function resolveExternalSessionHistoricalImportCryptoContext(params: Parameters<typeof readCurrentImportCryptoContext>[0]): Promise<SessionStoredContentCryptoContext> {
+  const current = readCurrentImportCryptoContext(params);
+  if (current) return current;
+  const transport = await resolveSessionTransportContext({
+    reason: 'session-content', credentials: params.credentials, session: params.rawSession, idOrPrefix: params.rawSession.id,
+  });
+  if (!transport.ok) throw new Error('session_encryption_material_unavailable');
+  return transport;
 }
 
 function buildStoredMessageContent(params: Readonly<{
@@ -108,10 +118,11 @@ function buildStoredMessageContent(params: Readonly<{
     throw new Error('reserved_message_structured_presentation_historical_import');
   }
 
-  const context = params.cryptoContext ?? resolveExternalSessionHistoricalImportCryptoContext({
+  const context = params.cryptoContext ?? readCurrentImportCryptoContext({
     rawSession: params.rawSession,
     credentials: params.credentials,
   });
+  if (!context) throw new Error('session_encryption_material_unavailable');
   const idempotencyKey = JSON.stringify([params.sessionId, params.localId]);
   const seal = (payload: unknown): StrictSessionStoredMessageContentEnvelope => context.mode === 'plain'
     ? { t: 'plain', v: payload }
@@ -201,7 +212,9 @@ export async function prepareExternalSessionHistoricalImportItem(params: Readonl
       localId,
       rawSession: params.linked.rawSession,
       credentials: params.credentials,
-      ...(params.cryptoContext ? { cryptoContext: params.cryptoContext } : {}),
+      cryptoContext: params.cryptoContext ?? await resolveExternalSessionHistoricalImportCryptoContext({
+        rawSession: params.linked.rawSession, credentials: params.credentials,
+      }),
       raw,
       toolOutputStorage: params.toolOutputStorage,
     });

@@ -17,6 +17,7 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import { readAccountE2eeCustody, type Credentials, type StoredCredentials, type TokenOnlyCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { decodeBase64, encodeBase64, getRandomBytes } from '@/api/encryption';
+import { withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 
 export type ResourceDataKey =
   | Readonly<{ mode: 'plain'; dataKey: null; dataEncryptionKey: null }>
@@ -312,13 +313,14 @@ export async function openResourceDataKeyEnvelope(params: Readonly<{
   return envelope ? openOwnResourceDataKeyEnvelope({ credentials: params.credentials, envelope, purpose: params.purpose }) : null;
 }
 
-/** Open only the exact recipient envelope supplied by the admitted resource. Only a read passes `history`. */
+/** Open the admitted resource envelope. Only an owner read may use the installed sign-in's history. */
 export async function openResourceDataKey(params: Readonly<{
-  credentials: ContentEncryption;
+  credentials: ContentEncryption & Readonly<{ token?: string }>;
   mode: 'plain' | 'e2ee';
   dataEncryptionKey: string | null;
   purpose: ResourceSelfPurpose;
   history?: ResourceDataKeyHistory;
+  access?: 'owner-read';
 }>): Promise<ResourceDataKey> {
   if (params.mode === 'plain') {
     if (params.dataEncryptionKey !== null) throw new ResourceDataKeyUnavailableError();
@@ -330,8 +332,12 @@ export async function openResourceDataKey(params: Readonly<{
   const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(dataEncryptionKey);
   if (!envelope) throw new ResourceDataKeyUnavailableError();
   const current = openOwnResourceDataKeyEnvelope({ credentials, envelope, purpose });
-  const predecessor = !current && history
-    ? await openPredecessorResourceDataKeyEnvelope({ credentials, dataEncryptionKey, purpose, history }) : null;
+  const openPredecessor = (history?: ResourceDataKeyHistory) => history
+    ? openPredecessorResourceDataKeyEnvelope({ credentials, dataEncryptionKey, purpose, history })
+    : Promise.resolve(null);
+  const predecessor = current ? null : history || params.access !== 'owner-read'
+    ? await openPredecessor(history)
+    : await withStoredCredentialRecoveryHistory(credentials, openPredecessor);
   const dataKey = current ?? predecessor;
   if (!dataKey) throw new ResourceDataKeyUnavailableError();
   return {

@@ -12,6 +12,8 @@ import type { MemoryQueryEmbedding } from './deepIndex/embeddings/embeddingsProv
 import type { OperationalMemoryEmbeddingsDiagnostics } from './resolveOperationalMemoryEmbeddingsSettings';
 import type { MemoryExternalTranscriptSourcesSnapshot } from './externalTranscriptObservation';
 import type { MemoryInventorySessionEligibility } from './inventory/refreshMemoryInventory';
+import type { readIndexTranscriptPage } from './transcript/readIndexTranscriptPage';
+import type { fetchMemorySemanticTranscriptPage } from './transcript/fetchSemanticPage';
 
 // Forward the already admitted wrapping basis. Unwrapping stays with the
 // existing credential-bound resolver in the Memory child.
@@ -132,6 +134,11 @@ export type MemoryIndexerHost = Readonly<{
   readExternalSources(refresh: boolean, signal: AbortSignal): Promise<MemoryExternalTranscriptSourcesSnapshot>;
   /** The Sessions first seen in this daemon lifetime that may hold a revision not yet applied to the index. */
   observeSessions(sessionIds: readonly string[]): Promise<readonly string[]>;
+  readRetainedLocality(session: RawSessionListRow, mode: 'plain' | 'e2ee', signal?: AbortSignal): Promise<boolean | null>;
+  readRetainedIndexPage(request: Omit<Parameters<typeof readIndexTranscriptPage>[0], 'token' | 'crypto' | 'signal'>,
+    signal?: AbortSignal): ReturnType<typeof readIndexTranscriptPage>;
+  readRetainedSemanticPage(request: Omit<Parameters<typeof fetchMemorySemanticTranscriptPage>[0], 'token' | 'contentContext' | 'signal' | 'fetchPage'>,
+    signal?: AbortSignal): ReturnType<typeof fetchMemorySemanticTranscriptPage>;
   runHint(request: MemoryHintRun, signal?: AbortSignal): Promise<string>;
   commitHint(request: MemoryHintCommit, signal?: AbortSignal): Promise<void>;
 }>;

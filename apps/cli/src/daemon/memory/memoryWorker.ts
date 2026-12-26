@@ -19,8 +19,9 @@ import { DEFAULT_MEMORY_SETTINGS, readMemorySettingsFromDisk, type MemorySetting
 import { subscribeOptionalRuntimeInstallSuccess } from '@/packagedRuntime/installables/optionalRuntimes';
 import { startSingleFlightIntervalLoop, type SingleFlightIntervalLoopHandle } from '@/daemon/lifecycle/singleFlightIntervalLoop';
 import type { SessionLaunchActivity } from '@/daemon/spawn/spawnRequestCoalescer';
-import { resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
-import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import { openSessionForRead, resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode,
+  type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
+import { withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { fetchSessionById, fetchSessionRecordsBatch, isSessionReadBatchUnsupported, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
@@ -46,6 +47,8 @@ import type { ConnectMemoryIndexer, MemoryIndexerConnection, MemoryIndexerHost, 
 import type { MemoryQueryEmbedding } from './deepIndex/embeddings/embeddingsProviderTypes';
 import { applyMemoryIndexerPublication } from './memoryIndexerBoundary';
 import { readMemorySessionLocality, resolveMemoryInventorySessionEligibility } from './inventory/refreshMemoryInventory';
+import { readIndexTranscriptPage } from './transcript/readIndexTranscriptPage';
+import { fetchMemorySemanticTranscriptPage } from './transcript/fetchSemanticPage';
 
 type MemorySessionChange = Pick<SessionChangeNotification, 'sessionId' | 'memoryInputsChanged' | 'pushed'>;
 type DeferredMemorySessionChange = MemorySessionChange & Readonly<{
@@ -201,6 +204,21 @@ export async function prepareMemoryWorker(params: Readonly<{
     observedSessionIds.clear();
     snapshot = { ...snapshot, worker: { ...snapshot.worker, state: 'error', currentSessionId: null, currentPhase: null, idleGraceUntilMs: null } };
   };
+  const withRetainedTranscript = async <T>(sessionId: string, signal: AbortSignal | undefined,
+    use: (crypto: SessionStoredContentCryptoContext) => Promise<T>): Promise<T> => {
+    const rawSession = await fetchSessionById({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION,
+      token: params.credentials.token, sessionId, signal });
+    signal?.throwIfAborted();
+    if (!rawSession || readSessionAccessProjectionRoleV1(rawSession) !== 'owner') throw new AccountEncryptionMaterialUnavailableError();
+    const opened = await openSessionForRead({ credentials: params.credentials, rawSession, accountEncryptionMode: 'e2ee' });
+    try {
+      signal?.throwIfAborted();
+      if (!opened.crypto) throw new AccountEncryptionMaterialUnavailableError();
+      return await use(opened.crypto);
+    } finally {
+      if (opened.keyCustody === 'predecessor' && opened.crypto?.mode === 'e2ee') opened.crypto.ctx.encryptionKey.fill(0);
+    }
+  };
   const host: MemoryIndexerHost = {
     ...(params.acquireEmbeddingPack ? { acquireEmbeddingPack: params.acquireEmbeddingPack } : {}),
     publish: next => {
@@ -234,6 +252,16 @@ export async function prepareMemoryWorker(params: Readonly<{
       for (const id of unseen) observedSessionIds.add(id);
       return unseen.filter(id => unappliedRevisionSessionIds.has(id));
     },
+    readRetainedLocality: async (session, accountEncryptionMode, signal) => {
+      signal?.throwIfAborted();
+      const local = await readMemorySessionLocality({ ...params, session, accountEncryptionMode });
+      signal?.throwIfAborted();
+      return local;
+    },
+    readRetainedIndexPage: (request, signal) => withRetainedTranscript(request.sessionId, signal, crypto =>
+      readIndexTranscriptPage({ ...request, token: params.credentials.token, crypto, signal })),
+    readRetainedSemanticPage: (request, signal) => withRetainedTranscript(request.sessionId, signal, contentContext =>
+      fetchMemorySemanticTranscriptPage({ ...request, token: params.credentials.token, contentContext, signal })),
     readExternalSources: async (refresh, signal) => {
       if (refresh || externalNeedsRefresh) {
         externalNeedsRefresh = false;
@@ -722,21 +750,22 @@ export async function prepareMemoryWorker(params: Readonly<{
         readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal }),
       ]);
       // Locality is a read: one lazy history lease for the batch, read only for a Session current custody cannot open.
-      const localSessionIds = await withCliReadRecoveryHistory({ credentials: params.credentials,
-        admittedCurrentness: currentness, signal }, async (history) => {
-        const local = new Set<string>();
+      const sessionLocality = await withStoredCredentialRecoveryHistory(params.credentials, async () => {
+        const locality = new Map<string, boolean | null>();
         for (const session of sessions.values()) {
           if (!session) continue;
-          if (await readMemorySessionLocality({ ...params, session, accountEncryptionMode: currentness.mode }, history)) local.add(session.id);
+          locality.set(session.id, await readMemorySessionLocality({ ...params, session, accountEncryptionMode: currentness.mode }));
         }
-        return local;
+        return locality;
       });
       for (const { change, request } of requests) {
         signal.throwIfAborted();
         if (stopped || desired !== basis) return;
         if (request.removed) continue;
         const session = sessions.get(change.sessionId);
-        const eligibility = session && localSessionIds.has(session.id)
+        const local = sessionLocality.get(change.sessionId);
+        if (local === null) continue;
+        const eligibility = session && local === true
           ? resolveMemoryInventorySessionEligibility({ session, backfillPolicy: basis.backfillPolicy,
             includeArchivedSessions: basis.includeArchivedSessions, enabledAtMs: basis.enabledAtMs ?? 0, nowMs: Date.now() }) : null;
         if (!session || !eligibility) {

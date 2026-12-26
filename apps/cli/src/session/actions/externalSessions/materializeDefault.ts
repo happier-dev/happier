@@ -461,9 +461,12 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
       let phaseCryptoContext: ReturnType<typeof resolveExternalSessionHistoricalImportCryptoContext> | undefined;
       const getPhaseCryptoContext = () => {
         if (!phaseCryptoContext) {
-          phaseCryptoContext = resolveExternalSessionHistoricalImportCryptoContext({
+          phaseCryptoContext = Promise.resolve(resolveExternalSessionHistoricalImportCryptoContext({
             rawSession: phaseSnapshot.linked.rawSession,
             credentials: phaseSnapshot.credentials,
+          })).catch(error => {
+            phaseCryptoContext = undefined;
+            throw error;
           });
         }
         return phaseCryptoContext;
@@ -486,7 +489,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
                   staged,
                   linked: phaseSnapshot.linked,
                   credentials: phaseSnapshot.credentials,
-                  cryptoContext: getPhaseCryptoContext(),
+                  cryptoContext: await getPhaseCryptoContext(),
                   sessionId: request.sessionId,
                 }),
               };
@@ -495,7 +498,7 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
               item: staged.item,
               linked: phaseSnapshot.linked,
               credentials: phaseSnapshot.credentials,
-              cryptoContext: getPhaseCryptoContext(),
+              cryptoContext: await getPhaseCryptoContext(),
               sessionId: request.sessionId,
               workingDirectory,
               sourceReadRoots: [],

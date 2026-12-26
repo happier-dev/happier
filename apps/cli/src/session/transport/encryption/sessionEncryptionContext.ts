@@ -21,6 +21,7 @@ import {
 } from '../../../api/encryption';
 import { openHeldWorkflowStepSessionKey, openServedSessionDataEncryptionKey, openSessionDataEncryptionKey, readProtectedSessionDataKeyScope, type AdmittedSessionDataKey, type SessionKeyCustody } from '../../../api/client/openSessionDataEncryptionKey';
 import { assertAccountContentKeysAvailable, type ResourceDataKeyHistory } from '../../../api/encryption/resourceDataKey';
+import { withStoredCredentialRecoveryHistory } from '../../../api/client/storedCredentialRecoveryHistory';
 import { tryParseJsonRecord } from '../../../utils/tryParseJsonRecord';
 import { resolveSessionOwnerContentReadScope, withSessionOwnerContentMaterial } from '../../metadata/sessionOwnerContentMaterial';
 import {
@@ -273,9 +274,22 @@ async function openSessionEncryptionResolution(
 export async function openSessionReadEncryptionContext(
   credentials: StoredCredentials,
   rawSession: SessionEncryptionContextSource | undefined,
-  history: ResourceDataKeyHistory | undefined,
+  history?: ResourceDataKeyHistory,
 ): Promise<SessionEncryptionContext | null> {
-  return (await openSessionReadResolution(credentials, rawSession, history)).ctx;
+  return await withSessionReadHistory(credentials, rawSession, history, async history =>
+    (await openSessionReadResolution(credentials, rawSession, history)).ctx);
+}
+
+function withSessionReadHistory<T>(
+  credentials: StoredCredentials,
+  rawSession: SessionEncryptionContextSource | undefined,
+  explicit: ResourceDataKeyHistory | undefined,
+  use: (history?: ResourceDataKeyHistory) => Promise<T>,
+): Promise<T> {
+  if (explicit) return use(explicit);
+  return rawSession && readSessionAccessProjectionRoleV1(rawSession) === 'owner'
+    ? withStoredCredentialRecoveryHistory(credentials, use)
+    : use();
 }
 
 async function openSessionReadResolution(
@@ -455,16 +469,18 @@ export function tryDecryptSessionOwnerMetadata(params: Parameters<typeof tryOpen
 
 /** Owner-only reads do not depend on the Session key or shared presentation. */
 export async function readSessionOwnerMetadataWithHistory(
-  params: SessionPresentationContentInput & Readonly<{ history: ResourceDataKeyHistory }>,
+  params: SessionPresentationContentInput & Readonly<{ history?: ResourceDataKeyHistory }>,
 ): Promise<SessionOwnerMetadataV1 | null> {
   const envelope = parseSessionOwnerEnvelope(params.rawSession);
   if (!envelope) return null;
   const current = openParsedSessionOwnerMetadata(params, envelope);
   if (current || !ownsSealedOwnerMetadata(params)) return current?.ownerMetadata ?? null;
-  const predecessorHistory = await params.history.read();
-  return predecessorHistory
-    ? openParsedSessionOwnerMetadata({ ...params, predecessorHistory }, envelope)?.ownerMetadata ?? null
-    : null;
+  return await withSessionReadHistory(params.credentials, params.rawSession, params.history, async history => {
+    const predecessorHistory = await history?.read();
+    return predecessorHistory
+      ? openParsedSessionOwnerMetadata({ ...params, predecessorHistory }, envelope)?.ownerMetadata ?? null
+      : null;
+  });
 }
 
 /** Pass `ctx` when the caller already opened this Session's key. */
@@ -589,7 +605,8 @@ export async function readSessionOwnerMetadataViewFromOpenedContent(params: Sess
   history?: ResourceDataKeyHistory;
 }>): Promise<Record<string, unknown> | null> {
   const views = readOpenedSessionMetadataViews(params, { ctx: params.ctx });
-  return (await completeSessionOwnerMetadataView(params, views)).ownerMetadata;
+  return await withSessionReadHistory(params.credentials, params.rawSession, params.history, async history =>
+    (await completeSessionOwnerMetadataView({ ...params, history }, views)).ownerMetadata);
 }
 
 /**
@@ -621,17 +638,19 @@ export async function openSessionForRead(params: SessionPresentationContentInput
     if (!(error instanceof SessionStoredContentError)) throw error;
     mode = null;
   }
-  const resolved = mode === 'e2ee'
-    ? await openSessionEncryptionResolution(params.credentials, params.rawSession, undefined, params.history).catch(readRelinkAsUnopenableRow)
-    : undefined;
-  const views = readOpenedSessionMetadataViews(params, resolved, params.includeRawOwnerMetadata);
-  const { rawOwnerMetadata, ownerMetadata } = await completeSessionOwnerMetadataView(params, views);
-  const crypto: SessionStoredContentCryptoContext | null = mode === 'plain' ? { mode, ctx: null }
-    : mode === 'e2ee' && resolved?.ctx ? { mode, ctx: resolved.ctx } : null;
-  return { crypto, keyCustody: resolved?.ctx ? resolved.custody : null,
-    ...(resolved?.ctx && resolved.authoredBy ? { keyAuthorship: resolved.authoredBy } : {}),
-    metadata: views.shared.metadata, ownerMetadata, rawOwnerMetadata,
-    presentation: { ...views.shared, metadata: ownerMetadata ?? views.shared.metadata } };
+  return await withSessionReadHistory(params.credentials, params.rawSession, params.history, async history => {
+    const resolved = mode === 'e2ee'
+      ? await openSessionEncryptionResolution(params.credentials, params.rawSession, undefined, history).catch(readRelinkAsUnopenableRow)
+      : undefined;
+    const views = readOpenedSessionMetadataViews(params, resolved, params.includeRawOwnerMetadata);
+    const { rawOwnerMetadata, ownerMetadata } = await completeSessionOwnerMetadataView({ ...params, history }, views);
+    const crypto: SessionStoredContentCryptoContext | null = mode === 'plain' ? { mode, ctx: null }
+      : mode === 'e2ee' && resolved?.ctx ? { mode, ctx: resolved.ctx } : null;
+    return { crypto, keyCustody: resolved?.ctx ? resolved.custody : null,
+      ...(resolved?.ctx && resolved.authoredBy ? { keyAuthorship: resolved.authoredBy } : {}),
+      metadata: views.shared.metadata, ownerMetadata, rawOwnerMetadata,
+      presentation: { ...views.shared, metadata: ownerMetadata ?? views.shared.metadata } };
+  });
 }
 
 /**

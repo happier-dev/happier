@@ -1,11 +1,9 @@
-import { SESSION_MEMORY_TRANSCRIPT_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { existsSync } from 'node:fs';
 
 import type { MemoryExternalTranscriptSourceV1 } from '@happier-dev/protocol/memory/memorySearch';
 import type { MemoryWorkerStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 import type { AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import { readRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
-import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 
 import type { StoredCredentials } from '@/persistence';
 import { DEFAULT_MEMORY_SETTINGS, type MemorySettingsV1 } from '@/settings/memorySettings';
@@ -25,8 +23,7 @@ import {
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { decryptTranscriptRows } from '@/session/replay/decryptTranscriptRows';
-import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
+import { readIndexTranscriptPage } from './transcript/readIndexTranscriptPage';
 import { logger } from '@/ui/logger';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import {
@@ -165,7 +162,7 @@ export async function createMemoryIndexer(params: Readonly<{
   let externalSourcesNeedRefresh = true;
   let externalSyncPromise: Promise<void> | null = null;
   const sessionCryptoContextCache = new Map<string, SessionStoredContentCryptoContext & { agentTargetKey: string | null }>();
-  const sessionLocality = createMemorySessionLocalityReader(params);
+  const sessionLocality = createMemorySessionLocalityReader({ ...params, readRetainedLocality: params.host.readRetainedLocality });
   const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(params.credentials);
   let embeddingsResolution: Promise<EmbeddingsProviderResolution | null> | null = null;
   let embeddingsDiagnostics: OperationalMemoryEmbeddingsDiagnostics =
@@ -210,10 +207,7 @@ export async function createMemoryIndexer(params: Readonly<{
 
     const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials, raw);
     if (!ctx) {
-      // The ordinary read path owns reporting unavailable material. A failed
-      // prefill leaves the cache empty and the path can fetch current inputs.
-      if (cryptoInputs) return null;
-      throw new AccountEncryptionMaterialUnavailableError();
+      return null;
     }
     const resolved = { mode, ctx, agentTargetKey } as const;
     sessionCryptoContextCache.set(sessionId, resolved);
@@ -302,27 +296,11 @@ export async function createMemoryIndexer(params: Readonly<{
         try {
           args.signal?.throwIfAborted();
           const cryptoContext = await resolveSessionCryptoContext(args.sessionId, args.signal);
-          if (!cryptoContext) return { rows: [], exhausted: false };
-
-          const roleFiltered = await fetchEncryptedTranscriptMessagesPage({
-            token: params.credentials.token,
-            sessionId: args.sessionId,
-            afterSeq: args.afterSeq,
-            limit: args.limit,
-            roles: SESSION_MEMORY_TRANSCRIPT_ROLES,
-            scope: 'main',
-            ...(args.signal ? { signal: args.signal } : {}),
-          });
-          args.signal?.throwIfAborted();
-
-          const rows = decryptTranscriptRows({
-            // The whole crypto context, not just the key: memory ingests only rows
-            // the Session's established mode can authenticate.
-            crypto: cryptoContext,
-            // Home includes legacy unclassified (null-role) rows in a `user` role filter.
-            rows: roleFiltered.messages,
-          });
-          return { rows, exhausted: !roleFiltered.hasMore && rows.length === roleFiltered.messages.length };
+          if (!cryptoContext) {
+            const { signal, ...request } = args;
+            return await params.host.readRetainedIndexPage(request, signal);
+          }
+          return await readIndexTranscriptPage({ ...args, token: params.credentials.token, crypto: cryptoContext });
         } catch (error) {
           if (!(error instanceof AccountEncryptionMaterialUnavailableError)) {
             logMemoryWorkerServerEndpointFailure('transcript page', error);
@@ -418,10 +396,7 @@ export async function createMemoryIndexer(params: Readonly<{
     const currentness = await readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal: options?.signal });
     const accountEncryptionMode = currentness.mode;
     const excludedScopeSessionIds = new Set<string>();
-    // One lazy history lease per pass: read once, only for a page with a Session current custody cannot open.
-    const refresh = await withCliReadRecoveryHistory({ credentials: params.credentials, admittedCurrentness: currentness,
-      ...(options?.signal ? { signal: options.signal } : {}) }, async (history) => {
-      return await refreshMemoryInventoryOnce({
+    const refresh = await refreshMemoryInventoryOnce({
         backfillPolicy: settings.backfillPolicy,
         includeArchivedSessions: settings.includeArchivedSessions,
         enabledAtMs: settings.enabledAtMs ?? 0,
@@ -431,15 +406,14 @@ export async function createMemoryIndexer(params: Readonly<{
         seenSessionIds: inventorySeenSessionIds,
         fetchSessionsPage: fetchMemoryInventoryPage,
         isSessionEligible: session => {
-          const eligible = sessionLocality.isOnMachine(session, accountEncryptionMode, history);
-          const observe = (local: boolean) => {
-            if (!local && typeof session.id === 'string') excludedScopeSessionIds.add(session.id);
-            return local;
+          const eligible = sessionLocality.isOnMachine(session, accountEncryptionMode, options?.signal);
+          const observe = (local: boolean | null) => {
+            if (local === false && typeof session.id === 'string') excludedScopeSessionIds.add(session.id);
+            return local === true;
           };
           return typeof eligible === 'boolean' ? observe(eligible) : eligible.then(observe);
         },
         ...(options?.signal ? { signal: options.signal } : {}),
-      });
     });
     options?.signal?.throwIfAborted();
     if (excludedScopeSessionIds.size) {
@@ -582,10 +556,7 @@ export async function createMemoryIndexer(params: Readonly<{
       ? (['active', 'archived'] as const)
       : (['active'] as const);
     const currentness = await readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal });
-    // One lazy history lease per reconciliation: a Session sealed before a recovery-key replacement stays visible.
-    const visible = await withCliReadRecoveryHistory({ credentials: params.credentials, admittedCurrentness: currentness,
-      ...(signal ? { signal } : {}) }, async (history) => {
-      return await collectRetainedSessionInventoryVisibility({
+    const visible = await collectRetainedSessionInventoryVisibility({
         retainedSessionIds: [...retained],
         scopes,
         fetchInventoryPage: async (args) => await fetchMemoryInventoryPage({
@@ -595,12 +566,12 @@ export async function createMemoryIndexer(params: Readonly<{
         }).then(async page => {
           const sessions = [];
           for (const session of page.sessions) {
-            const local = sessionLocality.isOnMachine(session, currentness.mode, history);
-            if (typeof local === 'boolean' ? local : await local) sessions.push(session);
+            const local = sessionLocality.isOnMachine(session, currentness.mode, signal);
+            // Keep existing index rows when owner locality is temporarily unavailable.
+            if ((typeof local === 'boolean' ? local : await local) !== false) sessions.push(session);
           }
           return { ...page, sessions };
         }),
-      });
     });
     signal?.throwIfAborted();
     await removeSessions([...retained].filter((sessionId) => !visible.has(sessionId)));
@@ -669,7 +640,6 @@ export async function createMemoryIndexer(params: Readonly<{
 
   const fetchRecentDecryptedRows = async (sessionId: string, signal?: AbortSignal, afterSeq?: number): Promise<DecryptedTranscriptRow[]> => {
     const cryptoContext = await resolveSessionCryptoContext(sessionId, signal);
-    if (!cryptoContext) return [];
     const rawPageLimit = Math.max(1, Math.trunc(configuration.memoryMaxTranscriptWindowMessages));
     const rows: DecryptedTranscriptRow[] = [];
     const direction = afterSeq === undefined ? 'before' : 'after';
@@ -683,18 +653,18 @@ export async function createMemoryIndexer(params: Readonly<{
       ? Math.max(coverageCutoffMs ?? 0, settings.enabledAtMs)
       : coverageCutoffMs;
     for (;;) {
-      const page = await fetchMemorySemanticTranscriptPage({
-        token: params.credentials.token,
+      const request = {
         sessionId,
-        contentContext: cryptoContext,
         limit: rawPageLimit,
         rawPageLimit,
         maxRawRowsToScan: rawPageLimit * 4,
         direction,
         ...(direction === 'after' ? { afterSeq: cursor } : { beforeSeq: cursor }),
         contentPolicy: settings.contentPolicy,
-        ...(signal ? { signal } : {}),
-      }).catch((error: unknown) => {
+      } as const;
+      const page = await (cryptoContext
+        ? fetchMemorySemanticTranscriptPage({ ...request, token: params.credentials.token, contentContext: cryptoContext, signal })
+        : params.host.readRetainedSemanticPage(request, signal)).catch((error: unknown) => {
         signal?.throwIfAborted();
         logMemoryWorkerServerEndpointFailure('selected transcript rows', error);
         throw error;
@@ -1452,9 +1422,8 @@ export async function createMemoryIndexer(params: Readonly<{
         const session = await fetchSessionById({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, token: params.credentials.token, sessionId: _sessionId, signal: operationSignal });
         const currentness = await readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal: operationSignal });
         operationSignal.throwIfAborted();
-        const local = session ? await withCliReadRecoveryHistory({ credentials: params.credentials,
-          admittedCurrentness: currentness, signal: operationSignal }, async (history) =>
-          sessionLocality.isOnMachine(session, currentness.mode, history)) : false;
+        const local = session ? await sessionLocality.isOnMachine(session, currentness.mode, operationSignal) : false;
+        if (local === null) return;
         const eligibility = session && local
           ? resolveMemoryInventorySessionEligibility({ session, backfillPolicy: settings.backfillPolicy,
             includeArchivedSessions: settings.includeArchivedSessions, enabledAtMs: settings.enabledAtMs ?? 0, nowMs: Date.now() })

@@ -4,9 +4,7 @@ import type { MemorySettingsV1, SessionOwnerMetadataV1 } from '@happier-dev/prot
 
 import type { RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import type { StoredCredentials } from '@/persistence';
-import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
-import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { readSessionOwnerLocality, readSessionOwnerMetadataWithHistory, readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionForRead, readSessionOwnerLocality, readSessionOwnerMetadataWithHistory, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
@@ -54,33 +52,41 @@ function isLocalOwner(owner: SessionOwnerMetadataV1 | null, machineId: string): 
 }
 
 /** Locality comes from the canonical opened owner metadata, including E2EE. */
-export function isMemorySessionOnMachine(params: MemoryLocalityInput & { predecessorHistory?: RecoverySelectedResealHistory }): boolean {
+export function isMemorySessionOnMachine(params: MemoryLocalityInput): boolean {
+  return readCurrentMemorySessionLocality(params) === true;
+}
+
+function readCurrentMemorySessionLocality(params: MemoryLocalityInput): boolean | null {
   const input = {
     credentials: params.credentials, accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session,
-    predecessorHistory: params.predecessorHistory,
   };
   // Machine locality is owner-private; the shared presentation envelope is unrelated.
   if (params.session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
-    return isLocalOwner(tryDecryptSessionOwnerMetadata(input), params.machineId);
+    const owner = tryDecryptSessionOwnerMetadata(input);
+    return owner ? isLocalOwner(owner, params.machineId) : null;
   }
   const metadata = tryDecryptSessionOwnerMetadataView(input);
-  return readSessionOwnerLocality({ metadata, rawSession: params.session })?.machineId === params.machineId;
+  const locality = readSessionOwnerLocality({ metadata, rawSession: params.session });
+  return locality ? locality.machineId === params.machineId : null;
 }
 
-export async function readMemorySessionLocality(params: MemoryLocalityInput, history: ResourceDataKeyHistory): Promise<boolean> {
+export async function readMemorySessionLocality(params: MemoryLocalityInput): Promise<boolean | null> {
+  if (readSessionAccessProjectionRoleV1(params.session) !== 'owner') return false;
   if (params.session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
     const owner = await readSessionOwnerMetadataWithHistory({ credentials: params.credentials,
-      accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session, history });
-    return isLocalOwner(owner, params.machineId);
+      accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session });
+    return owner ? isLocalOwner(owner, params.machineId) : null;
   }
-  const predecessorHistory = await readSessionRowsPredecessorHistory({ credentials: params.credentials,
-    accountEncryptionMode: params.accountEncryptionMode, rows: [params.session], history });
-  return isMemorySessionOnMachine({ ...params, predecessorHistory });
+  const { ownerMetadata: metadata } = await openSessionForRead({ credentials: params.credentials,
+    accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session });
+  const machineId = readSessionOwnerLocality({ metadata, rawSession: params.session })?.machineId;
+  return machineId == null && metadata === null ? null : machineId === params.machineId;
 }
 
 export function createMemorySessionLocalityReader(params: Readonly<{
   machineId: string;
   credentials: StoredCredentials;
+  readRetainedLocality?: (session: RawSessionListRow, mode: 'plain' | 'e2ee', signal?: AbortSignal) => Promise<boolean | null>;
 }>) {
   // Every caller obtains a freshly authorized row and current Account mode.
   // Retain only the inputs and boolean locality, never opened owner metadata.
@@ -132,7 +138,7 @@ export function createMemorySessionLocalityReader(params: Readonly<{
     return contentDigest;
   };
   return {
-    isOnMachine: (session: RawSessionListRow, accountEncryptionMode: 'plain' | 'e2ee', history?: ResourceDataKeyHistory) => {
+    isOnMachine: (session: RawSessionListRow, accountEncryptionMode: 'plain' | 'e2ee', signal?: AbortSignal) => {
       const contentDigest = readContentDigest(session, accountEncryptionMode);
       const retained = ownerLocality.get(session.id);
       if (contentDigest !== null && retained?.key === contentDigest) return retained.local;
@@ -142,7 +148,12 @@ export function createMemorySessionLocalityReader(params: Readonly<{
         return local;
       };
       const input = { ...params, session, accountEncryptionMode };
-      return history ? readMemorySessionLocality(input, history).then(remember) : remember(isMemorySessionOnMachine(input));
+      const current = readCurrentMemorySessionLocality(input);
+      if (current !== null) return remember(current);
+      if (accountEncryptionMode === 'e2ee' && readSessionAccessProjectionRoleV1(session) === 'owner' && params.readRetainedLocality) {
+        return params.readRetainedLocality(session, accountEncryptionMode, signal);
+      }
+      return remember(false);
     },
     forget: (sessionIds: readonly string[]) => { for (const id of sessionIds) ownerLocality.delete(id); },
     clear: () => { ownerLocality.clear(); },

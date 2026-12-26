@@ -145,6 +145,9 @@ describe('compiled Memory process placement', () => {
           readSettings: () => settings,
           host: { publish() {}, failed(error) { failures.push(error.code); }, observeSessions: async ids => ids,
             readExternalSources: async () => ({ sources: [], configuredSourceKeys: [], changes: [] }),
+            readRetainedLocality: async () => false,
+            readRetainedIndexPage: async () => { throw new Error('Unexpected retained index page'); },
+            readRetainedSemanticPage: async () => { throw new Error('Unexpected retained semantic page'); },
             runHint: async () => { throw new Error('Unexpected hint'); }, commitHint: async () => {} },
           spawnChannel: async () => {
             births++;

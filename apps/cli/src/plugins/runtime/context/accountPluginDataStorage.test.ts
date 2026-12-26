@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 import {
@@ -52,6 +52,9 @@ import { logger } from '@/ui/logger';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { CLI_HOME_SELECTION_ENV_KEYS, createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
 
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import type { AccountKvTransaction } from '@happier-dev/plugin-sdk/storage';
@@ -1988,6 +1991,8 @@ describe('Account plugin Data storage host', () => {
             resolveReleaseLessDeclaration?: (pluginId: string) => ParsedPluginManifestV2 | null;
             resolveReleaseLessCollectionMigrations?: () => Promise<import('@happier-dev/plugin-sdk').PluginAccountCollectionMigrationRuntimeProjection>;
             readCredentials?: AccountPluginDataStorageHostDependencies['readCredentials'];
+            resolveAccountEncryptionCurrentness?: AccountPluginDataStorageHostDependencies['resolveAccountEncryptionCurrentness'];
+            resolveBaseUrl?: AccountPluginDataStorageHostDependencies['resolveBaseUrl'];
             scopeKey: () => string;
             post: AccountPluginDataHttpClient['post'];
         }>) {
@@ -1997,8 +2002,8 @@ describe('Account plugin Data storage host', () => {
                 readCredentials: params.readCredentials ?? (async () => plainCredentials),
                 isCurrentAccount: () => true,
                 resolveAccountScopeKey: params.scopeKey,
-                resolveBaseUrl: () => 'https://data.example.test',
-                resolveAccountEncryptionCurrentness: async (credentials) => currentnessFor(credentials),
+                resolveBaseUrl: params.resolveBaseUrl ?? (() => 'https://data.example.test'),
+                resolveAccountEncryptionCurrentness: params.resolveAccountEncryptionCurrentness ?? (async (credentials) => currentnessFor(credentials)),
                 ...(params.resolveReleaseLessDeclaration
                     ? { resolveReleaseLessDeclaration: params.resolveReleaseLessDeclaration }
                     : {}),
@@ -2590,7 +2595,40 @@ describe('Account plugin Data storage host', () => {
             expect(calls).not.toContain(CLAIM_URL);
         });
 
-        it.each([false, true])('prepares a populated release-less writer or reports the preparation refusal (refused=%s)', async (preparationRefused) => {
+        it.each(['plain', 'refused', 'retained'] as const)('prepares a populated release-less writer or reports the preparation refusal (%s)', async (variant) => {
+          await withTempDir('stored-collection-candidate-', async directory => {
+            const preparationRefused = variant === 'refused';
+            const retained = variant === 'retained' ? await (async () => {
+                const homeId = 'srv_12345678901234567890123456789013';
+                const accountId = 'collection-writer';
+                const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'writer',
+                    provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.sig`;
+                const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
+                const home = await startReplacedRecoveryHome({ homeId, accountId, account });
+                const env = createEnvKeyScope(['HAPPIER_HOME_DIR', ...CLI_HOME_SELECTION_ENV_KEYS]);
+                const config = await import('@/configuration');
+                onTestFinished(async () => { env.restore(); config.reloadConfiguration(); await home.close(); });
+                env.patch({ HAPPIER_HOME_DIR: directory, ...Object.fromEntries(CLI_HOME_SELECTION_ENV_KEYS.map(key => [key, undefined])),
+                    HAPPIER_SERVER_URL: home.origin });
+                config.reloadConfiguration();
+                const { createResourceDataKey, requireOwnAccountSealRecipient } = await import('@/api/encryption/resourceDataKey');
+                const { persistTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
+                const { readStoredCredentialsForServerId } = await import('@/persistence');
+                await persistTerminalEnrollmentCredential({ token, runtimeOrigin: home.origin,
+                    opened: { type: 'rotatedContent', contentRoot: account.contentRoot, recoveryLocator: account.locator, authenticated: true } });
+                const credentials = (await readStoredCredentialsForServerId(config.configuration.activeServerId))!;
+                const original = { token, encryption: { type: 'legacy' as const, secret: account.original } };
+                const accountRecipient = await requireOwnAccountSealRecipient({ credentials: original, homeId, accountId,
+                    signedXWingRecipient: account.originalCurrentness.signedXWingRecipient });
+                const key = await createResourceDataKey({ credentials: original, mode: 'e2ee', accountRecipient, purpose: 'collection' });
+                if (key.mode !== 'e2ee') throw new Error('Expected the original Collection resource key');
+                const encoded = collectionCodec.encodePluginCollectionLogicalValueV1({ contract: admitted,
+                    isValidLogicalValue: (value): value is typeof value => true,
+                    value: { id: 'task-1', status: 'open', privateNote: 'retained' }, encryptionMode: 'e2ee',
+                    material: null, writePolicy: null, resourceDataKey: key.dataKey, ownerAccountId: accountId, randomBytes: tweetnacl.randomBytes });
+                if (encoded.status !== 'encoded') throw new Error('Expected an encrypted Collection row');
+                return { accountId, credentials, home, currentness: account.currentness, key, encoded };
+            })() : undefined;
             const targetDeclaration = {
                 ...contribution,
                 schemaVersion: 2,
@@ -2610,10 +2648,16 @@ describe('Account plugin Data storage host', () => {
             const intent = { pluginId: PLUGIN_ID, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [ref(admitted)], revision: '0' };
             let staged = false;
             let promoted = false;
+            let ownerCopy = retained?.key.dataEncryptionKey;
             const requests: string[] = [];
             const bind = claimingHost({
                 contracts: [target],
                 resolveReleaseLessDeclaration: () => manifest,
+                ...(retained ? {
+                    readCredentials: async () => retained.credentials,
+                    resolveAccountEncryptionCurrentness: async () => retained.currentness,
+                    resolveBaseUrl: () => retained.home.origin,
+                } : {}),
                 ...(preparationRefused ? {} : { resolveReleaseLessCollectionMigrations: async () => ({ tasks: [{
                     ...targetDeclaration.migrations[0]!,
                     migrate: (value: import('@happier-dev/plugin-sdk').JsonValue) => ({ ...value as Record<string, import('@happier-dev/plugin-sdk').JsonValue>, privateNote: 'migrated' }),
@@ -2622,19 +2666,57 @@ describe('Account plugin Data storage host', () => {
                 post: async (url, body) => {
                     requests.push(url);
                     const request = JSON.parse(body);
-                    if (url === CLAIM_URL) {
+                    if (new URL(url).pathname === new URL(CLAIM_URL).pathname) {
                         if (request.prepare === true) return { status: 200, data: { intent, preparation: [{ source: contribution, binding }] } };
                         if (!staged) return { status: 409, data: { error: 'plugin_intent_writable_collections_not_ready' } };
                         promoted = true;
                         return { status: 200, data: { intent: { ...intent, writableCollections: [ref(target)], revision: '1' } } };
                     }
+                    const paths = PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1;
+                    const path = new URL(url).pathname;
+                    if (retained) {
+                        const address = { ownerAccountId: retained.accountId, pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, rowId: 'task-1' };
+                        if (path === paths.get) {
+                            expect(request).toMatchObject({ ...address, readerContext: ref(admitted) });
+                            return { status: 200, data: { ...address, access: 'owner', encryptionMode: 'e2ee', encryptedDataKey: ownerCopy,
+                                row: { rowId: 'task-1', revision: 1, content: retained.encoded.content, projection: { status: 'open' } } } };
+                        }
+                        if (path === paths.census) {
+                            expect(request).toEqual(address);
+                            const signedXWingRecipient = retained.currentness.signedXWingRecipient;
+                            const recipient = projectVerifiedOtherResourceRecipientV1(signedXWingRecipient.binding);
+                            return { status: 200, data: { ...address, access: 'owner', encryptionMode: 'e2ee',
+                                dataEncryptionKey: ownerCopy, callerDataEncryptionKey: ownerCopy,
+                                recipients: [{ recipientAccountId: retained.accountId, encryptedDataKey: ownerCopy, signedXWingRecipient,
+                                    recipientEd25519Pk: retained.currentness.recipientEd25519Pk,
+                                    contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+                                    contentPublicKeyFingerprint: recipient.bindingFingerprint, recipientContentPublicKeyFingerprint: null }] } };
+                        }
+                        if (path === paths.commitKeys) {
+                            const commit = PluginCollectionSharingCommitKeysRequestV1Schema.parse(request);
+                            expect(commit).toMatchObject({ ...address, expectedDataEncryptionKey: ownerCopy });
+                            ownerCopy = commit.recipientKeyEnvelopes[0]!.encryptedDataKey;
+                            return { status: 200, data: { appliedRecipientAccountIds: [retained.accountId], skippedRecipientAccountIds: [] } };
+                        }
+                    }
                     if (url.endsWith('/candidate-preparation/source-page')) return { status: 200, data: { rows: [{
                         rowId: 'task-1', revision: 1,
-                        content: { t: 'plain', v: { privateNote: 'retained' } },
+                        content: retained?.encoded.content ?? { t: 'plain', v: { privateNote: 'retained' } },
+                        ...(retained ? { encryptedDataKey: retained.key.dataEncryptionKey } : {}),
                         projection: { status: 'open' }, alreadyStaged: false,
                     }] } };
                     if (url.endsWith('/candidate-preparation/stage')) {
-                        expect(request.items[0].target.content).toEqual({ t: 'plain', v: { privateNote: 'migrated' } });
+                        if (retained) {
+                            expect(ownerCopy).not.toBe(retained.key.dataEncryptionKey);
+                            const opened = collectionCodec.decodePluginCollectionLogicalRowV1({
+                                contract: target, encryptionMode: 'e2ee', material: null, resourceDataKey: retained.key.dataKey,
+                                ownerAccountId: retained.accountId, parseStoredLogicalValue: value => value,
+                                row: { rowId: 'task-1', revision: 1, ...request.items[0].target },
+                            });
+                            expect(opened).toMatchObject({ status: 'decoded', value: { privateNote: 'migrated' } });
+                        } else {
+                            expect(request.items[0].target.content).toEqual({ t: 'plain', v: { privateNote: 'migrated' } });
+                        }
                         expect(promoted).toBe(false);
                         staged = true;
                         return { status: 200, data: { results: [{ status: 'staged' }] } };
@@ -2644,6 +2726,7 @@ describe('Account plugin Data storage host', () => {
                 },
             });
             const collection = bind().collection({ ...collectionDefinition, schemaVersion: 2, readableSchemaVersions: [1, 2], migrations: [{ ...targetDeclaration.migrations[0]!, migrate: (value) => value }] });
+            const enrolledHistoryReads = retained?.home.state.historyReads ?? 0;
             await expect(collection.get('task-1')).resolves.toBeNull();
             if (preparationRefused) {
                 await expect(collection.put({ id: 'task-1', status: 'open', privateNote: 'pending' }, { expectedRevision: 'absent' }))
@@ -2653,6 +2736,8 @@ describe('Account plugin Data storage host', () => {
             }
             expect(staged, JSON.stringify(requests)).toBe(true);
             expect(promoted).toBe(true);
+            if (retained) expect(retained.home.state.historyReads - enrolledHistoryReads).toBe(1);
+          });
         });
 
         it('says why a save had no writer when the claim before it could not reach Home', async () => {

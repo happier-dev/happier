@@ -167,6 +167,9 @@ describe('Memory daemon/indexer boundary', () => {
     });
     const engine = await createMemoryIndexer({ credentials: { token: 'fixture', encryption: null }, machineId: 'machine_1',
       host: { publish() {}, failed(error) { throw error; }, observeSessions: async ids => ids,
+        readRetainedLocality: async () => false,
+        readRetainedIndexPage: async () => { throw new Error('Unexpected retained index page'); },
+        readRetainedSemanticPage: async () => { throw new Error('Unexpected retained semantic page'); },
         runHint: async () => { throw new Error('Unexpected hint'); }, commitHint: async () => {},
         readExternalSources: async () => ({ changes: [], configuredSourceKeys: [], sources: [] }) },
       // No external native sources are configured; the reader is never asked for a transport.
@@ -195,6 +198,9 @@ describe('Memory daemon/indexer boundary', () => {
     let tailReads = 0;
     const engine = await createMemoryIndexer({ credentials: { token: 'fixture', encryption: null }, machineId: 'machine_1',
       host: { publish() {}, failed(error) { throw error; }, observeSessions: async ids => ids,
+        readRetainedLocality: async () => false,
+        readRetainedIndexPage: async () => { throw new Error('Unexpected retained index page'); },
+        readRetainedSemanticPage: async () => { throw new Error('Unexpected retained semantic page'); },
         runHint: async () => { throw new Error('Unexpected hint'); }, commitHint: async () => {},
         readExternalSources: async () => { sourceReads++; return { changes: [], configuredSourceKeys: ['["fixture","root"]'],
           sources: [{ agentId: 'fixture', sourceKey: 'root', source: { kind: 'fixture' }, occurrenceId: 'fixture' }] }; } },
