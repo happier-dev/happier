@@ -6525,8 +6525,22 @@ describe("pendingMessageService (shared sessions)", () => {
         const binding = { accountId: owner.id, sessionId: session.id, machineId };
         await db.accessKey.create({ data: { ...binding, data: "fixture-access" } });
         const homeId = await getOrCreateServerIdentityId();
+        const stop = buildSessionStopHoldV1({ rawSession: session, stopIntent: "explicit_stop",
+            executionAuthority: "present_user", requestId: "cli-stop", requestedAtMs: 1 });
+        if (stop.kind !== "hold") throw new Error("Expected a person Stop hold");
         await db.session.update({ where: { id: session.id }, data: { encryptionMode: "plain", active: false,
-            metadata: JSON.stringify(createTestMetadata({ machineId, permissionMode: "default" })),
+            metadata: JSON.stringify(createTestMetadata({
+                machineId, permissionMode: "default",
+                ...(accessClass === "owned" ? {
+                    flavor: "opencode",
+                    sessionExplicitStopV1: stop.stop,
+                    modelSelectionIntentV1: { v: 1, updatedAt: 2, selection: {
+                        agentTargetKey: "agent:happier.agent.opencode/opencode",
+                        providerConnectionId: "pc_replay",
+                        modelId: "fixture",
+                    } },
+                } : {}),
+            })),
             runtimeMachineTarget: { ...binding, installationId, homeId },
         } });
         const token = await auth.createToken(owner.id, undefined,
@@ -6552,10 +6566,15 @@ describe("pendingMessageService (shared sessions)", () => {
                 await runWithServerHttpBaseUrl(origin, async () => {
                     const send = (message: string, overrides: Partial<Pick<Parameters<typeof sendSessionMessage>[0],
                         "targetMachineId" | "requestedAction">> = {}) => sendSessionMessage({
-                        credentials: { token, encryption: null }, idOrPrefix: session.id, wait: false, timeoutMs: 5_000,
-                        ...(accessClass === "owned" ? {} : { targetMachineId: machineId, waitsAtHome: true }),
+                        credentials: { token, encryption: null,
+                            ...(accessClass === "owned" ? { credentialProvenance: "stored_session" } : {}) },
+                        idOrPrefix: session.id, wait: false, timeoutMs: 5_000,
+                        ...(accessClass === "owned" ? { replyIntent: { mode: "wait" } }
+                            : { targetMachineId: machineId, waitsAtHome: true }),
                         executionAuthority: "present_user", explicitMessageSend: true,
-                        inputAdmission: admission, localId, message, ...overrides,
+                        inputAdmission: admission, localId, message,
+                        requestedAction: { v: 1, kind: "steer_if_active" },
+                        ...overrides,
                         spawnSession: async () => ({ type: "success", sessionId: session.id }),
                     });
                     expect(await send("Send once")).toMatchObject({ admissionResult: { status: "accepted" } });
@@ -6592,9 +6611,12 @@ describe("pendingMessageService (shared sessions)", () => {
                     };
                     expect(await settlePendingInputAdmission({ ...scope, localId, decision: { kind: "admit", finalContent: {
                         t: "plain", v: { ...record, meta },
-                    } } })).toMatchObject({ ok: true, result: { status: "accepted" } });
+                    }, ...(accessClass === "owned" ? { validation: { reply: { mode: "wait" } } } : {}) } }))
+                        .toMatchObject({ ok: true, result: { status: "accepted" } });
                     expect(await resolveAcceptedPendingDelivery({ ...scope, localId })).toMatchObject({ ok: true, didResolve: true });
                     expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, localId } })).toBe(0);
+                    expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { active: true } }))
+                        .toMatchObject({ active: true });
                     expect(await send("Send once")).toMatchObject({
                         ok: true, terminal: true, admissionResult: { status: "alreadyAccepted" },
                     });

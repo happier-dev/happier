@@ -1997,7 +1997,10 @@ export async function sendSessionMessage(
         decryptedMetadata,
       })
     : null;
-  const modelResolution = shouldProjectTargetDefaults || hasExplicitModelSelection
+  // An owner's explicit send wakes from the Session's saved model. Projecting
+  // it into the message would change the original request when the Session starts.
+  const usesSessionModelForWake = usesAccountPending && sessionRole === 'owner' && params.explicitMessageSend === true;
+  const modelResolution = hasExplicitModelSelection || (shouldProjectTargetDefaults && !usesSessionModelForWake)
     ? resolveSessionMessageModel({
         metadata: decryptedMetadata,
         sessionActive: sessionTarget.rawSession.active === true,
