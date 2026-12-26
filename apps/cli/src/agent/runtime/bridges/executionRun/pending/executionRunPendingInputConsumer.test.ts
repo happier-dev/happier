@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 
 import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/transport/sessionClientInteractionApi';
 import type {
@@ -12,6 +13,8 @@ import {
     type ExecutionRunPendingInputPortLike,
     type ExecutionRunPendingInputDelivery,
 } from './executionRunPendingInputConsumer';
+import { createRetainedExecutionRunInputDelivery } from './retainedExecutionRunInputDelivery';
+import { createTestExecutionRunHostRuntime } from '../testkit';
 
 type QueuedRow = Readonly<{
     localId: string;
@@ -272,30 +275,79 @@ describe('createExecutionRunPendingInputConsumer', () => {
         await disposal;
     });
 
-    it('leaves an outcome-unknown delivery unsettled so the row stays delivering', async () => {
-        const fake = createPortFake([{ localId: 'input-1', text: 'first' }]);
-        const delivery = createDeliveryFake(() => ({
-            status: 'outcome_unknown',
-            issue: 'provider_acknowledgement_missing',
-        }));
-        const refusals: SessionProviderInputOutcome[] = [];
+    it.each(['previous answer save', 'provider confirmation'] as const)('preserves input custody when the %s fails', async (failure) => {
+        const row = { localId: 'next-input', text: 'Next question' };
+        const rows = [row];
+        const fake = createPortFake(rows);
+        const sent: string[] = [];
+        let accept: ((outcome: SessionProviderInputOutcome) => void) | undefined;
+        const backend = {
+            ...createTestExecutionRunHostRuntime({
+                async onSendPrompt(_runtimeId, prompt) {
+                    sent.push(prompt);
+                    if (failure === 'provider confirmation') throw new Error('Provider response lost');
+                    accept?.({ kind: 'accepted', localId: row.localId, userMessageSeq: 12 });
+                },
+            }),
+            subscribeProviderInputOutcomes(handler: (outcome: SessionProviderInputOutcome) => void) {
+                accept = handler;
+                return () => { accept = undefined; };
+            },
+        };
+        const terminal = Promise.withResolvers<void>();
+        const controller: ExecutionRunBackendController = {
+            kind: 'backend', controllerOccurrenceId: 'occurrence-a', backend, backendSupportsResume: true,
+            runtimeId: 'native-a', buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null,
+            cancelled: false, turnCount: 0, turnEpoch: 0, turnInFlight: false, turnCancelReason: null, turnCancelEpoch: null,
+            admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+            terminalPromise: terminal.promise, resolveTerminal: terminal.resolve,
+        };
+        let saveAvailable = failure !== 'previous answer save';
+        const retained = createRetainedExecutionRunInputDelivery({
+            runId: 'run-a', runs: new Map(), controller, authorizeProviderEffect: async () => ({ ok: true }),
+            readInitialProfileContext: () => 'Initial context',
+            prepareNextBoundedTurn: async (input) => {
+                if (!saveAvailable) throw new Error('Previous answer could not be saved');
+                return input;
+            },
+        });
         const consumer = createExecutionRunPendingInputConsumer({
             recipient: { kind: 'execution_run', runId: 'run-a' },
             sidechainId: 'chain-a',
             bindPendingInput: (binding) => fake.bind(binding),
             readRuntimeActivity: () => ({ turnInFlight: false, supportsSteer: true }),
             isCurrent: () => true,
-            delivery: delivery.delivery,
-            onInputRejectedBeforeEffect: async (outcome) => { refusals.push(outcome); },
+            delivery: retained.delivery,
         });
 
-        await settleMicrotasks();
-        expect(fake.settlements).toEqual([]);
-        expect(fake.inFlightCustody).toEqual(['input-1']);
-        expect(refusals).toEqual([]);
-        const pendingAnchor = consumer.awaitAcceptedUserAnchor('input-1');
-        await consumer.dispose();
-        await expect(pendingAnchor).resolves.toBe('unknown');
+        try {
+            await consumer.drain();
+            if (failure === 'previous answer save') {
+                expect(sent).toEqual([]);
+                expect(fake.settlements).toMatchObject([{
+                    kind: 'rejected_before_effect', localId: row.localId, retryable: true,
+                    reason: 'provider_unavailable_before_acceptance',
+                    diagnostic: { code: 'execution_run_input_preparation_unavailable' },
+                }]);
+                expect(fake.inFlightCustody).toEqual([]);
+                saveAvailable = true;
+                // The person retries the same row after the Home recovers.
+                rows.push(row);
+                await consumer.drain();
+                expect(fake.settlements.at(-1)).toMatchObject({ kind: 'accepted', localId: row.localId });
+                expect(fake.inFlightCustody).toEqual([]);
+            } else {
+                // A wake after the lost confirmation cannot release this claim.
+                consumer.wake();
+                await consumer.drain();
+                expect(fake.settlements).toEqual([]);
+                expect(fake.inFlightCustody).toEqual([row.localId]);
+            }
+            expect(sent).toEqual([expect.stringMatching(/^Initial context[\s\S]*Next question$/)]);
+        } finally {
+            await consumer.dispose();
+            retained.dispose();
+        }
     });
 
     it('settles a refused delivery before any provider effect', async () => {

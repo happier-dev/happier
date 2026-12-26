@@ -38,6 +38,13 @@ import type {
     ExecutionRunRuntimeDeliveryOutcome,
 } from './executionRunPendingInputConsumer';
 
+const inputPreparationUnavailable = {
+    status: 'rejected_before_effect',
+    reason: 'provider_unavailable_before_acceptance',
+    diagnostic: { code: 'execution_run_input_preparation_unavailable', severity: 'error' },
+    retryable: true,
+} as const satisfies ExecutionRunRuntimeDeliveryOutcome;
+
 /** The same text projection is used for actual delivery and its prepared reservation. */
 export function renderRetainedExecutionRunInputPrompt(
     params: Parameters<typeof renderSessionInputContextPromptV1>[0] & Readonly<{ profileContext?: string }>,
@@ -417,12 +424,7 @@ export function createRetainedExecutionRunInputDelivery(
         try {
             if (options.beforeProviderInput) await options.beforeProviderInput(localId);
         } catch {
-            return {
-                status: 'rejected_before_effect',
-                reason: 'provider_unavailable_before_acceptance',
-                diagnostic: { code: 'execution_run_input_preparation_unavailable', severity: 'error' },
-                retryable: true,
-            };
+            return inputPreparationUnavailable;
         }
 
         // Preparation can await disk. Do not send through a cancelled or
@@ -488,27 +490,34 @@ export function createRetainedExecutionRunInputDelivery(
             const interruptedOccurrenceRefusal = readOccurrenceRefusal();
             if (interruptedOccurrenceRefusal) return interruptedOccurrenceRefusal;
         }
+        let prepared: AgentSessionInput;
+        let turnEpoch: number;
         try {
-            const meta = {
-                localId,
-                ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
-                ...(senderLimits ? { senderLimits } : {}),
-                ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),
-                ...(firstInput?.resultContract ? { resultContract: firstInput.resultContract } : {}),
-            };
-            if (sessionRunContext || profileContext) {
-                contextInitialized = true;
-                contextInputLocalId = localId;
-            }
-            const prepared = options.prepareNextBoundedTurn && !wantsSteer
+            prepared = options.prepareNextBoundedTurn && !wantsSteer
                 ? await options.prepareNextBoundedTurn(runtimeInput, providerAction === 'interrupt_and_send') : runtimeInput;
             const preparedOccurrenceRefusal = readOccurrenceRefusal();
             if (preparedOccurrenceRefusal) return preparedOccurrenceRefusal;
-            const turnEpoch = controller.turnEpoch;
+            turnEpoch = controller.turnEpoch;
             options.beforeNativeInputDispatch?.(localId, wantsSteer);
-            if (!wantsSteer) nextResultContract = firstInput?.resultContract;
-            // The Agent also reports its refusal as an event, which would settle the message as refused for good.
-            if (waitsWhenRefused) heldInputIds.add(localId);
+        } catch {
+            return inputPreparationUnavailable;
+        }
+
+        const meta = {
+            localId,
+            ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
+            ...(senderLimits ? { senderLimits } : {}),
+            ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),
+            ...(firstInput?.resultContract ? { resultContract: firstInput.resultContract } : {}),
+        };
+        if (sessionRunContext || profileContext) {
+            contextInitialized = true;
+            contextInputLocalId = localId;
+        }
+        if (!wantsSteer) nextResultContract = firstInput?.resultContract;
+        // The Agent also reports its refusal as an event, which would settle the message as refused for good.
+        if (waitsWhenRefused) heldInputIds.add(localId);
+        try {
             const outcome = await dispatchExecutionRunInput({
                 runs: options.runs, runId, backend: controller.backend, runtimeId,
                 operation: wantsSteer ? 'steerInput' : 'deliverInput', input: prepared, context: meta,
