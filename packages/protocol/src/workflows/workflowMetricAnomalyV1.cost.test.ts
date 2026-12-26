@@ -100,7 +100,7 @@ describe('workflowMetricAnomalyV1 & widgetDeclarativeSnapshotCaptureV1 cost cont
         minPercentChange: 10,
         seasonality: 'none',
       });
-      expect(evaluation.comparableSamples).toBe(239);
+      expect(evaluation.comparableSamples).toBe(35);
       // At most 1 sort for samples; MAD is computed directly from the sorted samples in O(log K).
       expect(sortSpy).toHaveBeenCalledTimes(1);
     } finally {

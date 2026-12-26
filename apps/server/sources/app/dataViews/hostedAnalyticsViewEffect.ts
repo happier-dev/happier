@@ -1,7 +1,7 @@
 import type { z } from 'zod/mini';
 import { isAnalyticsViewVisitMeasureV1 } from '@happier-dev/database-protocol/v1';
 import type { PrivateBrokerAnalyticsViewDefinitionV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
-import { areComparableMetricPeriods, deriveLiveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { areComparableMetricPeriods, metricPeriodAlignment, planMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { createClickHouseAnalyticsStore } from '@happier-dev/plugins-telemetry/analytics';
 import { projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries, projectNativeAnalyticsVisitSeries } from '@happier-dev/plugins-analytics-views/view-series';
 import { createHostedAnalyticsPartitionReads } from '@/app/deployments/hostedAnalyticsPartitionReads';
@@ -89,16 +89,22 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
     const { view, source, signal, partition } = input;
     if (!validHostedDataViewEffectLimits(view)) return refuse(409, 'data_view_invalid_limits');
 
-    let projectionInput: { viewRef: { dataViewId: string; revision: number }; bucketMs: number; range: { from: number; to: number } }
-        | undefined;
+    let projectionInput: { viewRef: { dataViewId: string; revision: number }; bucketMs: number; range: { from: number; to: number };
+        periodStarts?: readonly number[] } | undefined;
+    let alertPlan: ReturnType<typeof planMetricAlertSeries> | undefined;
     const measure = 'measure' in source ? source.measure : undefined;
     if (input.alertSeries && !measure) return refuse(409, 'period_measure_mapping_required');
     let range = input.digestScheduledFor === undefined ? undefined : hostedAnalyticsDigestRange(input.digestScheduledFor, source.input);
     if ((input.alertSeries || range) && (source.operation === 'trend' || source.operation === 'funnel' || source.operation === 'overview') && source.measure) {
         const { bucketMs } = source.input;
         if (bucketMs === undefined) return refuse(409, 'data_view_source_unavailable');
-        if (input.alertSeries) range = deriveLiveMetricSeriesRange(input.alertSeries.scheduledFor, bucketMs, input.alertSeries.seasonality);
-        if (range) projectionInput = { viewRef: { dataViewId: view.id, revision: view.revision }, bucketMs, range };
+        if (input.alertSeries) {
+            alertPlan = planMetricAlertSeries(input.alertSeries.scheduledFor, bucketMs, input.alertSeries.seasonality,
+                measure === 'events' || measure === 'visits');
+            range = alertPlan.range;
+        }
+        if (range) projectionInput = { viewRef: { dataViewId: view.id, revision: view.revision }, bucketMs, range,
+            periodStarts: alertPlan?.periodStarts };
     }
     if (range && range.from >= range.to) return refuse(409, 'data_view_source_unavailable');
 
@@ -124,24 +130,12 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
     if ('body' in read) return read;
 
     const { alertSeries } = input;
-    const comparable = (from: number) => !alertSeries || !projectionInput || areComparableMetricPeriods(
-        from, projectionInput.range.to - projectionInput.bucketMs, alertSeries.seasonality);
-    const selected = selectComparablePeriods(read, comparable);
-    const { projection, rowCount } = selected;
-    // Empty counted periods are filled with zero below, so they count too.
-    let completeCountPeriods = 0;
-    if (projectionInput && (measure === 'events' || measure === 'visits')) {
-        const { range: { from, to }, bucketMs } = projectionInput;
-        for (let at = Math.ceil(from / bucketMs) * bucketMs; at + bucketMs <= to && completeCountPeriods <= view.rowLimit; at += bucketMs) {
-            if (comparable(at)) completeCountPeriods += 1;
-        }
-    }
-    if (Math.max(rowCount, completeCountPeriods) > view.rowLimit) return refuse(413, 'data_view_row_limit_exceeded');
-    if (hostedDataViewProjectionBytes({ sourceKind: 'analytics_view', projection }) > view.outputBytesLimit) {
-        return refuse(413, 'data_view_output_limit_exceeded');
-    }
+    let selected = read;
     let series;
-    if (alertSeries && projectionInput) {
+    if (alertSeries && alertPlan && projectionInput) {
+        const { range: { from, to }, bucketMs } = projectionInput;
+        selected = selectComparablePeriods(read, at =>
+            at >= from && at < to && areComparableMetricPeriods(at, to - bucketMs, alertSeries.seasonality));
         if (selected.operation === 'funnel') {
             series = projectNativeAnalyticsConversionSeries({ ...projectionInput, result: selected.projection });
         } else if (selected.operation === 'overview' && isAnalyticsViewVisitMeasureV1(measure)) {
@@ -149,7 +143,26 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
         } else if (selected.operation === 'trend' && (measure === 'events' || measure === 'uniqueActors')) {
             series = projectNativeAnalyticsTrendSeries({ ...projectionInput, measure, result: selected.projection });
         }
+        if (!alertPlan.periodStarts && series && !('unavailable' in series)) {
+            // Suppressed or missing values do not take a place in the anomaly baseline.
+            series.periods = series.periods.slice(-alertPlan.maxPeriods);
+            const retained = new Set(series.periods.map(({ period }) => period.from));
+            const first = series.periods[0]?.period.from;
+            if (first !== undefined && series.missingPeriods) series.missingPeriods = series.missingPeriods.filter(({ to }) => to > first);
+            selected = selectComparablePeriods(selected, at => retained.has(at));
+        }
     }
-    if (series && !('unavailable' in series)) series.periods = series.periods.filter(({ period }) => comparable(period.from));
+    const { projection, rowCount } = selected;
+    // Count buckets synthesized as zero also use the existing row budget.
+    let countPeriods = alertPlan?.periodStarts?.length ?? 0;
+    if (projectionInput && !alertSeries && (measure === 'events' || measure === 'visits')) {
+        const { bucketMs, range } = projectionInput;
+        const { floor } = metricPeriodAlignment(bucketMs);
+        countPeriods = (floor(range.to) - floor(range.from + bucketMs - 1)) / bucketMs;
+    }
+    if (Math.max(rowCount, countPeriods) > view.rowLimit) return refuse(413, 'data_view_row_limit_exceeded');
+    if (hostedDataViewProjectionBytes({ sourceKind: 'analytics_view', projection }) > view.outputBytesLimit) {
+        return refuse(413, 'data_view_output_limit_exceeded');
+    }
     return { status: 200, body: { ok: true, projection, rowCount, ...(series ? { metricSeries: series } : {}) } };
 }

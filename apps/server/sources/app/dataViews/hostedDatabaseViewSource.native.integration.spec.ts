@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../../../packages/tests/src/testkit/metricAlertSeriesFixture';
 import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { DatabaseStatementResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { startDatabaseWorkbenchPostgres } from '../../../../../packages/tests/src/testkit/process/databaseWorkbenchPostgres';
@@ -84,7 +85,7 @@ describe('hosted Data View native database transports', () => {
                 },
             });
             expect(series).toMatchObject({ status: 200, body: { ok: true, metricSeries: {
-                periods: [{ period: { from: scheduledFor - 7 * dayMs, to: scheduledFor - 6 * dayMs }, value: 7 * dayMs }],
+                periods: [{ period: { from: scheduledFor - 36 * dayMs, to: scheduledFor - 35 * dayMs }, value: 36 * dayMs }],
             } } });
         } finally { await db.stop(); await cert.cleanup(); }
     }, 120_000);
@@ -115,7 +116,7 @@ describe('hosted Data View native database transports', () => {
                     alertSeries: { scheduledFor, seasonality: policy.seasonality },
                     source: { ...mapped.source, series: { periodColumn: 'period', measureColumn: 'amount', granularity: 'hour' } },
                 });
-                expect(result).toMatchObject({ status: 200, body: { ok: true, rowCount: withBaseline ? 7 : 1 } });
+                expect(result).toMatchObject({ status: 200, body: { ok: true, rowCount: withBaseline ? 11 : 1 } });
                 if (!result.body.ok || !result.body.metricSeries || 'unavailable' in result.body.metricSeries)
                     throw new Error('Expected the bounded alert series');
                 const series = result.body.metricSeries;
@@ -123,6 +124,26 @@ describe('hosted Data View native database transports', () => {
                 if (withBaseline) expect(series.periods.at(-2)).toEqual({ period: { from: lastMonday, to: lastMonday + hour }, value: 10 });
                 expect(evaluateWorkflowMetricSeries(series, policy).evaluation.kind)
                     .toBe(withBaseline ? 'anomaly' : 'no_comparable_baseline');
+            }
+            for (const scenario of metricAlertScenarios) {
+                const { rows, scheduledFor, completeTo, policy, expected, otherPolicyChecks } = metricAlertSeriesFixture(scenario);
+                const values = rows.map(({ period, value }) =>
+                    `(TIMESTAMPTZ '${new Date(period.from).toISOString()}', ${value})`).join(', ');
+                const mapped = view('postgresql', `SELECT * FROM (VALUES ${values}) AS data(period, amount)`);
+                const result = await runHostedDatabaseViewEffect({ ...mapped, ...connection,
+                    queryRef: { ownerAccountId: owner, rowId: 'dated-query', revision: 1 },
+                    alertSeries: { scheduledFor, seasonality: policy.seasonality },
+                    source: { ...mapped.source, series: { periodColumn: 'period', measureColumn: 'amount', granularity: scenario.granularity } },
+                });
+                if (!result.body.ok || !result.body.metricSeries || 'unavailable' in result.body.metricSeries)
+                    throw new Error(`${scenario.name}: ${JSON.stringify(result.body)}`);
+                expect(evaluateWorkflowMetricSeries(result.body.metricSeries, policy), scenario.name)
+                    .toEqual({ evaluation: expected, periodTo: completeTo });
+                expect(result.body.rowCount).toBe(scenario.samples + 1);
+                for (const { policy, kind } of otherPolicyChecks) {
+                    expect(evaluateWorkflowMetricSeries(result.body.metricSeries, policy), scenario.name)
+                        .toEqual({ evaluation: { kind }, periodTo: completeTo });
+                }
             }
             const halfHours = view('postgresql', `SELECT TIMESTAMPTZ '2026-12-14 12:30:00+00' - n * INTERVAL '1 hour' AS period,
                 10 AS amount FROM generate_series(0, 200) AS n`);

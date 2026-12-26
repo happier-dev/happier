@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../../../packages/tests/src/testkit/metricAlertSeriesFixture';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationConversationOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { WorkflowValueReferenceSchema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -17,6 +18,7 @@ import {
   bindAutomationWorkflowInputs,
   resolveAutomationWorkflowOccurrenceSeed,
   evaluateWorkflowCondition,
+  evaluateWorkflowAnomalyCondition,
   materializeWorkflowStepInput,
   resolveWorkflowValueReference,
   resolveWorkflowActionFieldBinding,
@@ -44,6 +46,25 @@ it('binds a recurring metric series Action range from its accepted schedule poin
     granularity: 'day', seasonality: 'weekday', previewDays: 30 });
   await expect(resolveWorkflowActionFieldBinding(binding, { ...runtime, metricSeriesAnchorMs: 80 * 86_400_000 }))
     .resolves.toEqual({ from: 8 * 86_400_000, to: 80 * 86_400_000 });
+});
+
+it.each(metricAlertScenarios)('checks the latest complete $name for a workflow on a computer', async scenario => {
+  const { rows, scheduledFor, completeTo, policy, expected, otherPolicyChecks } = metricAlertSeriesFixture(scenario);
+  const binding = WorkflowActionFieldBindingV1Schema.parse({ kind: 'metric_series_range',
+    granularity: scenario.granularity, seasonality: policy.seasonality, previewDays: 30 });
+  const range = await resolveWorkflowActionFieldBinding(binding, { ...runtime, metricSeriesAnchorMs: scheduledFor });
+  if (!range || typeof range !== 'object' || Array.isArray(range) || typeof range.from !== 'number'
+    || typeof range.to !== 'number') throw new Error('Expected the resolved range');
+  const periods = rows.filter(({ period }) => period.from >= range.from && period.to <= range.to);
+  const series = { periods, provenance: { queryRef: 'dated-series', completeness: { complete: true } } };
+  const condition = { cooldownMs: 0, series: { kind: 'result' as const, producer: { blockId: 'data-view' }, path: [] } };
+  const observed = { ...runtime, resolveResult: async () => series };
+  await expect(evaluateWorkflowAnomalyCondition({ ...condition, kind: 'anomaly', ...policy }, observed))
+    .resolves.toEqual({ evaluation: expected, periodTo: completeTo });
+  for (const { policy, kind } of otherPolicyChecks) {
+    await expect(evaluateWorkflowAnomalyCondition({ ...condition, ...policy }, observed))
+      .resolves.toEqual({ evaluation: { kind }, periodTo: completeTo });
+  }
 });
 
 const contextGoal = { id: 'goal', kind: 'goal' as const, origin: 'happier' as const, status: 'active' as const,

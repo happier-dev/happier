@@ -13,3 +13,4 @@ export {
     type AnalyticsFunnelDefinitionV1,
     type AnalyticsFunnelStepV1,
 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
+export { metricPeriodAlignment } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';

@@ -53,32 +53,70 @@ export type MetricAnomalyEvaluation = Readonly<{
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const WEEK_MS = 7 * DAY_MS;
+const PREVIEW_DAYS = 30;
+const COMPARISON_SLOTS = 6;
+const MAX_ANOMALY_SAMPLES = PREVIEW_DAYS + COMPARISON_SLOTS - 1;
+
+type MetricGranularity = 'hour' | 'day' | 'week' | number;
+
+export function metricPeriodAlignment(granularity: MetricGranularity) {
+  const duration = typeof granularity === 'number' ? granularity
+    : granularity === 'hour' ? HOUR_MS : granularity === 'day' ? DAY_MS : WEEK_MS;
+  // The UTC Monday at or before the Unix epoch also keeps SQL divisions nonnegative.
+  const epoch = duration === WEEK_MS ? -3 * DAY_MS : 0;
+  const floor = (instant: number) => epoch + Math.floor((instant - epoch) / duration) * duration;
+  return { duration, epoch, floor };
+}
 
 function comparableHistoryMs(periodMs: number, seasonality: MetricAnomalyPolicy['seasonality']): number {
   const recurrenceMs = seasonality === 'weekday' || seasonality === 'weekday_hour' ? WEEK_MS
     : seasonality === 'hour' && periodMs <= HOUR_MS ? DAY_MS : periodMs;
-  return 6 * Math.max(periodMs, recurrenceMs);
+  return COMPARISON_SLOTS * Math.max(periodMs, recurrenceMs);
+}
+
+function anomalyHistoryFrom(to: number, duration: number, seasonality: MetricAnomalyPolicy['seasonality']): number {
+  return to - PREVIEW_DAYS * DAY_MS - comparableHistoryMs(duration, seasonality);
 }
 
 /** Request the preview plus six complete comparison slots before its earliest point. */
 export function deriveMetricSeriesRange(
   anchorMs: number,
-  granularity: 'hour' | 'day' | 'week' | number,
+  granularity: MetricGranularity,
   ...seasonalities: readonly [MetricAnomalyPolicy['seasonality'], ...MetricAnomalyPolicy['seasonality'][]]
 ): Readonly<{ from: number; to: number }> {
-  const periodMs = typeof granularity === 'number' ? granularity
-    : granularity === 'hour' ? HOUR_MS : granularity === 'day' ? DAY_MS : WEEK_MS;
-  return { from: anchorMs - 30 * DAY_MS - Math.max(...seasonalities.map(seasonality => comparableHistoryMs(periodMs, seasonality))), to: anchorMs };
+  const { duration, floor } = metricPeriodAlignment(granularity);
+  const from = Math.min(...seasonalities.map(seasonality => anomalyHistoryFrom(floor(anchorMs), duration, seasonality)));
+  return { from, to: anchorMs };
 }
 
-/** Request the latest complete observation and its six comparison slots for live delivery. */
-export function deriveLiveMetricSeriesRange(
+/** A sparse read ranks available comparable values. A count read can choose its periods before querying. */
+export function planMetricAlertSeries(
   anchorMs: number,
-  periodMs: number,
+  granularity: MetricGranularity,
   seasonality: MetricAnomalyPolicy['seasonality'],
-): Readonly<{ from: number; to: number }> {
-  const completeTo = Math.floor(anchorMs / periodMs) * periodMs;
-  return { from: Math.max(0, completeTo - periodMs - comparableHistoryMs(periodMs, seasonality)), to: completeTo };
+  fillsEmptyPeriods = false,
+) {
+  const { duration, floor } = metricPeriodAlignment(granularity);
+  const to = floor(anchorMs);
+  const earliest = Math.max(0, anomalyHistoryFrom(to, duration, seasonality));
+  const from = floor(earliest + duration - 1);
+  const maxPeriods = MAX_ANOMALY_SAMPLES + 1;
+  if (!fillsEmptyPeriods) return { range: { from, to }, maxPeriods };
+
+  const latest = to - duration;
+  const periodStarts: number[] = [];
+  for (let at = latest; at >= from && periodStarts.length < maxPeriods;) {
+    if (areComparableMetricPeriods(at, latest, seasonality)) {
+      periodStarts.push(at);
+      at -= duration;
+    } else {
+      // Jump past the rest of a different weekday/hour, including for sub-minute buckets.
+      const unit = seasonality === 'weekday' ? DAY_MS : HOUR_MS;
+      at = floor(Math.floor(at / unit) * unit - 1);
+    }
+  }
+  periodStarts.reverse();
+  return { range: { from: periodStarts[0] ?? to, to }, maxPeriods, periodStarts };
 }
 
 function medianFromSorted(sorted: readonly number[]): number {
@@ -161,7 +199,7 @@ function evaluateFromSorted(
   currentValue: number,
   policy: MetricAnomalyPolicy,
 ): MetricAnomalyEvaluation {
-  if (sorted.length < 6) return { kind: 'insufficient_history', comparableSamples: sorted.length };
+  if (sorted.length < COMPARISON_SLOTS) return { kind: 'insufficient_history', comparableSamples: sorted.length };
   const center = medianFromSorted(sorted);
   const deviation = currentValue - center;
   const absolute = Math.abs(deviation);
@@ -225,15 +263,15 @@ export function evaluateMetricAnomaly(
     return { kind: 'no_comparable_baseline' };
   }
   const seasonality = policy.seasonality;
-  const targetKey = seasonalityBucketKey(current.period.from, seasonality);
+  const { from, to } = current.period;
+  const earliest = anomalyHistoryFrom(to, to - from, seasonality);
   const samples: number[] = [];
-  for (let i = 0; i < lastIndex; i += 1) {
+  for (let i = lastIndex - 1; i >= 0 && samples.length < MAX_ANOMALY_SAMPLES; i -= 1) {
     const item = periods[i]!;
-    if (seasonality === 'none' || seasonalityBucketKey(item.period.from, seasonality) === targetKey) {
-      samples.push(item.value);
-    }
+    if (item.period.from < earliest) break;
+    if (areComparableMetricPeriods(from, item.period.from, seasonality)) samples.push(item.value);
   }
-  if (samples.length < 6) return { kind: 'insufficient_history', comparableSamples: samples.length };
+  if (samples.length < COMPARISON_SLOTS) return { kind: 'insufficient_history', comparableSamples: samples.length };
   samples.sort((a, b) => a - b);
   return evaluateFromSorted(samples, current.value, policy);
 }
@@ -243,7 +281,8 @@ export function evaluateWorkflowMetricSeries(
   series: WorkflowMetricSeriesV1,
   policy: MetricPolicy,
 ): Readonly<{ evaluation: MetricAnomalyEvaluation; periodTo?: number }> {
-  const periodTo = series.periods.at(-1)?.period.to;
+  const latest = series.periods.at(-1)?.period;
+  const periodTo = latest?.to;
   if (!series.provenance.completeness.complete || series.truncatedTail || series.missingPeriods?.some(period =>
     periodTo === undefined || period.to > periodTo)) return { evaluation: { kind: 'incomplete' }, periodTo };
   return { evaluation: evaluateMetricAnomaly(series.periods, policy, series.incompleteCurrentPeriod), periodTo };
@@ -311,34 +350,26 @@ export function backtestMetricAnomaly(
     return results;
   }
   const seasonality = policy.seasonality;
-  const buckets = seasonality === 'none' ? null : new Map<number, number[]>();
-  const singleBucket: number[] = [];
-
-  for (let index = 0; index < periods.length; index += 1) {
-    const point = periods[index]!;
-    const from = point.period.from;
-    let bucket: number[] | undefined;
-    let key = 0;
-    if (buckets === null) {
-      bucket = singleBucket;
-    } else {
-      key = seasonalityBucketKey(from, seasonality);
-      bucket = buckets.get(key);
-    }
-    if (from >= previewRange.from && point.period.to <= previewRange.to) {
-      results.push({
-        period: point.period,
-        evaluation: bucket
-          ? evaluateFromSorted(bucket, point.value, policy)
-          : { kind: 'insufficient_history', comparableSamples: 0 },
-      });
-    }
+  const buckets = new Map<number, { history: Array<{ from: number; value: number }>; sorted: number[] }>();
+  for (const { period, value } of periods) {
+    const { from, to } = period;
+    const key = seasonalityBucketKey(from, seasonality);
+    let bucket = buckets.get(key);
     if (!bucket) {
-      bucket = [point.value];
-      buckets!.set(key, bucket);
-    } else {
-      insertSorted(bucket, point.value);
+      bucket = { history: [], sorted: [] };
+      buckets.set(key, bucket);
     }
+    const { history, sorted } = bucket;
+    const earliest = anomalyHistoryFrom(to, to - from, seasonality);
+    while (history[0] && history[0].from < earliest) {
+      sorted.splice(sorted.indexOf(history.shift()!.value), 1);
+    }
+    if (from >= previewRange.from && to <= previewRange.to) {
+      results.push({ period, evaluation: evaluateFromSorted(sorted, value, policy) });
+    }
+    if (history.length === MAX_ANOMALY_SAMPLES) sorted.splice(sorted.indexOf(history.shift()!.value), 1);
+    history.push({ from, value });
+    insertSorted(sorted, value);
   }
   return results;
 }

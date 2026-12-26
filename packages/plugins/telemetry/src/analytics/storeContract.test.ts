@@ -95,6 +95,26 @@ function storeContract(open: () => Promise<StoreFixture>) {
         } finally { await receiver.close(); }
     });
 
+    it('groups weekly alert measures on UTC Monday in both analytics stores', async () => {
+        const { store } = fixture;
+        await store.ingest(partition, [
+            { id: 'sun', at: now - 3 * dayMs, name: '$pageview', actorId: 'sunday' },
+            { id: 'mon', at: now - 2 * dayMs, name: '$pageview', actorId: 'monday' },
+            { id: 'buy', at: now - 2 * dayMs + minute, name: 'buy', actorId: 'monday' },
+        ]);
+        const monday = Date.UTC(2026, 10, 30);
+        const bucketMs = 7 * dayMs;
+        const input = { partition, since: monday - bucketMs, until: monday + bucketMs, bucketMs };
+        expect((await store.queryTrend(input)).buckets).toEqual([
+            { at: monday - bucketMs, events: 1, uniqueActors: 1 }, { at: monday, events: 2, uniqueActors: 1 },
+        ]);
+        expect((await store.queryVisits(input)).buckets).toEqual([
+            { at: monday - bucketMs, visits: 1, bounces: 1 }, { at: monday, visits: 1, bounces: 1 },
+        ]);
+        expect((await store.queryFunnel({ ...input, steps: [{ event: '$pageview' }, { event: 'buy' }] })).conversionBuckets)
+            .toEqual([{ at: monday - bucketMs, conversionFromStart: 0 }, { at: monday, conversionFromStart: 1 }]);
+    });
+
     it('counts exact unique actors in half-open windows and composes typed filters', async () => {
         const { store } = fixture;
         await store.ingest(partition, events);

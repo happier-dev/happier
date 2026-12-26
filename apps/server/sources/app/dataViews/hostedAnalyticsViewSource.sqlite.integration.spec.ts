@@ -10,6 +10,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { plugin as analyticsViewsPlugin } from '@happier-dev/plugins-analytics-views/manifest';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../../../packages/tests/src/testkit/metricAlertSeriesFixture';
 import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -733,16 +734,19 @@ describe('hosted analytics Data View source', () => {
         const queries: string[] = [];
         const readPartitions: Array<string | null> = [];
         let oversized = false;
-        let trendBuckets: readonly { bucket: number; events: number }[] | undefined;
+        let trendBuckets: readonly { bucket: number; events: number; actors?: number }[] | undefined;
         vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
             const sql = String(url.searchParams.get('query') ?? init.body).trim();
             queries.push(sql);
             if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
             readPartitions.push(url.searchParams.get('param_partition'));
             if (sql.includes('grouping(bucket)') && trendBuckets) {
+                const since = Number(url.searchParams.get('param_since'));
+                const until = Number(url.searchParams.get('param_until'));
+                const buckets = trendBuckets.filter(({ bucket }) => bucket >= since && bucket < until);
                 return new Response([
-                    JSON.stringify({ isTotal: 1, bucket: 0, events: trendBuckets.reduce((sum, bucket) => sum + bucket.events, 0), actors: 0 }),
-                    ...trendBuckets.map(bucket => JSON.stringify({ isTotal: 0, ...bucket, actors: 0 })),
+                    JSON.stringify({ isTotal: 1, bucket: 0, events: buckets.reduce((sum, bucket) => sum + bucket.events, 0), actors: 0 }),
+                    ...buckets.map(bucket => JSON.stringify({ isTotal: 0, actors: 0, ...bucket })),
                 ].join('\n'));
             }
             if (sql.includes('grouping(bucket)')) return new Response(oversized
@@ -778,9 +782,9 @@ describe('hosted analytics Data View source', () => {
             .toMatchObject({ status: 413, body: { ok: false, code: 'data_view_output_limit_exceeded' } });
         expect(queries.some(sql => sql.includes('grouping(bucket)'))).toBe(true);
         const scheduledFor = Math.floor(Date.now() / input.bucketMs) * input.bucketMs;
-        const from = scheduledFor - 7 * input.bucketMs;
+        const from = scheduledFor - 36 * input.bucketMs;
         const authoredTrend = { ...input, since: from - input.bucketMs, until: scheduledFor - input.bucketMs };
-        trendBuckets = Array.from({ length: 6 }, (_, index) => ({ bucket: from + index * input.bucketMs, events: 100 }));
+        trendBuckets = Array.from({ length: 35 }, (_, index) => ({ bucket: from + index * input.bucketMs, events: 100 }));
         const readAlertSeries = (limits = view) => read({ view: limits,
             source: { operation: 'trend', input: authoredTrend, measure: 'events' },
             alertSeries: { scheduledFor, seasonality: 'none' } });
@@ -822,6 +826,24 @@ describe('hosted analytics Data View source', () => {
             expect(evaluation.kind).toBe('anomaly');
             expect(evaluation.comparableSamples).toBeGreaterThanOrEqual(6);
             expect(seasonal.body.metricSeries.periods.some(({ value }) => value === 5_000)).toBe(false);
+        }
+        for (const scenario of metricAlertScenarios) {
+            const { rows, scheduledFor, completeTo, policy, expected, otherPolicyChecks } = metricAlertSeriesFixture(scenario);
+            trendBuckets = rows.map(({ period, value }) => ({ bucket: period.from, events: value, actors: value }));
+            const result = await read({
+                source: { operation: 'trend', input: { ...input, bucketMs: scenario.duration },
+                    measure: scenario.name === 'daily' ? 'events' : 'uniqueActors' },
+                alertSeries: { scheduledFor, seasonality: policy.seasonality },
+            });
+            if (!result.body.ok || !result.body.metricSeries || 'unavailable' in result.body.metricSeries)
+                throw new Error(`${scenario.name}: ${JSON.stringify(result.body)}`);
+            expect(evaluateWorkflowMetricSeries(result.body.metricSeries, policy), scenario.name)
+                .toEqual({ evaluation: expected, periodTo: completeTo });
+            expect(result.body.rowCount).toBe(scenario.samples + 1);
+            for (const { policy, kind } of otherPolicyChecks) {
+                expect(evaluateWorkflowMetricSeries(result.body.metricSeries, policy), scenario.name)
+                    .toEqual({ evaluation: { kind }, periodTo: completeTo });
+            }
         }
         trendBuckets = undefined;
         oversized = true;

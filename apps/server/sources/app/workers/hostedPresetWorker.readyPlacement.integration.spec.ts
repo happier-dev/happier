@@ -11,6 +11,7 @@ import { TELEGRAM_CHANNEL_PLUGIN_ID } from '@happier-dev/plugins-channel-telegra
 import { backfillPluginCollectionUsageTotalsInTx } from '@/app/plugins/data/collections/usageTotals';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { openPluginCollectionPrivatePayloadV1, PluginCollectionContentEnvelopeV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../../../packages/tests/src/testkit/metricAlertSeriesFixture';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
@@ -619,9 +620,10 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 await ensurePublicProfileRenderer();
                 const bucketMs = 86_400_000;
                 const due = Date.now() - 1_000;
-                const seasonalCondition = {
-                    kind: 'anomaly', series: condition.series, cooldownMs: condition.cooldownMs,
-                    robustScoreThreshold: 3, minAbsoluteChange: 1, minPercentChange: 0, seasonality: 'weekday',
+                const until = Math.floor(due / bucketMs) * bucketMs;
+                const daily = metricAlertSeriesFixture(metricAlertScenarios[0], until);
+                const alertCondition = {
+                    kind: 'anomaly', series: condition.series, cooldownMs: condition.cooldownMs, ...daily.policy,
                 } as const;
                 const viewSource = await inTx(tx => createProjectSourceInTx(tx, accountId, {
                     serverId: homeId, requestKey: randomUUID(), name: 'Alert analytics source', audience: [],
@@ -638,7 +640,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     createdByAccountId: accountId, controllerMachineId: machine.id, purpose: 'standard', protection: 'nonProduction',
                     deployerMode: 'managers', telemetryEventsEnabled: true,
                 } });
-                const until = Math.floor(due / bucketMs) * bucketMs;
                 const since = until - 2 * bucketMs;
                 const definition = { operation: 'trend' as const, measure: 'events' as const,
                     input: { serverId: homeId, environmentId: environment.id, since, until, bucketMs } };
@@ -712,14 +713,12 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     expect(sql).toContain('grouping(bucket)');
                     analyticsReads++;
                     const requestedSince = Number(address.searchParams.get('param_since'));
-                    const weeklyBaseline = Array.from({ length: 6 }, (_, index) => ({
-                        isTotal: 0, bucket: until - (1 + 7 * (6 - index)) * bucketMs, events: 10, actors: 0,
-                    })).filter(row => row.bucket >= requestedSince);
+                    const requestedUntil = Number(address.searchParams.get('param_until'));
+                    const rows = daily.rows.filter(({ period }) => period.to > requestedSince && period.from < requestedUntil);
                     return new Response([
-                        { isTotal: 1, bucket: 0, events: 30 + weeklyBaseline.length * 10, actors: 0 },
-                        ...weeklyBaseline,
-                        { isTotal: 0, bucket: since, events: 10, actors: undisplayedActorCount },
-                        { isTotal: 0, bucket: since + bucketMs, events: 20, actors: undisplayedActorCount },
+                        { isTotal: 1, bucket: 0, events: rows.reduce((sum, { value }) => sum + value, 0), actors: 0 },
+                        ...rows.map(({ period, value }) =>
+                            ({ isTotal: 0, bucket: period.from, events: value, actors: undisplayedActorCount })),
                     ].map(row => JSON.stringify(row)).join('\n'));
                 });
                 const dispatch = startGrowthWorker({ env: { ...process.env, HAPPIER_GROWTH_WORKER_CONCURRENCY: '1' } });
@@ -742,12 +741,12 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         headers: { 'x-test-user-id': accountId }, payload: {
                             automationId: dispatchedId, name: 'Dispatched alert', enabled: true,
                             cloudDataView: { dataViewId: view.id, revision: view.revision },
-                            observationOnly: { kind: 'observationOnly', templateVersion: 1, hostedDataViewAlert: { destination, condition: seasonalCondition } },
+                            observationOnly: { kind: 'observationOnly', templateVersion: 1, hostedDataViewAlert: { destination, condition: alertCondition } },
                             triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
                                 schedule: { kind: 'once', scheduledAt: due } } }],
                         } });
                     expect(scheduled.statusCode, scheduled.body).toBe(200);
-                    await enrollSchedule(dispatchedId, view.id, { kind: 'alert', seasonality: seasonalCondition.seasonality });
+                    await enrollSchedule(dispatchedId, view.id, { kind: 'alert', seasonality: alertCondition.seasonality });
                     expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
                     const run = await db.automationRun.findFirstOrThrow({ where: { automationId: dispatchedId } });
                     await new Promise(resolve => setTimeout(resolve, 100));
@@ -774,8 +773,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         return current;
                     }, { timeout: 5_000 });
                     expect(settled).toMatchObject({ state: 'succeeded', errorCode: null, attempt: 2,
-                        // Six earlier weekdays and the latest day. The day between is another weekday, so the alert doesn't count it.
-                        hostedDataViewDeliveryOutcome: 'delivered', dataViewResultRowCount: 7,
+                        hostedDataViewDeliveryOutcome: 'delivered', dataViewResultRowCount: daily.rows.length,
                     });
                     expect((await db.automationRun.findUniqueOrThrow({ where: { id: crawlRun.id } })).state).toBe('succeeded');
                     await runAutomationScheduleWorkerPass({ now: new Date() });

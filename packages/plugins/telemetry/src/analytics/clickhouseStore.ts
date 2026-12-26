@@ -1,3 +1,4 @@
+import { metricPeriodAlignment } from '@happier-dev/plugin-sdk/database';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import { ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
 import type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsStore, AnalyticsWindow } from './types.js';
@@ -18,6 +19,12 @@ function liveWindow(until: number) {
 // Match the official ClickHouse HTTP client's default request timeout.
 const requestTimeoutMs = 30_000;
 const millisecond = 'toUnixTimestamp64Milli(at)';
+
+function bucketExpression(timestamp: string, bucketMs: number) {
+    const { epoch } = metricPeriodAlignment(bucketMs);
+    return `intDiv(${timestamp} - (${epoch}), {bucketMs:Int64}) * {bucketMs:Int64} + (${epoch})`;
+}
+
 const referrerHostname = `lower(trim(TRAILING '.' FROM domain(if(position(referrer, '://') > 0,
     referrer, concat('https://', referrer)))))`;
 const eventColumns = {
@@ -263,7 +270,7 @@ export function createClickHouseAnalyticsStore(options: {
     const trend: AnalyticsStore['queryTrend'] = async input => {
         const { where, params } = selection(input);
         const rows = await query<Counts & { bucket: number; isTotal: number }>(`
-            SELECT intDiv(${millisecond}, {bucketMs:Int64}) * {bucketMs:Int64} AS bucket,
+            SELECT ${bucketExpression(millisecond, input.bucketMs)} AS bucket,
                 grouping(bucket) AS isTotal, ${counts}
             FROM analytics_events FINAL WHERE ${where}
             GROUP BY GROUPING SETS ((bucket), ()) ORDER BY bucket`, { ...params, bucketMs: input.bucketMs }, input.signal);
@@ -461,7 +468,7 @@ export function createClickHouseAnalyticsStore(options: {
                 curPvEvents: number; curPvActors: number;
                 prevPvEvents: number; prevPvActors: number;
             }>(`
-                SELECT intDiv(${millisecond}, {bucketMs:Int64}) * {bucketMs:Int64} AS bucket,
+                SELECT ${bucketExpression(millisecond, input.bucketMs)} AS bucket,
                     grouping(bucket) AS isTotal,
                     toUInt64(countIf(${cur})) AS curEvents,
                     toUInt64(uniqExactIf(nullIf(actor_id, ''), ${cur})) AS curActors,
@@ -531,7 +538,7 @@ export function createClickHouseAnalyticsStore(options: {
             const rows = await query<{ period: 'current' | 'previous'; at: number; visits: number; bounces: number }>(`
                 SELECT
                     if(sampledAt >= {currentSince:Int64}, 'current', 'previous') AS period,
-                    intDiv(sampledAt, {bucketMs:Int64}) * {bucketMs:Int64} AS at,
+                    ${bucketExpression('sampledAt', input.bucketMs)} AS at,
                     COUNT(*) AS visits,
                     SUM(CASE WHEN effectiveNextAt IS NULL OR effectiveNextAt - sampledAt >= ${inactivityMs} THEN 1 ELSE 0 END) AS bounces
                 FROM (
@@ -577,7 +584,7 @@ export function createClickHouseAnalyticsStore(options: {
                 FROM analytics_events FINAL WHERE ${where} AND actor_id != ''
                 WINDOW pages AS (PARTITION BY actor_id ORDER BY sampledAt, inserted_at, position
                     ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)`,
-            '{windowStart:Int64}', 'intDiv(sampledAt, {bucketMs:Int64}) * {bucketMs:Int64}');
+            '{windowStart:Int64}', bucketExpression('sampledAt', input.bucketMs));
             const buckets = await query<AnalyticsVisitMetrics['buckets'][number]>(sql, {
                 ...params, windowStart: input.since, bucketMs: input.bucketMs,
             }, input.signal);
@@ -608,7 +615,7 @@ export function createClickHouseAnalyticsStore(options: {
             // Use its first two steps to skip the ordered scan for actors who cannot convert.
             const bucketMs = input.bucketMs;
             if (bucketMs !== undefined) params.bucketMs = bucketMs;
-            const bucket = bucketMs === undefined ? 'toInt64(0)' : `intDiv(${millisecond}, {bucketMs:Int64}) * {bucketMs:Int64}`;
+            const bucket = bucketMs === undefined ? 'toInt64(0)' : bucketExpression(millisecond, bucketMs);
             const progress = `
                 SELECT bucket, if(prefix = 1, [toUInt64(0)], arrayFold(
                     (progress, event) -> if(event.4[length(progress) + 1], arrayPushBack(progress, event.1), progress),

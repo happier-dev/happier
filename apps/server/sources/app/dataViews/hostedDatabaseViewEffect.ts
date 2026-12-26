@@ -1,6 +1,6 @@
 import { bindSavedDatabaseQueryParametersV1, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { areComparableMetricPeriods, deriveLiveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { areComparableMetricPeriods, planMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { mappedPeriodAlignment, projectAnalyticsViewSeries } from '@happier-dev/plugins-analytics-views/view-series';
 import type { DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
 import { parseDatabaseConnectionUrl, DatabaseConnectionUrlError, type DatabaseTls } from '@happier-dev/databases/connection';
@@ -31,7 +31,7 @@ type HostedDatabaseViewEffectInput = HostedDataViewDeadlines & Readonly<{
 
 function alertStatementSql(engine: HostedDatabaseViewEngine, sql: string,
     mapping: NonNullable<HostedDatabaseViewDefinition['series']>, periods: readonly number[],
-    { duration, epoch }: ReturnType<typeof mappedPeriodAlignment>) {
+    { duration, epoch }: ReturnType<typeof mappedPeriodAlignment>, maxPeriods: number) {
     const postgres = engine === 'postgresql';
     const ranges = postgres ? postgresqlStatementRanges(sql) : mysqlStatementRanges(sql);
     const [range] = ranges;
@@ -46,7 +46,7 @@ function alertStatementSql(engine: HostedDatabaseViewEngine, sql: string,
     const filter = periods.length ? `FLOOR((${epochMs} - ${epoch}) / ${duration}) * ${duration} + ${epoch} IN (${periods.join(', ')})` : '1 = 0';
     return `SELECT ${period}, ${measure} FROM (
 ${sql.slice(range.start, range.end)}
-) AS saved_view WHERE ${filter}`;
+) AS saved_view WHERE ${filter} ORDER BY ${period} DESC LIMIT ${maxPeriods}`;
 }
 
 /** Execute the authenticated, revision-pinned read with the login issued by the caller's admission. */
@@ -65,9 +65,8 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
         if (!input.queryRef) return refuse(409, 'data_view_source_unavailable');
         const { scheduledFor, seasonality } = input.alertSeries;
         const alignment = mappedPeriodAlignment(series.granularity);
-        const { duration, epoch } = alignment;
-        const live = deriveLiveMetricSeriesRange(scheduledFor - epoch, duration, seasonality);
-        const range = { from: live.from + epoch, to: live.to + epoch };
+        const { duration } = alignment;
+        const { range, maxPeriods } = planMetricAlertSeries(scheduledFor, series.granularity, seasonality);
         try {
             const rebound = bindSavedDatabaseQueryParametersV1({ range, parameters: statement.parameters },
                 { connectionRef, sql: statement.sql, parameters: source.parameters });
@@ -84,7 +83,7 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
             if (areComparableMetricPeriods(at, latest, seasonality)) periods.push(at);
         }
         try {
-            const sql = alertStatementSql(view.engine, statement.sql, series, periods, alignment);
+            const sql = alertStatementSql(view.engine, statement.sql, series, periods, alignment, maxPeriods);
             if (sql === null) return refuse(422, 'data_view_result_unavailable');
             statement = { ...statement, sql };
         } catch {

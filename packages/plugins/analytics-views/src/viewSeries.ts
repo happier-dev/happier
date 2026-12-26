@@ -1,5 +1,5 @@
 import type { AnalyticsViewVisitMeasureV1, SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
-import { readTelemetryVisitBounceRateV1, type DatabaseCellV1, type DatabaseStatementResultV1, type TELEMETRY_ANALYTICS_SCHEMAS_V1, type TelemetryAnalyticsVisitMetricsV1Schema } from '@happier-dev/plugin-sdk/database';
+import { metricPeriodAlignment, readTelemetryVisitBounceRateV1, type DatabaseCellV1, type DatabaseStatementResultV1, type TELEMETRY_ANALYTICS_SCHEMAS_V1, type TelemetryAnalyticsVisitMetricsV1Schema } from '@happier-dev/plugin-sdk/database';
 
 import type { ProtocolSchemaOutput, WorkflowMetricSeriesResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 
@@ -17,9 +17,7 @@ type ProjectSeriesInput = Readonly<{
 }>;
 
 const hour = 60 * 60 * 1_000;
-const day = 24 * hour;
-const durationByGranularity: Record<AnalyticsViewSeriesMappingV1['granularity'], number> = { hour, day, week: 7 * day };
-const mondayAtEpoch = 4 * day;
+export { metricPeriodAlignment as mappedPeriodAlignment };
 
 function isLeapYear(year: number): boolean {
     return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
@@ -116,7 +114,7 @@ function uniqueColumn(columns: DatabaseStatementResultV1['columns'], name: strin
 
 export function projectAnalyticsViewSeries({ queryRef, mapping, range, observedAtMs = range.to, result }: ProjectSeriesInput): AnalyticsViewSeriesResult {
     const provenance = { queryRef, completeness: result.completeness };
-    const alignment = mappedPeriodAlignment(mapping.granularity);
+    const alignment = metricPeriodAlignment(mapping.granularity);
     const { duration, floor } = alignment;
     const start = range.from === floor(range.from) ? range.from : floor(range.from) + duration;
     const end = Math.min(range.to, observedAtMs);
@@ -126,16 +124,9 @@ export function projectAnalyticsViewSeries({ queryRef, mapping, range, observedA
     return completeSeries({ periods: projection.periods, provenance, start, end, completeEnd, duration, range });
 }
 
-export function mappedPeriodAlignment(granularity: AnalyticsViewSeriesMappingV1['granularity']) {
-    const duration = durationByGranularity[granularity];
-    const epoch = granularity === 'week' ? mondayAtEpoch : 0;
-    const floor = (instant: number) => epoch + Math.floor((instant - epoch) / duration) * duration;
-    return { duration, epoch, floor };
-}
-
 function readMappedDatabasePeriods(
     result: DatabaseStatementResultV1, mapping: AnalyticsViewSeriesMappingV1,
-    { duration, floor }: ReturnType<typeof mappedPeriodAlignment>, start: number, end: number,
+    { duration, floor }: ReturnType<typeof metricPeriodAlignment>, start: number, end: number,
 ): { periods: MetricPoint[] } | { unavailable: 'mapped_columns_missing' | 'period_start_unaligned' | 'measure_not_numeric' } {
     const periodIndex = uniqueColumn(result.columns, mapping.periodColumn);
     const measureIndex = uniqueColumn(result.columns, mapping.measureColumn);
@@ -184,7 +175,7 @@ export function projectDatabaseViewChartRows({ mapping, range, observedAtMs, res
 }>) {
     const from = range?.from ?? -Infinity;
     const to = Math.min(range?.to ?? Infinity, observedAtMs);
-    const alignment = mappedPeriodAlignment(mapping.granularity);
+    const alignment = metricPeriodAlignment(mapping.granularity);
     const projection = readMappedDatabasePeriods(result, mapping, alignment, alignment.floor(from), to);
     if ('unavailable' in projection) return projection;
     const rows = (to <= from ? [] : projection.periods).map(({ period, value }) => {
@@ -295,29 +286,40 @@ type NativeSeriesWindow = Readonly<{
     bucketMs: number;
     range: Period;
     observedAtMs?: number;
+    /** Count periods selected for a hosted alert, in ascending order. */
+    periodStarts?: readonly number[];
 }>;
 
 function projectNativeAnalyticsSeries<T extends { at: number }>(
-    { viewRef, bucketMs, range, observedAtMs = range.to }: NativeSeriesWindow,
+    { viewRef, bucketMs, range, observedAtMs = range.to, periodStarts }: NativeSeriesWindow,
     buckets: readonly T[], readValue: (bucket: T) => number | null, fillEmpty: boolean,
 ): AnalyticsViewSeriesResult {
     const provenance = { queryRef: viewRef, completeness: { complete: true } } satisfies MetricProvenance;
-    const start = Math.ceil(range.from / bucketMs) * bucketMs;
+    const { floor } = metricPeriodAlignment(bucketMs);
+    const start = floor(range.from + bucketMs - 1);
     const end = Math.min(range.to, observedAtMs);
-    const completeEnd = Math.floor(end / bucketMs) * bucketMs;
+    const completeEnd = floor(end);
     const periods: MetricPoint[] = [];
     let next = start;
+    let selectedIndex = 0;
     const appendEmptyCountBuckets = (until: number) => {
         if (!fillEmpty) return;
         // Successful count reads omit empty buckets. Suppressed actor counts and rates without a denominator stay unknown.
-        for (; next < until; next += bucketMs) {
-            periods.push({ period: { from: next, to: next + bucketMs }, value: 0 });
+        if (periodStarts) {
+            for (; selectedIndex < periodStarts.length && periodStarts[selectedIndex]! < until; selectedIndex++) {
+                const from = periodStarts[selectedIndex]!;
+                if (from >= next) periods.push({ period: { from, to: from + bucketMs }, value: 0 });
+            }
+        } else {
+            for (; next < until; next += bucketMs) {
+                periods.push({ period: { from: next, to: next + bucketMs }, value: 0 });
+            }
         }
     };
     for (const bucket of buckets) {
         const from = bucket.at;
         if (from < start || from >= completeEnd) continue;
-        if (from % bucketMs !== 0 || from < next) return { unavailable: 'period_start_unaligned', provenance };
+        if (from !== floor(from) || from < next) return { unavailable: 'period_start_unaligned', provenance };
         appendEmptyCountBuckets(from);
         const value = readValue(bucket);
         next = from + bucketMs;

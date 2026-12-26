@@ -1,8 +1,32 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'vitest';
-import { AutomationObservationOnlyDraftV1Schema } from '../automations/automationWorkflowRecipeSchemaV2.js';
+import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../tests/src/testkit/metricAlertSeriesFixture.js';
 import { WorkflowAnomalyBacktestInputV1Schema } from './workflowAnomalyBacktestV1.js';
-import { backtestMetricAnomaly, evaluateMetricAnomaly } from './workflowMetricAnomalyV1';
+import { backtestMetricAnomaly, evaluateMetricAnomaly, evaluateWorkflowMetricSeries } from './workflowMetricAnomalyV1';
+
+test.each(metricAlertScenarios)('latest preview point for $name agrees with the live decision', scenario => {
+  const { points, scheduledFor, completeTo, policy, expected, otherPolicyChecks } = metricAlertSeriesFixture(scenario);
+  const previewRange = { from: scheduledFor - 30 * day, to: scheduledFor };
+  assert.deepEqual(backtestMetricAnomaly(points, policy, previewRange).at(-1), {
+    period: points.at(-1)!.period, evaluation: expected,
+  });
+  assert.deepEqual(evaluateMetricAnomaly(points, policy,
+    scheduledFor === completeTo ? undefined : { from: completeTo, to: completeTo + scenario.duration }), expected);
+  const series = { periods: points, provenance: { queryRef: {}, completeness: { complete: true } } };
+  for (const { policy, kind } of otherPolicyChecks) {
+    assert.deepEqual(backtestMetricAnomaly(points, policy, previewRange).at(-1)?.evaluation, { kind });
+    assert.deepEqual(evaluateWorkflowMetricSeries(series, policy), { evaluation: { kind }, periodTo: completeTo });
+  }
+});
+
+test('supplied samples older than the existing deciding span cannot change the result', () => {
+  const { points, policy, completeTo } = metricAlertSeriesFixture(metricAlertScenarios[0]);
+  const sparse = [...points.slice(0, 5).map(({ period, value }) =>
+    ({ period: { from: period.from - 10 * day, to: period.to - 10 * day }, value })), ...points.slice(-5)];
+  const expected = { kind: 'insufficient_history', comparableSamples: 4 };
+  assert.deepEqual(evaluateMetricAnomaly(sparse, policy), expected);
+  assert.deepEqual(backtestMetricAnomaly(sparse, policy, { from: completeTo - day, to: completeTo }).at(-1)?.evaluation, expected);
+});
 
 const day = 86_400_000;
 const periods = (values) => values.map((value, index) => ({ period: { from: index * day, to: (index + 1) * day }, value }));
@@ -33,7 +57,8 @@ test('a trailing partial period does not hide the latest complete observation', 
     { from: 7 * day, to: 8 * day }).kind, 'anomaly');
 });
 
-test('hosted threshold rules compare the latest complete period and preview without a baseline', () => {
+test('hosted threshold rules compare the latest complete period and preview without a baseline', async () => {
+  const { AutomationObservationOnlyDraftV1Schema } = await import('../automations/automationWorkflowRecipeSchemaV2.js');
   const threshold = { kind: 'threshold', direction: 'above', threshold: 10, seasonality: 'none' } as const;
   const draft = AutomationObservationOnlyDraftV1Schema.parse({ kind: 'observationOnly', hostedDataViewAlert: {
     destination: {}, condition: { ...threshold, cooldownMs: day,
@@ -78,7 +103,7 @@ test('series request covers six seasonal comparisons for the earliest preview pe
     from: (80 - 30 - 42) * day, to: anchor,
   });
   assert.deepEqual(deriveMetricSeriesRange(anchor, 'week', 'none'), {
-    from: (80 - 30 - 42) * day, to: anchor,
+    from: (74 - 30 - 42) * day, to: anchor,
   });
   assert.deepEqual(deriveMetricSeriesRange(anchor, 'hour', 'hour'), {
     from: (80 - 30) * day - 6 * day, to: anchor,

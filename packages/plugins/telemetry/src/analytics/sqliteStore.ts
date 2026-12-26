@@ -1,3 +1,4 @@
+import { metricPeriodAlignment } from '@happier-dev/plugin-sdk/database';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase,
     type DaemonDatabaseMigrationReadTransaction, type DaemonDatabaseMigrationTransaction,
     type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
@@ -94,6 +95,11 @@ async function readTimeBucketPages<Row extends { at: number }>(
     return buckets;
 }
 
+function bucketExpression(timestamp: string, bucketMs: number) {
+    const { epoch } = metricPeriodAlignment(bucketMs);
+    return `CAST((${timestamp} - (${epoch})) / ? AS INTEGER) * ? + (${epoch})`;
+}
+
 export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (partition: string) => void): AnalyticsStore {
     async function queryVisits(input: Parameters<AnalyticsStore['queryVisits']>[0]) {
         const buckets = await readTimeBucketPages(input, since => {
@@ -101,7 +107,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             const sql = visitMetricsSql(`
                 SELECT at AS sampledAt, LAG(at) OVER pages AS previousAt, LEAD(at) OVER pages AS nextAt
                 FROM analyticsEvents WHERE ${where} AND actorId != ''
-                WINDOW pages AS (PARTITION BY actorId ORDER BY at, rowid)`, '?', 'CAST(sampledAt / ? AS INTEGER) * ?');
+                WINDOW pages AS (PARTITION BY actorId ORDER BY at, rowid)`, '?', bucketExpression('sampledAt', input.bucketMs));
             return database.query<AnalyticsVisitMetrics['buckets'][number]>(`${sql} LIMIT ?`,
                 [input.bucketMs, input.bucketMs, ...params, since, limits.maximumResultRows]);
         });
@@ -112,7 +118,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
         const { where, params } = selected;
         const buckets = await readTimeBucketPages(input, since =>
             database.query<Counts & { at: number }>(`
-                SELECT CAST(at / ? AS INTEGER) * ? AS at, ${counts}
+                SELECT ${bucketExpression('at', input.bucketMs)} AS at, ${counts}
                 FROM analyticsEvents WHERE ${where} AND at >= ?
                 GROUP BY 1 ORDER BY 1 LIMIT ?`,
             [input.bucketMs, input.bucketMs, ...params, since, limits.maximumResultRows]));
@@ -288,7 +294,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             // Earliest matching event at every step leaves the largest remaining suffix.
             // rowid breaks timestamp ties in ingestion order and prevents event reuse.
             const bucketMs = input.bucketMs;
-            const bucket = bucketMs === undefined ? '0' : 'CAST(at / ? AS INTEGER) * ?';
+            const bucket = bucketMs === undefined ? '0' : bucketExpression('at', bucketMs);
             const matchesParams = [JSON.stringify(input.steps), ...(bucketMs === undefined ? [] : [bucketMs, bucketMs]), ...params];
             const progress = `
                 WITH RECURSIVE
