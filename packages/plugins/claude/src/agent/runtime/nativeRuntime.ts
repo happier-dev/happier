@@ -1351,20 +1351,28 @@ function createClaudeExecutionRunConversationFromOperations(
     bufferedEvents = null;
     return replay;
   };
+  const forward = (mapped: AgentExecutionRunConversationEventV1, emittedAtMs: number): void => {
+    if (disposed) return;
+    if (bufferedEvents) {
+      if (!steering || mapped.kind !== 'turn-start') {
+        bufferedEvents.admit({ ...mapped, emittedAtMs });
+        return;
+      }
+      releaseBufferedEvents()();
+    }
+    emit(mapped, emittedAtMs);
+  };
   const unsubscribe = operations.subscribeProviderEvents((providerEvent) => {
     if (disposed) return;
     const mapped = mapEvent(providerEvent, runtimeAuthServiceId, providerEvent.kind === 'turn-failed'
       ? operations.runtimeAuthIdentity?.readFailure(providerEvent.issue.occurredAt, operations.readProviderIdentity().sessionId)
       : undefined);
-    if (!mapped) return;
-    if (bufferedEvents) {
-      if (!steering || mapped.kind !== 'turn-start') {
-        bufferedEvents.admit({ ...mapped, emittedAtMs: providerEvent.emittedAtMs });
-        return;
-      }
-      releaseBufferedEvents()();
-    }
-    emit(mapped, providerEvent.emittedAtMs);
+    if (mapped) forward(mapped, providerEvent.emittedAtMs);
+  });
+  const unsubscribeCompaction = operations.subscribeCanonicalAgentSessionEvents(event => {
+    if (event.kind !== 'context-compaction') return;
+    const { sequence: _sequence, sessionId: _sessionId, emittedAtMs, ...input } = event;
+    forward(input, emittedAtMs);
   });
   const unsubscribeUsage = operations.subscribeUsageObservation((observation) => {
     emit(projectClaudeUsageObservation(observation, context => context), observation.observedAtMs);
@@ -1430,6 +1438,7 @@ function createClaudeExecutionRunConversationFromOperations(
       bufferedEvents?.dispose();
       bufferedEvents = null;
       unsubscribe();
+      unsubscribeCompaction();
       unsubscribeUsage();
       listeners.clear();
       await release();

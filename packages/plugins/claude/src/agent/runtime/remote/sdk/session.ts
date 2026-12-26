@@ -142,7 +142,7 @@ import { createClaudeAgentSdkRetryProgress } from './retryProgress.js';
 import { readClaudeAgentSdkBoundProviderRetryAuthFailure } from './runtimeAuthRetryDecision.js';
 import { buildClaudeSdkQueryLaunchOptions } from './launchOptions.js';
 import { createClaudeLocalTerminalTurn, readClaudeTypedPrompt } from './localTerminalTurn.js';
-import { createClaudeSdkCompactionControl } from './compactionControl.js';
+import { createClaudeSdkCompactionControl, isClaudeSdkCompactionFailure } from './compactionControl.js';
 import {
     createClaudeProviderActivityLedger,
     isClaudeProviderActivityHookObservationLoss,
@@ -2610,10 +2610,7 @@ export function createClaudeAgentSdkTurnOperations(
                         if (message.error_code === 'EDQUOT') warning = 'Claude could not save this conversation because the disk quota was exceeded.';
                         if (message.error_code === 'ENOSPC') warning = 'Claude could not save this conversation because the disk is full.';
                     }
-                    if (warning) {
-                        await params.ctx.agentRuntime.transcripts.publishSessionEvent({ type: 'message', message: warning })
-                            .catch(() => params.ctx.logger.warn('Claude SDK Session notice publication failed', { subtype: message.subtype }));
-                    }
+                    if (warning) await publishSdkSessionNotice(warning, message.subtype);
                 }
                 const isCompaction = systemSubtype === 'compact_boundary' && isSdkSystemMessage(message);
                 if (isCompaction
@@ -2627,6 +2624,18 @@ export function createClaudeAgentSdkTurnOperations(
                         ...readClaudeCompactionMetadata(message),
                         ...(readForegroundTurnId() ? { turnId: readForegroundTurnId() } : {}),
                     }));
+                }
+                if (isClaudeSdkCompactionFailure(message) && !isReplayClaudeAgentSdkMessage(message)
+                    && isClaudePrimaryNativeActivity(message)) {
+                    const reason = sanitizeProviderErrorPreview(message.compact_error);
+                    const foregroundTurnId = readForegroundTurnId();
+                    publishCompactionEvent({
+                        kind: 'context-compaction', sessionId: readRuntimeEventSessionId(), sequence: 0,
+                        emittedAtMs: Date.now(), compactionId: readString(message.uuid) ?? randomUUID(),
+                        phase: 'failed', trigger: 'automatic',
+                        diagnostic: { code: 'claude_sdk_compaction_failed', severity: 'error', ...(reason ? { message: reason } : {}) },
+                        ...(foregroundTurnId ? { turnId: foregroundTurnId } : {}),
+                    });
                 }
                 const taskEvent = normalizeClaudeProviderTaskEvent(message, providerSessionId ?? undefined);
                 const completedBackgroundTasks = observeProviderTaskActivity(message, undefined, turnQuery, taskEvent)
@@ -3084,7 +3093,21 @@ export function createClaudeAgentSdkTurnOperations(
         if (localId) await sessionContext?.agentRuntime.transcripts.markSourceFactConsumed?.({ localId, reason: 'host_prompt_echo' });
         return uuid;
     }
+    async function publishSdkSessionNotice(message: string, subtype: string): Promise<void> {
+        if ('transcripts' in params.ctx.agentRuntime) {
+            await params.ctx.agentRuntime.transcripts.publishSessionEvent({ type: 'message', message })
+                .catch(() => params.ctx.logger.warn('Claude SDK Session notice publication failed', { subtype }));
+        }
+    }
+
     const compactionListeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
+    const publishCompactionEvent = (event: Extract<AgentSessionRuntimeEvent, { kind: 'context-compaction' }>): void => {
+        for (const listener of compactionListeners) listener(event);
+        // The transcript's compaction row presents the status. The Session notice presents Claude's reason.
+        if (event.phase === 'failed' && event.diagnostic.message) {
+            void publishSdkSessionNotice(event.diagnostic.message, 'context-compaction');
+        }
+    };
     const compactionControl = createClaudeSdkCompactionControl({
         sessionId: readRuntimeEventSessionId(),
         signal: params.abortSignal,
@@ -3112,7 +3135,8 @@ export function createClaudeAgentSdkTurnOperations(
             });
             return compactQuery;
         },
-        publish: event => { for (const listener of compactionListeners) listener(event); },
+        sanitizeErrorPreview: sanitizeProviderErrorPreview,
+        publish: publishCompactionEvent,
     });
     let terminalStartupInstructions: ReturnType<typeof materializeClaudeStartupInstructions> | undefined;
     let terminalMcpConfig: ReturnType<typeof materializeClaudeMcpConfigArgsForSpawn> | undefined;

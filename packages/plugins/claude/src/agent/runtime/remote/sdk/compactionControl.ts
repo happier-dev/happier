@@ -1,9 +1,14 @@
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ClaudeSdkQuery } from '../../../sdk/query.js';
+import type { SDKMessage } from '../../../sdk/types.js';
 import { readClaudeCompactionMetadata } from '../../../transcripts/compactionMetadata.js';
 import { isClaudePrimaryNativeActivity } from '../../nativeActivity.js';
 
 type CompactionEvent = Extract<AgentSessionRuntimeEvent, { kind: 'context-compaction' }>;
+
+export function isClaudeSdkCompactionFailure(message: SDKMessage): boolean {
+    return message.type === 'system' && message.subtype === 'status' && message.compact_result === 'failed';
+}
 
 /** A compact owns a resumed query, without borrowing foreground turn ownership. */
 export function createClaudeSdkCompactionControl(params: Readonly<{
@@ -13,6 +18,7 @@ export function createClaudeSdkCompactionControl(params: Readonly<{
     isBusy(): boolean;
     readResumeIdentity(): string | null;
     launch(prompt: string, resume: string, signal: AbortSignal): Promise<ClaudeSdkQuery>;
+    sanitizeErrorPreview(value: unknown): string | null;
     publish(event: CompactionEvent): void;
 }>) {
     let active: { query: ClaudeSdkQuery | null; abort: AbortController; done: Promise<void> } | null = null;
@@ -40,9 +46,10 @@ export function createClaudeSdkCompactionControl(params: Readonly<{
             if (event.phase !== 'started' && event.phase !== 'progress') settled = true;
             params.publish(event);
         };
-        const terminal = (phase: 'failed' | 'cancelled'): void => {
+        const terminal = (phase: 'failed' | 'cancelled', message?: string | null): void => {
             publish({ ...base, emittedAtMs: Date.now(), phase,
-                diagnostic: { code: `claude_sdk_compaction_${phase}`, severity: phase === 'cancelled' ? 'warning' : 'error' } });
+                diagnostic: { code: `claude_sdk_compaction_${phase}`, severity: phase === 'cancelled' ? 'warning' : 'error',
+                    ...(message ? { message } : {}) } });
         };
         const cleanup = async (): Promise<void> => {
             signal.removeEventListener('abort', cancel);
@@ -69,6 +76,14 @@ export function createClaudeSdkCompactionControl(params: Readonly<{
                     }
                     if (message.type === 'system' && message.subtype === 'compact_boundary') {
                         publish({ ...base, emittedAtMs: Date.now(), phase: 'completed', ...readClaudeCompactionMetadata(message) });
+                    }
+                    if (isClaudeSdkCompactionFailure(message)) {
+                        terminal('failed', params.sanitizeErrorPreview(message.compact_error));
+                    }
+                    if (message.type === 'assistant' && typeof message.local_command_source === 'string') {
+                        // Claude Code reports local-command stderr even when its result has is_error: false.
+                        const stderr = /^<local-command-stderr>([\s\S]*)<\/local-command-stderr>$/u.exec(message.local_command_source);
+                        if (stderr) terminal('failed', params.sanitizeErrorPreview(stderr[1]));
                     }
                     if (message.type === 'result') {
                         if (!settled) terminal(signal.aborted ? 'cancelled' : 'failed');
