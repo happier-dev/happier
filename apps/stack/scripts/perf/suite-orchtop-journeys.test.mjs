@@ -2,10 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { journeys, readJourneyDefinition } from './journeys/registry.mjs';
-import { runSuite } from './suite.mjs';
 
-async function load(flow) {
-  await assert.rejects(runSuite(['--suite', 'requests,bytes', '--flow', flow]), /Provide a browser/);
+function load(flow) {
+  assert.equal(journeys[flow]?.browser?.definition, true, `Missing browser journey registration for ${flow}`);
   return readJourneyDefinition(flow);
 }
 

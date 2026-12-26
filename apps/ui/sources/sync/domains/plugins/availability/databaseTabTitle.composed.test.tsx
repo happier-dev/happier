@@ -1,7 +1,4 @@
 import * as React from 'react';
-import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
@@ -24,8 +21,7 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
-import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
-import { readWorkspacePackages, resolveWorkspaceSource } from '../../../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { loadVitestPackageForNodeRequire } from '@/dev/vitestRnShim';
 
 const PLUGIN_ID = 'happier.database';
 const MACHINE_ID = 'database-machine';
@@ -133,13 +129,10 @@ const { BUNDLED_PLUGIN_UI_APP_DECLARATIONS } = await import('./generatedBundledP
 type Workspace = import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue;
 
 beforeAll(async () => {
-    const packages = await readWorkspacePackages(resolve(process.cwd(), '../..'));
-    const require = createRequire(import.meta.url);
     const bridges = await Promise.all([...packaged.hostModules]
         .filter(specifier => /^@happier-dev\/(?:plugin-sdk|plugin-ui|protocol)(?:\/|$)/u.test(specifier))
-        .map(specifier => loadVitestModuleForNodeRequire(pathToFileURL(require.resolve(specifier)),
-            () => import(pathToFileURL(resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] })).href))));
-    return () => { for (const bridge of bridges) bridge.dispose(); };
+        .map(loadVitestPackageForNodeRequire));
+    return () => { for (const dispose of bridges) dispose(); };
 });
 let resourceSocket: ReturnType<typeof installHostResourceWatchSocket> | undefined;
 afterEach(async () => {

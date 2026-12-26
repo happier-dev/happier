@@ -142,7 +142,7 @@ afterEach(() => {
 
 // The generated grammar inventory references packaged `.json.bundle` assets, which only a bundler can load;
 // the mock Worker boundary above returns synthetic tokens directly.
-vi.mock('@/components/ui/code/highlighting/shiki/generatedShikiGrammarAssets', () => ({ SHIKI_LANGUAGE_ASSETS: {} }));
+vi.mock('@/components/ui/code/highlighting/shiki/loadShikiLanguages', () => ({ loadShikiLanguages: async () => ({}) }));
 // Highlighting imports this on demand. Load it now: the flushes below run microtasks and cannot wait for a module load.
 await import('@/components/ui/code/highlighting/shiki/loadShikiLanguages');
 

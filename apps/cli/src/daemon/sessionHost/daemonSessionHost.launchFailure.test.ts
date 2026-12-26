@@ -15,6 +15,13 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 
 import { createDaemonSessionHost } from './daemonSessionHost';
 
+// Model a daemon outside the worker's finite jobs slice. The launch composer stays real.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const filesystem = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...filesystem, readFile: (...args: Parameters<typeof filesystem.readFile>) =>
+    args[0] === '/proc/self/cgroup' ? Promise.resolve('0::/\n') : filesystem.readFile(...args) };
+});
+
 it('retains a host exit cause through the public Session spawn failure instead of losing it before readiness', async () => {
   await withTempDir('happier-host-launch-failure-', async directory => {
     const entrypoint = join(directory, 'failed-host.mjs');

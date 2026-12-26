@@ -12,6 +12,13 @@ const testHome = vi.hoisted(() => {
   return home;
 });
 
+// Model a daemon outside the worker's finite jobs slice. The launch composer stays real.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const filesystem = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...filesystem, readFile: (...args: Parameters<typeof filesystem.readFile>) =>
+    args[0] === '/proc/self/cgroup' ? Promise.resolve('0::/\n') : filesystem.readFile(...args) };
+});
+
 const hostSockets = vi.hoisted(() => new Set<import('node:net').Socket>());
 vi.mock('node:net', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:net')>();
