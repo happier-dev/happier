@@ -14,7 +14,12 @@ import { evaluateWorkflowCondition, type WorkflowValueResolutionRuntime } from '
 const actionId = ActionIdSchema.parse('deployments.environments.update');
 const cutoverInput = { serverId: 'home', environmentId: 'environment', expectedRevision: 3, contentArtifactId: 'content',
     contentHeaderVersion: 1, contentBodyVersion: 1, patch: { retainPreviousDeployments: 2 } };
-const workflowStep = { surface: 'agent' as const, actionCaller: { kind: 'workflowRun' as const, runId: 'run' } };
+const workflowStep = {
+    surface: 'agent',
+    actionCaller: { kind: 'workflowRun', runId: 'run', authorization: {
+        principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only',
+    } },
+} as const;
 const unverified = DeploymentBackupRestoreResultV1Schema.parse({
     kind: 'restored', verified: false, nextAction: 'installAmcheckAndRunIntegrityCheck', evidence: {},
     integrity: { kind: 'unavailable', reason: 'amcheck_extension_missing', nextAction: 'installAmcheckAndRunIntegrityCheck' },
@@ -41,8 +46,8 @@ describe('unverified Data Move cutover under a saved approval choice', () => {
     });
 
     it.each(waivers)('%s waives the cutover Ask itself', (_label, settings, scope) => {
-        expect(isApprovalRequiredByActionsSettings(actionId, settings, workflowStep as never,
-            undefined, undefined, cutoverInput, undefined, undefined, undefined, scope as never)).toBe(false);
+        expect(isApprovalRequiredByActionsSettings(actionId, settings, workflowStep,
+            undefined, undefined, cutoverInput, undefined, undefined, undefined, scope)).toBe(false);
     });
 
     it('still holds an unverified restore at the integrity wait, a Workflow block no Action setting can waive', async () => {

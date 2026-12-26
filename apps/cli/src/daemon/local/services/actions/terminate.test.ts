@@ -77,6 +77,8 @@ describe('createTerminateDetectedService', () => {
     it('retains a thrown process wait cause locally while preserving the signal failure result', async () => {
         const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
         const h = await harness({ survive: true, waitError: Object.assign(new Error('private native wait text'), { code: 'EIO' }) });
+        // Keep the synthetic tree inside its grace period until the injected wait throws.
+        vi.spyOn(Date, 'now').mockReturnValue(3000);
         await expect(h.run()).resolves.toEqual({ status: 'failed', reasonCode: 'terminate_signal_failed' });
         expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
             phase: 'local_service.terminate.signal', errorClass: 'Error', errorCode: 'EIO', httpStatus: null,
