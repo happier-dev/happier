@@ -3,15 +3,13 @@ import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
-import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
 });
 
-const textMock = createTextModuleMock({ translate: (key: string) => key });
-vi.mock('@/text', () => textMock);
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
 
 // The account settings are the storage boundary: the rows read and write exactly these three.
 const settings = vi.hoisted(() => ({

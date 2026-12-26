@@ -3,14 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ScmLogEntry } from '@happier-dev/protocol/scm';
 
 import { renderScreen } from '@/dev/testkit';
-import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
 });
-const textMock = createTextModuleMock({ translate: (key: string) => key });
-vi.mock('@/text', () => textMock);
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
 // Cold module transformation is collection, not the first rendered timeline interaction.
 const { GitTimelineSection, resolveTimelineFillDelays } = await import('./GitTimelineSection');
 

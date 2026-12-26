@@ -30,7 +30,8 @@ vi.mock('./summary/useSessionSummaryModel', () => ({
     useSessionSummaryModel: () => summaryModel,
 }));
 
-vi.mock('@/components/sessions/shell/sessionViewStableSession', () => ({
+vi.mock('@/components/sessions/shell/sessionViewStableSession', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/sessions/shell/sessionViewStableSession')>()),
     useSessionViewShellSession: () => ({ id: 'session-1', serverId: 'server-a' }),
 }));
 

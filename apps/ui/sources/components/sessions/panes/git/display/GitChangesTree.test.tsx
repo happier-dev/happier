@@ -3,7 +3,6 @@ import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createThemeFixture, renderScreen } from '@/dev/testkit';
-import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import { selectScmChangedFiles } from '@/scm/scmStatusFiles';
 
@@ -17,8 +16,7 @@ vi.mock('react-native', async () => {
     });
 });
 
-const textMock = createTextModuleMock({ translate: (key: string) => key });
-vi.mock('@/text', () => textMock);
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
 
 // The directory listing is a machine RPC (the one boundary under the tree); the Git tree must not ask for it.
 const treeBrowser = vi.hoisted(() => ({ enabledCalls: [] as boolean[] }));

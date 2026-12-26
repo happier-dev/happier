@@ -2189,7 +2189,14 @@ describe('AskUserQuestionView', () => {
             expect(nextPending).not.toHaveBeenCalled();
             await settleSecond();
             expect(nextPending).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-                excluding: { serverId: account.serverId, sessionId: 's1' }, openItem: expect.any(Function) }));
+                excluding: null,
+                excludingAnsweredRequests: {
+                    address: { serverId: account.serverId, sessionId: 's1' },
+                    requestIds: new Set(['toolu_1', 'toolu_2']),
+                },
+                afterAnswer: true,
+                openItem: expect.any(Function),
+            }));
         } finally {
             unregister();
         }

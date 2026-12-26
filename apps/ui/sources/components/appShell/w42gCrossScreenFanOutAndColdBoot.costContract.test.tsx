@@ -125,7 +125,8 @@ vi.mock('@/components/navigation/mobile/chrome/MobileBottomChromeHost', () => ({
     MobileBottomChromeHost: () => null,
 }));
 
-vi.mock('@/components/appShell/workspace/WorkspaceNavigationContext', () => ({
+vi.mock('@/components/appShell/workspace/WorkspaceNavigationContext', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/appShell/workspace/WorkspaceNavigationContext')>()),
     useWorkspaceNavigationActive: () => true,
     useWorkspaceRouterFacts: () => null,
     useWorkspaceRouterOperations: () => null,

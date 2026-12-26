@@ -29,7 +29,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { buildActivityOverviewFromSource } from '@/activity/source/buildActivityOverviewFromSource';
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
 import { buildInboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
-import { registerPendingNavigationRuntime } from '@/activity/source/pendingNavigationRuntime';
+import { clearPendingNavigationState, registerPendingNavigationRuntime } from '@/activity/source/pendingNavigationRuntime';
 import { InboxSessionAttentionGroupCard } from './InboxSessionAttentionGroupCard';
 import { CollectionSessionRequestPeekBody } from '@/components/ui/lists/collection/CollectionSessionRequestPeekBody';
 import { Text } from '@/components/ui/text/Text';
@@ -191,6 +191,7 @@ function createActivitySource(session: Session): ActivityAttentionSource {
 describe('global Voice post-End permission custody', () => {
     beforeEach(async () => {
         vi.clearAllMocks();
+        clearPendingNavigationState();
         // An issued answer remains unconfirmed until its real request changes. Each journey owns a new request.
         REQUEST_ID = `permission-after-end-${++requestIdentity}`;
         retrySessionHttp = null;
@@ -660,7 +661,14 @@ describe('global Voice post-End permission custody', () => {
             const unregister = registerPendingNavigationRuntime(next);
             try {
                 await screen.pressByTestIdAsync(actionTestId);
-                await vi.waitFor(() => expect(next).toHaveBeenCalledWith({ excluding: { serverId: serverIdA, sessionId: SESSION_ID }, afterAnswer: true }));
+                await vi.waitFor(() => expect(next).toHaveBeenCalledExactlyOnceWith({
+                    excluding: null,
+                    excludingAnsweredRequests: {
+                        address: { serverId: serverIdA, sessionId: SESSION_ID },
+                        requestIds: new Set([REQUEST_ID]),
+                    },
+                    afterAnswer: true,
+                }));
             } finally { unregister(); }
 
             expect(screen.findByTestId('permission-footer.action-error')).toBeNull();

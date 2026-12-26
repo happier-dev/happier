@@ -6,11 +6,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createSessionFixture } from '@/dev/testkit';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 
-vi.mock('@/text', () => createTextModuleMock());
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
 vi.mock('./summary/useSessionSummaryModel', () => ({
     useSessionSummaryModel: () => ({
