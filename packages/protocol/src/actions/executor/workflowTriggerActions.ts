@@ -1318,6 +1318,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       materializer: await deps.resolveMaterializer?.(reviewed, caller),
     });
   };
+  const withoutTriggerAsk = (context: WorkflowTriggerContextV1, triggerId: string) => {
+    const asks = context.actionAsks?.filter(id => id !== triggerId) ?? [];
+    if (asks.length) context.actionAsks = asks;
+    else delete context.actionAsks;
+  };
   /** A trigger that is switched off keeps its yes for when the person switches it on. */
   const prepareActionConsent = async (input: ActionConsentSource & Readonly<{
     triggerId: string; enabled: boolean; mode?: 'automatic' | 'ask'; initialDeployment?: boolean;
@@ -1330,10 +1335,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (retained.length) input.context.actionApprovals = retained;
     else delete input.context.actionApprovals;
     if (input.mode !== undefined) {
-      const asks = input.context.actionAsks?.filter(id => id !== input.triggerId) ?? [];
-      if (input.mode === 'ask') asks.push(AutomationTriggerIdSchema.parse(input.triggerId));
-      if (asks.length) input.context.actionAsks = asks;
-      else delete input.context.actionAsks;
+      withoutTriggerAsk(input.context, input.triggerId);
+      if (input.mode === 'ask') input.context.actionAsks = [...input.context.actionAsks ?? [], AutomationTriggerIdSchema.parse(input.triggerId)];
     }
     if (input.mode === 'ask') return;
     try {
@@ -2646,12 +2649,25 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ...(projected.set.sourceSavedAt === undefined ? {} : { sourceSavedAt: projected.set.sourceSavedAt }),
         ...(projected.set.legacy === undefined ? {} : { legacy: projected.set.legacy }),
       }, definition: projected.definition, children: projected.children };
-      const committed = await deps.automations.reconcile(row.id, {
+      const changes = { triggers: retainedTriggers(row).filter((item) => item.triggerId !== input.triggerId),
+        removedTriggers: [{ triggerId: trigger.id, expectedRevision: trigger.revision }] };
+      const removeOnly = () => deps.automations.reconcile(row.id, {
         expectedTemplateVersion: row.templateVersion, name: row.name, description: row.description, enabled: row.enabled,
         assignments: row.assignments.map(({ machineId, enabled, priority }) => ({ machineId, enabled, priority })),
-        triggers: retainedTriggers(row).filter((item) => item.triggerId !== input.triggerId),
-        removedTriggers: [{ triggerId: trigger.id, expectedRevision: trigger.revision }],
+        ...changes,
       }, row, undefined, caller?.signal);
+      const saved = current ?? (row.executionRecipe?.v === 2 ? await opened(row, false, caller).catch(() => null) : null);
+      let committed: WorkflowTriggerWrittenRow;
+      if (saved?.context.actionAsks?.some(id => id === trigger.id)) {
+        withoutTriggerAsk(saved.context, trigger.id);
+        // The Home checks a changed Workflow like any save, a bare removal not: where it refuses, for instance because
+        // the Environment is gone, the trigger still goes and only its Ask stays behind.
+        committed = await reconcile(row, saved.context, saved.target, undefined, changes, row.enabled, true, undefined, caller)
+          .then((written) => {
+            if (prepared.fields.context) withoutTriggerAsk(prepared.fields.context, trigger.id);
+            return written;
+          }, removeOnly);
+      } else committed = await removeOnly();
       return endPrivateGscAccess(await writeResult(committed, input.triggerId, false, prepared), removedGscSchedule, caller);
     },
     removeForWorkflow: (workflow: string, caller?: Caller) => removeWorkflowTriggersForDefinition({

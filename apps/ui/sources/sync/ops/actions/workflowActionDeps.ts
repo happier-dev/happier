@@ -12,6 +12,7 @@ import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automation
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ActionExecutorDeps, WorkflowActionExecute, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
+import { resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { createWorkflowActorConsentPortV1, isWorkflowTriggerAgentCallerV1, readWorkflowTriggerSessionCapabilities, type WorkflowTriggerActionsDependencies } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import type { ActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { AutomationTemplateRetainedSessionV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
@@ -434,7 +435,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             }
             return current(() => deleteAutomationDefinition(account.credentials, automationId, account));
         },
-        runNow: (automationId, options) => current(() => runAutomationDefinitionNow(account.credentials, automationId, account, options)),
+        runNow: (automationId, options, caller) => current(() => runAutomationDefinitionNow(account.credentials, automationId, account,
+            resolveHostStampedAuthority(caller ?? {}) === 'present_user' ? options : { ...options, authorityCeiling: 'account_automation' })),
     };
     const prefetchedWorkflowArtifacts = new Map<string, PromiseSettledResult<Awaited<ReturnType<typeof account.workflowArtifacts.read>>>>();
     const workflowArtifactStore: typeof account.workflowArtifacts = {

@@ -1231,7 +1231,9 @@ describe('own-controller cold Restricted enrollment', () => {
     const mark = join(projectDirectory, 'command-ran');
     const leavesMark = { ...runCommand, input: { command: { kind: 'literal' as const, value: ': > command-ran' } } };
     const script = { kind: 'code' as const, id: 'script', code: 'return { done: true };', input: [] };
-    for (const [said, blocks, chosen, ended] of [
+    const scheduledCause = { ...await db.automationRun.findUniqueOrThrow({ where: { id: placement.runId }, select: { triggerId: true, causeKind: true,
+      causeTriggerKind: true, causeTriggerRevision: true, causeScheduledFor: true, occurrenceKey: true } }), causeInvokedByOwner: null };
+    for (const [said, blocks, chosen, ended, ...pressed] of [
       ['only Code', [script], commandsAllowed, { state: 'succeeded' }],
       ['Code beside an Action', [listSources, script], commandsAllowed, { state: 'succeeded' }],
       // An Action that only the code names, not the Workflow, stays off too.
@@ -1240,9 +1242,16 @@ describe('own-controller cold Restricted enrollment', () => {
       ['a ready-made command, no choice made', [leavesMark], {}, { state: 'succeeded' }],
       ['a ready-made command, commands allowed', [leavesMark], commandsAllowed, { state: 'succeeded' }],
       ['a ready-made command that fails', [{ ...runCommand, input: { command: { kind: 'literal', value: 'exit 3' } } }], commandsAllowed, { reason: 'command_failed' }],
+      // Run now by the owner counts like their schedule. Without the Home's mark nobody knows who pressed it.
+      ['Run now, pressed by the owner', [leavesMark], {}, { state: 'succeeded' }, true],
+      ['Run now, pressed by the owner, commands on Ask', [leavesMark], { actions: { 'machines.command.run': { approvalRequiredSurfaces: ['agent'] } } }, { state: 'waiting_for_review' }, true],
+      ['Run now, not marked', [leavesMark], {}, { state: 'waiting_for_review' }, null],
       ['commands Off', [listSources, script], { actions: { 'machines.command.run': { enabled: false } } }, { reason: 'action_disabled' }],
     ] as const) {
       await startOver();
+      const causeInvokedByOwner: true | null | undefined = (pressed as readonly (true | null)[])[0];
+      await db.automationRun.update({ where: { id: placement.runId }, data: causeInvokedByOwner === undefined ? scheduledCause
+        : { triggerId: null, causeKind: 'manual', causeTriggerKind: null, causeTriggerRevision: null, causeScheduledFor: null, occurrenceKey: null, causeInvokedByOwner } });
       const saved = { ...recipe.workflow.v, inlineDefinition: WorkflowDefinitionV1Schema.parse({ ...definition, blocks }) };
       const result = await runInstalledRestrictedWorkflowFirstStart({ ...firstStart, coordinate: async (claim, start) => {
         const { actionKeySeed } = start.launchFacts;
@@ -1253,7 +1262,7 @@ describe('own-controller cold Restricted enrollment', () => {
           { ...start, ...changed });
       } });
       expect(result, `${said}: ${JSON.stringify(result)}`).toMatchObject(ended);
-      expect(existsSync(mark), said).toBe(blocks.some(block => block === leavesMark) && 'state' in ended);
+      expect(existsSync(mark), said).toBe(blocks.some(block => block === leavesMark) && 'state' in ended && ended.state === 'succeeded');
       rmSync(mark, { force: true });
     }
     // Every command needs a signature of its own, for an Action the person saved, on the computer that holds the Run.

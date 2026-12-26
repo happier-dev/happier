@@ -2652,7 +2652,7 @@ definition:
     const prior = runSnapshot();
     prior.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { ...binding, runId }, acceptedSnapshot: { ...acceptedSnapshotResult.snapshot,
-        origin: { kind: 'direct', originSessionId: 'origin-1', startApprovedBy: { accountId: 'account-1' } } } }));
+        origin: { kind: 'direct', originSessionId: 'origin-1', startApprovedBy: { accountId: 'account-1' }, invokedByOwner: true } } }));
     const admittedRunId = repeats ? '22222222-2222-4222-8222-222222222222' : runId;
     let acceptedEnvelope = '';
     const owner = createWorkflowAccountRunActionOwner({
@@ -2684,6 +2684,7 @@ definition:
       envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope), binding: { ...binding, runId: admittedRunId } });
     if (opened.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
     expect(opened.content.origin?.startApprovedBy).toEqual(recorded ? { accountId: 'account-1' } : undefined);
+    expect(opened.content.origin).not.toHaveProperty('invokedByOwner');
   });
 
   it.each(['person', 'replay-person', 'replay-autonomous', 'replay-attributed', 'autonomous', 'wire-only', 'revoked'] as const)('records only the authenticated direct person starter (%s)', async caller => {

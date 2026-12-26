@@ -381,6 +381,7 @@ export async function executeClaimedRun(params: {
             ? { triggerDefinitionEnvelope: claimed.run.triggerDefinitionEnvelope }
             : {}),
           automationCause: claimed.run.cause,
+          ...(claimed.run.invokedByOwner ? { invokedByOwner: true } : {}),
           registerReviewHoldRefresh: params.registerReviewHoldRefresh,
           acquireMachineStartCapacity: params.acquireMachineStartCapacity,
           signal: executionController.signal,

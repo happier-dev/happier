@@ -486,6 +486,20 @@ describe("Automation Event CRUD database contract", () => {
         expect(await readEventCatalogRevision(account.id)).toBe(7n);
     });
 
+    it("keeps with a Run that its owner pressed Run now themselves", async () => {
+        const account = await seedEventWriterAccount();
+        const { id: automationId } = await createAutomation({ accountId: account.id, input: {
+            automationId: randomUUID(), name: "Pressed", enabled: true,
+            executionRecipe: eventExecutionRecipe({ templateVersion: 1, machineId: account.machineId }),
+            assignments: [{ machineId: account.machineId }], triggers: [],
+        } });
+        for (const invokedByOwner of [true, undefined] as const) {
+            const run = await runAutomationNow({ accountId: account.id, automationId, ...(invokedByOwner ? { invokedByOwner } : {}) });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run!.id } }))
+                .toMatchObject({ causeKind: "manual", causeInvokedByOwner: invokedByOwner ?? null });
+        }
+    });
+
     it("disables future Automation admission inside its caller transaction without republishing an equal disable", async () => {
         const account = await seedEventWriterAccount();
         const created = await createAutomation({ accountId: account.id, input: {

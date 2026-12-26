@@ -73,6 +73,9 @@ describe('Workflow steps under the default question', () => {
   const started = { ...run, authenticatedStarterPolicySurface: 'ui' } as const;
   // An Agent asked to start it and the owner said yes.
   const approved = { ...run, startApprovedByOwner: true } as const;
+  // The owner pressed Run now on their trigger. Without the mark nobody knows who pressed it.
+  const byHand = { ...run, automation: { automationId: 'automation', cause: { kind: 'manual', invokedAt: 1 } } } as const;
+  const pressed = { ...byHand, invokedByOwner: true } as const;
   const none = { v: 1, actions: {} } as const;
   const asks = (actionId: 'machines.command.run' | 'webhooks.call' | 'usage.recap.deliver' | 'usage.recap.private.deliver' | 'deployments.deploy' | 'billing.plan.change' | 'billing.plan.cancel' | 'billing.restore',
     actionCaller: NonNullable<Parameters<typeof resolveActionApprovalRouting>[0]['context']>['actionCaller'],
@@ -81,23 +84,25 @@ describe('Workflow steps under the default question', () => {
       context: { surface: 'agent', authority: 'account_automation', actionCaller, ...extra } }).required;
 
   it.each(['machines.command.run', 'webhooks.call', 'usage.recap.deliver', 'usage.recap.private.deliver'] as const)('runs %s without a question when a person started or approved the Run or a trigger did', actionId => {
-    for (const caller of [started, approved, triggered]) expect(asks(actionId, caller)).toBe(false);
+    for (const caller of [started, approved, triggered, pressed]) expect(asks(actionId, caller)).toBe(false);
     // An Agent's own call and a Run an Agent started itself keep the question.
     expect(asks(actionId, { kind: 'host' })).toBe(true);
     expect(asks(actionId, run)).toBe(true);
-    expect(asks(actionId, { ...run, automation: { automationId: 'automation', cause: { kind: 'manual', invokedAt: 1 } } })).toBe(true);
+    expect(asks(actionId, byHand)).toBe(true);
+    expect(asks(actionId, { ...run, invokedByOwner: true })).toBe(true);
   });
 
   it('answers for what a plugin Action does inside such a step, and asks where the step itself would', () => {
     const inside = (initiatingCaller: NonNullable<Parameters<typeof asks>[1]>) => ({ kind: 'plugin' as const, pluginId: 'acme.posts', initiatingCaller });
     expect(asks('webhooks.call', inside(triggered))).toBe(false);
+    expect(asks('webhooks.call', inside(pressed))).toBe(false);
     expect(asks('webhooks.call', inside({ ...triggered, stepSavedByOwner: undefined }))).toBe(true);
     expect(asks('webhooks.call', inside({ kind: 'host' }))).toBe(true);
     expect(asks('deployments.deploy', inside(triggered))).toBe(true);
   });
 
   it.each(['billing.plan.change', 'billing.plan.cancel', 'billing.restore'] as const)('asks before %s, in the step itself and in what a plugin does inside it', actionId => {
-    for (const caller of [started, triggered]) {
+    for (const caller of [started, triggered, pressed]) {
       expect(asks(actionId, caller)).toBe(true);
       expect(asks(actionId, { kind: 'plugin', pluginId: 'acme.posts', initiatingCaller: caller }, none, { surface: 'plugin' })).toBe(true);
     }
@@ -131,13 +136,13 @@ describe('Workflow steps under the default question', () => {
   });
 
   it('asks for a step in a version another person saved', () => {
-    for (const caller of [started, approved, triggered]) expect(asks('machines.command.run', { ...caller, stepSavedByOwner: undefined })).toBe(true);
+    for (const caller of [started, approved, triggered, pressed]) expect(asks('machines.command.run', { ...caller, stepSavedByOwner: undefined })).toBe(true);
   });
 
   it('keeps an Ask the person set for the Action and a restricted profile', () => {
     const actionId = 'machines.command.run' as const;
     const ask = { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent' as const] } } } as const;
-    for (const caller of [started, triggered]) {
+    for (const caller of [started, triggered, pressed]) {
       expect(asks(actionId, caller, ask)).toBe(true);
       expect(asks(actionId, caller, none, { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID })).toBe(true);
     }
@@ -147,6 +152,7 @@ describe('Workflow steps under the default question', () => {
     expect(asks('deployments.deploy', started)).toBe(false);
     expect(asks('deployments.deploy', approved)).toBe(false);
     expect(asks('deployments.deploy', triggered)).toBe(true);
+    expect(asks('deployments.deploy', pressed)).toBe(true);
   });
 
   describe('a plugin Action that asks by default', () => {

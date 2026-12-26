@@ -233,6 +233,7 @@ function projectAutomationV3ClaimReceiptResult(
             ? { triggerDefinitionEnvelope: result.run.triggerDefinitionEnvelope }
             : {}),
         cause,
+        ...(result.run.causeInvokedByOwner && result.run.workflowCustodyState !== null ? { invokedByOwner: true } : {}),
         causeWorkDepth: result.run.causeWorkDepth,
         ...(result.run.lastSucceededRun ? { lastSucceededRun: result.run.lastSucceededRun } : {}),
         ...(cause.kind === "conversation"

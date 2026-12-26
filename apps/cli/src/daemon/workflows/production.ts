@@ -2873,6 +2873,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               requester: { serverId: params.execution.serverIdentityId ?? params.execution.serverId, accountId: params.accountId },
             },
               ...(originSessionId ? { originSessionId } : {}),
+              // A trigger set to Ask is about what its steps do, and nobody named one here, so any such choice keeps the question.
+              ...(claim.invokedByOwner && !storedDefinition.data.actionAsks?.length ? { invokedByOwner: true as const } : {}),
               ...(approvalCause.kind === 'trigger' && storedDefinition.data.actionAsks?.some(id => id === approvalCause.triggerId)
                 ? { triggerAsks: true as const } : {}),
               ...(approvalSelection.profileId === undefined ? {} : { actionPolicy: {

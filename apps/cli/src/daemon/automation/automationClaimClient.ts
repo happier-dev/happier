@@ -127,6 +127,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
         : {}),
       triggerId: response.run.triggerId,
       cause: response.run.cause,
+      ...(response.run.invokedByOwner ? { invokedByOwner: true } : {}),
       ...(response.run.causeWorkDepth !== undefined ? { causeWorkDepth: response.run.causeWorkDepth } : {}),
       ...(response.run.lastSucceededRun !== undefined ? { lastSucceededRun: response.run.lastSucceededRun } : {}),
       resultDelivery: response.run.resultDelivery ?? { kind: 'none' },

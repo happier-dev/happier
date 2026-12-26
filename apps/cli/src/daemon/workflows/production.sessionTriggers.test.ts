@@ -57,6 +57,7 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { buildWorkflowActionContext } from './workflowActionContext';
+import { isOwnWorkflowStepV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { sealRestrictedWorkflowRunDeliveryV1, useArmedWorkflowRunClaimV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -606,6 +607,25 @@ describe('scoped workflow claim admission', () => {
     // Another trigger's Ask and the person's own Run Now don't count.
     expect(await asks(['another-trigger'])).toBeUndefined();
     expect(await asks(['action-trigger'], { kind: 'manual', invokedAt: 1 })).toBeUndefined();
+  });
+
+  it('keeps in the Run that its owner pressed Run now, and only then lets their own step go without a question', async () => {
+    const stepOf = async (claimed: Partial<WorkflowClaimForCoordination>, inlineSavedBy: object, actionAsks?: readonly string[]) => {
+      const harness = admissionHarness();
+      const plain = claim(definition);
+      const stored = JSON.parse(plain.definitionEnvelope!);
+      await expect(harness.coordinate({ ...plain, ...claimed,
+        definitionEnvelope: JSON.stringify({ ...stored, v: { ...stored.v, inlineSavedBy, ...(actionAsks ? { actionAsks } : {}) } }) })).rejects.toBe(captured);
+      const accepted = harness.snapshots[0] as WorkflowAcceptedSnapshotV1;
+      return isOwnWorkflowStepV1(buildWorkflowActionContext({ ...accepted, runId, sourceKey: '$root', workspace: project,
+        automationId: 'automation-1', automationCause: { kind: 'manual', invokedAt: 1 } }).actionCaller);
+    };
+    const owner = { kind: 'person', accountId };
+    expect(await stepOf({ invokedByOwner: true }, owner)).toBe(true);
+    expect(await stepOf({}, owner)).toBe(false);
+    expect(await stepOf({ invokedByOwner: true }, { kind: 'person', accountId: 'somebody-else' })).toBe(false);
+    // One of its triggers is set to Ask: its steps ask when it is due, and just the same when the owner presses Run now.
+    expect(await stepOf({ invokedByOwner: true }, owner, ['action-trigger'])).toBe(false);
   });
 
   it.each([

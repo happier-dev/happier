@@ -23,6 +23,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { handleActionsCommand } from './actions';
 import { handleAuthCommand } from './auth';
+import { handleAutomationCommand } from './automation';
 import { executeProvidersCommand } from './providers/index';
 import { routeProviderCliActions } from './providers/actionDependencies';
 import { resolveProviderCliDependencies } from './providers/deps';
@@ -146,6 +147,16 @@ describe.skipIf(!supportsSessionMcpLocalTransport())("a `happier` command in an 
     // As the Action's own subject it travels in the input, through the Agent's Session.
     await runJson(() => invoke('session.stop', '--input-json', JSON.stringify({ sessionId: OTHER_SESSION_ID })));
     expect(received).toMatchObject([{ actionId: 'session.stop', input: { sessionId: OTHER_SESSION_ID } }]);
+    expect(sentAsPerson).toEqual([]);
+  }, 60_000);
+
+  it('runs a trigger now as the Agent, never as the person at the keyboard', async () => {
+    const sentAsPerson = await signInPerson();
+    vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue({ token, encryption: null, credentialProvenance: 'stored_session' });
+    const received = await recordAgentCalls();
+    // The recorded Session has no Run to print, so the command itself ends with an error.
+    await runJson(() => handleAutomationCommand(['run', 'automation-1', '--json'])).catch(() => undefined);
+    expect(received).toMatchObject([{ actionId: 'workflow.trigger.run_now', input: { automationId: 'automation-1' } }]);
     expect(sentAsPerson).toEqual([]);
   }, 60_000);
 

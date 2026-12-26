@@ -4006,6 +4006,8 @@ model AutomationRun {
     causePluginEventEvidenceJson String? @db.LongText
     /// Immutable authenticated archive publisher; not Session creation origin or private Account content.
     causeOriginRunId String?
+    /// Manual cause only: the Run's Account pressed Run now itself, not its Agent, a token or a plugin. Empty means unknown.
+    causeInvokedByOwner Boolean?
     causeSessionLifecycleRequestId String?
     causeSessionLifecycleRequestKind AutomationSessionLifecycleRequestKind?
     causeSessionLifecycleAttentionKind String?

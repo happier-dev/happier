@@ -1312,9 +1312,11 @@ describe('UI Workflow Action front door', () => {
         const request = runtimeFetch.getMockImplementation();
         if (!request) throw new Error('Expected the Workflow HTTP boundary');
         const admitted: string[] = [];
+        const authorities: (string | null)[] = [];
         runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
             const target = new URL(String(url));
             if (target.pathname === `/v3/automations/${automationId}/run-now`) {
+                authorities.push(new Headers(init?.headers).get('x-happier-authority-ceiling'));
                 expect(target.origin).toBe(h.home.serverUrl);
                 expect(init?.method).toBe('POST');
                 expect(init?.body).toBeUndefined();
@@ -1345,6 +1347,8 @@ describe('UI Workflow Action front door', () => {
             expect(await h.execute('workflow.trigger.run_now', { automationId, inputs: { prompt: 'replace saved task' } }, h.context))
                 .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
             expect(admitted).toEqual([automationId, automationId]);
+            // The Home must not take the last call, which isn't the person's own, for their press.
+            expect(authorities).toEqual([null, null, null, 'account_automation']);
         } finally { h.account.dispose(); }
     });
     it('publishes manual admission only into its focused Account cache and rejects retired receipt custody', async () => {

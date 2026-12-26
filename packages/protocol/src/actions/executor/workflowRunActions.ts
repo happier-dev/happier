@@ -2206,7 +2206,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         // A new Run reuses the frozen program, not its previous
         // requester. Retain the origin location without editing the prior Run.
         const { actionRequestAttributionV1: _priorCause, authenticatedStarterV1: _priorStarter,
-          startApprovedBy: _priorApproval, outsideStartSourceKind: _priorOutsideStart, newSessionApprovalProfileId: _priorSessionDefault,
+          startApprovedBy: _priorApproval, invokedByOwner: _priorPress, outsideStartSourceKind: _priorOutsideStart, newSessionApprovalProfileId: _priorSessionDefault,
           ...origin } = replaySnapshot.origin ?? { kind: 'direct' as const };
         const { approvalProfileId: _priorProfile, approvalProfileSource: _priorProfileSource,
           approvalProfileTeamOrGroupDerived: _priorDerivedProfile, ...actionPolicy } = origin.actionPolicy

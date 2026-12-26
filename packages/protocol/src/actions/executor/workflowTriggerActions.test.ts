@@ -3051,6 +3051,44 @@ describe('person-saved exact-input trigger consent', () => {
       .toMatchObject({ ok: false, errorCode: 'cancelled' });
   });
 
+  it('forgets the Ask of a removed trigger, keeps the Ask of the others, and removes it also where the Workflow cannot be saved or opened', async () => {
+    const f = fixture(deploymentWorkflowDefinition());
+    const host: WorkflowTriggerActionsDependencies = { ...f.deps,
+      nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true } };
+    const actions = createWorkflowTriggerActions(host);
+    const twoOnAsk = async () => {
+      const first = await actions.add({ workflow, project, trigger: deploymentEventTrigger, deployment: {}, actionApproval: 'ask' });
+      const second = await actions.add({ workflow, project, trigger: deploymentEventTrigger, deployment: {}, actionApproval: 'ask' });
+      expect(second.set.context?.actionAsks).toEqual([first.triggerId, second.triggerId]);
+      return { automationId: first.set.automationId, first: first.triggerId!, second: second.triggerId! };
+    };
+    const saved = async (automationId: string) => (await actions.list({ scope: 'account_all' }))
+      .sets.find(set => set.automationId === automationId);
+
+    const one = await twoOnAsk();
+    const removed = await actions.remove({ automationId: one.automationId, triggerId: one.first });
+    expect(removed.set.context?.actionAsks).toEqual([one.second]);
+    expect((await saved(one.automationId))?.context?.actionAsks).toEqual([one.second]);
+    const last = await actions.remove({ automationId: one.automationId, triggerId: one.second });
+    expect(last.set.context).not.toHaveProperty('actionAsks');
+    expect((await saved(one.automationId))?.context).not.toHaveProperty('actionAsks');
+
+    // The Home refuses a changed Workflow whose Environment is gone, yet takes a bare removal.
+    const two = await twoOnAsk();
+    const refusing = createWorkflowTriggerActions({ ...host, automations: { ...host.automations,
+      reconcile: async (id, input, ...rest) => {
+        if (input.executionRecipe) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+        return host.automations.reconcile(id, input, ...rest);
+      } } });
+    const kept = await refusing.remove({ automationId: two.automationId, triggerId: two.first });
+    expect(kept.set.triggers.map(item => item.id)).toEqual([two.second]);
+    expect(kept.set.context?.actionAsks).toEqual([two.first, two.second]);
+
+    const closed = createWorkflowTriggerActions({ ...host,
+      openContext: async () => { throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' }); } });
+    expect((await closed.remove({ automationId: two.automationId, triggerId: two.second })).set.triggers).toEqual([]);
+  });
+
   it('does not lend a reviewed Move from another Account to the captured trigger owner', async () => {
     const f = fixture(deploymentWorkflowDefinition());
     const actions = createWorkflowTriggerActions({ ...f.deps,

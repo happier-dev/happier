@@ -609,13 +609,14 @@ Happier asks you once to approve exactly that.
 Code from a fork still waits for you before a workspace is made for it.
 
 In current 0.3 development source, the steps of a Workflow that you or your Agent
-saved don't ask again when you start it, or when a trigger you turned on does. A
+saved don't ask again when you start it, when you press **Run now** on its
+trigger, or when a trigger you turned on does. A
 step still asks when you chose **Ask** for its Action or trigger, when another
 person saved the version, or when it stands in a Workflow file from a repository.
 Steps in a Workflow this one calls run without asking too, as long as you or your
 Agent saved every Workflow in the run. A deployment follows the choice on its trigger.
 In the app you choose **Ask** on triggers that deploy an Environment. With the CLI or
-through your Agent you can set it for any trigger. Its runs then ask before a command, a
+through your Agent you can set it for any trigger. Its runs, and those you start with **Run now**, then ask before a command, a
 webhook or another step that asks by default.
 A run an Agent starts on its own still asks for commands and webhooks. If the Agent
 asked you before it started the run and you pressed **Approve**, the run counts as

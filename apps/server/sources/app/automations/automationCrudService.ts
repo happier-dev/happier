@@ -7900,6 +7900,8 @@ export async function runAutomationNow(params: {
     authentication?: DeploymentAuthentication;
     automationId: string;
     idempotencyKey?: string;
+    /** This Account's person pressed Run now, as the route verified. */
+    invokedByOwner?: true;
     scheduledSocialPostId?: string;
     expectedCloudSeoTarget?: NonNullable<ReturnType<typeof readCloudSeoCrawlTarget>>;
     io?: MachineDaemonPresenceSocketServer;
@@ -7936,6 +7938,7 @@ export async function runAutomationNow(params: {
             accountId: params.accountId,
             now,
             cause: { kind: "manual", invokedAt: now.getTime() },
+            ...(params.invokedByOwner ? { invokedByOwner: true } : {}),
             accountFence,
             expectedCloudSeoTarget: params.expectedCloudSeoTarget,
             scheduledSocialPostId: params.scheduledSocialPostId,

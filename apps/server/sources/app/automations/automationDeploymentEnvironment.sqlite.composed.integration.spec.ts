@@ -1515,6 +1515,12 @@ describe('Environment-owned Automation controller assignment', () => {
                 deploymentEnvironment: { serverId, projectSourceId: source.source.id, environmentId: environment.environmentId } } });
         const authentication = { authenticationAuthority: 'present_user' as const };
         const automation = await createAutomation({ accountId: creator.id, authentication, input });
+        // An Agent or a plugin that says so may run a deployment now just like the person.
+        for (const authenticationAuthority of ['present_user', 'account_automation'] as const) {
+            const run = await runAutomationNow({ accountId: creator.id, automationId: automation.id, authentication: { authenticationAuthority } });
+            expect(run, authenticationAuthority).toMatchObject({ state: 'queued', automationId: automation.id });
+            await db.automationRun.update({ where: { id: run!.id }, data: { state: 'cancelled', finishedAt: new Date() } });
+        }
         await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: creator.id } });
         await expect(createAutomation({ accountId: creator.id, authentication, input })).rejects.toBeInstanceOf(AutomationValidationError);
         await expect(updateAutomation({ accountId: creator.id, authentication, automationId: automation.id,

@@ -1379,6 +1379,8 @@ const AutomationV3WorkerClaimedAutomationRunBaseSchema = lazyZodSchema(() => z.s
   triggerRetired: z.boolean(),
   /** Immutable Run-owned cause consumed by the strict recipe materializer. */
   cause: AutomationRunCauseSchema,
+  /** Manual cause of a Workflow Run only: the Run's Account pressed Run now itself. Lists and details leave it out. */
+  invokedByOwner: z.optional(z.literal(true)),
   /** Host-stamped firing cause depth; captured in the claim receipt, never caller input. */
   causeWorkDepth: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())),
   /** Scoped trigger only: the last succeeded run's final review checkpoint. */

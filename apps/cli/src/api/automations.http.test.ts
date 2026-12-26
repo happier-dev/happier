@@ -2,6 +2,8 @@ import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import { deleteAutomationDefinition, listAutomationDefinitions, reconcileAutomationDefinition, runAutomationNowReceipt } from './automations';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { createCliWorkflowTriggerActions } from '@/session/actions/workflowTriggers';
 import { runWithServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
@@ -41,6 +43,26 @@ describe('Automation HTTP transport', () => {
       await expect(runWithServerHttpBaseUrl(address, () => reconcileAutomationDefinition({ token: 'test-token', automationId: 'team-schedule',
         input: { expectedTemplateVersion: 8, name: 'Team schedule', description: null, enabled: true,
           assignments: [], triggers: [], removedTriggers: [] } }))).rejects.toMatchObject({ code: 'database_transaction_conflict_exhausted' });
+    } finally { await server.close(); }
+  });
+  it.each([
+    ['a typed command', { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } }, undefined],
+    ['an MCP client', { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' } }, 'account_automation'],
+    ['a plugin', { surface: 'plugin', authority: 'account_automation', actionCaller: { kind: 'plugin', pluginId: 'acme.posts' } }, 'account_automation'],
+    ['a caller nobody named', undefined, 'account_automation'],
+  ] as const)('tells the Home whether %s or the person runs a trigger now', async (_name, caller, ceiling) => {
+    const server = Fastify();
+    const authorities: unknown[] = [];
+    server.post('/v3/automations/:id/run-now', async (request, reply) => {
+      authorities.push(request.headers[AUTHORITY_CEILING_HEADER_V1]);
+      return reply.code(409).send({ error: 'automation_disabled' });
+    });
+    const address = await server.listen({ host: '127.0.0.1', port: 0 });
+    try {
+      const actions = createCliWorkflowTriggerActions({ credentials: { token: 'test-token', encryption: null }, serverHttpBaseUrl: address,
+        resolveWorkflow: async () => null });
+      await expect(actions.runNow({ automationId: 'trigger-set' }, caller as Parameters<typeof actions.runNow>[1])).rejects.toBeDefined();
+      expect(authorities).toEqual([ceiling]);
     } finally { await server.close(); }
   });
   it('retains an unresolved receipt after a real HTTP handler admits an occurrence then fails its response', async () => {

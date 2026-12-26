@@ -54,7 +54,7 @@ async function createComputer(coordinate: (claim: WorkflowClaimForCoordination, 
     if (home.state !== 'queued' && !(home.state === 'claimed' && home.heldUntil <= Date.now())) return { run: null, automation: null, accountCurrentness } as never;
     Object.assign(home, { state: 'claimed', attempt: home.attempt + 1, heldUntil: Date.now() + lease });
     return { protocol: 'v3', accountCurrentness, run: { id: runId, automationId: scope.automationId, attempt: home.attempt, revision: 0, recipeKind: 'workflow-v2',
-      leaseExpiresAt: home.heldUntil, causeWorkDepth: 0, cause: { kind: 'manual', invokedAt: 1 }, executionInputEnvelope: '{"t":"encrypted","c":"admitted"}',
+      leaseExpiresAt: home.heldUntil, causeWorkDepth: 0, cause: { kind: 'manual', invokedAt: 1 }, invokedByOwner: true, executionInputEnvelope: '{"t":"encrypted","c":"admitted"}',
       ...(home.begun ? { workflowAcceptedSnapshotEnvelope: '{"t":"encrypted","c":"accepted"}' } : {}) },
       automation: { id: scope.automationId, name: 'At night', enabled: true } } as never;
   });
@@ -205,6 +205,7 @@ it('goes on with a Run that has begun, and never starts it from the beginning ag
   expect(failRun.mock.settledResults.every(({ type }) => type === 'rejected')).toBe(true);
   expect(starts.map(claim => ['restrictedFirstStart' in claim, claim.acceptedEnvelope !== undefined]))
     .toEqual([[true, false], [false, true], [false, true], [false, true]]);
+  expect(starts.every(claim => claim.invokedByOwner)).toBe(true);
 });
 
 it('goes on with a Run whose steps are done until its bill can be read', async () => {

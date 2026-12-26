@@ -4,6 +4,7 @@ import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AutomationTriggerEventDeclara
   type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationRunNowSocialTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { WorkflowHttpErrorDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
@@ -151,6 +152,8 @@ export async function runAutomationNowReceipt(params: Readonly<{
   scheduledSocialPostId?: AutomationRunNowSocialTarget['scheduledSocialPostId'];
   authorization?: ExternalActionExecutionAuthorizationV1;
   requiresRequesterCustody?: boolean;
+  /** Not the person themselves: the Home must not take this for their press. A signed request says so on its own. */
+  authorityCeiling?: 'account_automation';
   signal?: AbortSignal;
 }>): Promise<AutomationV3RunMutationResponse> {
   const path = `/v3/automations/${encodeURIComponent(params.automationId)}/run-now`;
@@ -167,6 +170,7 @@ export async function runAutomationNowReceipt(params: Readonly<{
   const headers = root && requester ? await requester.createRequestHeaders({
     effectActionId: root.actionId, method: 'POST', path, ...(body ? { body } : {}), ...(params.signal ? { signal: params.signal } : {}),
   }) : { Authorization: `Bearer ${params.token}`,
+    ...(params.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: params.authorityCeiling } : {}),
     ...(params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : {}) };
   if (!headers) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
   const response = await axios.post(

@@ -215,6 +215,7 @@ async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport &
     return await input.coordinate({ runId, automationId: automation.id, automationName: automation.name,
       attempt: run.attempt, expectedRevision: run.revision, accountCurrentness: claim.accountCurrentness,
       definitionEnvelope: run.executionInputEnvelope, automationCause: run.cause, causeWorkDepth: run.causeWorkDepth,
+      ...(run.invokedByOwner ? { invokedByOwner: true as const } : {}),
       scopeSessionId: automation.scopeSessionId, workflowDefinitionId: automation.workflowDefinitionId,
       ...(creationSetupFailure === null ? {} : { creationSetupFailure }),
       // A Run whose start is already accepted goes on like any other claimed Run.

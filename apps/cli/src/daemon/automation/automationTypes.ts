@@ -27,6 +27,7 @@ export type AutomationV3ClaimedRun = Readonly<{
   machineAdmission?: SocketRpcMachineAdmissionContextV1;
   /** Immutable Run-owned cause consumed with the frozen execution recipe. */
   cause: AutomationRunCause;
+  invokedByOwner?: true;
   /** Host-stamped firing cause depth, carried by the frozen server receipt. */
   causeWorkDepth?: number;
   lastSucceededRun?: Readonly<{ runId: string; checkpointEnvelope: string }>;

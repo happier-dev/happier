@@ -162,6 +162,8 @@ export type AutomationRunAdmissionRequest = Readonly<{
     predecessorOccurrenceEvidenceEqualityTag?: string;
     /** Current V3 manual retry identity, projected to the canonical occurrence key. */
     manualIdempotencyKey?: string;
+    /** Run now only: the route verified that this Account's person pressed it. */
+    invokedByOwner?: true;
     scheduledSocialPostId?: string;
     expectedCloudSeoTarget?: NonNullable<ReturnType<typeof readCloudSeoCrawlTarget>>;
     /** Set only by the Home deployment receipt publisher, never by an Event observer. */
@@ -982,6 +984,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             state: terminal?.state ?? "queued",
             ...(terminal ? { finishedAt: request.now, errorCode: terminal.errorCode } : {}),
             ...causeFields,
+            ...(request.invokedByOwner ? { causeInvokedByOwner: true } : {}),
             // One derivation owner for the persisted identity and the rejoin
             // probe: the cause codec cannot see a manual invocation's
             // idempotency key, so it writes null and this overrides it.

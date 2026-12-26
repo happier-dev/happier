@@ -6,6 +6,7 @@ import { AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatc
 import { AutomationSchedulePreviewResultSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import { serverFetch } from '@/sync/http/client';
 import { automationOccurrenceRequest, type AutomationOccurrenceActionId, type AutomationOccurrenceInput } from '@happier-dev/protocol/automations/occurrenceActions';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import {
     AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY,
@@ -401,12 +402,14 @@ export async function runAutomationDefinitionNow(
     credentials: AuthCredentials,
     automationId: string,
     context?: AutomationRequestContext,
-    options?: Readonly<{ idempotencyKey?: string; scheduledSocialPostId?: string }>,
+    options?: Readonly<{ idempotencyKey?: string; scheduledSocialPostId?: string; authorityCeiling?: 'account_automation' }>,
 ): Promise<AutomationV3RunMutationResponse> {
     return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}/run-now`, {
         method: 'POST',
         headers: { ...getAutomationAuthHeaders(credentials), ...(options?.idempotencyKey === undefined
             ? {} : { 'Idempotency-Key': options.idempotencyKey }),
+            // Not the person themselves: the Home must not take this for their press.
+            ...(options?.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: options.authorityCeiling } : {}),
             ...(options?.scheduledSocialPostId ? { 'Content-Type': 'application/json' } : {}) },
         ...(options?.scheduledSocialPostId ? { body: JSON.stringify({ scheduledSocialPostId: options.scheduledSocialPostId }) } : {}),
     }), raw => AutomationV3RunMutationResponseSchema.parse(raw)).catch((cause: unknown) => {

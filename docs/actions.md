@@ -12133,7 +12133,13 @@ keeps who saved each in `frozenChildrenSavedBy`. A Run an Agent
 started itself keeps that question, and so does a triggered `deployments.deploy`, whose trigger page has the person's own choice.
 A start that an Agent asked for and the Run's owner approved counts like their own start: the Run
 keeps it in `origin.startApprovedBy`. An automatic yes, another Agent's or another person's doesn't
-count, and a repeated Run doesn't inherit it. In a person's own Run a plugin Action's own question
+count, and a repeated Run doesn't inherit it. **Run now** on a trigger set counts the same way when the
+owner's own signed-in request asked for it. The Home keeps that in `AutomationRun.causeInvokedByOwner`, tells
+only the computer that claims the Run, and the Run keeps it in `origin.invokedByOwner`. An Agent, an MCP client,
+a plugin or a signed request sends `account_automation` or an Action authorization, so its Run doesn't get the
+mark, also when the person repeats that request later. A set with a trigger on Ask (`actionAsks`) keeps its
+questions. A typed `happier automation run` counts as the person too, except with the sign-in made for another
+person's computer (`resolveEffectiveCredentialAuthority`). In a person's own Run a plugin Action's own question
 goes too. A person's press on a plugin's page, when the pressed Action starts the Run, and a plugin
 command they type count as their own start too: the call says `startedBy: 'user'`. A press in a page
 from another person's computer doesn't, nor does an Action the pressed one calls in turn. Limit: a

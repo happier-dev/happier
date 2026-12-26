@@ -193,6 +193,7 @@ export const automationRunV3ListItemSelect = {
 
 export const automationRunWithAutomationSelect = {
     ...automationRunItemSelect,
+    causeInvokedByOwner: true,
     workflowResumeRequestedRevision: true,
     assignments: {
         select: { machineId: true, priority: true },

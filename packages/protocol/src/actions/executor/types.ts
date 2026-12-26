@@ -557,6 +557,8 @@ export type ActionWorkflowRunCaller = Readonly<{
   stepSavedByOwner?: true;
   /** The Run's owner said yes to its start: an Agent asked them, or they started it through a plugin's Action. Live only, never stored. */
   startApprovedByOwner?: true;
+  /** The Run's owner pressed Run now on its trigger. Weighs as much as a trigger they switched on. Live only, never stored. */
+  invokedByOwner?: true;
   /** Host-owned contained invitation; the Workflow retains ordinary Session startup. */
   discussionModelReservation?: Readonly<{ discussionId: string; participantSlotId: string; policySurface?: keyof ActionSurfaces }>;
 }>;

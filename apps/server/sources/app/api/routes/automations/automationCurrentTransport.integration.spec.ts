@@ -5,7 +5,7 @@ import tweetnacl from "tweetnacl";
 import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions";
 import {
     AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema,
-    AutomationV3RunDetailSchema, AutomationV3RunListResponseSchema, AutomationV3RunMutationResponseSchema,
+    AutomationV3RunDetailSchema, AutomationV3RunListResponseSchema, AutomationV3RunMutationResponseSchema, AutomationV3WorkerClaimResponseSchema,
 } from "@happier-dev/protocol/automations/automationApiV3";
 import { WorkflowTriggerListResultV1Schema } from "@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1";
 import { buildAutomationRunSummaryChangeEntityIdV1 } from "@happier-dev/protocol/changes";
@@ -34,7 +34,13 @@ import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { registerExternalActionRoutes } from "../actions/registerExternalActionRoutes";
 import { automationRoutes } from "./automationRoutes";
 import { AUTOMATION_TEMPLATE_V02_PLAIN } from "@happier-dev/protocol/testing/accountScopedCipherFixtures";
-import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from "@happier-dev/protocol";
+import { AUTHORITY_CEILING_HEADER_V1 } from "@happier-dev/protocol/actions/invocationAuthority";
+import { AUTH_TOKEN_KIND_AUTHORITIES } from "@happier-dev/protocol/auth/authToken";
+import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { auth } from "@/app/auth/auth";
+import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInstallation } from "@/testkit/pluginInstallationPublisherTestkit";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
@@ -116,6 +122,86 @@ describe("Automation current transport and retained 0.2 data", () => {
             expect(replay.statusCode, replay.body).toBe(200);
             expect(AutomationV3RunMutationResponseSchema.parse(replay.json()).run.id).toBe(admitted.run.id);
             expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+            // A signed Action may come from an Agent or a token, so it never counts as the person's press.
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id } })).toMatchObject({ causeKind: "manual", causeInvokedByOwner: null });
+        }, { authentication: "real" });
+    });
+
+    it("tells the claiming computer that the person pressed Run now themselves, and nobody else", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const somebodyElse = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const keyPair = tweetnacl.sign.keyPair();
+        await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: "Pressed Workflow", enabled: true,
+            templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
+            assignments: { create: { machineId, enabled: true } },
+            // Strangers can write to this event, so its trigger asks before its Runs change something.
+            triggers: { create: { kind: "pluginEvent", enabled: true, revision: 1, eventPluginId: "test.plugin", eventLocalId: "event-1",
+                sourceSelectorId: "a".repeat(43), sourceContractVersion: 1, observationTransport: "durablePush",
+                webhookEndpointId: "endpoint-1", observationStartsAt: new Date(),
+                definitionEnvelope: JSON.stringify({ t: "plain", v: { defaultApprovalProfileId: "builtin:external_restricted" } }) } },
+        } });
+        const signIn = (accountId: string, kind: "account" | "terminal") =>
+            createAccountTokenForTests(accountId, { kind, authority: AUTH_TOKEN_KIND_AUTHORITIES[kind], signIn: "new" });
+        const [app, command, other] = [await signIn(account.id, "account"), await signIn(account.id, "terminal"), await signIn(somebodyElse.id, "account")];
+        const elsewhere = await auth.createToken(account.id, { otherComputer: { v: 1, machineId: "another-persons-computer" } },
+            { kind: "terminal", authority: AUTH_TOKEN_KIND_AUTHORITIES.terminal, signIn: "new" });
+        const token = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Nightly"), grant: API_TOKEN_FULL_GRANT_V1 });
+        await withAuthenticatedTestApp(automationRoutes, async server => {
+            const press = (bearer: string, headers: Record<string, string> = {}) => server.inject({
+                method: "POST", url: `/v3/automations/${automation.id}/run-now`,
+                headers: { authorization: `Bearer ${bearer}`, "idempotency-key": randomUUID(), ...headers },
+            });
+            const claim = async () => {
+                const path = "/v3/automations/runs/claim";
+                const payload = { machineId, scope: "workflow", leaseDurationMs: 30_000 };
+                const answer = await server.inject({ method: "POST", url: path, payload, headers: { authorization: `Bearer ${command}`,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        machineId, installationId, keyPair, path, body: payload, nonce: randomUUID() }) } });
+                expect(answer.statusCode, answer.body).toBe(200);
+                const { run } = AutomationV3WorkerClaimResponseSchema.parse(answer.json());
+                if (!run || !("cause" in run)) throw new Error("No Run was claimed");
+                await db.automationRun.update({ where: { id: run.id }, data: { state: "cancelled", finishedAt: new Date() } });
+                return run;
+            };
+            const automatic = { [AUTHORITY_CEILING_HEADER_V1]: "account_automation" };
+            for (const [name, bearer, headers, own] of [
+                ["the App", app, {}, true], ["a typed command", command, {}, true],
+                ["a typed command on another person's computer", elsewhere, {}, false],
+                ["an Agent in the App", app, automatic, false], ["an Agent on a computer", command, automatic, false],
+            ] as const) {
+                const pressed = await press(bearer, headers);
+                expect(pressed.statusCode, `${name}: ${pressed.body}`).toBe(200);
+                const { run } = AutomationV3RunMutationResponseSchema.parse(pressed.json());
+                const claimed = await claim();
+                expect(claimed.id, name).toBe(run.id);
+                // No event started it: nothing a stranger wrote comes with it, and nothing of the trigger either.
+                expect(claimed, name).toMatchObject({ triggerId: null, automationEvidenceEnvelope: null });
+                expect(claimed.triggerDefinitionEnvelope ?? null, name).toBeNull();
+                expect(JSON.stringify(claimed), name).not.toContain("external_restricted");
+                expect(claimed.invokedByOwner, name).toBe(own ? true : undefined);
+                // Lists and details go to older Apps too, so they never carry it.
+                expect(claimed.cause, name).toEqual({ kind: "manual", invokedAt: expect.any(Number) });
+                const detail = await server.inject({ method: "GET", url: `/v3/automations/${automation.id}/runs/${run.id}`, headers: { authorization: `Bearer ${app}` } });
+                const list = await server.inject({ method: "GET", url: `/v3/automations/${automation.id}/runs`, headers: { authorization: `Bearer ${app}` } });
+                expect(detail.statusCode, detail.body).toBe(200);
+                expect(list.statusCode, list.body).toBe(200);
+                expect(pressed.body + detail.body + list.body, name).not.toMatch(/invokedByOwner/i);
+            }
+            // The first press decides: a repeated request never turns an Agent's Run into the person's.
+            const retry = { "idempotency-key": randomUUID() };
+            const agentRun = AutomationV3RunMutationResponseSchema.parse((await press(app, { ...automatic, ...retry })).json()).run.id;
+            expect(AutomationV3RunMutationResponseSchema.parse((await press(app, retry)).json()).run.id).toBe(agentRun);
+            expect((await claim()).invokedByOwner).toBeUndefined();
+
+            const before = await db.automationRun.count({ where: { automationId: automation.id } });
+            expect((await press(other)).statusCode).toBe(404);
+            expect((await press(token.token)).statusCode).toBe(403);
+            expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(before);
         }, { authentication: "real" });
     });
 

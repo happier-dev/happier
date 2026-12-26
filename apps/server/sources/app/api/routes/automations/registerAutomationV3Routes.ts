@@ -102,7 +102,7 @@ import {
     retryBlockedAutomationReplyHandoff,
 } from "@/app/automations/automationReplyHandoffService";
 import type { AutomationListItem, AutomationPatchInput, AutomationRunItem } from "@/app/automations/automationTypes";
-import { requireNonMachinePresentUserSignIn, requirePresentUser } from "../../utils/requirePresentUser";
+import { isVerifiedPresentPersonRequest, requireNonMachinePresentUserSignIn, requirePresentUser } from "../../utils/requirePresentUser";
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
@@ -990,6 +990,7 @@ export function registerAutomationV3Routes(
                 accountId: request.userId,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
+                ...(isVerifiedPresentPersonRequest(request) ? { invokedByOwner: true } : {}),
                 scheduledSocialPostId: request.body?.scheduledSocialPostId,
                 ...(app.machineDaemonPresence ? { io: app.machineDaemonPresence } : {}),
                 ...(key

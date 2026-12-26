@@ -4,6 +4,7 @@ import { createAccountHealthCheckSourceReaderV1, createAccountHealthCheckSourceS
   createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import type { ActionExecutorDeps, WorkflowTriggerActionsDependencies } from '@happier-dev/protocol';
 import { listWorkflowRunTeamIdsV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
+import { resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 
 import { createAutomationDefinition, deleteAutomationDefinition, getAutomationDefinition,
@@ -253,6 +254,7 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
       runNow: (automationId, options, caller) => onServer(() => runAutomationNowReceipt({ token, automationId, ...options,
         ...(caller?.externalActionExecutionAuthorization ? { authorization: caller.externalActionExecutionAuthorization } : {}),
         ...(caller?.externalActionCredential ? { requiresRequesterCustody: true } : {}),
+        ...(resolveHostStampedAuthority(caller ?? {}) === 'present_user' ? {} : { authorityCeiling: 'account_automation' as const }),
         ...(caller?.signal ? { signal: caller.signal } : {}),
       })),
     },

@@ -322,6 +322,8 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
   })),
   /** The Run's owner said yes to this start, which their Agent asked for. */
   startApprovedBy: z.optional(z.strictObject({ accountId: ActionRequestRequesterV1Schema.shape.accountId })),
+  /** The Run's owner pressed Run now on the trigger: it weighs as much as the schedule they switched on. */
+  invokedByOwner: z.optional(z.literal(true)),
   /** The person set this Run's trigger to Ask, so no step counts as their own. */
   triggerAsks: z.optional(z.literal(true)),
   // No longer written or read. Runs admitted while outside events were restricted by default still hold both.

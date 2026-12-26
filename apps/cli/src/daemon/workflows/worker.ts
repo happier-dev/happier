@@ -68,6 +68,8 @@ export type WorkflowClaimForCoordination = Readonly<{
   triggerDefinitionEnvelope?: string | null;
   /** Automation origin only: immutable bounded cause captured at admission. */
   automationCause?: AutomationRunCause;
+  /** Manual cause only: the Run's owner pressed Run now. The accepted snapshot keeps it. */
+  invokedByOwner?: true;
   /** Exact live coordinator callback; the incumbent worker remains its owner. */
   registerReviewHoldRefresh?: (refresh: () => Promise<void>) => void;
   /** Projects this claim's actual coordinator custody through the incumbent worker map. */
