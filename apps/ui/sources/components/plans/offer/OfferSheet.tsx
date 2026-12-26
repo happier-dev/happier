@@ -48,7 +48,7 @@ type Step = 'choose' | 'pending' | 'thanks';
 export type OfferSheetProps = CustomModalInjectedProps & Readonly<{
     offer: SupporterOfferV1;
     scope: ServerAccountScopeLifetime | null;
-    storePackages?: Promise<Package[]> | null;
+    loadStorePackages?: () => Promise<Package[]>;
     /** Web and desktop on a server other than Happier Cloud: "Already a supporter? Paste your code". */
     allowCodePaste: boolean;
     /** From `happier://settings/plan?supporterCode=…`: prefilled, applied only on a press. */
@@ -114,15 +114,21 @@ export function OfferSheet(props: OfferSheetProps) {
             setGithubPending(false);
         }
     }, [actions, scope]);
-    const [storePackages, setStorePackages] = React.useState<Package[] | null>(() => props.storePackages ? null : []);
+    const { loadStorePackages } = props;
+    const [storePackages, setStorePackages] = React.useState<Package[] | null>();
+    const [storeAttempt, setStoreAttempt] = React.useState(0);
     React.useEffect(() => {
-        if (!props.storePackages) return;
+        if (!loadStorePackages) return;
         let current = true;
-        void props.storePackages.then((packages) => {
+        setStorePackages(undefined);
+        void loadStorePackages().then((packages) => {
             if (current) setStorePackages(packages);
+        }).catch(() => {
+            if (current) setStorePackages(null);
         });
         return () => { current = false; };
-    }, [props.storePackages]);
+    }, [loadStorePackages, storeAttempt]);
+    const storePricesUnavailable = storePackages === null;
 
     const supporter = useAccountPlanValue(selectSupporterIdentity);
     // The preview pass carries the number this purchase would give, when the server can say.
@@ -306,7 +312,11 @@ export function OfferSheet(props: OfferSheetProps) {
             footer: (
                 <View style={phoneSheet && (hosted || step === 'pending') ? styles.phoneFooter : undefined}>
                     <ModalCardFooterActions
-                        lead={purchaseNote(billingNote, phoneSheet)}
+                        lead={storePricesUnavailable && step === 'choose' ? (
+                            <Text style={styles.error} accessibilityRole="alert" accessibilityLiveRegion="polite">
+                                {t('planInterval.effectUnavailable')}
+                            </Text>
+                        ) : purchaseNote(billingNote, phoneSheet)}
                     >
                         {paidAwaitingNumber ? (
                             <RoundButton title={t('planSurface.done')} size="small" display="inverted" onPress={onClose} testID="supporter-pending-done" />
@@ -329,12 +339,21 @@ export function OfferSheet(props: OfferSheetProps) {
                                 loading={busy}
                                 onPress={() => void pay()}
                             />
+                        ) : storePricesUnavailable ? (
+                            <RoundButton
+                                size="small"
+                                title={t('planSurface.retry')}
+                                onPress={() => {
+                                    setStorePackages(undefined);
+                                    setStoreAttempt(attempt => attempt + 1);
+                                }}
+                            />
                         ) : null}
                     </ModalCardFooterActions>
                 </View>
             ),
         });
-    }, [billingNote, busy, checkAgain, disabledReason, hosted, onClose, paidAwaitingNumber, pass, pay, payTitle, phoneSheet, rail, setChrome, step]);
+    }, [billingNote, busy, checkAgain, disabledReason, hosted, onClose, paidAwaitingNumber, pass, pay, payTitle, phoneSheet, rail, setChrome, step, storePricesUnavailable]);
 
     if (step === 'thanks' && scope && confirmedFirstSupport) {
         return (
@@ -396,7 +415,7 @@ export function OfferSheet(props: OfferSheetProps) {
                     {!checkoutAvailable ? <Text style={styles.reason}>{t('planSurface.checkoutUnavailable')}</Text> : null}
                 </> : (
                     <View style={styles.storeTiers}>
-                        {storePackages?.length === 0 ? <Text style={styles.reason}>{t('planSurface.checkoutUnavailable')}</Text> : null}
+                        {!loadStorePackages || storePackages?.length === 0 ? <Text style={styles.reason}>{t('planSurface.checkoutUnavailable')}</Text> : null}
                         {storePackages?.map((tier) => (
                             <RoundButton
                                 key={tier.identifier}

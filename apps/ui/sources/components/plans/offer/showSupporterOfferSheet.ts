@@ -26,14 +26,15 @@ export function showSupporterOfferSheet(params: Readonly<{
     const scope = captureActiveServerAccountScopeLifetime();
     if (!scope?.isCurrent()) return;
     const { profile } = storage.getState();
-    const storePackages = supportsHostedCheckout() ? null : loadSupporterStorePackages(params.offer, scope.scope.accountId).catch(() => []);
     Modal.show({
         component: OfferSheet,
         webPlacement: 'top',
         props: {
             offer: params.offer,
             scope,
-            storePackages,
+            ...(supportsHostedCheckout() ? {} : {
+                loadStorePackages: () => loadSupporterStorePackages(params.offer, scope.scope.accountId),
+            }),
             allowCodePaste: canApplySupporterCode(),
             prefilledCode: params.prefilledCode ?? null,
             profileName: profile.firstName,

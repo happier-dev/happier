@@ -25,6 +25,11 @@ vi.mock('@/utils/url/openExternalUrl', () => ({
     },
 }));
 import { OfferSheet } from './OfferSheet';
+import { showSupporterOfferSheet } from './showSupporterOfferSheet';
+import { Modal, ModalProvider } from '@/modal';
+
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal'))
+    .createModalModuleMock({ renderCustomModals: true }).module);
 
 vi.mock('@/components/qr', () => ({ QRCode: () => null }));
 vi.mock('@/config', async (importOriginal) => {
@@ -484,6 +489,36 @@ describe('OfferSheet', () => {
         expect(checkouts).toEqual([expect.objectContaining({ product: 'supporter:once', amountCents: 1000 })]);
     });
 
+    it('retries a failed native price load in the open Supporter sheet', async () => {
+        Platform.OS = 'ios';
+        const accountOffer = { ...offer, storeOfferingId: 'supporter' };
+        const { checkouts } = await openCheckoutFixture(accountOffer);
+        const tier = {
+            identifier: 'supporter-cad-5', packageType: 'CUSTOM',
+            product: { identifier: 'supporter-5', currencyCode: 'CAD', price: 5, priceString: 'CA$5.00' },
+        };
+        storeSdk.getOfferings.mockRejectedValueOnce(new Error('Store unavailable')).mockResolvedValueOnce({
+            current: null,
+            all: { supporter: { identifier: 'supporter', availablePackages: [tier] } },
+        });
+        const screen = await renderScreen(<ModalProvider />);
+        try {
+            await act(async () => showSupporterOfferSheet({ offer: accountOffer }));
+            const retry = () => screen.root.findAll(node => node.props.title === t('planSurface.retry')
+                && typeof node.props.onPress === 'function')[0];
+            await vi.waitFor(() => expect(retry()).toBeDefined());
+            expect(screen.getTextContent()).toContain(t('planInterval.effectUnavailable'));
+            await act(async () => retry().props.onPress());
+            await vi.waitFor(() => expect(screen.root.findAll(node => node.props.title ===
+                t('planSurface.payOnce', { amount: 'CA$5.00' }) && typeof node.props.onPress === 'function')).not.toHaveLength(0));
+            expect(retry()).toBeUndefined();
+            expect(checkouts).toEqual([]);
+        } finally {
+            await act(async () => Modal.hideAll());
+            await screen.unmount();
+        }
+    });
+
     it.each([false, true])('sends the selected one-time tier to the iOS store (already supporting: %s)', async (joined) => {
         Platform.OS = 'ios';
         const accountOffer = { ...offer, storeOfferingId: 'supporter' };
@@ -507,9 +542,8 @@ describe('OfferSheet', () => {
             originalAppUserId: 'acct-1', activeSubscriptions: [], managementURL: null,
             requestDate: new Date().toISOString(), entitlements: { all: {} },
         } });
-        const storePackages = loadSupporterStorePackages(accountOffer, 'acct-1');
         const screen = await renderScreen(
-            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={close} offer={accountOffer} storePackages={storePackages} scope={captureActiveServerAccountScopeLifetime()} allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
+            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={close} offer={accountOffer} loadStorePackages={() => loadSupporterStorePackages(accountOffer, 'acct-1')} scope={captureActiveServerAccountScopeLifetime()} allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
         );
         const selectedTier = () => screen.root.find((node) =>
             node.props.title === t('planSurface.payOnce', { amount: '$25.00' }) && typeof node.props.onPress === 'function');
@@ -570,10 +604,8 @@ describe('OfferSheet', () => {
 
         expect(homes.requestsFor('/v1/account/supporter')).toHaveLength(0);
         expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(0);
-        const storePackages = loadSupporterStorePackages(storeOffer, 'acct-1');
-        expect(await storePackages).toHaveLength(1);
         const screen = await renderScreen(
-            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={storeOffer} storePackages={storePackages} scope={captureActiveServerAccountScopeLifetime()} allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
+            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={storeOffer} loadStorePackages={() => loadSupporterStorePackages(storeOffer, 'acct-1')} scope={captureActiveServerAccountScopeLifetime()} allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
         );
         try {
             const selectedTier = () => screen.root.find((node) =>
