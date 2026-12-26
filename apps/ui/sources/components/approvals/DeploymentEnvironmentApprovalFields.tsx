@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentEnvironmentCreationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import { useEnvironmentPlace } from '@/components/projects/deployments/useEnvironmentPlace';
@@ -20,8 +21,10 @@ export function readDeploymentRequestEnvironmentId(request: ApprovalFieldsReques
 export function readDeploymentRequestNewEnvironment(request: ApprovalFieldsRequest): Readonly<{ projectSourceId: string; name: string | null }> | null {
     if (request.actionId !== DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) return null;
     const { projectSourceId, name } = readRecord(request.actionArgs);
-    return typeof projectSourceId === 'string' && projectSourceId
-        ? { projectSourceId, name: typeof name === 'string' && name ? name : null } : null;
+    if (typeof projectSourceId !== 'string' || !projectSourceId) return null;
+    const review = DeploymentEnvironmentCreationReviewV1Schema.safeParse(readRecord(request.preview).deploymentReview);
+    const authoredName = typeof name === 'string' && name ? name : null;
+    return { projectSourceId, name: review.data?.environmentName ?? authoredName };
 }
 
 /** Ids, revisions and keys only match the request to its records; nobody decides by them. */

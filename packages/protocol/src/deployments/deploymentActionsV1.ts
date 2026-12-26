@@ -1308,6 +1308,7 @@ export const DeploymentActionInputSchemasV1 = lazyDefinition(() => ({
 /** One-shot values and their review-only origin; no default pointer is saved on the Environment. */
 export const DeploymentEnvironmentCreationReviewV1Schema = lazyZodSchema(() => z.extend(z.pick(
   deploymentTemplates.DeploymentTemplateInstantiationReviewV1Schema, { creationDefaultsBasis: true }), {
+  environmentName: z.optional(DeploymentTextV1Schema),
   creationDefaults: z.nonoptional(deploymentTemplates.DeploymentTemplateInstantiationReviewV1Schema.shape.creationDefaults),
   definitionCommitment: DeploymentEnvironmentCreateInputV1Schema.shape.copyIntentCommitment,
   buildStrategy: z.optional(DeploymentRailpackReviewV1Schema),

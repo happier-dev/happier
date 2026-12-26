@@ -1403,7 +1403,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 return failure('approval_stale');
             const { controllerMachineId: _controller, buildMachineId: _build, ...otherDefaults } = defaults.values;
             const review = (controllerMachineId: string, buildMachineId: string | undefined, definitionCommitment?: string) =>
-                normalizeStrictJsonValue({ creationDefaults: { values: { ...otherDefaults, controllerMachineId,
+                normalizeStrictJsonValue({ environmentName: plan.content.name, creationDefaults: { values: { ...otherDefaults, controllerMachineId,
                     ...(buildMachineId === undefined ? {} : { buildMachineId }) }, sources: defaults.sources },
                     ...(defaults.reviewBasis ? { creationDefaultsBasis: defaults.reviewBasis } : {}),
                     ...(definitionCommitment ? { definitionCommitment } : {}),

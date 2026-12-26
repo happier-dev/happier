@@ -21,9 +21,13 @@ it('names the Project and the new Environment an Agent asks to create, keeping t
   homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: { ok: true, canManage: true, source: {
     id: projectSourceId, revision: 1, name: 'storefront', owner: { kind: 'account', accountId: 'alice' }, audience: [],
     createdByAccountId: 'alice', defaultRef: 'main' } } });
-  const request = { actionId: 'deployments.environments.create', actionArgs: { serverId, projectSourceId, name: 'Staging',
-    definition: { from: 'repository', ref: 'main' }, requestKey: 'create-staging', protection: 'nonProduction', purpose: 'standard',
-    deployerMode: 'managers', controllerMachineId: 'machine-a', intendedPlatform: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } } };
+  const request = { actionId: 'deployments.environments.create', actionArgs: { serverId, projectSourceId,
+    contentArtifactId: 'staging-content', contentHeaderVersion: 1, contentBodyVersion: 1,
+    requestKey: 'create-staging', protection: 'nonProduction', purpose: 'standard',
+    deployerMode: 'managers', controllerMachineId: 'machine-a', intendedPlatform: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } },
+    preview: { deploymentReview: { environmentName: 'Staging',
+      creationDefaults: { values: { controllerMachineId: 'machine-a', retainPreviousDeployments: 0 },
+        sources: { controllerMachineId: 'project' } } } } };
   const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="card" collapsed serverId={serverId} request={request}
     presentation={describeApprovalActionFields(request)} />);
   try {
