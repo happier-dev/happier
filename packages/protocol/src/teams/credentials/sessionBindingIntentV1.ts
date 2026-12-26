@@ -1,7 +1,7 @@
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { SessionModelSelection } from '../../providers/selection/v2.js';
-import type { TeamCredentialProviderModelSelectionV1 } from './providerModelCatalogV1.js';
+import type { TeamCredentialProviderModelSelectionV1 } from './providerModelSelectionV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -9,7 +9,7 @@ import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connecte
 import { TeamCredentialRouteV1Schema, SessionTeamCredentialNativeDeliveryV1Schema } from './deliveryV1.js';
 export { SessionTeamCredentialNativeDeliveryV1Schema, type SessionTeamCredentialNativeDeliveryV1 } from './deliveryV1.js';
 import { ProviderAgentTargetKeySchema, ProviderModelIdSchema, ProviderMachineIdSchema } from '../../providers/ids.js';
-import { ProviderBrokerApplicationBindingV1Schema } from '../../providers/brokerRouteGrantV1.js';
+import { ProviderBrokerApplicationBindingV1Schema } from '../../providers/brokerApplicationBindingV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 

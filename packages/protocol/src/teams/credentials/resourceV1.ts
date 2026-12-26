@@ -22,13 +22,15 @@ import {
   type TeamResourceConnectedServiceSelectionV2,
 } from '../../connect/connectedServiceBindings.js';
 import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
-import { ProviderBrokerApplicationBindingV1Schema, ProviderBrokerSourceApplicationBindingV1Schema } from '../../providers/brokerRouteGrantV1.js';
+import { ProviderBrokerApplicationBindingV1Schema, ProviderBrokerSourceApplicationBindingV1Schema } from '../../providers/brokerApplicationBindingV1.js';
 import { ProviderWireProtocolSchema } from '../../providers/capabilities/v1.js';
 import { ProviderModelIdSchema } from '../../providers/ids.js';
 import { ProviderErrorCodeV1Schema } from '../../providers/errors.js';
 import { TeamCredentialProviderModelCatalogEntryV1Schema } from './providerModelCatalogV1.js';
-export { TeamCredentialProviderModelCatalogEntryV1Schema, TeamCredentialProviderModelSelectionV1Schema } from './providerModelCatalogV1.js';
-export type { TeamCredentialProviderModelCatalogEntryV1, TeamCredentialProviderModelSelectionV1 } from './providerModelCatalogV1.js';
+export { TeamCredentialProviderModelCatalogEntryV1Schema } from './providerModelCatalogV1.js';
+export { TeamCredentialProviderModelSelectionV1Schema } from './providerModelSelectionV1.js';
+export type { TeamCredentialProviderModelCatalogEntryV1 } from './providerModelCatalogV1.js';
+export type { TeamCredentialProviderModelSelectionV1 } from './providerModelSelectionV1.js';
 import { TeamCredentialRouteV1Schema } from './deliveryV1.js';
 export { TEAM_CREDENTIAL_ROUTES_V1, TeamCredentialRouteV1Schema, TeamCredentialAllowedRoutesV1Schema, TeamCredentialDeliveryPolicyV1Schema, TeamCredentialDeliveryConfigurationV1Schema } from './deliveryV1.js';
 export type { TeamCredentialRouteV1, TeamCredentialAllowedRoutesV1, TeamCredentialDeliveryPolicyV1, TeamCredentialDeliveryConfigurationV1 } from './deliveryV1.js';

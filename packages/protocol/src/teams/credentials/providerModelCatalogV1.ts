@@ -1,12 +1,12 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
-import { ProviderBrokerApplicationBindingV1Schema } from '../../providers/brokerRouteGrantV1.js';
+import { ProviderBrokerApplicationBindingV1Schema } from '../../providers/brokerApplicationBindingV1.js';
 import { ProviderModelBindingSourceV1Schema } from '../../providers/compatibility/sourceFacts.js';
 import { ProviderBindingCompatibilityV1Schema } from '../../providers/compatibility/v1.js';
 import { ProviderCompatibilityFingerprintV1Schema } from '../../providers/fingerprints.js';
 import { ProviderMergedCatalogRowV1Schema } from '../../providers/catalog/merge.js';
-import { SessionTeamCredentialNativeDeliveryV1Schema } from './sessionBindingIntentV1.js';
+import { SessionTeamCredentialNativeDeliveryV1Schema } from './deliveryV1.js';
 import { ProviderErrorCodeV1Schema } from '../../providers/errors.js';
 
 import { TeamCredentialProviderModelSelectionV1Schema } from './providerModelSelectionV1.js';

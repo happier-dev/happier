@@ -1,6 +1,7 @@
 import { ActionExecuteResultSchema, ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { ProviderBrokerApplicationBindingV1Schema } from './brokerApplicationBindingV1.js';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from './brokerAdmissionFailureCodeV1.js';
 
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '../auth/authToken.js';
@@ -14,8 +15,6 @@ import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { IrohEndpointDescriptorV1Schema, IrohEndpointIdV1Schema } from '../connectivity/iroh/endpointDescriptorV1.js';
 import { DeploymentPreviewPullRequestIdV1Schema } from '../deployments/deploymentPreviewReferenceV1.js';
 import { DirectRouteGrantSignatureV2Schema } from '../machines/peer/mediation/directRouteGrantV2.js';
-import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
-import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { TeamCredentialActionOperationConsumerV1Schema } from '../teams/credentials/actionOperationV1.js';
 import { TeamCredentialQuotaWindowV4Schema } from '../teams/credentials/quotaWindowV4.js';
 import { PluginUiArtifactDigestV1Schema } from '../plugins/ui/artifactIntegrity.js';
@@ -23,9 +22,15 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { TeamCredentialRequestPolicyV1Schema, TeamCredentialSessionUsePolicyV1Schema } from '../teams/credentials/resourceV1.js';
 import { TeamCredentialSourceBindingV1Schema } from '../teams/credentials/sourceBindingV1.js';
 import { TeamCredentialUsageLimitDenialV1Schema } from '../teams/credentials/usageV1.js';
-import { ProviderWireProtocolSchema } from './capabilities/v1.js';
-import { ProviderAgentTargetKeySchema, ProviderConnectionIdSchema, ProviderLocalIdSchema, ProviderModelIdSchema } from './ids.js';
+import { ProviderConnectionIdSchema, ProviderModelIdSchema } from './ids.js';
 import { ProviderConnectionSecurityFingerprintV1Schema, ProviderManagedRuntimeBindingFingerprintV1Schema } from './fingerprints.js';
+
+export {
+  ProviderBrokerApplicationBindingV1Schema,
+  ProviderBrokerSourceApplicationBindingV1Schema,
+  type ProviderBrokerApplicationBindingV1,
+  type ProviderBrokerSourceApplicationBindingV1,
+} from './brokerApplicationBindingV1.js';
 
 /** The exact selected resource's policy, after Home has admitted the requester's entitlement. */
 export const PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE = 'providers.team_credential.session_use_policy' as const;
@@ -75,24 +80,6 @@ export const ProviderBrokerConsumerV1Schema = lazyZodSchema(() => z.discriminate
 ]));
 export const ProviderBrokerRuntimeConsumerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', runtimeConsumerVariants));
 export type ProviderBrokerRuntimeConsumerV1 = z.infer<typeof ProviderBrokerRuntimeConsumerV1Schema>;
-
-/**
- * Exact executable Provider source application. External clients need no
- * consuming Agent. Worker authorities additionally require the target below.
- * Source credentials and purpose bindings still resolve from Home admission.
- */
-export const ProviderBrokerSourceApplicationBindingV1Schema = lazyZodSchema(() => z.strictObject({
-  agentTargetKey: z.optional(ProviderAgentTargetKeySchema),
-  implementationIdentity: asProtocolZod(PluginContributionIdentityV1Schema),
-  endpointTemplateId: ProviderLocalIdSchema,
-  protocol: ProviderWireProtocolSchema,
-}));
-export type ProviderBrokerSourceApplicationBindingV1 = z.infer<typeof ProviderBrokerSourceApplicationBindingV1Schema>;
-
-/** Session and Run authorities additionally bind the consuming Agent. */
-export const ProviderBrokerApplicationBindingV1Schema = lazyZodSchema(() => z.extend(ProviderBrokerSourceApplicationBindingV1Schema, {
-  agentTargetKey: ProviderAgentTargetKeySchema,
-}));
 
 /** Dedicated, recursively closed machine/1 authority. The Home admits the
  * requested resource policy and model when the broker job opens or refreshes.
@@ -404,7 +391,6 @@ export const ProviderBrokerModelCatalogAuthorizationResponseV1Schema = lazyZodSc
 ]));
 
 export type ProviderBrokerConsumerV1 = z.infer<typeof ProviderBrokerConsumerV1Schema>;
-export type ProviderBrokerApplicationBindingV1 = z.infer<typeof ProviderBrokerApplicationBindingV1Schema>;
 /** The one admission-failure vocabulary for broker open and per-request admission. */
 export { ProviderBrokerAdmissionFailureCodeV1Schema, type ProviderBrokerAdmissionFailureCodeV1 } from './brokerAdmissionFailureCodeV1.js';
 export type ProviderBrokerRouteGrantPayloadV1 = z.infer<typeof ProviderBrokerRouteGrantPayloadV1Schema>;
