@@ -7,6 +7,9 @@ import { CURRENT_PENDING_INPUT_PROTOCOL_VERSION, SESSION_SYNC_PROTOCOL_VERSION_R
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import {
+    notifyExecutionRunActivityFromUpdate, readRunningExecutionRunRosterSnapshot, subscribeRunningExecutionRunRoster,
+} from '../../../../ui/sources/sync/runtime/executionRuns/executionRunActivityBus';
 
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { createRetainedPendingHome } from '@/agent/runtime/bridges/executionRun/testkit/retainedPendingHome';
@@ -43,7 +46,7 @@ vi.mock('node:os', async importOriginal => {
     return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: tmpdir() }) };
 });
 
-it('relays the latest attached Run state when the computer reconnects after Codex finishes', async () => {
+it('relays the latest attached Run state when the link silently drops the terminal update', async () => {
     await withTempDir('happier-run-reconnect-', async directory => {
         vi.stubEnv('HAPPIER_HOME_DIR', directory);
         vi.stubEnv('HAPPIER_EXPERIMENTAL_EXECUTION_RUNS', '1');
@@ -125,6 +128,10 @@ it('relays the latest attached Run state when the computer reconnects after Code
                 daemon.snapshot.mockResolvedValue(catalog);
                 const sockets: ReturnType<typeof createApiSessionSocketStub>[] = [];
                 let link = Promise.resolve();
+                let blackHole = false;
+                const address = { serverId: 'fixture-home', sessionId };
+                const delivered: Array<{ runId: string; status: string }> = [];
+                const swallowed: Array<{ runId: string; status: string }> = [];
                 const transcript = createSessionTranscriptHomeStub();
                 const appTranscript: unknown[] = [];
                 const answerTranscript = (event: string, payload: unknown) => {
@@ -157,6 +164,18 @@ it('relays the latest attached Run state when the computer reconnects after Code
                         createSessionSocketTransport: () => {
                             const socket = createApiSessionSocketStub({
                                 disconnectReason: 'transport close',
+                                emit: (event, [frame]) => {
+                                    if (event !== 'execution-run-updated') return;
+                                    const { sid, run } = frame as { sid: string; run: unknown };
+                                    const update = EphemeralUpdateSchema.parse({ type: event, sessionId: sid, run });
+                                    if (update.type !== event) return;
+                                    if (blackHole) {
+                                        swallowed.push(update.run);
+                                    } else {
+                                        delivered.push(update.run);
+                                        notifyExecutionRunActivityFromUpdate(address.serverId, update);
+                                    }
+                                },
                                 emitWithAck: (event, payload) => event === 'session-turn-mutation'
                                     ? createSessionTurnMutationAppliedSocketAck(SessionTurnMutationV1Schema.parse(payload))
                                     : pendingHome.answer(event, payload) ?? answerTranscript(event, payload)
@@ -200,19 +219,16 @@ it('relays the latest attached Run state when the computer reconnects after Code
                 const read = async (runId: string) => ExecutionRunGetResponseSchema.parse(
                     await ask(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }, 'session.read'),
                 ).run;
-                const frames = () => sockets.flatMap(socket => socket.emit.mock.calls.flatMap(([event, frame]) => {
-                    if (event !== 'execution-run-updated') return [];
-                    const { sid, run } = frame as { sid: string; run: unknown };
-                    const update = EphemeralUpdateSchema.parse({ type: event, sessionId: sid, run });
-                    return update.type === event ? [update.run] : [];
-                }));
                 const waitForPrompt = (runId: string, text: string) => vi.waitFor(async () => {
                     const state = await read(runId);
                     expect({ prompt: engine.vendor.prompts.at(-1)?.text, error: state.error, status: state.status, missingPaths: [...missingPaths].filter(path => path.includes('pending')) })
                         .toEqual({ prompt: expect.stringContaining(text), error: undefined, status: 'running', missingPaths: [] });
                 }, { timeout: 5_000 });
+                const unsubscribeRoster = subscribeRunningExecutionRunRoster(address, () => {}, async () => [], () => true);
+                const roster = () => readRunningExecutionRunRosterSnapshot(address);
                 try {
                     await vi.waitFor(() => expect(client.getEphemeralStreamConnectionEpoch()).toBe(1));
+                    await vi.waitFor(() => expect(roster().loading).toBe(false));
 
                     const online = await start('Answer while connected', 'bounded');
                     await waitForPrompt(online, 'Answer while connected');
@@ -223,8 +239,11 @@ it('relays the latest attached Run state when the computer reconnects after Code
                         connected: sockets.at(-1)?.connected,
                         ackEvents: [...new Set(sockets.flatMap(socket => socket.emitWithAck.mock.calls.map(([event]) => event)))],
                         missingPaths: [...missingPaths],
-                        frame: frames().at(-1),
+                        frame: delivered.at(-1),
                     }).toMatchObject({ status: 'succeeded', connected: true, frame: { runId: online, status: 'succeeded' } }), { timeout: 5_000 });
+
+                    sockets.at(-1)!.io.emit('ping');
+                    sockets.at(-1)!.io.emit('ping');
 
                     const kept = await start('Keep this conversation', 'long_lived');
                     await waitForPrompt(kept, 'Keep this conversation');
@@ -233,35 +252,77 @@ it('relays the latest attached Run state when the computer reconnects after Code
                     await vi.waitFor(async () => expect((await read(kept)).inputTurns?.last?.state).toBe('completed'), { timeout: 5_000 });
                     expect((await read(kept)).status).toBe('running');
 
+                    const ongoing = await start('Keep running after reconnect', 'long_lived');
+                    await waitForPrompt(ongoing, 'Keep running after reconnect');
+
                     const oneOff = await start('Answer while disconnected', 'bounded');
                     await waitForPrompt(oneOff, 'Answer while disconnected');
-                    expect(frames().at(-1)).toMatchObject({ runId: oneOff, status: 'running' });
+                    expect(delivered.at(-1)).toMatchObject({ runId: oneOff, status: 'running' });
 
                     const restored = Promise.withResolvers<void>();
                     link = restored.promise;
-                    sockets.at(-1)!.disconnect();
-                    const sentBeforeBreak = frames().length;
+                    blackHole = true;
+                    const sentBeforeBreak = delivered.length;
                     try {
                         await engine.vendor.say('Offline answer');
                         await engine.vendor.finishTurn();
                         await vi.waitFor(async () => expect((await readRetainedExecutionRunRecords()).find(record => record.state.runId === oneOff)?.state.latestToolResult).toBe('Offline answer'), { timeout: 5_000 });
                         expect(await ask(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: oneOff })).toMatchObject({ ok: true, status: 'succeeded' });
                         expect(await ask(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: kept })).toMatchObject({ ok: true, status: 'cancelled' });
-                        expect(frames()).toHaveLength(sentBeforeBreak);
-                        expect(JSON.stringify(appTranscript)).not.toContain('Offline answer');
+                        const failed = await start('Fail while the socket still looks connected', 'bounded');
+                        await waitForPrompt(failed, 'Fail while the socket still looks connected');
+                        engine.vendor.failTurn('Vendor stopped the turn');
+                        await vi.waitFor(async () => expect((await read(failed)).status).toBe('failed'), { timeout: 5_000 });
+                        expect(sockets.at(-1)?.connected).toBe(true);
+                        expect(swallowed).toEqual(expect.arrayContaining([
+                            expect.objectContaining({ runId: oneOff, status: 'succeeded' }),
+                            expect.objectContaining({ runId: kept, status: 'cancelled' }),
+                        ]));
+                        expect(delivered).toHaveLength(sentBeforeBreak);
+                        expect(roster().runs.map(run => run.runId)).toEqual(expect.arrayContaining([oneOff, kept, ongoing]));
+                        sockets.at(-1)!.disconnect();
                     } finally {
+                        blackHole = false;
                         restored.resolve();
                     }
                     await vi.waitFor(() => expect(client.getEphemeralStreamConnectionEpoch()).toBe(2), { timeout: 10_000 });
-                    const replayed = frames().slice(sentBeforeBreak);
-                    expect(replayed).toHaveLength(2);
+                    const replayed = delivered.slice(sentBeforeBreak);
+                    expect(replayed).toHaveLength(4);
                     expect(replayed).toEqual(expect.arrayContaining([
                         expect.objectContaining({ runId: oneOff, status: 'succeeded' }),
                         expect.objectContaining({ runId: kept, status: 'cancelled' }),
+                        expect.objectContaining({ status: 'failed' }),
+                        expect.objectContaining({ runId: ongoing, status: 'running' }),
                     ]));
-                    expect(JSON.stringify(frames())).not.toContain('Offline answer');
+                    expect(roster().runs.map(run => run.runId)).toEqual([ongoing]);
+                    expect(roster().finishedRuns.map(run => run.status).sort()).toEqual(['cancelled', 'failed', 'succeeded', 'succeeded']);
+                    const secondRestore = Promise.withResolvers<void>();
+                    link = secondRestore.promise;
+                    blackHole = true;
+                    try {
+                        expect(await ask(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: ongoing })).toMatchObject({ ok: true, status: 'cancelled' });
+                        expect(swallowed.at(-1)).toMatchObject({ runId: ongoing, status: 'cancelled' });
+                        sockets.at(-1)!.disconnect();
+                    } finally {
+                        blackHole = false;
+                        secondRestore.resolve();
+                    }
+                    const afterFirstReplay = delivered.length;
+                    await vi.waitFor(() => expect(client.getEphemeralStreamConnectionEpoch()).toBe(3), { timeout: 10_000 });
+                    expect(delivered.slice(afterFirstReplay).filter(run => run.runId === ongoing))
+                        .toEqual([expect.objectContaining({ status: 'cancelled' })]);
+                    expect(roster().runs).toEqual([]);
+
+                    sockets.at(-1)!.io.emit('ping');
+                    sockets.at(-1)!.io.emit('ping');
+                    const afterConfirmation = delivered.length;
+                    sockets.at(-1)!.disconnect();
+                    await vi.waitFor(() => expect(client.getEphemeralStreamConnectionEpoch()).toBe(4), { timeout: 10_000 });
+                    expect(delivered).toHaveLength(afterConfirmation);
+                    expect(JSON.stringify(delivered)).not.toContain('Offline answer');
                     await vi.waitFor(() => expect(JSON.stringify(appTranscript)).toContain('Offline answer'), { timeout: 5_000 });
                 } finally {
+                    unsubscribeRoster();
                     await client.close();
                 }
             });

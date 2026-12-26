@@ -1274,6 +1274,8 @@ describe('ApiSessionClient execution-run backend wiring', () => {
       expect(retainedBytes).toBeLessThanOrEqual(completedRuns * 80);
 
       const laterFrames = () => socket.emit.mock.calls.filter(([event]) => event === 'execution-run-updated').slice(frames.length);
+      socket.io.emit('ping');
+      socket.io.emit('ping');
       socket.disconnect();
       publish(run(0, 'succeeded', 4));
       publish(run(1, 'running'));
@@ -1290,10 +1292,12 @@ describe('ApiSessionClient execution-run backend wiring', () => {
       ]);
       publish(run(0, 'succeeded', 5));
       expect(laterFrames()).toHaveLength(2);
+      socket.io.emit('ping');
+      socket.io.emit('ping');
       socket.disconnect();
       socket.connect();
       await onConnected();
-      expect(delivered.size).toBe(0);
+      expect(client['executionRunUpdates'].size).toBe(0);
       expect(laterFrames()).toHaveLength(2);
     } finally {
       await client.close();

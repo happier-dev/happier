@@ -102,6 +102,7 @@ import {
     type SessionMetadataMutationContext,
 } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
+import { ExecutionRunUpdateReplay } from '@/api/connection/executionRunUpdateReplay';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { SessionInputDispatchAdmissionError } from './sessionInputDispatchAdmissionError';
@@ -797,8 +798,11 @@ export class ApiSessionClient extends EventEmitter {
     private hasConnectedOnce = false;
     /** Bumped on every session socket connect; lets the streamed transcript writer resync after reconnects. */
     private sessionConnectionEpoch = 0;
-    /** Latest missed update, or the current connection’s delivery witness, per Run. */
-    private readonly executionRunUpdates = new Map<string, string | ExecutionRunSessionUpdateState>();
+    private executionRunUpdates = new Map<string, string>();
+    private readonly executionRunUpdateReplay = new ExecutionRunUpdateReplay<{
+        run: ExecutionRunSessionUpdateState;
+        fingerprint: string;
+    }>();
     private sessionSyncPendingInputServerContractResult: SessionClientConnectionContractResult | null = null;
     private startupMessageCatchUpStarted = false;
     private readonly startupMessageCatchUpExplicitAfterSeq: number | null;
@@ -2389,7 +2393,12 @@ export class ApiSessionClient extends EventEmitter {
             userScopedAccountUpdates: this.hasOwnerMetadataAuthority(),
             getMetadataSnapshot: () => this.metadata,
             setSessionSocket: (socket) => {
-                if (this.socket !== socket) this.runtimeActivityAcknowledgedConnectionEpoch = undefined;
+                if (this.socket !== socket) {
+                    this.runtimeActivityAcknowledgedConnectionEpoch = undefined;
+                    socket.io?.on?.('ping', () => {
+                        if (this.socket === socket && socket.connected) this.executionRunUpdateReplay.onHeartbeat(socket);
+                    });
+                }
                 this.socket = socket;
             },
             rpcHandlerManager: this.rpcHandlerManager,
@@ -2444,9 +2453,13 @@ export class ApiSessionClient extends EventEmitter {
             replayLatestSessionPresenceOnReconnect: () => this.transcriptApi.replayLatestPresence(),
             markConnected: () => {
                 this.sessionConnectionEpoch += 1;
-                for (const [runId, update] of this.executionRunUpdates) {
-                    if (typeof update === 'string') this.executionRunUpdates.delete(runId);
-                    else this.publishExecutionRunUpdate(update);
+                this.executionRunUpdates = new Map();
+                const socket = this.socket;
+                if (socket?.connected) {
+                    this.executionRunUpdateReplay.replay(socket, ({ run, fingerprint }) => {
+                        this.executionRunUpdates.set(run.runId, fingerprint);
+                        this.emitExecutionRunUpdate(socket, run);
+                    });
                 }
                 // Relation pushes may have been missed while this Session socket was down.
                 this.notificationFactsHold?.invalidate('session');
@@ -5053,18 +5066,19 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private publishExecutionRunUpdate(run: ExecutionRunSessionUpdateState): void {
-        if (!this.socket?.connected) {
-            this.executionRunUpdates.set(run.runId, run);
-            return;
-        }
-        // Keep a compact witness for finished Runs to suppress identical late reports.
+        // Keep a compact fingerprint for finished Runs to suppress identical late reports.
         const snapshot = JSON.stringify(run);
-        const delivered = run.status === 'running'
+        const fingerprint = run.status === 'running'
             ? snapshot
             : createHash('sha256').update(snapshot).digest('hex');
-        if (this.executionRunUpdates.get(run.runId) === delivered) return;
-        this.executionRunUpdates.set(run.runId, delivered);
-        this.socket.emit('execution-run-updated', { sid: this.sessionId, run } as never);
+        if (this.executionRunUpdates.get(run.runId) === fingerprint) return;
+        this.executionRunUpdates.set(run.runId, fingerprint);
+        this.executionRunUpdateReplay.remember(run.runId, { run, fingerprint });
+        if (this.socket?.connected) this.emitExecutionRunUpdate(this.socket, run);
+    }
+
+    private emitExecutionRunUpdate(socket: ApiSessionClient['socket'], run: ExecutionRunSessionUpdateState): void {
+        socket.emit('execution-run-updated', { sid: this.sessionId, run } as never);
     }
 
     private observeExecutionRunPublicState(run: unknown): void {
@@ -6346,6 +6360,7 @@ export class ApiSessionClient extends EventEmitter {
             this.releaseSignIn?.();
             this.releaseSignIn = null;
             this.executionRunUpdates.clear();
+            this.executionRunUpdateReplay.clear();
             closingSocket?.off('disconnect', this.cancelDisconnectedCloseWrites);
         }
     }

@@ -138,6 +138,7 @@ import { configuration } from '@/configuration';
 import { projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
+import { ExecutionRunUpdateReplay } from '@/api/connection/executionRunUpdateReplay';
 import { resolveMachinePendingResetStartCapability, resolveMachineSessionInputAdmissionCapability } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
 import { createCurrentMachineExecutionOriginContextResolver } from './machine/resolveCurrentMachineExecutionOriginContext';
 import { assertResolvedHomeTargetIdentity, HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
@@ -795,6 +796,7 @@ type WorkspaceSyncPrepareBetweenCall = Readonly<{ method: typeof RPC_METHODS.DAE
 
 export class ApiMachineClient {
     private socket: Socket<ServerToDaemonEvents, DaemonToServerEvents> | null = null;
+    private readonly executionRunUpdateReplay = new ExecutionRunUpdateReplay<ExecutionRunMachineActivityV1>();
     private accountDeliveryPresence: ReturnType<typeof createAccountDeliveryPresence> | undefined;
     private readonly deliveryPresenceListeners = new Set<(frame: SessionHostDeliveryPresenceFrame) => void>();
     private readonly subscribeSessionHostDeliveryPresence = (listener: (frame: SessionHostDeliveryPresenceFrame) => void) => {
@@ -5054,11 +5056,16 @@ export class ApiMachineClient {
 
     emitExecutionRunSourceUpdated(runId: string, executionAuthorizationToken?: ExecutionRunMachineActivityV1['executionAuthorizationToken']): void {
         const installationId = this.machineRuntimeInstallationId;
-        if (!this.socket?.connected || this.projectionSchedulingClosed
-            || configuration.activeServerId !== this.machineRuntimeServerId || !installationId) return;
+        if (this.projectionSchedulingClosed || configuration.activeServerId !== this.machineRuntimeServerId
+            || !installationId) return;
         const payload: ExecutionRunMachineActivityV1 = { machineId: this.machine.id, installationId, runId,
             ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}) };
-        this.socket.emit('execution-run-updated', payload);
+        this.executionRunUpdateReplay.remember(runId, payload);
+        if (this.socket?.connected) this.sendExecutionRunSourceUpdate(this.socket, payload);
+    }
+
+    private sendExecutionRunSourceUpdate(socket: NonNullable<ApiMachineClient['socket']>, payload: ExecutionRunMachineActivityV1): void {
+        socket.emit('execution-run-updated', payload);
     }
 
     emitScmDiffSummaryResultUpdated(change: ScmDiffSummaryResultPublisherHint): void {
@@ -7068,6 +7075,9 @@ export class ApiMachineClient {
                     });
                     this.connectedClientRpcMethods.clear();
                     this.socket = socket;
+                    socket.io?.on?.('ping', () => {
+                        if (this.socket === socket && socket.connected) this.executionRunUpdateReplay.onHeartbeat(socket);
+                    });
                     this.startupAgentIsolation = { settlement: Promise.withResolvers<boolean>(),
                         controller: new AbortController(), started: false };
                     this.installSocketEventHandlers(
@@ -7127,6 +7137,10 @@ export class ApiMachineClient {
                     // Registration carries no execution authority. The server holds early
                     // packets through admission; request authority checks stay unchanged.
                     if (socket) this.rpcHandlerManager.onSocketConnect(socket, { offerRegistrationBatch: true });
+                    if (socket?.connected && this.socket === socket && !this.projectionSchedulingClosed
+                        && configuration.activeServerId === this.machineRuntimeServerId) {
+                        this.executionRunUpdateReplay.replay(socket, payload => this.sendExecutionRunSourceUpdate(socket, payload));
+                    }
                     // Account observation remains connection-owned, including without a
                     // changes-feed consumer, but does not serialize RPC registration.
                     if (readAccountIdFromToken(this.token)) {
@@ -7295,6 +7309,7 @@ export class ApiMachineClient {
 
     /** Ends this process's Machine connection without a reconnect, which would take it back from a successor. */
     async retireServerConnection(): Promise<void> {
+        this.executionRunUpdateReplay.clear();
         this.activeTransportGeneration += 1;
         this.teardownActiveSocket();
         await this.connectionSupervisor?.stop();

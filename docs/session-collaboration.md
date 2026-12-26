@@ -845,6 +845,10 @@ Detached semantic Run changes reuse `execution-run-updated` with only Machine
 and Run identity for the custodian Account. The server admits the current
 Machine installation and credential; it neither publishes a detached Session
 roster entry nor fans private source identities out to shared-Machine accounts.
+On reconnect, the Session and Machine publishers resend the latest update for
+each Run whose delivery is uncertain. They retire these updates using the
+existing Home transport heartbeat. The App consumes the replay through the same
+Run update paths it uses while connected.
 A live Execution Run
 permission request uses its sorted exact request-id/creation-time pairs as a `needs_you` approval
 original for Session and personal Account receivers. Clearing or replacing that request withdraws

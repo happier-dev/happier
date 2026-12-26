@@ -3,6 +3,7 @@ import { connect as connectTcp, createServer as createTcpServer, type AddressInf
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Server as SocketServer } from 'socket.io';
 import type { Socket } from 'socket.io-client';
+import { ExecutionRunMachineActivityV1Schema, type ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import type { ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 
@@ -11,6 +12,7 @@ import { waitForNextPermissionModeMessage } from '@/agent/runtime/waitForNextPer
 import axios from '@/api/client/credentialAxios';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { prepareDaemonHomeIrohTransport } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
 import { getDirectHttpAgents } from '@/utils/proxy/agents';
 import type { ClientToServerEvents, ServerToClientEvents } from '@/api/types';
@@ -44,10 +46,16 @@ async function createHomeBehindNetwork(
     const io = serveMachineSocket
         ? new SocketServer(home, { path: '/v1/updates', pingInterval: 150, pingTimeout: 1_000 })
         : undefined;
-    io?.on('connection', socket => socket.onAny((_event, ...args: unknown[]) => {
-        const acknowledge = args.at(-1);
-        if (typeof acknowledge === 'function') acknowledge({ v: 1, result: 'success', version: 1, revision: 1 });
-    }));
+    const runUpdates: ExecutionRunMachineActivityV1[] = [];
+    let heartbeats = 0;
+    io?.on('connection', socket => {
+        socket.conn.on('heartbeat', () => { heartbeats += 1; });
+        socket.onAny((event, ...args: unknown[]) => {
+            if (event === 'execution-run-updated') runUpdates.push(ExecutionRunMachineActivityV1Schema.parse(args[0]));
+            const acknowledge = args.at(-1);
+            if (typeof acknowledge === 'function') acknowledge({ v: 1, result: 'success', version: 1, revision: 1 });
+        });
+    });
     await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
     const connections = new Set<{ guest: TcpSocket; home: TcpSocket; forgotten: boolean }>();
     const forgottenRequests: string[] = [];
@@ -73,6 +81,8 @@ async function createHomeBehindNetwork(
     return {
         url: `http://127.0.0.1:${(network.address() as AddressInfo).port}`,
         forgottenRequests,
+        runUpdates,
+        heartbeats: () => heartbeats,
         signedFeatureReads: () => signedFeatureReads,
         lose: (how: 'the computer hears it' | 'the computer hears nothing') => {
             for (const connection of connections) {
@@ -255,6 +265,7 @@ describe('a computer that comes back from a pause', () => {
         const network = await createHomeBehindNetwork(false, true);
         cleanups.push(network.close);
         await runWithServerHttpBaseUrl(network.url, async () => {
+            const { installationId } = readOrCreateInstallationIdentitySync();
             const token = 'test-token';
             const home = await prepareDaemonHomeIrohTransport({ runtime: null, profile: { serverUrl: network.url }, token });
             cleanups.unshift(() => home.release());
@@ -271,10 +282,28 @@ describe('a computer that comes back from a pause', () => {
             });
             await vi.waitFor(() => expect(connects).toBe(1), { timeout: 15_000 });
             await warmHomePools(network.url);
+            client.emitExecutionRunSourceUpdated('before-pause');
+            const update = (runId: string) => ({ machineId: 'machine-1', installationId, runId });
+            await vi.waitFor(() => expect(network.runUpdates).toEqual([update('before-pause')]));
+
+            const heartbeatsAtDelivery = network.heartbeats();
+            await vi.waitFor(() => expect(network.heartbeats()).toBeGreaterThanOrEqual(heartbeatsAtDelivery + 2), { timeout: 5_000 });
+            const stopObserving = client.onConnectionStateChange(() => {
+                if (client.readServerTransportIdentity() !== null) return;
+                stopObserving();
+                client.emitExecutionRunSourceUpdated('finished-after-disconnect');
+            });
             network.lose('the computer hears nothing');
+            expect(client.readServerTransportIdentity()).not.toBeNull();
+            client.emitExecutionRunSourceUpdated('finished-before-disconnect', 'admitted-run-proof');
 
             await vi.waitFor(() => expect(connects, `Requests on discarded connections: ${JSON.stringify(network.forgottenRequests)}`)
                 .toBe(2), { timeout: 15_000, interval: 100 });
+            await vi.waitFor(() => expect(network.runUpdates).toHaveLength(3));
+            expect(network.runUpdates.slice(1)).toEqual(expect.arrayContaining([
+                { ...update('finished-before-disconnect'), executionAuthorizationToken: 'admitted-run-proof' },
+                update('finished-after-disconnect'),
+            ]));
             expect(network.forgottenRequests).toEqual([]);
         });
     }, 60_000);

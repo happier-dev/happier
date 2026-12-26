@@ -19,6 +19,7 @@ type CodexEngine = SimulatedEngine & {
     requestCommandApproval(params: Record<string, unknown>): Promise<unknown>;
     finishWithoutTerminal(): void;
     emitStdout(line: string): void;
+    failTurn(message: string): void;
   };
 };
 
@@ -124,6 +125,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
           emitNotification('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { total: usage, last: usage, modelContextWindow: 200_000 } });
         },
         async finishTurn() { endTurn({ status: 'completed' }); },
+        failTurn(message) { endTurn({ status: 'failed', error: { message } }); },
         async askForTool({ name, input }, runAllowedTool) {
           const { threadId, turnId } = readNative();
           const itemId = `${name === 'Patch' ? 'change' : 'command'}-${calls + 1}`;
