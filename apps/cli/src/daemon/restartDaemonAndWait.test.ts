@@ -36,6 +36,7 @@ describe('restartDaemonAndWait', () => {
         waitForDaemonRunningWithinBudgetMock.mockReset();
         restartAllDaemonSessionRunnersMock.mockReset();
         vi.restoreAllMocks();
+        vi.unstubAllEnvs();
         vi.resetModules();
         delete process.env.HAPPIER_DAEMON_RESTART_STABILITY_TIMEOUT_MS;
     });
@@ -131,7 +132,8 @@ describe('restartDaemonAndWait', () => {
         });
     });
 
-    it('omits takeover only when explicitly disabled', async () => {
+    it('omits inherited takeover when explicitly disabled', async () => {
+        vi.stubEnv('HAPPIER_DAEMON_TAKEOVER', '1');
         const { restartDaemonAndWait } = await importSubject();
 
         await expect(restartDaemonAndWait({ stopSessions: false, takeover: false })).resolves.toEqual({

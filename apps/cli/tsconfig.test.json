@@ -1470,6 +1470,7 @@
     "src/cli/commands/daemon.installAlias.runtimeCatalog.integration.test.ts",
     "src/cli/commands/daemon.multiAll.runtimeCatalog.integration.test.ts",
     "src/cli/commands/daemon.ownershipConflict.test.ts",
+    "src/cli/commands/daemon.restart.processExit.integration.test.ts",
     "src/cli/commands/daemon.restart.runtimeCatalog.integration.test.ts",
     "src/cli/commands/daemon.service.runtimeCatalog.integration.test.ts",
     "src/cli/commands/daemon.serviceList.runtimeCatalog.integration.test.ts",

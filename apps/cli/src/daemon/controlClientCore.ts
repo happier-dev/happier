@@ -776,17 +776,8 @@ export function createPublishedDaemonOwnerObservation(
     },
     async isPresent() {
       const owner = await observedOwner;
-      if (shutdownAcknowledged && !hiddenPid) {
-        if (isPidProvablyAbsent(state.pid)) return false;
-        if (owner) {
-          try {
-            const snapshot = readDaemonLockSnapshotStrict(lockFile);
-            return snapshot !== null && (snapshot.pid === null || snapshot.raw === owner.raw);
-          } catch {
-            return true;
-          }
-        }
-      }
+      // A replacement can still discover the departing PID after its lock is gone.
+      if (shutdownAcknowledged && !hiddenPid) return !isPidProvablyAbsent(state.pid);
       const inspection = await inspectPublishedDaemonPresence(state);
       if (inspection.status === 'running') {
         if (inspection.hiddenPid) hiddenPid = true;
@@ -796,13 +787,9 @@ export function createPublishedDaemonOwnerObservation(
         unobservablePid = true;
         return true;
       }
-      // Ordinary dead publications remain absent. Stricter cleanup proof applies
-      // after authenticated control accepted shutdown, including a visible PID.
-      if (!hiddenPid && !shutdownAcknowledged) return options.unobservablePidIsUnverified === true;
-      if (!hiddenPid && isPidProvablyAbsent(state.pid)) return false;
+      if (!hiddenPid) return options.unobservablePidIsUnverified === true;
       if (!owner) return true;
-      // Control closes before final cleanup. Only release of the observed owner lock
-      // proves that the existing shutdown sequence reached its final exit phase.
+      // For a hidden PID, release of the observed lock confirms final cleanup.
       try {
         const snapshot = readDaemonLockSnapshotStrict(lockFile);
         return snapshot !== null && (snapshot.pid === null || snapshot.raw === owner.raw);

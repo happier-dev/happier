@@ -358,10 +358,9 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
   }
 
   if (daemonSubcommand === 'start-sync') {
-    const takeoverRequested = args.includes('--takeover');
     const pluginRecoveryRequested = args.includes('--plugin-recovery');
     const [
-      { isDaemonStartupSourceServiceManaged, resolveDaemonStartupSourceFromEnv },
+      { isDaemonStartupSourceServiceManaged, resolveDaemonStartupSourceFromEnv, resolveDaemonTakeoverRequestedFromEnv },
       {
         evaluateDaemonStartupServiceConflict,
         evaluateDefaultFollowingServiceStartup,
@@ -377,6 +376,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       import('@/configuration'),
     ]);
     const startupSource = resolveDaemonStartupSourceFromEnv(process.env);
+    const takeoverRequested = args.includes('--takeover') || resolveDaemonTakeoverRequestedFromEnv(process.env);
     // The default-following service never competes with this home's pinned service for the server
     // it follows: it stands by, and a clean exit keeps its service manager from respawning it.
     const defaultFollowingStartup = await evaluateDefaultFollowingServiceStartup({

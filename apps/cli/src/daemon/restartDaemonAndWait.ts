@@ -117,17 +117,10 @@ export async function restartDaemonAndWait(params: RestartDaemonAndWaitParams = 
   }
   const stopMethod = stopResult.status === 'stopped' && stopResult.method === 'force' ? stopResult.method : undefined;
 
-  const child = await spawnDetachedDaemonStartSync({
-    startupSource: 'self-restart',
-    ...(params.takeover === false
-      ? null
-      : {
-        env: {
-          ...process.env,
-          HAPPIER_DAEMON_TAKEOVER: '1',
-        },
-      }),
-  });
+  const env = { ...process.env };
+  if (params.takeover === false) delete env.HAPPIER_DAEMON_TAKEOVER;
+  else env.HAPPIER_DAEMON_TAKEOVER = '1';
+  const child = await spawnDetachedDaemonStartSync({ startupSource: 'self-restart', env });
   child.unref();
 
   const timeoutMs = readDaemonStartWaitTimeoutMs();

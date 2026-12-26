@@ -11140,12 +11140,12 @@ CLI's runtime directory, allowing a newer CLI to stop a proven daemon in an
 older immutable runner snapshot. Matching lifecycle scope, structured lock,
 OS process birth and the final process-identity recheck remain required.
 Publication presence shares authenticated control probing for PIDs hidden from the caller.
-Transient control failures remain unverified. After observing a hidden owner through
-authenticated ping, or after accepted authenticated stop for either a visible or hidden PID,
-stop confirmation requires process-exit proof or release of its previously captured
-lifecycle-lock snapshot, because control closes before shutdown cleanup completes.
-An unobservable PID requires the lock-release proof. Ordinary exited publications remain absent when no hidden
-owner was observed. Stop asks persistence to reclaim their unchanged state and matching lock,
+Transient control failures remain unverified. After an authenticated stop is accepted,
+confirmation for a visible PID requires process exit. The departing PID can still appear
+in the process inventory after releasing its lock. For a hidden PID verified through
+authenticated control, confirmation uses release of the captured lifecycle lock. Ordinary exited
+publications remain absent when no hidden owner was observed. Stop asks persistence to reclaim
+their unchanged state and matching lock,
 using its exact-owner file primitive. Reclamation requires proven process absence and captured
 lock identity. The canonical parser accepts structured and predecessor PID-only locks. Reclamation
 preserves replaced state or lock files, including a replacement lock containing the same PID. Live, inaccessible, unverified and hidden owners are
@@ -11165,7 +11165,8 @@ Bootstrap runs after exclusive acquisition through the startup owner.
 
 Single-daemon Stop waits for accepted shutdown to finish under caller cancellation or an
 explicit stop deadline; the generic HTTP timeout and a guessed drain duration do not prove exit.
-`restartDaemonAndWait` launches its replacement only after that Stop completes. An incomplete
+`restartDaemonAndWait` launches its replacement only after that Stop completes. The detached
+`daemon start-sync` reads the explicit takeover request from its launch environment. An incomplete
 Stop returns the existing stop-phase failure without launching a competing daemon. Managed
 process enrollment and retained Update use this same CLI restart command, whose outer executor
 also follows the operation lifetime rather than the generic command timeout.

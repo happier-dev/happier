@@ -40,9 +40,6 @@ export function resolveDaemonServiceLabelFromEnv(
 export function resolveDaemonTakeoverRequestedFromEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  if (resolveDaemonStartupSourceFromEnv(env) === 'self-restart') {
-    return true;
-  }
   const raw = String(env.HAPPIER_DAEMON_TAKEOVER ?? '').trim().toLowerCase();
   return raw === '1' || raw === 'true' || raw === 'yes';
 }
