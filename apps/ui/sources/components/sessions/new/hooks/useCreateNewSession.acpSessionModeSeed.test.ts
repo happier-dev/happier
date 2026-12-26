@@ -1029,9 +1029,23 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
               }) as typeof context.services.storage.account.collection;
               return handler(value, { ...context, services: { ...context.services, storage: {
                 account: { ...context.services.storage.account, collection },
-              }, targetedContributions: { ...context.services.targetedContributions, observeForSelf: (() => ({
-                readCurrent: async () => testkitReadOnlySourceSnapshot(), dispose() {},
-              })) as typeof context.services.targetedContributions.observeForSelf } } });
+              }, targetedContributions: { observeForSelf<TContribution>(point: import('@happier-dev/cli-common/plugins/registration/contracts').TargetedContributionPointRef<TContribution>) {
+                const expected = TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1;
+                if (point.targetPluginId !== expected.targetPluginId || point.id !== expected.id
+                  || point.protocol.id !== expected.protocol.id || point.protocol.version !== expected.protocol.version) {
+                  throw new Error('Unexpected Targeted Contribution point');
+                }
+                // The synthetic registry selects the concrete fixture by the point's runtime identity.
+                const contributions: readonly unknown[] = testkitReadOnlySourceSnapshot().contributions;
+                return {
+                  readCurrent: async () => ({
+                    occurrenceId: 'triage-release',
+                    sourceCustody: { kind: 'development' as const, registeredRootId: 'triage-root' },
+                    contributions: contributions as readonly TContribution[],
+                  }),
+                  dispose() {},
+                };
+              } } } });
             }, options);
           },
         } });

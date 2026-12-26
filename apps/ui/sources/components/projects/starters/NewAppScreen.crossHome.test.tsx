@@ -139,7 +139,7 @@ describe('NewAppScreen cross-Home binding (PC-DEPLOY-PLATFORMS-1207 P60 R27)', (
         id: 'machine-active',
         installationId: 'inst-active',
         activeAt: Date.now(),
-        metadata: { displayName: 'Active Box', host: 'active-box.local', homeDir: '/home/active', platform: 'linux' },
+        metadata: createMachineMetadataFixture({ displayName: 'Active Box', host: 'active-box.local', homeDir: '/home/active', platform: 'linux' }),
       }),
     ]);
     await publishMachineInventoryForTest(secondaryAccount.accountLifetime.scope, [

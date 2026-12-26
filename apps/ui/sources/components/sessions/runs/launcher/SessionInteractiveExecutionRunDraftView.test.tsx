@@ -382,7 +382,7 @@ async function loadProjectRows() {
  * root, so the stamped checkout's root and the Session's path differ.
  */
 async function openSessionInAcceptedCheckout(path: string, workspaceId: string) {
-    const [{ createServer }, { publishAcceptedSessionProject }, { runWithServerHttpBaseUrl }, { projectAdmittedSessionOwnerCompatibilityViewV1, SessionOwnerMetadataV1Schema }] = await Promise.all([
+    const [{ createServer }, { publishAcceptedSessionProject }, { runWithServerHttpBaseUrl }, { projectAdmittedSessionOwnerCompatibilityViewV1, SessionOwnerCompatibilityViewV1Schema, SessionOwnerMetadataV1Schema }] = await Promise.all([
         import('node:http'),
         import('../../../../../../cli/src/session/metadata/publishAcceptedSessionProject'),
         import('../../../../../../cli/src/api/client/serverHttpBaseUrl'),
@@ -408,7 +408,13 @@ async function openSessionInAcceptedCheckout(path: string, workspaceId: string) 
         await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => publishAcceptedSessionProject({
             credentials: { token: 'daemon-token', encryption: null }, sessionId: 'session_1',
             rawSession: createPlainSessionCurrentProjectionRecordFixture({ id: 'session_1', metadata }),
-            observedMetadata: metadata, serverId, workspaceRefs: projectWorkspaceRefs ?? [], workspaceId,
+            observedMetadata: {
+                machineId: metadata.machineId, path: metadata.path, homeDir: metadata.homeDir,
+                sessionWorkspaceLocationV1: metadata.sessionWorkspaceLocationV1,
+                workspaceId: SessionOwnerCompatibilityViewV1Schema.shape.workspaceId.parse(metadata.workspaceId),
+                projectId: SessionOwnerCompatibilityViewV1Schema.shape.projectId.parse(metadata.projectId),
+            },
+            serverId, workspaceRefs: projectWorkspaceRefs ?? [], workspaceId,
             accountEncryptionCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
         }));
     } finally { await new Promise(resolve => server.close(resolve)); }
@@ -2536,9 +2542,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(startedTargetKey(emittedStarts[0]!)).toBe(canonicalTargetKey(codex.id));
         expect(screen.findByTestId('execution-run-child-choice')).not.toBeNull();
         await screen.pressByTestIdAsync('execution-run-child-choice.model');
-        const shown = modal.show.mock.calls.at(-1)?.[0] as { props: { onSelect: (ref: unknown) => void } };
+        const select = modal.show.mock.calls.at(-1)?.[0]?.props?.onSelect;
+        if (typeof select !== 'function') throw new Error('Expected a model picker selection handler');
         const ref = { agentTargetKey: canonicalTargetKey(codex.id), providerConnectionId: null, modelId: 'gpt-6.1-luna' };
-        await act(async () => shown.props.onSelect(ref));
+        await act(async () => select(ref));
         await waitFor(() => expect(emittedStarts).toHaveLength(2));
         expect(emittedStarts[1]).toMatchObject({ modelSelection: ref, connectedServices: null });
         expect(outboundText()).toContain('Keep my child draft');
@@ -2829,9 +2836,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts).toHaveLength(1);
         await send();
         await screen.pressByTestIdAsync('execution-run-child-choice.model');
-        const shown = modal.show.mock.calls.at(-1)?.[0] as { props: { onSelect: (ref: unknown) => void } };
+        const select = modal.show.mock.calls.at(-1)?.[0]?.props?.onSelect;
+        if (typeof select !== 'function') throw new Error('Expected a model picker selection handler');
         const ref = { agentTargetKey: agent, providerConnectionId: null, modelId: 'gpt-6.1-luna' };
-        await act(async () => shown.props.onSelect(ref));
+        await act(async () => select(ref));
         await waitFor(() => expect(emittedStarts).toHaveLength(3));
         expect(emittedStarts[2]).toMatchObject({ modelSelection: ref });
         expect(emittedStarts[2]).not.toHaveProperty('childSelection');

@@ -25,7 +25,7 @@ const definitionId = '00000000-0000-4000-8000-000000000274';
 const command = (id: string, value: string) => ({ kind: 'action' as const, id, actionId: 'machines.command.run' as const,
     input: { command: { kind: 'literal' as const, value } } });
 
-async function renderRequest(actionId: string, actionArgs: import('./approvalFieldRows').ApprovalFieldsRequest['actionArgs']) {
+async function renderRequest(actionId: typeof WORKFLOW_TRIGGER_ADD_ACTION_ID | typeof WORKFLOW_TRIGGER_UPDATE_ACTION_ID, actionArgs: import('./approvalFieldRows').ApprovalFieldsRequest['actionArgs']) {
     const accountId = 'trigger-approval-account';
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
     const { profileDefaults } = await import('@/sync/domains/profiles/profile');
@@ -68,7 +68,7 @@ it.each([
     ['a new trigger', WORKFLOW_TRIGGER_ADD_ACTION_ID, { workflow: definitionId, project: { machineId: 'machine-1', directory: '/repo' },
         actionApproval: 'automatic', trigger: { kind: 'schedule', enabled: true,
             schedule: { kind: 'cron', scheduleExpr: '0 3 * * *', everyMs: null, timezone: 'UTC' } } }],
-])('names the Workflow and each command before %s may run them without asking', async (_case, actionId, actionArgs) => {
+] as const)('names the Workflow and each command before %s may run them without asking', async (_case, actionId, actionArgs) => {
     const card = await renderRequest(actionId, actionArgs);
     // Folded, as the prompt in a Session shows it: this is what the person says yes to.
     await vi.waitFor(() => {

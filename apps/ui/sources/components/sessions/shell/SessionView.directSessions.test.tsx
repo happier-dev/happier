@@ -6671,7 +6671,7 @@ describe('SessionView (direct sessions)', () => {
     const noAnswer = () => SessionModelTransitionResultV1Schema.parse({ ok: false, status: 'owner_unavailable',
       activeSelection: null, requestedSelection: chosen, reason: 'rpc_timeout' });
 
-    async function chooseWithoutAnswer(ref: Parameters<typeof sessionModelSelectionKey>[0]) {
+    async function chooseWithoutAnswer(ref: Parameters<React.ComponentProps<typeof SessionModelPicker>['onSelect']>[0]) {
       const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
       storageState.sessions.s1 = { ...storageState.sessions.s1,
         latestTurnStatus: 'completed', latestTurnStatusObservedAt: 12,

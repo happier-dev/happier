@@ -214,9 +214,12 @@ describe('W34-F UI Reviews, Findings & SCM Diff Projections Pass 4 Cost Contract
             binary: false,
             lockfile: false,
             generated: false,
-            occurrences: Array.from({ length: HUNKS_PER_FILE }, (_, h) => ({
+            occurrences: Array.from({ length: HUNKS_PER_FILE }, (_, h): ScmComparisonFile['occurrences'][number] => ({
                 id: `occ-${f}-${h}`,
-                layer: 'pending' as const,
+                alias: `H${h + 1}`,
+                path: `src/comp-${f}.ts`,
+                position: h,
+                layer: 'unstaged',
                 before: { startLine: h * 15 + 1, lineCount: 3 },
                 after: { startLine: h * 15 + 1, lineCount: 4 },
             })),

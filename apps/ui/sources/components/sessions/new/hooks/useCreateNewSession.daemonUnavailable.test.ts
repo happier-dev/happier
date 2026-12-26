@@ -450,12 +450,17 @@ async function installSessionActionHttpBoundary(
   const account = await captureLazyActionAccountContext(context.scope.serverId);
   onTestFinished(account.dispose);
   const { accountMode } = await account.resolveAccountEncryption();
+  const { decodeStoredCredentials } = await import('../../../../../../cli/src/persistence');
+  const daemonCredentials = decodeStoredCredentials(account.credentials);
+  if (!daemonCredentials) throw new Error('Expected credentials for the synthetic daemon');
   const [{ createPrepareSessionSpawnInput }, { readSessionCreationPoolAuthoring }, { listSpawnConnectedServicesForActions }] = daemonPreparationModules;
   const boundary = await createSessionCreationActionHttpBoundary({
     account, machineId: 'm1', machine: context.storageState.machineListByServerId[context.scope.serverId]?.find(machine => machine.id === 'm1'),
     tokenEpoch: 0, ...(custodian ? { custodian } : {}),
-    prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({ token: account.credentials.token, sessionId: '', credentials: account.credentials, admittedAccountEncryptionMode: accountMode },
-      { serverId: profile.serverIdentityId, serverHttpBaseUrl: profile.serverUrl }, {
+    prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({
+      token: account.credentials.token, sessionId: '', credentials: daemonCredentials, admittedAccountEncryptionMode: accountMode,
+      ...(accountMode === 'plain' ? { mode: 'plain', ctx: null } : { mode: 'e2ee', ctx: null }),
+    }, { serverId: profile.serverIdentityId, serverHttpBaseUrl: profile.serverUrl }, {
         spawnConnectedServicesList: (input, executionContext) => listSpawnConnectedServicesForActions({ ...input, signal: executionContext?.signal }),
       }),
     sessionSpawnNew: async ({ admittedInput, context: executionContext }) => {

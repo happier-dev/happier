@@ -116,7 +116,7 @@ const screenRead = (seq: number, label: string, reference?: { artifactId: string
 
 describe('transcript markers', () => {
   it('marks a change of screen above the prompt that asked from it, and never between two people', () => {
-    const teammate = { serverId: 'home', accountId: 'teammate' };
+    const teammate = { ...viewer, accountId: 'teammate' };
     const place = (messages: readonly Message[]) => {
       const { rows, getMessageById } = rowsFor(messages);
       return insertTranscriptMarkers({ items: rows, getMessageById, sessionId: 's1',
@@ -303,7 +303,7 @@ describe('transcript markers', () => {
       transcriptAnchors: { startSeqInclusive: 5_001 },
     });
     const messages = Array.from({ length: 5_002 }, (_, index) => index % 2 === 0
-      ? user(index + 1, { v: 1, ...viewer, profile: null })
+      ? user(index + 1, viewer)
       : agent(index + 1));
     const rows: TranscriptRowShellItem[] = messages.map((message) => ({
       kind: 'message', id: `msg:${message.id}`, messageId: message.id, seq: message.seq ?? null, createdAt: message.createdAt,
@@ -342,7 +342,7 @@ describe('transcript markers', () => {
       tool(3, 'Read'),
       agent(4),
       turnDiff(5, 'turn-1'),
-      user(6, { v: 1, ...viewer, profile: null }),
+      user(6, viewer),
       agent(7),
     ]);
     const turnEnds = projectTranscriptTurnEnds([
@@ -414,10 +414,10 @@ describe('transcript markers', () => {
   });
 
   it('keeps a collaborator prompt or a prompt of unknown authorship eligible for New', () => {
-    const otherActors = [undefined, { v: 1 as const, ...viewer, accountId: 'collaborator', profile: null },
-      { v: 1 as const, ...viewer, serverId: 'other-home', profile: null }];
+    const otherActors = [undefined, { ...viewer, accountId: 'collaborator' },
+      { ...viewer, serverId: 'other-home' }];
     for (const otherActor of otherActors) {
-      const { rows, getMessageById } = rowsFor([agent(5), user(6, { v: 1, ...viewer, profile: null }), user(7, otherActor), agent(8)]);
+      const { rows, getMessageById } = rowsFor([agent(5), user(6, viewer), user(7, otherActor), agent(8)]);
       const marked = insertTranscriptMarkers({
         items: rows, sessionId: 's1', getMessageById, viewerScope: viewer, newDividerAfterSeq: 5, turnEnds: [],
       });
@@ -426,7 +426,7 @@ describe('transcript markers', () => {
   });
 
   it('marks only rows inside the interval captured at the open as New, never a reply that arrived while reading', () => {
-    const { rows, getMessageById } = rowsFor([agent(5), user(6, { v: 1, ...viewer, profile: null }), agent(7), agent(8)]);
+    const { rows, getMessageById } = rowsFor([agent(5), user(6, viewer), agent(7), agent(8)]);
     const place = (newDividerThroughSeq: number | null) => shape(insertTranscriptMarkers({
       items: rows, sessionId: 's1', getMessageById, viewerScope: viewer, newDividerAfterSeq: 5, newDividerThroughSeq, turnEnds: [],
     }));

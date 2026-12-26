@@ -772,7 +772,7 @@ describe('ActionSettingsDetailView', () => {
         expect(screen.findByTestId('settings-actions:action:widgets.item.rename:machines:add')).toBeNull();
     });
 
-    it.each(['session.spawn_new', 'execution.run.start', 'subagents.delegate.start', 'session.message.send'])(
+    it.each(['session.spawn_new', 'execution.run.start', 'subagents.delegate.start', 'session.message.send'] as const)(
         'offers Machine approval preferences for projected Machine scope on %s', async (actionId) => {
             const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
             const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} />);

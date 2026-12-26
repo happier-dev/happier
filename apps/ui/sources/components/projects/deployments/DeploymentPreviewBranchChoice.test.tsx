@@ -110,7 +110,7 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
       parentBranchRef: { providerProjectId: 'project', branchId: 'old', displayName: 'Previous parent' },
       database: 'previous_database', role: 'previous_role',
     }] };
-  detail.content.previewTemplate = setup ? null : previous;
+  detail.content.previewTemplate = setup ? undefined : previous;
   const saved: Template[] = [];
   const controller = createDeploymentReadControllerV1({
     scope: { serverId, accountId: 'owner', projectSourceId: detail.environment.projectSourceId },

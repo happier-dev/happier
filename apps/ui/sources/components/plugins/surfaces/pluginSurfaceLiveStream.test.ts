@@ -110,8 +110,12 @@ describe('mounted live stream viewing', () => {
     it.each([
         ['another source occurrence', (settled: ApprovalRequest): ApprovalRequest => settled.execution?.ok ? { ...settled,
             execution: { ...settled.execution, result: { admitted: true, sourceId: source.sourceId, sourceOccurrenceId: 'screen-2' } } } : settled],
-        ['another invocation', (settled: ApprovalRequest): ApprovalRequest => settled.v === 2 ? { ...settled,
-            executionOriginV1: { ...settled.executionOriginV1, requestId: 'foreign-request' } } : settled],
+        ['another invocation', (settled: ApprovalRequest): ApprovalRequest => {
+            const foreign = structuredClone(settled);
+            if (foreign.v !== 2 || !foreign.executionOriginV1) throw new Error('Expected the viewing approval execution origin');
+            foreign.executionOriginV1.requestId = 'foreign-request';
+            return foreign;
+        }],
     ] as const)('refuses an approved record for %s', async (_case, alterSettled) => {
         const { viewing, requests } = owner('approve', undefined, alterSettled);
         expect(await viewing.watchLiveStream(request({ kind: 'host', sourceId: source.sourceId }))).toMatchObject({ code: 'unavailable' });

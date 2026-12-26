@@ -200,10 +200,10 @@ it.each([
     }
     const home = await harness.addHome({ name: 'Review Home', serverUrl: 'https://governance-review.test', accountId: 'reviewer' });
     harness.answer(home, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: readable ? [team] : [] } });
-    const request = { actionId: contextAction, actionArgs: { sessionId, primaryTeamId }, status: 'executed' as const,
+    const request = { actionArgs: { sessionId, primaryTeamId }, status: 'executed' as const,
         execution: 'receiptOnly' in testCase ? undefined : { ok: true as const, executedAtMs: 1,
             result: { changed: true, primaryTeamId, ...(grants === undefined ? {} : { teamGrants: grants }) } } };
-    const screen = await renderScreen(<ApprovalReviewFacts {...request} preview={null} serverId={home} testID="governance-review" />);
+    const screen = await renderScreen(<ApprovalReviewFacts {...request} actionId={contextAction} preview={null} serverId={home} testID="governance-review" />);
     try {
         const access = grants?.length ? `${team.name} — ${t('session.access.edit')}` : t('session.access.noDirectTeamGrants');
         const expected = 'omitAccess' in testCase ? summary : `${summary}\n${access}`;

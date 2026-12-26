@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { t } from '@/text';
 import { buildVoiceTranscriptHistorySessionMetadata } from '@/voice/persistence/voiceTranscriptHistorySession';
 
@@ -135,9 +134,11 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
     });
 
     it('says a stopped Session can only be read, to a person who can read but not write in it', () => {
-        const withAccess = (accessLevel: 'view' | 'edit'): ReturnType<typeof createSessionFixture> => ({ ...createSessionFixture({ active: false }), access: { v: 1 as const, level: accessLevel,
-            sources: [{ kind: 'direct' as const, shareId: 'share' }],
-            capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel, canApprovePermissions: false }] }) } });
+        const withAccess = (accessLevel: 'view' | 'edit'): ReturnType<typeof createSessionFixture> => createSessionFixture({
+            active: false,
+            accessLevel,
+            access: createSessionAccessFixture(accessLevel, { approveRuntimePermissions: false }),
+        });
         // A recipient holds no owner facts, so whether the Session can resume is unknown to them.
         const reader = resolveRuntime({ session: withAccess('view'), isResumable: null });
         expect(reader.inactiveUi.shouldShowInput).toBe(false);
