@@ -2524,7 +2524,7 @@ describe('captured Account Action response decoding', () => {
                 effects: { resolveTargetAvailability: async () => true,
                     readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
                     readLaunchProfile: async id => readWorkflowRunLaunchProfileV1(birth, id),
-                    readSetupConnectedServiceFacts: async () => ({ purposes: [{ purpose, service: ownCodex.service }] }) },
+                    readSetupConnectedServiceFacts: async () => ({ purposes: [{ purpose, service: ownCodex.service, target: null, teamResource: null }] }) },
             });
             expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, snapshot: { materializedLeaves: expect.arrayContaining([
                 expect.objectContaining({ blockId: variant === 'Review child with a chosen Preset' ? 'step-1-reviewer-1' : 'guest-work',

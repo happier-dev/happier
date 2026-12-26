@@ -43,8 +43,8 @@ function serveHome() {
 
 describe('an encrypted guest’s Review on somebody else’s computer, which holds only the key of its Discussion', () => {
   it.each([
-    ['saved without an author note', {}],
-    ['the guest’s App saved with a private author note', { provenance: 'note-sealed-for-guest', provenanceDataEncryptionKey: 'note-key-wrapped-for-guest' }],
+    ['saved without an author note', {}, undefined],
+    ['the guest’s App saved with a private author note', { provenance: 'note-sealed-for-guest', provenanceDataEncryptionKey: 'note-key-wrapped-for-guest' }, undefined],
     ['the guest’s Workflow received for its Review', {}, 'workflow'],
   ] as const)('writes the next round to a Discussion %s, and sends no note of its own', async (_name, authorNote, custody) => {
     const home = serveHome();

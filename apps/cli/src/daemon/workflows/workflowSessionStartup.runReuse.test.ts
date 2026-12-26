@@ -771,7 +771,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     try {
       const snapshot = await runWithServerHttpBaseUrl('https://workflow-home.example', () => resolveScopedWorkflowOriginSessionRoles({
         credentials, originSessionId: sessionId, serverId: 'server-1',
-        resolvedAgentBackendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        resolvedAgentBackendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
         permissionMode: 'read-only',
       }));
       expect(snapshot.sessionRoles.reviewer).toMatchObject({ instructions });
