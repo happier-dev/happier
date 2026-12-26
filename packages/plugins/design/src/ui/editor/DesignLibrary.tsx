@@ -4,6 +4,8 @@
  * (`DesignLibraryControls`); the editor only presents them.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { Button, Field, FlowSheet, ModalCardFooterActions, Row, Stack, TextField } from '@happier-dev/plugin-ui';
 
@@ -18,7 +20,7 @@ import type { DesignLayerInsertTarget } from './designLayerCommands.js';
 import type { DesignParameterValue } from './designBulkRows.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
-import type { DesignLibraryPlacement } from './designLibraryPlacements.js';
+import type { DesignLibraryPlacement, DesignLibrarySnapshot } from './designLibraryPlacements.js';
 import { refusalText } from '../designMessages.js';
 import { say, sayCount } from '../designText.js';
 
@@ -33,8 +35,15 @@ export type DesignLibrarySaveCatalog = Readonly<{
   forkSources: readonly (DesignLibraryDestination & { artifactId: string })[];
 }>;
 
+type DesignLibrarySaveSnapshot = Readonly<{
+  artifactId: string;
+  revision: ArtifactRevisionV1;
+  blocks: DesignLibrarySnapshot['blocks'];
+}>;
+
 export type DesignLibrarySaveRequest = Readonly<{
   destination: DesignLibraryDestination;
+  library?: DesignLibrarySaveSnapshot;
   forkFromId?: string;
   frameId: string;
   nodeId: string;
@@ -106,7 +115,7 @@ export type DesignLibraryControls = Readonly<{
     /** The writable and readable System choices, read together when the sheet opens. */
     catalog(signal: AbortSignal): Promise<DesignLibrarySaveCatalog>;
     /** A library's components, for publishing an update to one of them. */
-    blocks(artifactId: string): Promise<readonly LibraryBlock[]>;
+    blocks(artifactId: string, refresh?: boolean): Promise<DesignLibrarySaveSnapshot>;
     /** False means the shared folder picker was cancelled; keep this draft open. */
     onSave(request: DesignLibrarySaveRequest): Promise<void | false>;
   }>;
@@ -245,7 +254,7 @@ export function DesignSaveToLibrary({
   const destinations = catalog?.destinations;
   // A placed copy goes back to its own component; any other layer starts as a new one.
   const placedFrom = useMemo(() => readDesignBlockProvenance(work.frames[source.frameId]?.layerTree.nodes[source.nodeId]), [work, source]);
-  const [components, setComponents] = useState<readonly LibraryBlock[]>([]);
+  const [snapshot, setSnapshot] = useState<DesignLibrarySaveSnapshot>();
   const [componentId, setComponentId] = useState('');
   const [failed, setFailed] = useState<string>();
   const [destination, setDestination] = useState<DesignLibraryDestination>();
@@ -279,19 +288,23 @@ export function DesignSaveToLibrary({
     setCategory(block?.category ?? '');
   }, [source.name]);
   useEffect(() => {
-    setComponents([]);
+    setSnapshot(undefined);
     setComponentId('');
     if (!open || !libraryId) return;
     let current = true;
-    // Without the list the layer can still be saved as a new component.
-    void save.blocks(libraryId).then(blocks => {
+    void save.blocks(libraryId).then(result => {
       if (!current) return;
-      setComponents(blocks);
-      const own = blocks.find(block => libraryId === placedFrom?.systemId && block.id === placedFrom.blockId);
+      setSnapshot(result);
+      const own = result.blocks.find(block => libraryId === placedFrom?.systemId && block.id === placedFrom.blockId);
       if (own) pickComponent(own);
-    }, () => undefined);
+    }, async (error: unknown) => {
+      const message = await refusalText(error, say('plugins.design.ui.theLibraryCouldNotBe', 'The library could not be opened.'));
+      if (current) setFailed(message);
+    });
     return () => { current = false; };
-  }, [open, save, libraryId, placedFrom, pickComponent]);
+  }, [open, save, libraryId, placedFrom, pickComponent, catalogAttempt]);
+  const library = snapshot?.artifactId === libraryId ? snapshot : undefined;
+  const components = library?.blocks ?? [];
   const updating = components.find(block => block.id === componentId);
   const parameters = useMemo(
     () => boundParameters(work, source),
@@ -302,7 +315,7 @@ export function DesignSaveToLibrary({
   const name = title.trim();
   const newName = libraryName.trim();
   const target = mode === 'existing' ? destination : newName ? { title: newName } : undefined;
-  const canSave = open && !!target && !!name && !saving && (mode !== 'fork' || !!forkFromId);
+  const canSave = open && !!target && !!name && !saving && (!libraryId || !!library) && (mode !== 'fork' || !!forkFromId);
   const submit = () => {
     if (!target || !canSave) return;
     setSaving(true);
@@ -310,6 +323,7 @@ export function DesignSaveToLibrary({
     save
       .onSave({
         destination: target,
+        ...(library ? { library } : {}),
         ...(mode === 'fork' ? { forkFromId } : {}),
         ...(updating ? { blockId: updating.id } : {}),
         frameId: source.frameId,
@@ -325,8 +339,16 @@ export function DesignSaveToLibrary({
         else onClose();
       }, async (error: unknown) => {
         const message = await refusalText(error, say('plugins.design.ui.theBlockCouldNotBe', 'The block could not be saved.'));
-        setSaving(false);
         setFailed(message);
+        if (libraryId && isPluginError(error) && error.code === 'version_mismatch') {
+          setSnapshot(undefined);
+          const fresh = await save.blocks(libraryId, true).catch(() => undefined);
+          if (fresh) {
+            setSnapshot(fresh);
+            if (!fresh.blocks.some(block => block.id === componentId)) setComponentId('');
+          }
+        }
+        setSaving(false);
       });
   };
   const reach = target && updating
@@ -411,7 +433,7 @@ export function DesignSaveToLibrary({
                 )}
               </DesignMenu>
             ) : null}
-            {catalog === null && failed ? <Button title={say('plugins.design.ui.retry', 'Retry')} variant="secondary" onPress={() => setCatalogAttempt(attempt => attempt + 1)} /> : null}
+            {failed && (catalog === null || (libraryId && !library)) ? <Button title={say('plugins.design.ui.retry', 'Retry')} variant="secondary" onPress={() => setCatalogAttempt(attempt => attempt + 1)} /> : null}
             {catalog ? (
               <Row gap="small" wrap>
                 {mode !== 'existing' ? (

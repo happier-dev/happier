@@ -1526,7 +1526,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
    * Read each placed System through the Library Action and refresh it when the host signals a revision change.
    * Keep the observation scoped to the current Work's placements.
    */
-  type OpenedLibrary = DesignLibrarySnapshot & DesignLibraryContents;
+  type OpenedLibrary = DesignLibrarySnapshot & DesignLibraryContents & { revision: ArtifactRevisionV1 };
   const libraries = new Map<string, OpenedLibrary>();
   const libraryReads = new Map<string, Promise<OpenedLibrary>>();
   const libraryWatches = new Map<string, AbortController>();
@@ -1708,6 +1708,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return {
       blocks,
       bodyVersion: revision.bodyVersion,
+      revision,
       readPreviews(height) {
         const previous = previews.get(height);
         if (previous) return previous;
@@ -1874,16 +1875,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   /** Save to library reads the saved Work, so it runs after this Work's pending writes. */
   async function saveToLibrary(request: DesignLibrarySaveRequest) {
     await pending;
-    const { artifactId, title: libraryTitle } = request.destination;
-    const systemRef = artifactId ? { serverId: input.serverId, artifactId } : undefined;
-    const listed = systemRef ? await input.executeAction(DESIGN_BLOCK_ACTION_IDS.list,
-      { ref: systemRef, includeLayerTrees: false }, options) : undefined;
-    const blocks = systemRef ? readLibrarySnapshot(listed).blocks : [];
-    const { blockId } = request;
-    const destination: Record<string, JsonValue> = systemRef ? {
-      ref: systemRef, expectedRevision: readRevision(listed),
+    const { library, blockId } = request;
+    const artifactId = library?.artifactId;
+    const destination: Record<string, JsonValue> = library ? {
+      ref: { serverId: input.serverId, artifactId: library.artifactId }, expectedRevision: library.revision,
     } : { createSystem: {
-      title: libraryTitle,
+      title: request.destination.title,
       ...(request.forkFromId ? { forkFrom: { serverId: input.serverId, artifactId: request.forkFromId } } : {}),
     } };
 
@@ -1900,6 +1897,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const libraryId = artifactId ?? (typeof result.artifactId === 'string' ? result.artifactId : undefined);
       const block = readLibraryBlock(result.block);
       if (libraryId && block && !request.forkFromId) {
+        const blocks = library?.blocks ?? [];
         const snapshot = openLibrary(libraryId,
           blockId ? blocks.map(entry => entry.id === blockId ? block : entry) : [...blocks, block], readRevision(result));
         libraryReads.set(libraryId, Promise.resolve(snapshot));
@@ -1958,7 +1956,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       return { destinations, forkSources: catalog.map(row => row.destination) };
     },
-    blocks: async (artifactId: string) => (await readLibrary(artifactId)).blocks,
+    async blocks(artifactId: string, refresh?: boolean) {
+      if (refresh) libraryReads.delete(artifactId);
+      const { blocks, revision } = await readLibrary(artifactId);
+      return { artifactId, blocks, revision };
+    },
     onSave: saveToLibrary,
   };
 

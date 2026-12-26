@@ -505,6 +505,74 @@ describe('Studio component library', () => {
     expect(host.querySelector('button[aria-label$="from your libraries"]')).toBeNull();
   });
 
+  it.each(['changed', 'deleted'] as const)('keeps a publish draft when a collaborator %s the component after the sheet opens', async (change) => {
+    const source = createPricingWork();
+    const nodeId = layerIdByName(source, frameId, 'Hero');
+    const work = placed(source, nodeId, 3);
+    const layerTree = importDesignHtml('<p>Original component</p>');
+    let body = JSON.stringify({ v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '',
+      tokenModes: [], provenance: [], specimens: [], assets: [],
+      blocks: [{ id: 'cta', title: 'Original component', revision: 3, layerTree }] });
+    let head = { headerVersion: 1, bodyVersion: 3 };
+    const header = { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Acme' };
+    const actor = (accountId: string) => ({
+      signal: new AbortController().signal, accountScope: { serverId: 'home', accountId },
+      services: { actions: { async execute(id: string, value: unknown) {
+        if (id === 'artifact.get') {
+          const { artifactId } = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
+          return { artifact: { artifactId, ownerAccountId: 'designer', access: 'owner', publicAudience: 'none',
+            seq: 1, createdAt: 1, updatedAt: 1, ...(artifactId === 'acme'
+              ? { revision: head, header, body }
+              : { revision: { headerVersion: 1, bodyVersion: 1 },
+                header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Pricing' }, body: JSON.stringify(work) }) } };
+        }
+        if (id !== 'artifact.update') throw new Error(id);
+        const update = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
+        expect(update.artifactId).toBe('acme');
+        expect(update.expectedRevision).toEqual(head);
+        if (!('body' in update) || typeof update.body !== 'string') throw new Error('Expected inline System');
+        body = update.body;
+        head = { ...head, bodyVersion: head.bodyVersion + 1 };
+        return { artifactId: 'acme', revision: head };
+      } } },
+    }) as unknown as PluginAccountActionContext;
+    const designer = actor('designer');
+    const collaborator = actor('collaborator');
+    const { host } = await mount(work, async (id, value) => {
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [{ artifactId: 'acme', access: 'owner', header }], nextCursor: null };
+      const action = designBlockActions[id as keyof typeof designBlockActions];
+      if (!action) throw new Error(id);
+      return action.run(value as never, designer);
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
+    await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
+    const sheet = host.querySelector(librarySheet)!;
+    expect(sheet.querySelector<HTMLSelectElement>('select[aria-label="Component"]')?.value).toBe('cta');
+    await act(async () => {
+      if (change === 'deleted') await designBlockActions[DESIGN_BLOCK_ACTION_IDS.delete].run({
+        ref: home('acme'), expectedRevision: head, blockId: 'cta',
+      }, collaborator);
+      else await designBlockActions[DESIGN_BLOCK_ACTION_IDS.put].run({
+        ref: home('acme'), expectedRevision: head, blockId: 'cta', title: 'Collaborator component', layerTree,
+      }, collaborator);
+    });
+    const theirSave = body;
+    await act(async () => button(sheet, 'Publish update')!.click());
+    expect(body).toBe(theirSave);
+    expect(host.querySelector(librarySheet)).toBe(sheet);
+    expect(sheet.querySelector<HTMLInputElement>('input[aria-label="Name"]')?.value).toBe('Original component');
+    if (change === 'deleted') {
+      expect(button(sheet, 'Publish update')).toBeUndefined();
+      expect(button(sheet, 'Save to library')?.disabled).toBe(false);
+      await act(async () => button(sheet, 'Save to library')!.click());
+      expect(JSON.parse(body).blocks).toMatchObject([{ title: 'Original component' }]);
+      expect(JSON.parse(body).blocks[0].id).not.toBe('cta');
+    } else {
+      expect(sheet.querySelector('select[aria-label="Component"]')?.textContent).toContain('Collaborator component');
+    }
+  });
+
   it('opens the attached library before paging through other Systems on demand', async () => {
     const revision = { headerVersion: 1, bodyVersion: 1 };
     const attached = { artifactId: 'acme', header: { title: 'Acme', kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 } };
