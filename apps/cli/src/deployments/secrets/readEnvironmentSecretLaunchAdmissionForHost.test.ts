@@ -226,6 +226,7 @@ describe('installed Environment secret launch reader', () => {
             custodianAccountId: 'owner', accountEncryptionMode: 'plain', requestId: 'template-request',
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
             deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1('deployments.templates.instantiate', parentInput),
+            deploymentChildRoot: true,
         } });
         const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: root, serverId: 'home',
             serverIdentityId: 'home', serverHttpBaseUrl: request.serverHttpBaseUrl, target,
@@ -400,12 +401,11 @@ describe('installed Environment secret launch reader', () => {
         await expect(readEnvironmentSecretLaunchAdmissionForHost(request)).rejects.toMatchObject({ code: 'action_home_signed_out' });
         expect(boundary.mock.calls.at(-1)?.[0].headers?.Authorization).toBe(`Bearer ${token}`);
         expect(boundary.mock.calls.at(-1)?.[0].headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]).toBeUndefined();
-        for (const status of [401, 403]) {
-            boundary.mockResolvedValue({ status, data: { ok: false, error: 'secret_missing' } });
-            await expect(readEnvironmentSecretLaunchAdmissionForHost({ ...request,
-                context: { ...request.context, externalActionExecutionAuthorization: authorization } }))
-                .rejects.toMatchObject({ code: 'secret_missing' });
-        }
+        boundary.mockResolvedValue({ status: 404,
+            data: EnvironmentSecretLaunchAdmissionResultV1Schema.parse({ ok: false, error: 'secret_missing' }) });
+        await expect(readEnvironmentSecretLaunchAdmissionForHost({ ...request,
+            context: { ...request.context, externalActionExecutionAuthorization: authorization } }))
+            .rejects.toMatchObject({ code: 'secret_missing' });
     });
 
     it('signs the exact Domain capture and requested role through the incumbent installed transport', async () => {

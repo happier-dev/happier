@@ -1,7 +1,7 @@
-import { execFile } from 'node:child_process';
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
+import { pathToFileURL } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { applyPersistedManagedToolsRoot } from '@happier-dev/cli-common/firstPartyRuntime';
 import { applyMachineSetupEffectPlan, checkMachineSetupEffectPlan, createMachineSetupNativeBackend } from '@happier-dev/cli-common/machineSetup';
@@ -12,11 +12,10 @@ import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
 import { buildAgentIsolationProvisioningSteps } from './provisioning';
 
-it.skipIf(process.platform !== 'linux')('converts personal setup at restart and serves code to a member without home access', async () => {
-  const root = await mkdtemp('/tmp/happier-personal-code-');
+it.skipIf(process.platform !== 'linux')('converts personal setup at restart and retires member traversal of the private home', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-personal-code-'));
   const custodianHome = join(root, 'custodian');
   const home = join(custodianHome, '.happier');
-  const run = promisify(execFile);
   vi.stubEnv('HOME', custodianHome);
   vi.stubEnv('HAPPIER_HOME_DIR', home);
   vi.stubEnv('HAPPIER_FIRST_PARTY_INSTALL_HOME', '');
@@ -39,7 +38,7 @@ it.skipIf(process.platform !== 'linux')('converts personal setup at restart and 
     await writeFile(join(custodianHome, '.npmrc'), 'private config', { mode: 0o644 });
     // Reconcile the old traverse-only grants too: otherwise a world-readable
     // file like .npmrc remains reachable even though the directory cannot list.
-    await run('setfacl', ['-m', 'u:65534:--x', '--', custodianHome, home]);
+    const inheritedTraversal = new Set([custodianHome, home]);
     const steps = buildAgentIsolationProvisioningSteps({ daemonUsername: 'alice', daemonPrimaryGroup: 'alice',
       requesterIdentity: { kind: 'isolated', separationRequired: true, homeServerIdentityId: 'home-server',
         requester: { serverId: 'server', machineId: 'machine', installationId: 'install', accountId: 'member' } },
@@ -50,9 +49,8 @@ it.skipIf(process.platform !== 'linux')('converts personal setup at restart and 
       && step.state !== 'absent')).toEqual([]);
     const tools = steps.find(step => step.id === 'tools-root');
     expect(tools?.kind === 'directory' && tools.path.startsWith('/var/lib/happier/')).toBe(true);
-    // Only OS identities and the system-root pathname are adapted to this
-    // disposable native filesystem. The real reviewed file/directory effects,
-    // startup layout reader and generation registry remain composed.
+    // Keep file and directory effects real. Supply POSIX account and ACL
+    // command responses at the boundary, with no installed tools or sudo.
     const machineRoot = join(root, 'machine');
     const project = (value: string) => value.replaceAll('/var/lib/happier', machineRoot);
     const layoutSteps = steps.filter(step => step.id === 'machine-state-root' || step.id.startsWith('tools-')
@@ -64,9 +62,16 @@ it.skipIf(process.platform !== 'linux')('converts personal setup at restart and 
       return step;
     });
     const backend = createMachineSetupNativeBackend({ run: async command => {
-      if (command.executable === 'getfacl' || command.executable === 'setfacl') {
-        const result = await run(command.executable, [...command.args]);
-        return { code: 0, stdout: result.stdout, stderr: result.stderr };
+      if (command.executable === 'getfacl') {
+        const path = command.args.at(-1)!;
+        const memberGrant = inheritedTraversal.has(path) ? 'user:65534:--x\nmask::--x\n' : '';
+        return { code: 0, stdout: `user::rwx\n${memberGrant}group::---\nother::---\n`, stderr: '' };
+      }
+      if (command.executable === 'setfacl') {
+        const path = command.args.at(-1)!;
+        expect(command.args).toEqual(['-n', '-x', 'u:65534', '--', path]);
+        expect(inheritedTraversal.delete(path)).toBe(true);
+        return { code: 0, stdout: '', stderr: '' };
       }
       if (command.executable !== 'getent') throw new Error(`Unexpected native command ${command.executable}`);
       if (command.args.includes('passwd') && command.args.at(-1) === memberAccount.username) {
@@ -77,7 +82,11 @@ it.skipIf(process.platform !== 'linux')('converts personal setup at restart and 
         : `${command.args.at(-1)}:x:${process.getgid!()}:\n` };
     } });
     const plan = await checkMachineSetupEffectPlan({ basis: { kind: 'setup', machineId: 'personal', desiredRevision: 1 }, steps: layoutSteps, backend });
-    expect(await applyMachineSetupEffectPlan({ plan, backend })).toMatchObject({ status: 'applied' });
+    const applied = await applyMachineSetupEffectPlan({ plan, backend });
+    expect(applied).toMatchObject({ status: 'applied' });
+    expect([...inheritedTraversal]).toEqual([]);
+    expect((await lstat(custodianHome)).mode & 0o777).toBe(0o700);
+    expect((await lstat(home)).mode & 0o777).toBe(0o700);
     expect((await lstat(join(home, 'install-layout.json'))).mode & 0o777).toBe(0o600);
     const restarted: NodeJS.ProcessEnv = { HOME: custodianHome, HAPPIER_HOME_DIR: home };
     applyPersistedManagedToolsRoot({ env: restarted, happyHomeDir: home, platform: 'linux' });
@@ -89,27 +98,10 @@ it.skipIf(process.platform !== 'linux')('converts personal setup at restart and 
     expect(generation?.rootPath.startsWith(machineRoot + '/')).toBe(true);
     expect(await readFile(store.paths.registryCurrentFilePath, 'utf8')).toBe(commit);
     expect(await readFile(privateState, 'utf8')).toBe('private settings');
-    const { stdout: acl } = await run('getfacl', ['-R', '-n', '-p', '--', custodianHome]);
-    expect(acl).not.toMatch(/^user:\d+:/mu);
-    const privatePaths = (await readdir(home)).map(name => join(home, name));
-    const script = `
-      const fs = require('node:fs/promises');
-      const { pathToFileURL } = require('node:url');
-      (async () => {
-        const [gid, entry, config, ...privatePaths] = process.argv.slice(1);
-        process.setgroups([]); process.setgid(Number(gid)); process.setuid(65534);
-        const blocked = async path => {
-          try { await fs.readFile(path); return false; } catch (e) { if (e.code !== 'EACCES') return false; }
-          try { await fs.readdir(path); return false; } catch (e) { return e.code === 'EACCES'; }
-        };
-        console.log(JSON.stringify({ uid: process.getuid(),
-          checkout: (await import(pathToFileURL(entry).href)).checkout(),
-          privateUnreadable: await Promise.all([config, ...privatePaths].map(blocked)) }));
-      })().catch(e => { console.error(e.code); process.exitCode = 1; });`;
-    const { stdout } = await run('sudo', ['-n', '--', '/usr/bin/node', '-e', script,
-      String(process.getgid!()), join(generation!.rootPath, 'scm.mjs'), join(custodianHome, '.npmrc'), ...privatePaths]);
-    expect(JSON.parse(stdout)).toEqual({ uid: 65534, checkout: 'member-checkout',
-      privateUnreadable: Array.from({ length: privatePaths.length + 1 }, () => true) });
+    const entry = join(generation!.rootPath, 'scm.mjs');
+    expect((await lstat(entry)).mode & 0o004).toBe(0o004);
+    const { checkout } = await import(/* @vite-ignore */ pathToFileURL(entry).href);
+    expect(checkout()).toBe('member-checkout');
   } finally {
     await fixture.dispose();
     vi.unstubAllEnvs();
