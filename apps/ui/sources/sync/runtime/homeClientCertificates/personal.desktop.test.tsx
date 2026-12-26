@@ -275,7 +275,7 @@ describe('a person’s own certificate in the desktop App', () => {
         const unsubscribe = subscribeHomeClientCertificateEndpointRecovery(recovered);
         try {
             await selection.choose(async attempt => await commitVerifiedHomeClientCertificate(home, attempt));
-            expect(recovered).toHaveBeenCalledWith(running.endpoint.leaseId, 'recover');
+            expect(recovered).toHaveBeenCalledWith({ kind: 'binding_committed', origin: new URL(home).origin });
             expect(() => running.endpoint.requestUrl(home)).toThrow('client_certificate_unavailable');
         } finally {
             unsubscribe();

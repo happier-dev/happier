@@ -16,6 +16,7 @@ const device = vi.hoisted(() => ({
     async prepareBinding(origin: string, attempt: string | null) {
         if (!origin.includes('gateway')) return { status: 'unbound' };
         if (attempt) return { status: 'ready', bindingId: 'renewed' };
+        if (!device.bindingId) return { status: 'unbound' };
         return device.expired ? { status: 'failed', code: 'client_certificate_expired' } : { status: 'ready', bindingId: device.bindingId };
     },
     async startEndpoint(_origin: string, bindingId: string) {
@@ -25,6 +26,11 @@ const device = vi.hoisted(() => ({
     },
     async stopEndpoint(handle: string) { device.lanes.delete(handle); },
     async isEndpointListening(_origin: string, bindingId: string) { return [...device.lanes.values()].includes(bindingId); },
+    async removeBinding() {
+        const previousBindingId = device.bindingId;
+        device.bindingId = null;
+        return { status: 'removed', previousBindingId };
+    },
     async commitTrial() {
         const previousBindingId = device.bindingId;
         device.bindingId = 'renewed';
@@ -39,11 +45,13 @@ let cleanup = async () => {};
 afterEach(async () => { await cleanup(); });
 
 it.each([
-    { name: 'while both are connected', expired: false },
-    { name: 'after a start with the expired one, when neither could connect', expired: true },
-])('opens every Home behind one address with the replaced certificate, $name', async ({ expired }) => {
+    { name: 'first added', bindingId: null, expired: false, removed: false },
+    { name: 'replaced', bindingId: 'approved', expired: false, removed: false },
+    { name: 'expired then replaced', bindingId: 'approved', expired: true, removed: false },
+    { name: 'removed', bindingId: 'approved', expired: false, removed: true },
+])('reopens both HTTPS Homes behind one gateway when a certificate is $name', async ({ bindingId, expired, removed }) => {
     process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = '1';
-    Object.assign(device, { bindingId: 'approved', expired });
+    Object.assign(device, { bindingId, expired });
     device.lanes.clear();
     const network = await installSessionOpsNetworkBoundary();
     const focused = await network.addHome('https://focused.example.test', 'account-focused');
@@ -69,14 +77,27 @@ it.each([
         groups: [{ id: 'main', name: 'Main', serverIds: [focused.id, first.id, second.id, other.id], presentation: 'grouped' }],
         activeTargetKind: 'group', activeTargetId: 'main',
     }));
-    /** Certificate each Home was last reached with, by its address. */
-    const reachedWith = new Map<string, string | null>();
+    const requests: { address: string; path: string; certificate: string | null }[] = [];
+    const certificateFor = (headers?: HeadersInit) => {
+        const lane = new Headers(headers).get(ADMISSION);
+        return lane ? device.lanes.get(lane) ?? null : null;
+    };
+    const sockets: { address: string; certificate: string | null; disconnect: ReturnType<typeof vi.fn> }[] = [];
+    network.setSocketConfigurator(({ serverUrl, options, socket }) => {
+        // Socket.IO receives the gateway root and the Home prefix in the Engine.IO path.
+        const { path, extraHeaders } = options as typeof options & { path?: string; extraHeaders?: Record<string, string> };
+        const prefix = path?.match(/^\/[ab](?=\/)/)?.[0] ?? '';
+        sockets.push({ address: serverUrl + prefix, certificate: certificateFor(extraHeaders), disconnect: socket.disconnect });
+    });
     network.setHttpResponder(async (input, init) => {
         const url = new URL(String(input));
-        const lane = new Headers(init?.headers).get(ADMISSION);
-        const certificate = lane ? device.lanes.get(lane) ?? null : null;
-        if (url.origin === GATEWAY && !certificate) return new Response('No required SSL certificate was sent', { status: 400 });
+        const certificate = certificateFor(init?.headers);
         const path = url.pathname.replace(/^\/[ab](?=\/)/, '');
+        const address = url.origin + url.pathname.slice(0, url.pathname.length - path.length);
+        requests.push({ address, path, certificate });
+        if (url.origin === GATEWAY && device.expired && !certificate) {
+            return new Response('No required SSL certificate was sent', { status: 400 });
+        }
         if (path.startsWith('/v1/features')) {
             const serverIdentityId = url.origin === GATEWAY ? `srv_${url.pathname[1]}` : undefined;
             return Response.json(createRootLayoutFeaturesResponse(serverIdentityId ? { capabilities: { serverIdentity: { serverIdentityId } } } : {}));
@@ -84,10 +105,7 @@ it.each([
         if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
         if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-        if (path === '/v1/machines') {
-            reachedWith.set(url.href.slice(0, url.href.indexOf('/v1/machines')), certificate);
-            return Response.json([]);
-        }
+        if (path === '/v1/machines') return Response.json([]);
         if (path === '/v2/sessions' || path === '/v2/sessions/active') {
             return Response.json({ sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
         }
@@ -106,26 +124,55 @@ it.each([
     };
     const online = (home: { id: string }) => cache.isConcurrentSessionListQueryHomeOnline(home.id);
 
+    const routes = ['/v1/auth/ping', '/v2/sessions/active', '/v2/sessions', '/v1/machines'];
+    function expectConversation(address: string, certificate: string | null, reads: typeof requests, dials: typeof sockets) {
+        const homeReads = reads.filter(read => read.address === address);
+        for (const path of routes) {
+            expect(homeReads.filter(read => read.path === path).map(read => read.certificate), path)
+                .toEqual(expect.arrayContaining([certificate]));
+        }
+        expect(homeReads.map(read => read.certificate)).toEqual(homeReads.map(() => certificate));
+        expect(dials.filter(dial => dial.address === address).map(dial => dial.certificate)).toEqual([certificate]);
+    }
+
     cache.startConcurrentSessionCacheSync();
-    await vi.waitFor(() => expect(reachedWith.get(other.serverUrl)).toBeNull(), { timeout: 5_000 });
+    await vi.waitFor(() => expectConversation(other.serverUrl, null, requests, sockets), { timeout: 5_000 });
     if (expired) {
         await vi.waitFor(() => expect([first, second].map(home => cache.getConcurrentSessionListQueryHomeAvailability(home.id)))
             .toEqual(['offline', 'offline']), { timeout: 5_000 });
     } else {
-        await vi.waitFor(() => expect([first, second].map(home => reachedWith.get(home.address)))
-            .toEqual(['approved', 'approved']), { timeout: 5_000 });
+        await vi.waitFor(() => {
+            for (const { address } of [first, second]) expectConversation(address, bindingId, requests, sockets);
+        }, { timeout: 5_000 });
     }
-    reachedWith.clear();
-    const otherDials = () => network.socketDials.mock.calls.filter(([url]) => url.startsWith(other.serverUrl)).length;
-    const dialedBefore = otherDials();
-
-    const { replaceSavedHomeCertificate } = await import('@/sync/ops/home/replaceSavedHomeCertificate');
+    const originalSockets = sockets.slice();
+    const unrelated = originalSockets.find(socket => socket.address === other.serverUrl);
+    const { replaceSavedHomeCertificate, removeSavedHomeCertificate } = await import('@/sync/ops/home/replaceSavedHomeCertificate');
     const { createHomeCertificateAttempt } = await import('@/sync/runtime/homeClientCertificates/selection');
-    await expect(replaceSavedHomeCertificate(first.address, createHomeCertificateAttempt(GATEWAY, 'attempt'))).resolves.toBeNull();
+    // Count only requests after the verified trial is committed, excluding the trial probes.
+    const committedRequests = () => requests.filter((_, index) => index >= committedAt);
+    let committedAt = requests.length;
+    const commit = device.commitTrial;
+    device.commitTrial = async () => {
+        const result = await commit();
+        committedAt = requests.length;
+        return result;
+    };
+    try {
+        await expect(removed
+            ? removeSavedHomeCertificate(first.address)
+            : replaceSavedHomeCertificate(first.address, createHomeCertificateAttempt(GATEWAY, 'attempt'))).resolves.toBeNull();
 
-    await vi.waitFor(() => expect([first, second].map(home => reachedWith.get(home.address)))
-        .toEqual(['renewed', 'renewed']), { timeout: 5_000 });
-    expect([first, second, other].map(online)).toEqual([true, true, true]);
-    expect(otherDials()).toBe(dialedBefore);
-    expect(reachedWith.has(other.serverUrl)).toBe(false);
+        await vi.waitFor(() => {
+            for (const { address } of [first, second]) {
+                expectConversation(address, removed ? null : 'renewed', committedRequests(), sockets.slice(originalSockets.length));
+            }
+        }, { timeout: 5_000 });
+        expect([first, second, other].map(online)).toEqual([true, true, true]);
+        expect(unrelated?.disconnect).toHaveBeenCalledTimes(0);
+        expect(sockets.filter(socket => socket.address === other.serverUrl)).toHaveLength(1);
+        expect(committedRequests().filter(read => read.address === other.serverUrl)).toHaveLength(0);
+    } finally {
+        device.commitTrial = commit;
+    }
 });

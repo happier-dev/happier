@@ -39,18 +39,20 @@ export function resolveHomeClientCertificateControlNative() {
     return supportsHomeClientCertificateTransport ? native : null;
 }
 
-type EndpointChange = 'recover' | 'removed';
-const recoveryListeners = new Set<(leaseId: string, change: EndpointChange) => void>();
+type CertificateConnectionChange =
+    | Readonly<{ kind: 'endpoint_lost'; leaseId: string }>
+    | Readonly<{ kind: 'binding_committed' | 'binding_removed'; origin: string }>;
+const recoveryListeners = new Set<(change: CertificateConnectionChange) => void>();
 let nativeClosureSubscription: Readonly<{ remove(): void }> | undefined;
 
 async function recoverClosedCertificateEndpoint(leaseId: string): Promise<void> {
     if (await supervisor?.retireClosed(leaseId)) {
-        for (const listener of recoveryListeners) listener(leaseId, 'recover');
+        for (const listener of recoveryListeners) listener({ kind: 'endpoint_lost', leaseId });
     }
 }
 
 export function subscribeHomeClientCertificateEndpointRecovery(
-    listener: (leaseId: string, change: EndpointChange) => void,
+    listener: (change: CertificateConnectionChange) => void,
 ): () => void {
     recoveryListeners.add(listener);
     if (!nativeClosureSubscription && supervisor) {
@@ -82,17 +84,18 @@ export const homeClientCertificateEndpointActivity: NativeLoopbackTunnelRuntimeA
         if (!supervisor) return;
         const failedHandles = await supervisor.markForeground();
         for (const handle of failedHandles) {
-            for (const listener of recoveryListeners) listener(handle, 'recover');
+            for (const listener of recoveryListeners) listener({ kind: 'endpoint_lost', leaseId: handle });
         }
     },
 };
 
-async function retireChangedBinding(origin: string, bindingId: string | null, change: EndpointChange): Promise<void> {
-    if (!supervisor || !bindingId) return;
-    const leaseId = await supervisor.retire({ origin, bindingId });
-    if (leaseId) {
-        for (const listener of recoveryListeners) listener(leaseId, change);
-    }
+async function publishChangedBinding(
+    origin: string,
+    previousBindingId: string | null,
+    kind: 'binding_committed' | 'binding_removed',
+): Promise<void> {
+    if (previousBindingId) await supervisor?.retire({ origin, bindingId: previousBindingId });
+    for (const listener of recoveryListeners) listener({ kind, origin });
 }
 
 function awaitCertificatePreparation<T>(
@@ -216,7 +219,7 @@ export async function commitVerifiedHomeClientCertificate(
     if (isManagedHomeClientCertificateLocked(address)) return { code: 'client_certificate_locked' };
     const result = await native.commitTrial(origin, attemptId);
     if (result.status === 'failed') return { code: result.code };
-    await retireChangedBinding(origin, result.previousBindingId, 'recover');
+    await publishChangedBinding(origin, result.previousBindingId, 'binding_committed');
     if (result.cleanupFailed) log.log('[homeClientCertificate] Could not remove retired certificate material');
     return null;
 }
@@ -226,7 +229,7 @@ export async function removeHomeClientCertificate(address: string): Promise<Home
     if (!origin || !native) return { code: 'client_certificate_unavailable' };
     const result = await native.removeBinding(origin);
     if (result.status === 'failed') return { code: result.code };
-    await retireChangedBinding(origin, result.previousBindingId, 'removed');
+    if (result.previousBindingId) await publishChangedBinding(origin, result.previousBindingId, 'binding_removed');
     if (result.cleanupFailed) log.log('[homeClientCertificate] Could not remove retired certificate material');
     return null;
 }

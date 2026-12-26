@@ -42,6 +42,7 @@ import {
 import type { ServerSelectionSettingsLike } from '@/sync/domains/server/selection/serverSelectionTypes';
 import {
     areServerProfileIdentifiersEquivalent,
+    getServerProfileById,
     listServerProfiles,
     resolveServerProfileScopeId,
     resolveServerProfileScopeIdForIdentifier,
@@ -65,7 +66,8 @@ import {
 import { storage } from '@/sync/domains/state/storageStore';
 import { resolveWarmCacheAccountScope } from '@/sync/domains/state/warmCachePersistence';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
-import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
+import { canonicalizeServerUrl, resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { invalidateCachedTransferRoutesForServer } from '@/sync/domains/transfers/runtime/transferRouteCache';
 import type { ConcurrentSessionListCacheEntry } from '@/sync/domains/session/listing/concurrentSessionListCache';
 import { classifySessionListFailure } from '@/sync/domains/session/listing/sessionListFailure';
@@ -2007,127 +2009,135 @@ async function reconcileConcurrentServers(requestRevision: number): Promise<void
     // Each target has independent credential, carrier, reachability, socket and
     // feature owners. Starting them serially lets one slow/offline Home delay
     // every later Home, so reconcile the target-local lifecycles concurrently.
-    await Promise.allSettled(targets.map(async (target) => {
-        const credentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.id });
-        if (!started || requestRevision !== reconcileRequestRevision) {
-            return;
-        }
-        if (!credentials) {
-            retireReplacedSessionListAccount(target.id, null);
-            if (!target.observationOnly) {
-                updateConcurrentMachineListCache({ serverId: target.id, machines: null, status: 'signedOut' });
-            }
-            return;
-        }
+    await Promise.allSettled(targets.map(target => reconcileConcurrentHome(target, requestRevision)));
+}
 
-        retireReplacedSessionListAccount(target.id, readCredentialAccountId(credentials));
-        const existing = getManagedServer(target.id);
-        if (
-            existing
-            && existing.serverUrl === target.serverUrl
-            && areAuthCredentialsEquivalent(existing.credentials, credentials)
-            && existing.irohConfigKey === (target.irohConfigKey ?? null)
-            && existing.irohLease !== null
-        ) {
-            const snapshotDemanded = target.observationOnly !== true;
-            if (existing.snapshotDemanded !== snapshotDemanded) {
-                existing.snapshotDemanded = snapshotDemanded;
-                if (snapshotDemanded) {
-                    publishConcurrentSessionListObservation({ entry: existing, phase: 'loading' });
-                    queueRefresh(existing);
-                } else {
-                    existing.refreshQueued = null;
-                    existing.refreshAbortController?.abort('secondary-inventory-demand-retired');
-                    if (existing.refreshTimer) clearTimeout(existing.refreshTimer);
-                    existing.refreshTimer = null;
-                    existing.refreshTimerIntent = null;
-                    existing.sessionListFrontier = EMPTY_ORDINARY_SESSION_LIST_FRONTIER;
-                    existing.hasFetchedSessionListSnapshot = false;
-                    existing.lastSessionListSuccessAt = null;
-                    clearConcurrentSessionListCache(existing.id);
-                    clearConcurrentMachineListCache(existing.id);
-                }
-            }
-            if (existing.serverName !== target.serverName) {
-                existing.serverName = target.serverName;
-                const cached = storage.getState().concurrentSessionListCacheByServerId?.[existing.id] ?? null;
-                if (cached) {
-                    updateConcurrentSessionListCache({
-                        serverId: existing.id,
-                        entry: {
-                            ...cached,
-                            serverName: target.serverName,
-                        },
-                    });
-                }
-            }
-            return;
+async function reconcileConcurrentHome(
+    target: ConcurrentTarget,
+    requestRevision: number,
+    reconnecting?: ManagedConcurrentServer,
+): Promise<void> {
+    // A carrier notification replaces the admitted entry before any asynchronous work can reuse its transport.
+    const credentials = reconnecting?.credentials
+        ?? await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.id });
+    if (!started || requestRevision !== reconcileRequestRevision
+        || (reconnecting && !isManagedServerActive(reconnecting))) return;
+    if (!credentials) {
+        retireReplacedSessionListAccount(target.id, null);
+        if (!target.observationOnly) {
+            updateConcurrentMachineListCache({ serverId: target.id, machines: null, status: 'signedOut' });
         }
+        return;
+    }
 
-        if (existing) {
-            stopManagedServer(target.id);
-        }
-        const next = createManagedServer(target, credentials, existing);
-        let irohLease: ResolvedServerScopedTransport;
-        try {
-            irohLease = await acquireConcurrentHomeTransport(target, credentials);
-        } catch {
-            if (!started || requestRevision !== reconcileRequestRevision || !isManagedServerActive(next)) {
-                return;
+    retireReplacedSessionListAccount(target.id, readCredentialAccountId(credentials));
+    const existing = getManagedServer(target.id);
+    if (
+        existing
+        && !reconnecting
+        && existing.serverUrl === target.serverUrl
+        && areAuthCredentialsEquivalent(existing.credentials, credentials)
+        && existing.irohConfigKey === (target.irohConfigKey ?? null)
+        && existing.irohLease !== null
+    ) {
+        const snapshotDemanded = target.observationOnly !== true;
+        if (existing.snapshotDemanded !== snapshotDemanded) {
+            existing.snapshotDemanded = snapshotDemanded;
+            if (snapshotDemanded) {
+                publishConcurrentSessionListObservation({ entry: existing, phase: 'loading' });
+                queueRefresh(existing);
+            } else {
+                existing.refreshQueued = null;
+                existing.refreshAbortController?.abort('secondary-inventory-demand-retired');
+                if (existing.refreshTimer) clearTimeout(existing.refreshTimer);
+                existing.refreshTimer = null;
+                existing.refreshTimerIntent = null;
+                existing.sessionListFrontier = EMPTY_ORDINARY_SESSION_LIST_FRONTIER;
+                existing.hasFetchedSessionListSnapshot = false;
+                existing.lastSessionListSuccessAt = null;
+                clearConcurrentSessionListCache(existing.id);
+                clearConcurrentMachineListCache(existing.id);
             }
-            // Unsafe Iroh verification failures fail this Home closed. Do not
-            // create the ordinary HTTPS reachability/socket/refresh bypass.
-            // Publish the failure as this Home's own status so consumers can
-            // tell an unreachable Home from one that was never selected, and
-            // keep its last known rows instead of blanking a hydrated list.
-            if (!target.observationOnly) {
-                updateConcurrentMachineListCache({
-                    serverId: target.id,
-                    machines: storage.getState().machineListByServerId?.[target.id] ?? null,
-                    status: 'error',
+        }
+        if (existing.serverName !== target.serverName) {
+            existing.serverName = target.serverName;
+            const cached = storage.getState().concurrentSessionListCacheByServerId?.[existing.id] ?? null;
+            if (cached) {
+                updateConcurrentSessionListCache({
+                    serverId: existing.id,
+                    entry: {
+                        ...cached,
+                        serverName: target.serverName,
+                    },
                 });
             }
-            publishConcurrentSessionListTargetObservation({ target, phase: 'offline' });
-            return;
         }
+        return;
+    }
+
+    if (existing) {
+        stopManagedServer(target.id);
+    }
+    const next = createManagedServer(target, credentials, existing);
+    let irohLease: ResolvedServerScopedTransport;
+    try {
+        irohLease = await acquireConcurrentHomeTransport(target, credentials);
+    } catch {
         if (!started || requestRevision !== reconcileRequestRevision || !isManagedServerActive(next)) {
-            await irohLease.release().catch(() => undefined);
             return;
         }
-        try {
-            await connectManagedServer(next, irohLease);
-        } catch {
-            // Replace only this failed owner, before asynchronous cleanup. Its
-            // Account/frontier remain proven, but none of its partial network
-            // resources become the retained corpus's new publisher.
-            const retained = isManagedServerActive(next)
-                ? createManagedServer(target, credentials, next)
-                : null;
-            const disposing = disposeManagedServer(next);
-            if (retained && isManagedServerActive(retained)) {
-                publishConcurrentSessionListTargetObservation({ target, phase: 'offline' });
-            }
-            await disposing;
-            return;
+        // Unsafe Iroh verification failures fail this Home closed. Do not
+        // create the ordinary HTTPS reachability/socket/refresh bypass.
+        // Publish the failure as this Home's own status so consumers can
+        // tell an unreachable Home from one that was never selected, and
+        // keep its last known rows instead of blanking a hydrated list.
+        if (!target.observationOnly) {
+            updateConcurrentMachineListCache({
+                serverId: target.id,
+                machines: storage.getState().machineListByServerId?.[target.id] ?? null,
+                status: 'error',
+            });
         }
-        // Reconcile the complete descriptor through this secondary Home's
-        // already-authenticated scoped carrier. Public capability discovery is
-        // privacy-reduced and cannot establish a new canonical generation.
-        await refreshAuthenticatedServerFeaturesSnapshot({
-            credentials,
-            force: true,
-            serverId: target.id,
-            scopedTransport: irohLease,
-        });
-        if (!started || requestRevision !== reconcileRequestRevision) {
-            // The entry was published before feature acquisition so the
-            // synchronous reachability owner can initialize it. A newer
-            // reconcile may retain this same entry or replace it; stale work
-            // therefore has no disposal authority by server id.
-            return;
+        publishConcurrentSessionListTargetObservation({ target, phase: 'offline' });
+        return;
+    }
+    if (!started || requestRevision !== reconcileRequestRevision || !isManagedServerActive(next)) {
+        await irohLease.release().catch(() => undefined);
+        return;
+    }
+    try {
+        await connectManagedServer(next, irohLease);
+    } catch {
+        // Replace only this failed owner, before asynchronous cleanup. Its
+        // Account/frontier remain proven, but none of its partial network
+        // resources become the retained corpus's new publisher.
+        const retained = isManagedServerActive(next)
+            ? createManagedServer(target, credentials, next)
+            : null;
+        const disposing = disposeManagedServer(next);
+        if (retained && isManagedServerActive(retained)) {
+            publishConcurrentSessionListTargetObservation({ target, phase: 'offline' });
         }
-        queueRefresh(next);
-    }));
+        await disposing;
+        return;
+    }
+    // Reconcile the complete descriptor through this secondary Home's
+    // already-authenticated scoped carrier. Public capability discovery is
+    // privacy-reduced and cannot establish a new canonical generation.
+    await refreshAuthenticatedServerFeaturesSnapshot({
+        credentials,
+        force: true,
+        serverId: target.id,
+        scopedTransport: irohLease,
+    });
+    if (!started || requestRevision !== reconcileRequestRevision) {
+        // The entry was published before feature acquisition so the
+        // synchronous reachability owner can initialize it. A newer
+        // reconcile may retain this same entry or replace it; stale work
+        // therefore has no disposal authority by server id.
+        return;
+    }
+    queueRefresh(next);
 }
 
 function scheduleReconcile(): void {
@@ -2168,15 +2178,29 @@ export function startConcurrentSessionCacheSync(): void {
     applyingActiveServerId = '';
     startPushTokenReconciliation();
     homeAccountDemandUnsubscribe = subscribeHomeAccountChangeDemand(scheduleReconcile);
-    // Homes reached through one gateway address share its certificate connection.
-    const reconnectHomesOnLease = (leaseId: string) => {
-        const entries = [...managedServers.values()].filter((candidate) => candidate.irohLease?.leaseId === leaseId);
+    const reconnectHomes = (matches: (entry: ManagedConcurrentServer) => boolean) => {
+        const entries = [...managedServers.values()].filter(matches);
         if (entries.length === 0) return;
-        for (const entry of entries) stopManagedServer(entry.id);
-        scheduleReconcile();
+        const requestRevision = reconcileRequestRevision;
+        for (const target of resolveDesiredConcurrentTargets()) {
+            const entry = entries.find(candidate => candidate.id === target.id);
+            if (!entry) continue;
+            fireAndForget(reconcileConcurrentHome(target, requestRevision, entry), { tag: 'concurrentSessionCache.carrierRecovery' });
+        }
     };
-    const stopIrohRecovery = subscribeIrohHomeTunnelRecoveryRequired((event) => reconnectHomesOnLease(event.leaseId));
-    const stopCertificateRecovery = subscribeHomeClientCertificateEndpointRecovery(reconnectHomesOnLease);
+    const stopIrohRecovery = subscribeIrohHomeTunnelRecoveryRequired(({ leaseId }) =>
+        reconnectHomes(entry => entry.irohLease?.leaseId === leaseId));
+    const stopCertificateRecovery = subscribeHomeClientCertificateEndpointRecovery(change => {
+        reconnectHomes(entry => {
+            const transport = entry.irohLease;
+            if (transport?.carrier === 'iroh') return false;
+            if (change.kind === 'endpoint_lost') return transport?.leaseId === change.leaseId;
+            // A Home that could not connect with the old binding has only its saved address.
+            const profile = transport ? null : getServerProfileById(entry.id);
+            const address = transport?.runtimeOrigin ?? (profile ? resolveHomeConnectionAddress(profile) : entry.serverUrl);
+            return resolveHomeClientCertificateOrigin(address) === change.origin;
+        });
+    });
     carrierRecoveryUnsubscribe = () => { stopIrohRecovery(); stopCertificateRecovery(); };
     let lastAppliedActiveServerId = normalizeServerId(getAppliedActiveServerId());
 

@@ -87,7 +87,7 @@ describe('Home certificate endpoint preparation', () => {
             expect(retired).not.toHaveBeenCalled();
             finishStop();
             await expect(removal).resolves.toBeNull();
-            expect(retired).toHaveBeenCalledWith(original?.endpoint.leaseId, 'removed');
+            expect(retired).toHaveBeenCalledWith({ kind: 'binding_removed', origin });
             expect(active).toEqual(new Set([neighbor?.endpoint.leaseId]));
         } finally {
             finishStop();
@@ -190,7 +190,7 @@ describe('Home certificate endpoint preparation', () => {
             if (!old || !neighbor || !emitClosed) throw new Error('Expected two live protected endpoints');
             listening.delete(8443);
             emitClosed({ leaseId: old.endpoint.leaseId });
-            await vi.waitFor(() => expect(recover).toHaveBeenCalledWith(old.endpoint.leaseId, 'recover'));
+            await vi.waitFor(() => expect(recover).toHaveBeenCalledWith({ kind: 'endpoint_lost', leaseId: old.endpoint.leaseId }));
             const next = await runtime.prepareHomeClientCertificateEndpoint(first, null);
             try {
                 await old.endpoint.release();

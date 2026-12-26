@@ -64,7 +64,8 @@ import {
     type PreparedHomeCertificateEndpoint,
 } from '@/sync/runtime/homeClientCertificates/runtime';
 import { readHomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
-import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
+import { createServerUrlComparableKey, resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import {
     getAppliedActiveServerId,
     getAppliedActiveServerSnapshot,
@@ -624,20 +625,37 @@ async function reopenHomeAfterCertificateLoss(endpoint: PreparedHomeCertificateE
     }
     // The Home may take this device without a certificate; otherwise its refusal names what is missing.
     await releaseFocusedHomeLeases([held]);
-    await retryActiveHomeConnection();
+    if (isPublicationTargetCurrent(held.target)) await retryActiveHomeConnection({ endpoint: null });
 }
 
 function startActiveCertificateRecoveryLifecycle(): void {
     if (certificateRecoveryStarted) return;
     certificateRecoveryStarted = true;
-    subscribeHomeClientCertificateEndpointRecovery((leaseId, change) => {
+    subscribeHomeClientCertificateEndpointRecovery(change => {
+        const snapshot = getActiveServerSnapshot();
+        if (snapshot.carrier === 'iroh') return;
         const endpoint = getActiveServerCertificateEndpoint();
-        if (endpoint?.endpoint.leaseId !== leaseId) return;
-        if (change === 'removed') {
+        if (change.kind === 'endpoint_lost') {
+            if (endpoint?.endpoint.leaseId !== change.leaseId) return;
+        } else {
+            const profile = getServerProfileById(snapshot.serverId);
+            const address = snapshot.runtimeOrigin ?? (profile ? resolveHomeConnectionAddress(profile) : snapshot.serverUrl);
+            if (resolveHomeClientCertificateOrigin(address) !== change.origin) return;
+            if (!endpoint) {
+                if (change.kind === 'binding_committed') {
+                    fireAndForget(retryActiveHomeConnection({ endpoint: null, httpsAddress: address }), {
+                        tag: 'connectionManager.addedHomeCertificate',
+                    });
+                }
+                return;
+            }
+        }
+        if (!endpoint) return;
+        if (change.kind === 'binding_removed') {
             fireAndForget(reopenHomeAfterCertificateLoss(endpoint), { tag: 'connectionManager.removedHomeCertificate' });
             return;
         }
-        fireAndForget(retryActiveHomeConnection(endpoint).catch(async (error: unknown) => {
+        fireAndForget(retryActiveHomeConnection({ endpoint }).catch(async (error: unknown) => {
             // The certificate itself can't be used any more, for example because it expired while the App was away.
             if (!readHomeClientCertificateFailure(error)) throw error;
             await reopenHomeAfterCertificateLoss(endpoint);
@@ -645,7 +663,6 @@ function startActiveCertificateRecoveryLifecycle(): void {
             tag: 'connectionManager.retryActiveServerConnection.certificateChanged',
         });
     });
-    startNativeLoopbackTunnelRuntimeAppStateLifecycle();
 }
 
 async function releaseFocusedHomeLeases(held: readonly HeldFocusedHomeLease[]): Promise<void> {
@@ -673,7 +690,7 @@ async function publishFocusedHttpsEndpoint(
         throw new ServerScopedTransportUnavailableError();
     }
     if (!prepared) return false;
-    startActiveCertificateRecoveryLifecycle();
+    startNativeLoopbackTunnelRuntimeAppStateLifecycle();
     const leaseId = prepared.endpoint.leaseId;
     const verification = verifiedHttpsBindingId === prepared.bindingId ? { verifiedHttpsBindingId } : {};
     const existing = [...heldFocusedHomeLeases].find(held =>
@@ -725,6 +742,7 @@ async function ensureHomeTransportForActiveSwitch(
     onCarrierVerdict?: (selection: AcquiredHomeCarrier) => void,
     onReadyLease?: (lease: ServerReachabilityLease) => void,
 ): Promise<void> {
+    startActiveCertificateRecoveryLifecycle();
     const token = credentials?.token?.trim() ?? '';
     const profile = getServerProfileById(snapshot.serverId);
     const descriptor = profile ? resolveHomeCarrierDescriptor(profile) : null;
@@ -853,37 +871,43 @@ export function retryActiveServerConnection(): Promise<void> {
     return retryActiveHomeConnection();
 }
 
-async function retryActiveHomeConnection(failedCertificate?: PreparedHomeCertificateEndpoint): Promise<void> {
-    if (failedCertificate && getActiveServerCertificateEndpoint() !== failedCertificate) return;
+async function retryActiveHomeConnection(certificateChange?: Readonly<{
+    endpoint: PreparedHomeCertificateEndpoint | null;
+    httpsAddress?: string;
+}>): Promise<void> {
+    if (certificateChange && getActiveServerCertificateEndpoint() !== certificateChange.endpoint) return;
     if (activeRecovery && capturePublicationTargetForSnapshot(activeRecovery.snapshot)) {
         // Asking again ends the read the earlier Retry still waits on; its attempt starts over.
         switchAdmission?.supersede();
         return await activeRecovery.promise;
     }
     const snapshot = getActiveServerSnapshot();
+    const hasAppliedConnection = () => isAppliedActiveServerRuntimeAvailable()
+        && getAppliedActiveServerId() === snapshot.serverId
+        && getAppliedActiveServerSnapshot().generation === snapshot.generation;
     const promise = (async () => {
+        if (certificateChange && !hasAppliedConnection()) {
+            await switchConnectionToActiveServer();
+            return;
+        }
         // A silent read, a long reachability backoff or a probe the Home never
         // answered must not hold this Retry. Replace them first: carrier
         // preparation below waits on this Home's readiness verdict.
         coldRestore?.discovery.abort();
         coldRestore?.admission.supersede();
         abortServerFetches();
-        if (failedCertificate) {
+        if (certificateChange) {
             const credentials = readHomeCredentialObservation(snapshot.serverId);
-            await withdrawServerReachabilityTransport(snapshot.serverUrl, credentials?.token ?? null, failedCertificate);
-            if (getActiveServerCertificateEndpoint() !== failedCertificate) return;
+            await withdrawServerReachabilityTransport(snapshot.serverUrl, credentials?.token ?? null, certificateChange.endpoint ?? undefined);
+            if (!capturePublicationTargetForSnapshot(snapshot)
+                || getActiveServerCertificateEndpoint() !== certificateChange.endpoint) return;
         } else {
             await refreshHeldDesktopHomeClientCertificate(getActiveServerCertificateEndpoint());
             fireAndForget(invalidateAllServerReachabilitySupervisors(), {
                 tag: 'connectionManager.retryActiveServerConnection.reachability',
             });
         }
-        if (
-            !isAppliedActiveServerRuntimeAvailable()
-            ||
-            getAppliedActiveServerId() !== snapshot.serverId
-            || getAppliedActiveServerSnapshot().generation !== snapshot.generation
-        ) {
+        if (!hasAppliedConnection()) {
             // A failed staged switch has no applied socket for this target to
             // retry. Re-enter the serialized switch owner so credentials,
             // carrier and Sync are prepared as one exact target transaction.
@@ -895,6 +919,13 @@ async function retryActiveHomeConnection(failedCertificate?: PreparedHomeCertifi
         if (!publicationTarget) return;
         const currentCredentials = credentials ? readObservedHomeCredential(snapshot.serverId, credentials) : null;
         if (credentials && !currentCredentials) return;
+        if (certificateChange?.httpsAddress) {
+            if (currentCredentials && getActiveServerSnapshot().carrier !== 'iroh') {
+                await publishFocusedHttpsEndpoint(certificateChange.httpsAddress, publicationTarget,
+                    () => isPublicationTargetCurrent(publicationTarget) && getActiveServerSnapshot().carrier !== 'iroh');
+            }
+            return;
+        }
         let answer: AcquiredHomeCarrier | null = null;
         try {
             await ensureHomeTransportForActiveSwitch(snapshot, currentCredentials, publicationTarget, selection => { answer = selection; });
@@ -906,7 +937,7 @@ async function retryActiveHomeConnection(failedCertificate?: PreparedHomeCertifi
             throw error;
         }
         if (!isPublicationTargetCurrent(publicationTarget)) return;
-        if (!failedCertificate) sync.retryNow();
+        if (!certificateChange) sync.retryNow();
     })();
     const recovery = { snapshot, promise };
     activeRecovery = recovery;
