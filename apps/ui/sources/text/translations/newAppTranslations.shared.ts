@@ -3977,7 +3977,7 @@ export const newAppTranslations: Readonly<
     computerNeeded:
       '智能体需要一台电脑来构建。添加一台吧，你写的内容不会丢失。',
     addComputer: '添加电脑',
-    machineHomeMismatch: "这台电脑已加入另一个主页。请从那个主页使用它，或在此处添加一台电脑。",
+    machineHomeMismatch: "这台电脑已加入另一个 Home。请从那个 Home 使用它，或在此处添加一台电脑。",
     details: '开发者详情',
     detailStarter: '模板',
     detailBuiltWith: '技术',

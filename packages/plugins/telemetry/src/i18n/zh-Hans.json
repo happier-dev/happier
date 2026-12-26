@@ -57,7 +57,7 @@
   "plugins.telemetry.exceptions.noStackRecorded": "没有堆栈记录",
   "plugins.telemetry.exceptions.noStackRecorded.description": "收到此条发生记录时，它没有附带堆栈跟踪。",
   "plugins.telemetry.exceptions.occurrenceHomeUnavailable": "发生记录不可用",
-  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description": "请从此问题的主页打开它，即可查看发生记录和堆栈。",
+  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description": "请从此问题的 Home 打开它，即可查看发生记录和堆栈。",
   "plugins.telemetry.exceptions.occurrencesLabel": "此异常的发生记录，按时间从新到旧排列",
   "plugins.telemetry.exceptions.olderOccurrences": "更早的发生记录",
   "plugins.telemetry.exceptions.readingOccurrences": "正在从收集器读取发生记录",
