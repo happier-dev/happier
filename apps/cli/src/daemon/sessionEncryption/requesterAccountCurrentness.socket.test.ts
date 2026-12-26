@@ -4,7 +4,7 @@ import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
+import { createSocketRpcAbortError, projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createRequesterSessionFollowSourceReconciliation } from './requesterSessionFollowSourceReconciliation';
@@ -1392,6 +1392,36 @@ describe('requester Account currentness over the installed socket wiring', () =>
         } finally {
             await observation.dispose();
             await remaining.dispose();
+        }
+    });
+
+    it('keeps the caller cancellation when a guest is waiting for Home currentness', async () => {
+        const channel = await createRequesterCurrentnessSocketHarness();
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const caller = new AbortController();
+        const cancellation = createSocketRpcAbortError();
+        vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+            if (url.endsWith('/profile')) return { status: 200, data: { id: 'bob' } };
+            if (!url.endsWith('/currentness')) throw new Error(`Unexpected GET ${url}`);
+            entered.resolve();
+            await release.promise;
+            return { status: 200, data: { mode: 'plain', version: 1, updatedAt: 1,
+                signingKeyFingerprint: null, contentKeyFingerprint: null } };
+        });
+        try {
+            const result = admitRequesterAccountActionContext({
+                authorization: { ...root, binding: { ...root.binding, custodianAccountId: 'owner' } },
+                credentials: { token: bobSignIn, encryption: null }, serverId: 'home', serverIdentityId: 'stable-home',
+                serverHttpBaseUrl: 'https://slow-guest-home.example', isCurrent: async () => true, signal: caller.signal,
+            });
+            await entered.promise;
+            const cancelled = expect(result).rejects.toBe(cancellation);
+            caller.abort(cancellation);
+            await cancelled;
+        } finally {
+            release.resolve();
+            await channel.close();
         }
     });
 

@@ -91,7 +91,7 @@ import { requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/team
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { openInstalledRequesterAccountContext } from '../externalActions/openInstalledControllerCodec';
-import { refuseExternalActionPhase, runTracedExternalActionStage, readSessionInputAdmissionDiagnostic } from '../externalActions/externalActionPhase';
+import { isExternalActionRequestAbort, readSessionInputAdmissionDiagnostic, refuseExternalActionPhase, runTracedExternalActionStage } from '../externalActions/externalActionPhase';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isSessionStopChildRootV1, isSessionStopChildV1, readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { readDeploymentChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
@@ -1426,6 +1426,7 @@ async function admitRequesterAccountActionContextForAccount(
     admitted = true;
     return context;
   } catch (error) {
+    if (isExternalActionRequestAbort(error, input.signal)) throw error;
     refuseAdmission(phase, 'exception', error);
     rethrowRequesterHomeReadFailure(error);
     if (parseActionExecuteFailure(error) || isAccountModeDowngradeUnverifiedError(error)) throw error;
