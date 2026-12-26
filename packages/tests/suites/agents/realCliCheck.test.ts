@@ -12,7 +12,7 @@ const JOURNEYS = (['session', 'run'] as const).filter((journey) => (process.env.
 
 describe.skipIf(!selection)('one short check against each real Agent CLI', () => {
   const chosen = selection ? selectRealCliAgentIds(selection) : [];
-  const outcomes: RealCliOutcome[] = [];
+  if (JOURNEYS.length === 0) throw new Error('HAPPIER_E2E_REAL_CLI_JOURNEY is neither session nor run');
   let run: Awaited<ReturnType<typeof startRealCliCheck>>;
 
   beforeAll(async () => {
@@ -21,22 +21,25 @@ describe.skipIf(!selection)('one short check against each real Agent CLI', () =>
   }, 600_000);
   afterAll(async () => run?.stop(), 120_000);
 
-  describe.for(JOURNEYS)('as a %s', (journey) => it.for(chosen)('%s answers, stops and reopens its conversation', { timeout: 900_000 }, async (agentId, context) => {
-    let outcome: RealCliOutcome;
-    try {
-      outcome = await run.check(agentId, journey);
-    } catch (error) {
-      outcomes.push({ agentId, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
-      throw error;
-    }
-    outcomes.push(outcome);
-    if (outcome.status !== 'passed') context.skip(`${outcome.status}: ${outcome.detail}`);
-  }));
+  describe.for(JOURNEYS)('as a %s', (journey) => {
+    const outcomes: RealCliOutcome[] = [];
+    it.for(chosen)('%s answers, stops and reopens its conversation', { timeout: 900_000 }, async (agentId, context) => {
+      let outcome: RealCliOutcome;
+      try {
+        outcome = await run.check(agentId, journey);
+      } catch (error) {
+        outcomes.push({ agentId, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
+        throw error;
+      }
+      outcomes.push(outcome);
+      if (outcome.status !== 'passed') context.skip(`${outcome.status}: ${outcome.detail}`);
+    });
 
-  it('has no failure and really ran every Agent it was asked for by name', () => {
-    const summary = summarizeRealCliOutcomes(outcomes, chosen, { all: selection === 'all' });
-    // eslint-disable-next-line no-console
-    console.log(`\n${summary.table}\n`);
-    expect(summary.ok, summary.table).toBe(true);
+    it('has no failure and really ran every Agent it was asked for by name', () => {
+      const summary = summarizeRealCliOutcomes(outcomes, chosen, { all: selection === 'all' });
+      // eslint-disable-next-line no-console
+      console.log(`\nAs a ${journey}\n${summary.table}\n`);
+      expect(summary.ok, summary.table).toBe(true);
+    });
   });
 });
