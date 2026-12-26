@@ -140,7 +140,7 @@ it('uses the Controller preview names in the admitted Claude MCP launch', async 
     if (!response.ok || response.result.kind !== 'admitted_facts' || response.result.facts.kind !== 'selected_mcp') {
       throw new Error(`Missing selected MCP result ${JSON.stringify(response)}`);
     }
-    const [, config] = buildClaudeMcpConfigArgs(response.result.facts.mcpServers);
+    const [, config] = buildClaudeMcpConfigArgs(response.result.facts.mcpServers, {});
     if (!config) throw new Error('Missing managed Claude config');
     return Object.keys(JSON.parse(config).mcpServers).sort();
   };

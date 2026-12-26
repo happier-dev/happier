@@ -2066,7 +2066,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       runtimeFamily: 'hostSession',
       prompt: 'SYSTEM\n\nhello',
       messages: [{ role: 'user', content: 'SYSTEM\n\nhello' }],
-    }));
+    }), expect.any(AbortSignal));
     expect(runtime.sendTurnPrompt).toHaveBeenCalledWith(`${inputContextBlock}\n\nSYSTEM\n\nhello [context]`, {
       localId: 'local-1',
       localIds: ['local-1'],
@@ -2313,7 +2313,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     expect(transformAgentContextBeforeDispatch).toHaveBeenCalledWith(expect.objectContaining({
       prompt: 'SYSTEM\n\nhello',
       messages: [{ role: 'user', content: 'SYSTEM\n\nhello' }],
-    }));
+    }), expect.any(AbortSignal));
     expect(runtime.sendTurnPrompt).toHaveBeenCalledWith('SYSTEM\n\nhello\n\nfixture context', {
       localId: 'local-1',
       localIds: ['local-1'],

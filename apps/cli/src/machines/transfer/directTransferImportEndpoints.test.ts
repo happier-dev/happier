@@ -574,6 +574,7 @@ describe('direct transfer import endpoints', () => {
     });
     const app = createDirectPeerTransferApp({
       readPublishedTransfer: () => null,
+      readTransferEnvelope: () => ({ format: 'finite_manifest_v1', admission: importAdmission }),
       importSessionManager,
     });
 
