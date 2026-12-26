@@ -98,24 +98,24 @@ export function useManagedConfigurationProvisioners(input: Readonly<{
 }>) {
     const { serverId, provisionerKey, catalogContributionKey, controllerCandidate, presetOnly, standalone, pooled } = input;
     const source = useManagedProvisionerCatalogSource(serverId, catalogContributionKey, input.enabled, true);
-    const accountHost = useManagedProvisionerRuntimeHost({ serverId, accountScope: source.binding?.scope });
     const { accountReader, contribution } = source;
     // A named controller may have its own installed version of the contribution. Only an automatic fallback can be skipped.
     const preferAccount = input.enabled && standalone && !pooled && !input.controllerIsNamed;
-    const accountExecutionAvailable = React.useMemo(() => {
-        if (!contribution) return false;
-        return accountReader?.readCurrentAccountExecution(contribution.pluginId).kind === 'available';
-    }, [accountReader, contribution]);
+    const accountSelection = React.useMemo(() => contribution
+        ? accountReader?.readCurrentAccountExecution(contribution.pluginId) : undefined, [accountReader, contribution]);
+    const accountExecutionAvailable = accountSelection?.kind === 'available';
     const accountDeclaration = React.useMemo(() => {
-        if (!preferAccount || !contribution) return undefined;
-        const selection = accountReader?.readCurrentAccountExecution(contribution.pluginId);
-        if (selection?.kind !== 'available') return undefined;
-        return projectAccountManagedProvisioners([selection]).find(entry => entry.contribution.localId === contribution.localId
+        if ((!preferAccount && (!presetOnly || pooled)) || !contribution || accountSelection?.kind !== 'available') return undefined;
+        return projectAccountManagedProvisioners([accountSelection]).find(entry => entry.contribution.localId === contribution.localId
             && entry.acquireExecutionTarget === 'account');
-    }, [accountReader, contribution, preferAccount]);
-    const accountPlacement = readHostPlacement(accountHost, accountDeclaration, controllerCandidate);
+    }, [accountSelection, contribution, pooled, preferAccount, presetOnly]);
+    const accountHost = useManagedProvisionerRuntimeHost({
+        serverId, accountScope: !presetOnly || accountDeclaration ? source.binding?.scope : null,
+    });
+    const creationDeclaration = preferAccount ? accountDeclaration : undefined;
+    const accountPlacement = readHostPlacement(accountHost, creationDeclaration, controllerCandidate);
     const directAccountPlacement = accountPlacement?.executionTarget === 'account' ? accountPlacement : null;
-    const hostPlacementPending = !!controllerCandidate && !!accountDeclaration && accountHost === null;
+    const hostPlacementPending = !!controllerCandidate && !!creationDeclaration && accountHost === null;
     // Machine discovery can supply a declaration the Account did not expose. A retained card can guide the scope
     // switch, but options wait for the revalidated catalog.
     const [discoveredAccountPlacement, setDiscoveredAccountPlacement] = React.useState(false);
