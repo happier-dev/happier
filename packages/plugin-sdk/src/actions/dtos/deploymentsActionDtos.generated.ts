@@ -2029,6 +2029,7 @@ export type DeploymentsActionResultById = {
                 kind: 'verified';
                 backupOperationId: string;
                 configRevision: number;
+                fromRestore?: true | undefined;
                 capture?: undefined | {
                     service: string;
                     database: string;
