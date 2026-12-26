@@ -72,15 +72,16 @@ export function LanguageSettingsScreen() {
         if (newLanguage === currentSelection) return;
 
         const selected = newLanguage === 'auto' ? null : newLanguage;
-        // Save the choice before fetching its words so a refresh can recover it.
-        const result = await writeSetting(LANGUAGE_SETTINGS.settings.appLanguage, selected);
-        if (!result.ok) return;
+        // The new language's copy must load before the choice is saved, so a file that cannot be fetched leaves the
+        // current language and the saved choice as they were.
         try {
             await preloadTranslationsForSettings(selected);
         } catch {
             Modal.alert(t('common.error'), t('settingsLanguage.loadFailed'));
             return;
         }
+        const result = await writeSetting(LANGUAGE_SETTINGS.settings.appLanguage, selected);
+        if (!result.ok) return;
         if (writeSetting.isCurrent()) await reloadApp();
     };
 
