@@ -125,7 +125,9 @@ export function DestinationInstanceHost(props: Readonly<{
     const sessionServerId = props.ref.params.serverId?.trim() || null;
     const baseOptions = resolveRootStackRouteOptions(rootOptions, match ? workspaceRouteFiles[match.routeKey] : undefined) ?? EMPTY_SCREEN_OPTIONS;
     const focused = props.focused && props.visible;
-    const query = React.useCallback(() => focused, [focused]);
+    const readWorkspaceFocus = props.stackOwned ? undefined : props.navigation?.isFocusedDestination;
+    const query = React.useCallback(() => focused && (readWorkspaceFocus?.(props.ref) ?? true),
+        [focused, props.ref, readWorkspaceFocus]);
     const isFocused = useCurrentDestinationFocus(props, query);
     const value = React.useMemo<DestinationInstanceContextValue>(() => ({
         tabId: props.tabId,

@@ -794,6 +794,13 @@ export function WorkspaceProvider(props: Readonly<{
         };
         const canReturnToRetained = () => isCurrentUiOwner() && runtime.adapter.canReturnToRetained(tabId);
         const navigation: DestinationNavigation = {
+            isFocusedDestination: (ref) => {
+                if (!isCurrentUiOwner()) return false;
+                const state = latest.current.owner.getState();
+                const target = state.tabs[tabId]?.target;
+                return state.groups[state.focusedGroupId]?.activeTabId === tabId
+                    && target !== undefined && sameDestinationRef(target, ref);
+            },
             retainCurrent,
             push: (href) => navigate(href, false),
             pushRetainingCurrent: (href) => {

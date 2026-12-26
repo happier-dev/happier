@@ -10,6 +10,7 @@ import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createWorkflowActionHttpTransport } from '../fixtures/workflowActionHttpTransport';
 import { configureSingleLibraryDefinition, getLibraryFixtureAccountId, readLibraryFixtureResponse } from '../fixtures/workflowLibraryHttpFixture';
 import { mountStartupRoot } from './workflowRouteStartupRootBoundary';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { createPlainProjectAccountRowListFixture } from '../fixtures/projectAccountRows';
 import { navigationHydrationBrowser } from './navigationHydrationBrowser';
@@ -86,7 +87,7 @@ async function mount(seed = true, holdHome = false) {
         }
         if (path === '/v1/kv' || path.startsWith('/v1/kv/')) return httpFetch(url, init);
         const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } });
-        if (path === '/v1/account/encryption') {
+        if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
             homeRequests += 1;
             await homeResponse;
         }

@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
 import { useSessionRouteQualification, type SessionRouteQualification } from '@/hooks/session/useSessionRouteQualification';
-import { useDestinationFocus } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useDestinationFocus, useDestinationNavigation } from '@/components/appShell/workspace/destinationInstanceContext';
 
 /**
  * A hosted Session destination opened without a Home qualifies its own tab once its sole Home is known,
@@ -19,12 +19,13 @@ export function HostedSessionRouteQualification(props: Readonly<{
     }, [props.pathname, props.params]);
     // Focus is read here, so the destination chrome around this leaf does not render on a tab switch.
     const focused = useDestinationFocus();
+    const isFocused = useDestinationNavigation()?.isFocused;
     const { qualifiedHref } = useSessionRouteQualification({
         params: props.params, query, pathname: props.pathname, enabled: focused,
     });
     const replace = props.replace;
     React.useEffect(() => {
-        if (qualifiedHref) replace(qualifiedHref);
-    }, [qualifiedHref, replace]);
+        if (qualifiedHref && isFocused?.()) replace(qualifiedHref);
+    }, [isFocused, qualifiedHref, replace]);
     return null;
 }

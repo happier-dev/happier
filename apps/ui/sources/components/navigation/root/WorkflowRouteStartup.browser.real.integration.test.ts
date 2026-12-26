@@ -91,7 +91,14 @@ describe('workflow real Expo web startup', () => {
             await expect.poll(readChild).toMatchObject({ stale: false, routes: [{ name: 'editor', params: { id: 'saved' } }] });
             await page.evaluate(() => (window as BrowserFixture).navigationHydrationBrowser.removeChild());
             await page.getByTestId('hydration-pending').waitFor({ state: 'attached' });
-            await expect.poll(readChild).toBeUndefined();
+            await expect.poll(() => page.getByTestId('hydration-editor').count()).toBe(0);
+            // The globally seeded SDK state retains a default child after unmount.
+            // Reopening must use that default, with the original deep link cleared.
+            const readEditorRoutes = async () => (await readChild())?.routes.map(({ name, params }) => ({ name, params }));
+            await expect.poll(readEditorRoutes).toStrictEqual([{ name: 'editor', params: undefined }]);
+            await page.evaluate(() => (window as BrowserFixture).navigationHydrationBrowser.admitChild());
+            await page.getByTestId('hydration-editor').waitFor({ state: 'attached' });
+            await expect.poll(readEditorRoutes).toStrictEqual([{ name: 'editor', params: undefined }]);
         } catch (error) { throw appendBrowserDiagnostics(error, diagnostics()); }
         finally { await browser.close(); }
     });

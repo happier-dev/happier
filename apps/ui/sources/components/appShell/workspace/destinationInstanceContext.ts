@@ -18,6 +18,8 @@ export type OpenTemporaryWorkspacePage = (href: string,
 
 export type DestinationNavigation = Pick<ReturnType<typeof useRouter>, 'push' | 'replace' | 'back'>
     & Partial<ReturnType<typeof useRouter>> & {
+        /** Read whether this destination still owns navigation in the focused tab. */
+        isFocusedDestination?: (ref: DestinationRef) => boolean;
         /** Automatic route selection, distinct from an explicit replacement chosen by the user. */
         redirect?: ReturnType<typeof useRouter>['replace'];
         /** Open another destination without retiring the caller's mounted draft. */
