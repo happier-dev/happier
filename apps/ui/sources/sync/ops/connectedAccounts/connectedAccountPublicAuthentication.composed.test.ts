@@ -363,7 +363,8 @@ const otherProviderFixtures = [
         load: () => import('../../../../../../packages/plugins/seo/src/manifest') },
     { directory: 'social', entry: 'accounts', services: [
         ...['x', 'linkedin', 'instagram', 'facebook-pages', 'threads'].map(id => ({ id, modeIds: ['oauth'], native: true })),
-        ...['mastodon', 'devto'].map(id => ({ id, modeIds: ['token'], native: true })),
+        { id: 'mastodon', modeIds: ['oauth', 'token'], native: true },
+        { id: 'devto', modeIds: ['token'], native: true },
         { id: 'bluesky', modeIds: ['app-password', 'custom-service'], native: true },
     ], load: () => import('../../../../../../packages/plugins/social/src/manifest') },
 ] as const;

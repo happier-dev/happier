@@ -7795,6 +7795,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 });
             expect(fetchAccountProfile).not.toHaveBeenCalled();
         } finally {
+            qualifiedRequestAuthSwitchAfterClassifiedFailureMock.mockReset();
             fetchAccountProfile.mockRestore();
             await runtime.stopControlServer();
         }

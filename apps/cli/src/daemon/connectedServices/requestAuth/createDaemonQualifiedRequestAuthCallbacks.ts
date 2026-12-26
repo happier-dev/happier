@@ -109,7 +109,10 @@ export function createDaemonQualifiedRequestAuthCallbacks<T extends RequestAuthA
                     signal.throwIfAborted();
                     phase = 'requester';
                     if (!subject.isCurrent() || !resolved) return null;
-                    return resolved;
+                    // Only the service-keyed adapter can mark a binding as its own.
+                    if (resolved.legacyServiceKeyedCompatibility !== true) return resolved;
+                    const { legacyServiceKeyedCompatibility: _legacyAdapter, ...qualified } = resolved;
+                    return Object.freeze(qualified);
                 });
             } catch (error) {
                 signal.throwIfAborted();

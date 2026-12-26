@@ -1780,7 +1780,7 @@ it.each(['applied', 'refused', 'conflict'] as const)('settles the saved Team sel
         return { body: { success: true, credentialRevision, configurationRevision: 'scope-after' } };
     } });
     await publishPortableProfile(fixture.serverId, [profile]);
-    // This person lets their Home hold Workflows, so its triggers may keep a copy of this account's key and Team.
+    // This plain Account enables hosted Workflow custody. The Home reads the current configuration directly.
     const [{ captureActiveServerAccountScopeLifetime }, { retainAccountSettingsRawSnapshot }] = await Promise.all([
         import('@/sync/domains/scope/activeServerAccountScope'), import('@/sync/engine/settings/accountSettingsRawSnapshot')]);
     retainAccountSettingsRawSnapshot(captureActiveServerAccountScopeLifetime()!.scope, 1, { hostedWorkflowCustodyAllowed: true });
@@ -1822,10 +1822,9 @@ it.each(['applied', 'refused', 'conflict'] as const)('settles the saved Team sel
             } else {
                 await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved-team:select.trigger')!.props.accessibilityLabel).toContain('Fixture team'));
                 expect(screen.findHostByTestId('connect-sheet:saved-team:failure'), screen.getTextContent()).toBeNull();
-                await vi.waitFor(() => expect(triggerReads).toBe(1));
             }
         }
-        if (outcome !== 'applied') expect(triggerReads).toBe(0);
+        expect(triggerReads).toBe(0);
     } finally { release(); await screen.unmount(); }
 }));
 

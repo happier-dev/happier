@@ -96,18 +96,23 @@ vi.mock('expo-router', async () => {
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     const actualText = await vi.importActual<typeof import('@/text')>('@/text');
-    return createTextModuleMock({ translate: (key, params) => {
-        if (key === 'actionPresentation.title' && params?.actionId === SECRET_REQUEST_ACTION_ID_V1) {
-            return actualText.t(key, params as Parameters<typeof actualText.t<'actionPresentation.title'>>[1]);
-        }
-        if (key === 'managedWake.starting') {
-            return actualText.t(key, params as Parameters<typeof actualText.t<'managedWake.starting'>>[1]);
-        }
-        if (key === 'workflows.triggers.checks.consentFacts' && params && 'name' in params) return `Set up by ${params.name}`;
-        if (key === 'workflows.triggers.checks.consentTitle' && params && 'workflow' in params) return String(params.workflow);
-        if (key === 'approvals.failureNotRun' && params && 'action' in params) return `approvals.failureNotRun:${String(params.action)}`;
-        return key;
-    } });
+    return createTextModuleMock({
+        getTranslationValue: (key) => key === 'actionPresentation.approvalSummaries'
+            ? actualText.getTranslationValue(key)
+            : undefined,
+        translate: (key, params) => {
+            if (key === 'actionPresentation.title' && params?.actionId === SECRET_REQUEST_ACTION_ID_V1) {
+                return actualText.t(key, params as Parameters<typeof actualText.t<'actionPresentation.title'>>[1]);
+            }
+            if (key === 'managedWake.starting') {
+                return actualText.t(key, params as Parameters<typeof actualText.t<'managedWake.starting'>>[1]);
+            }
+            if (key === 'workflows.triggers.checks.consentFacts' && params && 'name' in params) return `Set up by ${params.name}`;
+            if (key === 'workflows.triggers.checks.consentTitle' && params && 'workflow' in params) return String(params.workflow);
+            if (key === 'approvals.failureNotRun' && params && 'action' in params) return `approvals.failureNotRun:${String(params.action)}`;
+            return key;
+        },
+    });
 });
 
 vi.mock('@/components/ui/text/Text', () => ({

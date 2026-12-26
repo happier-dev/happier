@@ -1987,7 +1987,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
             const credentialWrites: Array<ReturnType<typeof QualifiedConnectedAccountCredentialMutationV4Schema.parse>> = [];
             const secretWrites: Array<ReturnType<typeof SharedSavedSecretUpdateInputV1Schema.parse>> = [];
             const beforeReconnectHttp = handleHttp;
-            // This person lets their Home hold Workflows, so its triggers may keep a copy of the key.
+            // This plain Account enables hosted Workflow custody. The Home reads the current key directly.
             retainAccountSettingsRawSnapshot(captureActiveServerAccountScopeLifetime()!.scope, 1, { hostedWorkflowCustodyAllowed: true });
             const triggerReads: unknown[] = [];
             handleHttp = async (input, init) => {
@@ -2042,10 +2042,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
                     expect(credentialWrites).toEqual([]);
                     expect(secretWrites).toEqual([]);
                     expect(onConnected).not.toHaveBeenCalled();
-                    expect(triggerReads).toEqual([]);
                 } else {
                     expect(onConnected, settled).toHaveBeenCalledWith(held.ref);
-                    await vi.waitFor(() => expect(triggerReads).toEqual([expect.objectContaining({ details: true })]));
                     // The held key changes only inside the credential write fenced by the viewed revision.
                     expect(secretWrites).toEqual([]);
                     expect(credentialWrites).toEqual([expect.objectContaining({ ref: held.ref,
@@ -2061,6 +2059,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
                         secretRefs: { token: formatSharedSavedSecretRefV1(resource.resourceId) },
                     });
                 }
+                expect(triggerReads).toEqual([]);
                 expect(credentialReads).toEqual([held.ref]);
                 expect(promoted).toBe(resource);
             } finally { await reconnect.unmount(); }
