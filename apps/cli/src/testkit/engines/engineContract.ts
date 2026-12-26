@@ -547,9 +547,10 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
               const { shown } = step;
               await waitFor(() => expect(conversation.shown()).toContain(shown)).catch(() => { missing.push(shown); });
             }
-            if (step.approve) {
+            if (step.approve || step.questionAnswers) {
               await waitFor(() => expect(conversation.openAsks).toBe(1));
-              await conversation.answer('approved');
+              if (step.questionAnswers) await conversation.answerQuestions!(step.questionAnswers);
+              else await conversation.answer('approved');
               expect(conversation.asked).toBe(1);
             }
             if (step.send) {

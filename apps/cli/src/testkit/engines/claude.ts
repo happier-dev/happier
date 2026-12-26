@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { vi } from 'vitest';
+import { expect, vi } from 'vitest';
 
 import { createClaudeAgentRuntime } from '../../../../../packages/plugins/claude/src/agent/runtime/factory';
 import { createDetachedClaudeExec, createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture } from '../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
@@ -18,6 +18,7 @@ export type ClaudeVendor = SimulatedVendor & {
 };
 
 type WireRecord = Readonly<{ type?: string; request_id?: string; uuid?: string; message?: { content?: unknown };
+  tool_use_result?: { answers?: Readonly<Record<string, string>> };
   request?: { subtype?: string; cancel_queued?: boolean }; response?: { request_id?: string; response?: { behavior?: string; updatedPermissions?: readonly unknown[]; updatedInput?: { answers?: Readonly<Record<string, string>> } } } }>;
 
 const flag = (args: readonly string[], name: string) => {
@@ -192,7 +193,9 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
     async replay(frames, onStop) {
       if (recordedPermission) {
         const answer = await readPermissionAnswer(recordedPermission);
-        if (answer.behavior !== 'allow') throw new Error('The recorded child tool was not approved');
+        if (answer.behavior !== 'allow') throw new Error('The recorded tool was not approved');
+        const recordedQuestion = (frames as readonly WireRecord[]).find(record => record.tool_use_result?.answers)?.tool_use_result?.answers;
+        if (recordedQuestion) expect(answer.updatedInput?.answers).toEqual(recordedQuestion);
         recordedPermission = undefined;
       }
       const emit = async (interrupt?: string) => {

@@ -19,6 +19,7 @@ export type ConversationRecording = Readonly<{
   steps: readonly Readonly<{
     frames: readonly unknown[];
     approve?: true;
+    questionAnswers?: readonly string[];
     send?: string;
     onStop?: true;
     shown?: string;

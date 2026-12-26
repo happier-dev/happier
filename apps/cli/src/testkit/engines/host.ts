@@ -189,6 +189,7 @@ export interface EngineConversation {
   sendWhileBusy(text: string, choice: BusyChoice): Promise<void>;
   /** Answers the one request that is open now. */
   answer(answer: PersonAnswer): Promise<void>;
+  answerQuestions?(labels: readonly string[]): Promise<void>;
   /** Whether the App shows the Agent at work. */
   readonly working: boolean;
   /** How many requests wait for the person now. */
@@ -450,9 +451,7 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
     }) }),
     async answerQuestions(labels) {
       const { requestId: id } = await readAnswer(readState, 'approved');
-      const form = readState().requests![id]!.arguments as { questions: readonly { id: string; options: readonly { id: string; label: string }[] }[] };
-      const answers = Object.fromEntries(form.questions.map((question, index) => [question.id,
-        [question.options.find(({ label }) => label === labels[index])!.id]]));
+      const answers = readQuestionAnswers(readState().requests![id]!.arguments, labels);
       const result = await rpc.handlers.get('session.user_action.answer')!({ id, approved: true, answers });
       if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
       answered++;
@@ -523,6 +522,12 @@ export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessag
 }
 
 /** The background Run path: the Run owner a person's or Workflow's start reaches, with the same declaration and plugin runtime. */
+function readQuestionAnswers(input: unknown, labels: readonly string[]): Record<string, string[]> {
+  const form = input as { questions: readonly { id: string; options: readonly { id: string; label: string }[] }[] };
+  return Object.fromEntries(form.questions.map((question, index) => [question.id,
+    [question.options.find(({ label }) => label === labels[index])!.id]]));
+}
+
 export async function startRun(
   engine: SimulatedEngine,
   text: string,
@@ -649,6 +654,13 @@ export async function startRun(
       // A Run that ended, for example at a usage limit, is taken up again by its next message.
       send: text => send(text, { localInputId: nextInput(), ...(host.getPublic(runId)?.status === 'running' ? {} : { resume: true }) }),
       sendWhileBusy: (text, choice) => send(text, choice ? { delivery: RUN_CHOICE[choice] } : {}),
+      async answerQuestions(labels) {
+        const { requestId } = await readAnswer(asks.read, 'approved');
+        const answers = readQuestionAnswers(asks.read().requests![requestId]!.arguments, labels);
+        const result = await host.completePermissionRequest(runId, { requestId, answers });
+        if (!result.ok) throw new Error(`The answer was refused: ${result.errorCode}`);
+        answered++;
+      },
       async answer(answer) {
         const { requestId, nativeChoice } = await readAnswer(asks.read, answer);
         if (answer === 'approved_for_session' && !nativeChoice) {
