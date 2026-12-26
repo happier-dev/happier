@@ -1518,7 +1518,6 @@ export function spawnSessionHolderChild(
         connectHolder(child, () => {
             if (settled) return;
             settled = true;
-            holder.removeAllListeners('exit');
             holder.stdout.removeAllListeners('end');
             holder.stdout.destroy();
             // The retained launcher closes stderr after publishing custody. The
