@@ -4,6 +4,7 @@ import { createLocalServerStormTracker, createRuntimeAuthRecoveryLocalServerGate
 export { shouldTreatRuntimeAuthRecoveryClassificationAsLocalServerFailure } from './serverWork/localServerStorm';
 import { matchesCurrentQuotaObservationCredential } from './connectedServices/quotas/proof/quotaProbeFreshProof';
 import fs from 'fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { writeSync } from 'node:fs';
 import { DAEMON_STDERR_LOG_PATH_ENV, DAEMON_STDERR_PID_PREFIX } from '@/utils/logs/logRetention';
 import os from 'os';
@@ -99,6 +100,10 @@ import {
 import type { Credentials } from '@/persistence';
 import { abandonSpawnedSessionUntilCompleted } from '@/session/services/awaitSpawnedSessionId';
 import { setSessionArchivedState } from '@/session/services/setSessionArchivedState';
+import {
+  isReplaySeedV1PendingProviderAcceptance,
+  readReplaySeedV1FromMetadata,
+} from '@/agent/runtime/replaySeed/replaySeedV1';
 import { HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY } from '@/agent/runtime/sessionAttachPaths';
 import { createInitialSessionTitleFile, createSessionAttachFile } from './sessionAttachFile';
 import { getDaemonShutdownExitCode, getDaemonShutdownWatchdogTimeoutMs } from './shutdownPolicy';
@@ -150,6 +155,7 @@ import { buildTerminalAttachmentMetadataFromHostHandle } from '@/agent/runtime/t
 import { adoptReportedHappySessionId, adoptReportedSessionRunnerIdentity, correlateTrackedSessionReport, createOnHappySessionWebhook } from './sessions/onHappySessionWebhook';
 import { applyTrackedSessionTurnLifecycle } from './sessions/applyTrackedSessionTurnLifecycle';
 import { connectedServiceTurnLifecycleContinue } from './connectedServices/connectedServiceTurnLifecycleContract';
+import { resolveSessionPersistedRuntimeIdentity } from './sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import { resolveSessionRuntimeSnapshot } from './sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { resolveRespawnSessionRuntimeSnapshot } from './sessions/runtimeSnapshot/resolveRespawnSessionRuntimeSnapshot';
 import { buildInactiveUsageLimitResumeSpawnOptions } from './sessions/runtimeSnapshot/buildInactiveUsageLimitResumeSpawnOptions';
@@ -3699,7 +3705,21 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
 
               // Configured ACP resume is catalog-declared policy plus ACP initialize negotiation.
               // Never turn an inactive resume into a fresh provider session when either proof is absent.
-              if (backendTarget?.kind === 'configuredAcpBackend' && (effectiveResume || normalizedExistingSessionId)) {
+              // A transition target has no provider session yet: the context handed to this exact backend and
+              // not yet accepted by a provider is what it starts from.
+              const startsFromPendingTransitionContext = backendTarget?.kind === 'configuredAcpBackend'
+                && !effectiveResume
+                && existingSessionPersistedMetadata !== null
+                && isReplaySeedV1PendingProviderAcceptance(readReplaySeedV1FromMetadata(existingSessionPersistedMetadata))
+                && isDeepStrictEqual(
+                  resolveSessionPersistedRuntimeIdentity(existingSessionPersistedMetadata)?.backendTarget,
+                  backendTarget,
+                );
+              if (
+                backendTarget?.kind === 'configuredAcpBackend'
+                && (effectiveResume || normalizedExistingSessionId)
+                && !startsFromPendingTransitionContext
+              ) {
                 const configuredBackend = launchAccountSettings
                   ? resolveConfiguredAcpBackendFromAccountSettings(launchAccountSettings, backendTarget.backendId)
                   : null;
