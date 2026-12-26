@@ -1,6 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol';
@@ -13,6 +13,7 @@ import { logger } from '@/ui/logger';
 import { AccountEncryptionModeResponseSchema, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { readMachineReplacementCandidateForActiveServer, recordMachineReplacementCandidateForActiveServer } from '@/daemon/machineIdentity/machineReplacementCandidates';
 
 function createSessionFromCreationFields(body: ReturnType<typeof buildSessionMetadataEnvelopeCreateFields>) {
     const { sharedMetadata, ...fields } = body;
@@ -102,15 +103,6 @@ const testMachineMetadata = {
     happyHomeDir: '/home/user/.happy',
     happyLibDir: '/home/user/.happy/lib'
 };
-
-function writeApiTestSettings(settings: unknown): void {
-    mkdirSync(configurationMock.happyHomeDir, { recursive: true });
-    writeFileSync(configurationMock.settingsFile, JSON.stringify(settings, null, 2));
-}
-
-function readApiTestSettings(): any {
-    return JSON.parse(readFileSync(configurationMock.settingsFile, 'utf8'));
-}
 
 async function readApiGetFixture(url: string) {
     if (url.endsWith('/v1/account/encryption')) {
@@ -813,20 +805,8 @@ describe('Api server error handling', () => {
         });
 
         it('consumes a replacement candidate after explicit server acknowledgement', async () => {
-            writeApiTestSettings({
-                schemaVersion: 6,
-                onboardingCompleted: true,
-                activeServerId: 'cloud',
-                machineIdByServerId: { cloud: 'machine-new' },
-                machineReplacementCandidatesByServerIdByAccountId: {
-                    cloud: {
-                        'account-1': {
-                            machineId: 'machine-old',
-                            replacementReason: 'reauth',
-                            createdAt: 123,
-                        },
-                    },
-                },
+            await recordMachineReplacementCandidateForActiveServer({
+                accountId: 'account-1', machineId: 'machine-old', replacementReason: 'reauth', now: 123,
             });
 
             mockPost.mockResolvedValue({
@@ -856,26 +836,12 @@ describe('Api server error handling', () => {
                 },
             });
 
-            expect(
-                readApiTestSettings().machineReplacementCandidatesByServerIdByAccountId?.cloud?.['account-1'],
-            ).toBeUndefined();
+            await expect(readMachineReplacementCandidateForActiveServer({ accountId: 'account-1' })).resolves.toBeNull();
         });
 
         it('consumes a replacement candidate when the old machine already points at the new machine', async () => {
-            writeApiTestSettings({
-                schemaVersion: 6,
-                onboardingCompleted: true,
-                activeServerId: 'cloud',
-                machineIdByServerId: { cloud: 'machine-new' },
-                machineReplacementCandidatesByServerIdByAccountId: {
-                    cloud: {
-                        'account-1': {
-                            machineId: 'machine-old',
-                            replacementReason: 'reauth',
-                            createdAt: 123,
-                        },
-                    },
-                },
+            await recordMachineReplacementCandidateForActiveServer({
+                accountId: 'account-1', machineId: 'machine-old', replacementReason: 'reauth', now: 123,
             });
 
             mockPost.mockResolvedValue({
@@ -917,9 +883,7 @@ describe('Api server error handling', () => {
                     }),
                 }),
             );
-            expect(
-                readApiTestSettings().machineReplacementCandidatesByServerIdByAccountId?.cloud?.['account-1'],
-            ).toBeUndefined();
+            await expect(readMachineReplacementCandidateForActiveServer({ accountId: 'account-1' })).resolves.toBeNull();
         });
 
         it('throws (instead of returning a synthetic machine) when server is unreachable (ECONNREFUSED)', async () => {

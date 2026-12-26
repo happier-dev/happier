@@ -1,11 +1,11 @@
-import { access, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as childProcess from 'node:child_process';
 import { createServer } from 'node:http';
 import { constants as fsConstants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { PluginReloadController } from '../../../plugins/runtime/reload/controller';
 import type { DaemonPluginDevelopmentRootsOwner } from '../../../plugins/daemon/developmentRoots';
@@ -401,20 +401,29 @@ describe('resolveCliEngineRegistry', () => {
         ['herdr', 'rejected', 'attach'], ['herdr', 'malformed', 'attach'], ['herdr', 'transport_failed', 'attach'],
         ['herdr', 'ready', 'resume'],
     ] as const)('restores the managed shared TUI before public host focus (%s/%s/%s)', async (host, outcome, entrypoint) => {
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-managed-host-restore-'));
+        process.env.HAPPIER_HOME_DIR = happyHomeDir;
+        onTestFinished(() => rm(happyHomeDir, { recursive: true, force: true }));
+        const { buildTerminalHostHandleFromMetadata } = await import('@/terminal/runtime/terminalMetadata');
+        const { writeTerminalHostAttachmentInfo } = await import('@/terminal/attachment/terminalAttachmentInfo');
         const terminals = {
             herdr: { mode: 'herdr', herdr: { sessionName: 'test-host', socketPath: '/tmp/attach-host.sock', terminalId: 'term-attach' } },
             tmux: { mode: 'tmux', tmux: { target: 'happier:1' } },
             zellij: { mode: 'zellij', zellij: { sessionName: 'test-host', paneId: '1' } },
-            windows_terminal: { mode: 'windows_terminal', windows: { host: 'windows_terminal', windowId: 'attach-window' } },
+            windows_terminal: { mode: 'windows_terminal', windows: { host: 'windows_terminal', windowId: 'attach-window', title: 'Fixture Session' } },
             windows_console: { mode: 'windows_console', windows: { host: 'console', pid: 1234 } },
         } satisfies Record<string, NonNullable<Metadata['terminal']>>;
         const terminal = terminals[host];
         const sessionId = 'session-managed-host-restore';
         const calls: unknown[] = [];
-        const socket = createApiSessionSocketStub({ emitWithAck: (event, payload) => {
+        const socket = createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
             if (event !== SOCKET_RPC_EVENTS.CALL) throw new Error('Unexpected host restoration transport');
             calls.push(payload);
             if (outcome === 'transport_failed') throw new Error('fixture_native_restore_transport_failed');
+            if (outcome === 'ready') {
+                const handle = buildTerminalHostHandleFromMetadata(terminal);
+                if (handle) await writeTerminalHostAttachmentInfo({ happyHomeDir, sessionId, handle });
+            }
             return { ok: true, result: outcome === 'ready' ? true : outcome === 'rejected' ? false : { accepted: true } };
         } });
         socketIoFactory.mockImplementation(() => socket);
@@ -455,7 +464,9 @@ describe('resolveCliEngineRegistry', () => {
             expect(focusedAfter).toEqual([1]);
             expect(exit).not.toHaveBeenCalled();
         } else {
-            await expect(command).rejects.toThrow(outcome === 'transport_failed' ? 'fixture_native_restore_transport_failed' : 'fixture_process_exit:1');
+            await expect(command).rejects.toThrow(outcome === 'transport_failed'
+                ? 'fixture_native_restore_transport_failed'
+                : 'The managed terminal could not be restored.');
             expect(focusedAfter).toEqual([]);
         }
     });

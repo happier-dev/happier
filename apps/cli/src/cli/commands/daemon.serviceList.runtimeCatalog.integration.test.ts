@@ -19,6 +19,7 @@ vi.mock('node:child_process', async () => {
 
 import { resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServicePaths } from '@/daemon/service/cli';
 import {
+  spawnSleepyDaemonProcess,
   withConfiguredDaemonTestHome,
   writeDaemonSettingsFixture,
 } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -255,16 +256,6 @@ describe('happier service list --json', () => {
         fs.chmodSync(managedCliPath, 0o755);
 
         const { writeDaemonState } = await import('@/persistence');
-        writeDaemonState({
-          pid: process.pid,
-          httpPort: 43118,
-          startedAt: Date.now(),
-          startedWithCliVersion: '0.0.0-running',
-          startedWithPublicReleaseChannel: 'stable',
-          startupSource: 'background-service',
-          serviceLabel: paths.label,
-        });
-
         const childProcess = await import('node:child_process');
         const spawnSyncMock = vi.mocked(childProcess.spawnSync);
         spawnSyncMock.mockImplementation(((cmd: string, args?: readonly string[]) => {
@@ -299,7 +290,17 @@ describe('happier service list --json', () => {
             runningCliVersion?: string | null;
           }>;
         }>();
+        const daemon = spawnSleepyDaemonProcess();
         try {
+          writeDaemonState({
+            pid: daemon.pid,
+            httpPort: 43118,
+            startedAt: Date.now(),
+            startedWithCliVersion: '0.0.0-running',
+            startedWithPublicReleaseChannel: 'stable',
+            startupSource: 'background-service',
+            serviceLabel: paths.label,
+          });
           await handleServiceCliCommand({ args: ['service', 'list', '--json'], rawArgv: [], terminalRuntime: null });
 
           expect(output.json().services).toEqual(expect.arrayContaining([
@@ -313,6 +314,7 @@ describe('happier service list --json', () => {
         } finally {
           spawnSyncMock.mockReset();
           output.restore();
+          await daemon.kill();
         }
       },
     );
