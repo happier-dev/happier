@@ -1,13 +1,31 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { spawnMock, requireJavaScriptRuntimeExecutableMock, terminateProcessTreeMock } = vi.hoisted(() => ({
+import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
+
+const { spawnMock, requireJavaScriptRuntimeExecutableMock, terminateProcessTreeMock, runtimeFiles } = vi.hoisted(() => ({
+  runtimeFiles: new Set<string>(),
   spawnMock: vi.fn(),
   requireJavaScriptRuntimeExecutableMock: vi.fn(async (): Promise<string> => process.execPath),
   terminateProcessTreeMock: vi.fn(async (_proc: unknown, _opts?: unknown) => {}),
 }));
+
+// Only the packaged rg executable is present in the fixture; process launches are also stubbed.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    accessSync: (path: Parameters<typeof actual.accessSync>[0], mode?: number) => {
+      if (typeof path === 'string' && runtimeFiles.has(path)) return;
+      actual.accessSync(path, mode);
+    },
+    existsSync: (path: Parameters<typeof actual.existsSync>[0]) => (
+      (typeof path === 'string' && runtimeFiles.has(path)) || actual.existsSync(path)
+    ),
+  };
+});
 
 vi.mock('child_process', () => ({
   spawn: spawnMock,
@@ -31,7 +49,14 @@ function mockSpawn(child: EventEmitter) {
 }
 
 describe('ripgrep runtime resolution', () => {
+  const binaryPath = resolveCliRuntimeAssetPath('tools', 'unpacked', process.platform === 'win32' ? 'rg.exe' : 'rg');
+
+  beforeEach(() => {
+    runtimeFiles.add(binaryPath);
+  });
+
   afterEach(() => {
+    runtimeFiles.clear();
     vi.restoreAllMocks();
     terminateProcessTreeMock.mockReset();
     requireJavaScriptRuntimeExecutableMock.mockReset();
@@ -116,7 +141,7 @@ describe('ripgrep runtime resolution', () => {
         windowsHide: true,
       }),
     );
-    expect(JSON.parse(stdin.read().toString())).toEqual({ args: ['describe', 'needle'], paths: hugePaths });
+    expect(JSON.parse(stdin.read().toString())).toEqual({ args: ['describe', 'needle'], paths: hugePaths, binaryPath });
   });
 
   it('fails closed when multi-batch launcher fallback needs a JavaScript runtime and none is available', async () => {
