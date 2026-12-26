@@ -1211,14 +1211,14 @@ describe('deployment scoped read transport', () => {
                 controllerMachineId: id === 'hosted' ? null : id === 'first' ? controllerMachine.id : secondController.id,
                 ...(id === 'hosted' ? { buildMachineId: undefined } : {}),
                 owner: { kind: 'account', accountId: 'alice' } });
-            const deployment = createDeploymentReceiptHeaderV1({ id: `${id}-receipt`, environmentId: id,
+            const deployment = createOpenedReceiptHeaderV1({ id: `${id}-receipt`, environmentId: id,
                 contentArtifactId: `${id}-receipt-content`, state: 'running' });
             return { environment, deployment };
         });
         for (const { environment, deployment } of rows) {
             await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
                 header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.id }, body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content) });
-            await account.createArtifactDocument({ artifactId: deployment.contentArtifactId ?? undefined,
+            await account.createArtifactDocument({ artifactId: deployment.contentArtifactId,
                 header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: deployment.id }, body: JSON.stringify(createDeploymentReceiptDetailV1({ deployment }).content) });
         }
         homes.answer(serverId, '/v1/deployments/environments', { select: (_body, request) => {

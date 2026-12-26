@@ -30,8 +30,8 @@ const removed = 'This address was removed, so it can’t be checked';
 
 /** "Opening hours" passed until its address was removed; "Shop" beside it still passes. */
 function savedRows() {
-  const shop = createServiceCheckRowFixture({ key: 'shop', target: 'shop.example.test', state: 'up', nowMs: NOW });
-  const opening = createServiceCheckRowFixture({ key: 'opening', target: 'opening-hours.example.test', state: 'up', nowMs: NOW });
+  const shop = createServiceCheckRowFixture({ key: 'shop', target: 'shop.example.test', state: 'passing', nowMs: NOW });
+  const opening = createServiceCheckRowFixture({ key: 'opening', target: 'opening-hours.example.test', state: 'passing', nowMs: NOW });
   if (opening.lastResults.kind !== 'available') throw new Error('Expected saved results');
   const checks = opening.lastResults.checks.map(check => ({ ...check, result: { status: 'unknown' as const, observedAt: NOW,
     cause: { kind: 'http' as const, vantage: 'outside' as const, observerMachineId: 'machine', reason: HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1 },

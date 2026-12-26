@@ -41,7 +41,7 @@ describe('deploymentDomainAttention for an address the platform still sets up', 
   const provider = { v: 1 as const, hostname: 'app.up.example.test', state: 'pending' as const, dns: [] };
   const attention = (providerObservation: DomainItem['content']['providerObservation']) =>
     deploymentDomainAttention({ domain: { dnsHealth: undefined }, health: undefined,
-      content: { hostname: provider.hostname, target: { service: 'web', containerPort: 80 }, providerObservation } }, 'warning', true);
+      content: { providerObservation } }, 'warning', true);
   it('waits quietly when there is no record for the person to add', () => {
     expect(attention(provider)).toEqual({ variant: 'neutral', label: t('projects.deployments.domainStateSettingUp') });
   });

@@ -7,6 +7,7 @@ import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers';
 import { projectProviderModelGenerationSettings } from '@happier-dev/protocol/models/descriptor';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../../../packages/plugins/deepseek/src/provider/contribution';
 import { parseDeepSeekModels } from '../../../../../../../packages/plugins/deepseek/src/provider/models';
+import type { ProviderManualModelV1 } from '@happier-dev/protocol/providers/settings/v1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/v1';
@@ -106,7 +107,7 @@ function mutationCatalog(index: number) {
 async function restoreAccount(
     accountId = 'account-a',
     modelVisibilityByRef = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1.modelVisibilityByRef,
-    manualModels: ReadonlyArray<Readonly<{ id: string; name?: string; reasoningEffortLevels?: string[]; addedAt: number }>> = [{ id: 'manual-a', addedAt: 1 }],
+    manualModels: readonly ProviderManualModelV1[] = [{ id: 'manual-a', addedAt: 1 }],
     savedConnection?: ProviderConnectionV1,
 ) {
     const saved = savedConnection ?? ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a', source: { kind: 'custom', template: buildCustomProviderTemplate({

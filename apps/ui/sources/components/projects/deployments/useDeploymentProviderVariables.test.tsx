@@ -41,7 +41,7 @@ describe('useDeploymentProviderVariables', () => {
 
         const next: DeploymentTargetVariablesReadResultV1 = {
             v: 1,
-            variables: [{ key: 'MODE', providerId: 'env-mode', present: true, secret: false, owned: true, drift: 'inSync' }],
+            variables: [{ key: 'MODE', providerId: 'env-mode', present: true, secret: false, owned: true, drift: 'current' }],
         };
         await act(async () => { latest.accept(next); });
         expect(aborted).toBe(true);
@@ -89,7 +89,7 @@ describe('useDeploymentProviderVariables', () => {
 
         const stalePayload: DeploymentTargetVariablesReadResultV1 = {
             v: 1,
-            variables: [{ key: 'STALE', providerId: 'stale-id', present: true, secret: false, owned: true, drift: 'inSync' }],
+            variables: [{ key: 'STALE', providerId: 'stale-id', present: true, secret: false, owned: true, drift: 'current' }],
         };
         await act(async () => { staleAccept(stalePayload); });
         expect(secondAborted).toBe(false);
@@ -98,7 +98,7 @@ describe('useDeploymentProviderVariables', () => {
 
         const freshPayload: DeploymentTargetVariablesReadResultV1 = {
             v: 1,
-            variables: [{ key: 'FRESH', providerId: 'fresh-id', present: true, secret: false, owned: true, drift: 'inSync' }],
+            variables: [{ key: 'FRESH', providerId: 'fresh-id', present: true, secret: false, owned: true, drift: 'current' }],
         };
         await act(async () => {
             secondPending.resolve({ ok: true, providerVariables: freshPayload });

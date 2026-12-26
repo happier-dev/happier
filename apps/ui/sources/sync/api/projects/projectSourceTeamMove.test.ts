@@ -313,9 +313,19 @@ describe('projectSourceTeamMove CI token reissue', () => {
             apiToken,
             modal: {
                 show: (config) => {
-                    const props = config.props as { controller: { acknowledgeReveal(): void; getState(): { reveal: { token: string } | null } } };
-                    expect(props.controller.getState().reveal?.token).toBe(bearer);
-                    props.controller.acknowledgeReveal();
+                    const props: unknown = config.props;
+                    if (typeof props !== 'object' || props === null || !('controller' in props)) {
+                        throw new Error('Expected a token reveal modal');
+                    }
+                    const { controller } = props;
+                    if (typeof controller !== 'object' || controller === null ||
+                        !('getState' in controller) || typeof controller.getState !== 'function' ||
+                        !('acknowledgeReveal' in controller) || typeof controller.acknowledgeReveal !== 'function') {
+                        throw new Error('Expected a token reveal controller');
+                    }
+                    const state: unknown = controller.getState();
+                    expect(state).toMatchObject({ reveal: { token: bearer } });
+                    controller.acknowledgeReveal();
                     void Promise.resolve(config.onDismissRequest?.('action')).then((allowed) => {
                         if (allowed) config.onHostUnmount?.();
                     });

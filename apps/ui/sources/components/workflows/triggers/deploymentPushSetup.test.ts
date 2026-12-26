@@ -99,6 +99,7 @@ describe('Environment push setup', () => {
     expect(request).toMatchObject({ deploymentEnvironment: config.environment,
       trigger: { eventRef: seed.eventRef, observationTransport: gitlabTrigger.observationTransport } });
     expect(request).not.toHaveProperty('managedGithubRepositoryId');
+    if (!('inputs' in request)) throw new Error('Expected a Workflow trigger with deployment inputs');
     expect(request.inputs).not.toHaveProperty('sha');
     expect(request.inputs).not.toHaveProperty('requestKey');
   });
@@ -115,6 +116,7 @@ describe('Deploy on push consent', () => {
         const changeApproval = vi.fn();
         const screen = await renderScreen(React.createElement(DeploymentPushTriggerFields, {
             branch: 'main',
+            environment: null,
             onBranchChange: vi.fn(),
             approval: 'automatic',
             onApprovalChange: changeApproval,
@@ -131,10 +133,15 @@ describe('Deploy on push consent', () => {
     it('does not claim direct GitHub webhook delivery for an unconfirmed durablePush draft', async () => {
         const unconfirmedPushSource = {
             ...managedPushSource,
-            observationTransport: { kind: 'durablePush' as const, webhookEndpointId: 'wh_ep_unconfirmed' },
+            observationTransport: {
+                kind: 'durablePush' as const, webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
+                endpointMaterializationRef: trigger.observationTransport.watcherMaterializationRef,
+                webhookRoutingSourceInstanceId: managedPushSource.sourceInstanceId,
+            },
         };
         const unconfirmed = await renderScreen(React.createElement(DeploymentPushTriggerFields, {
             branch: 'main',
+            environment: null,
             onBranchChange: vi.fn(),
             approval: 'automatic',
             onApprovalChange: vi.fn(),
@@ -146,11 +153,12 @@ describe('Deploy on push consent', () => {
 
         const confirmed = await renderScreen(React.createElement(DeploymentPushTriggerFields, {
             branch: 'main',
+            environment: null,
             onBranchChange: vi.fn(),
             approval: 'automatic',
             onApprovalChange: vi.fn(),
             source: unconfirmedPushSource,
-            confirmedWebhookEndpointId: 'wh_ep_unconfirmed',
+            confirmedWebhookEndpointId: unconfirmedPushSource.observationTransport.webhookEndpointId,
         }));
         expect(confirmed.getTextContent()).toContain(t('projects.deployments.pushDelivery.webhook'));
     });
