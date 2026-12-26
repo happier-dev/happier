@@ -2156,14 +2156,14 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
         resolveAccountLabel={props.resolveAccountLabel} resolveSessionLabel={props.resolveSessionLabel}
         textStyle={[styles.messageText, transcriptTextStyle]} profile="transcript" />;
     const actions = props.selectable && notice === null;
-    // A link guest's comment has no Account behind it: it can be answered, not selected or reacted to.
-    const answerable = actions || (props.onReply !== undefined && readDiscussionPublicGuest(message) !== null);
+    const guestComment = readDiscussionPublicGuest(message) !== null;
+    const reactable = notice === null && (actions || guestComment) && isCommittedDisplayMessage(message)
+        && props.onMutateReaction !== undefined;
+    const hasRowActions = actions || reactable || (props.onReply !== undefined && guestComment);
     const toggleSelection = selection.toggle;
     // A phone reserves no action column (UI refinements 21:36Z): the body takes the row's width, the ⋯ ends the
     // speaker line and holds Reply, and a long press opens it. Wider layouts keep Reply + ⋯ revealed on hover.
-    const phoneActions = useDeviceType() === 'phone' && answerable && !selection.isSelectionMode;
-    // Reactions (Lab 4): ☺+ beside Reply (a phone's ⋯ holds it), pills under the body, who reacted on press only.
-    const reactable = actions && isCommittedDisplayMessage(message) && props.onMutateReaction !== undefined;
+    const phoneActions = useDeviceType() === 'phone' && hasRowActions && !selection.isSelectionMode;
     const reactionAnchorRef = React.useRef<View>(null);
     const reactorsAnchorRef = React.useRef<View>(null);
     const [quickReactOpen, setQuickReactOpen] = React.useState(false);
@@ -2201,7 +2201,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
         space={theme.space}
         selectionColors={theme.colors.state.active}
         style={contentWidth}
-        {...(answerable ? hover.hoverProps : null)}
+        {...(hasRowActions ? hover.hoverProps : null)}
         {...(phoneActions ? { onLongPress: () => setMenuOpen(true) } : {})}
         face={props.startsGroup
                 ? <DiscussionSpeakerFace message={message} serverId={props.serverId} viewerAccountId={props.viewerAccountId}
@@ -2223,7 +2223,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                     : message.createdAt > 0 ? <DiscussionMessageTimestamp messageId={message.id} createdAt={message.createdAt} enabled={props.clockEnabled} /> : null}
                 {phoneActions ? <View style={styles.attributionMenu}>{messageMenu}</View> : null}
         </View> : null}
-        trailing={answerable && !phoneActions && (actions || !selection.isSelectionMode) ? <RowActionRevealSlot revealed={selectRevealed || decisionOpen || menuOpen || quickReactOpen || reactPickerOpen || reactorsTab !== null} style={styles.selectAffordance} testID={`session-discussion-select-slot-${message.id}`}>
+        trailing={hasRowActions && !phoneActions && (actions || !selection.isSelectionMode) ? <RowActionRevealSlot revealed={selectRevealed || decisionOpen || menuOpen || quickReactOpen || reactPickerOpen || reactorsTab !== null} style={styles.selectAffordance} testID={`session-discussion-select-slot-${message.id}`}>
             {/* CR5: Reply plus one ⋯; while selecting, each row carries only its select mark. */}
             {selection.isSelectionMode
                 ? <View style={styles.rowActions}>

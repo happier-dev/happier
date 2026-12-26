@@ -172,6 +172,17 @@ it.each([
         ? t('session.collaboration.discussion.guestReplyEveryone') : t('session.collaboration.discussion.guestReply', { name: 'Sena' }));
 });
 
+it('lets the signed-in Discussion reader react to a guest comment with no link reply', async () => {
+    const review = await openReview('guest-reaction', null);
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId: review.serverId }, discussionId }} active standaloneSurface={false} /></SurfaceStateSizeProvider></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('The date is wrong.'));
+    expect(screen.findHostByTestId('session-discussion-react-committed-root')).not.toBeNull();
+    expect(screen.findHostByTestId('session-discussion-reply-guest-comment')).toBeNull();
+    expect(screen.findHostByTestId('session-discussion-select-guest-comment')).toBeNull();
+    expect(screen.findHostByTestId('session-discussion-react-guest-comment')).not.toBeNull();
+});
+
 it('sends a guest plain text from the composer, and never an answer without its file', async () => {
     const review = await openReview('composer', link);
     const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
