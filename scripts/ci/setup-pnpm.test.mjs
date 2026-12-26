@@ -17,14 +17,13 @@ async function fixture(t, { corrupt = false } = {}) {
   const digest = createHash('sha512').update(corrupt ? 'other archive' : payload).digest('hex');
   await writeFile(join(root, 'package.json'), JSON.stringify({ packageManager: `pnpm@12.14.0+sha512.${digest}` }));
   // npm and pnpm are external process boundaries. The archive contents need not
-  // be an npm package: this test protects admission before the real npm install.
+  // be an npm package: this test checks the archive before installation.
   const npmPath = join(root, 'npm-cli.js');
   await writeFile(npmPath, `
     const fs = require('node:fs');
     const path = require('node:path');
     const args = process.argv.slice(2);
     fs.appendFileSync(process.env.SETUP_TEST_CALLS, JSON.stringify(args) + '\\n');
-    if (process.env.SETUP_TEST_ADMISSIONS) fs.appendFileSync(process.env.SETUP_TEST_ADMISSIONS, JSON.stringify({ admitted: Boolean(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT) }) + '\\n');
     if (args[0] === 'pack') {
       const destination = args[args.indexOf('--pack-destination') + 1];
       const filename = 'pnpm-12.14.0.tgz';

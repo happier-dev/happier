@@ -290,7 +290,7 @@ describe('bundled Agent exclusion projections', () => {
                 cwd: repoRoot, stdio: 'inherit',
                 // The isolated generated-output check uses this already admitted suite's capacity.
                 env: { ...process.env, CI: 'true', GITHUB_ACTIONS: 'true',
-                    HAPPIER_DEV_TARGET_EXECUTION: '0', HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '' },
+                    HAPPIER_DEV_TARGET_EXECUTION: '0' },
             });
         } finally { rmSync(temporaryRoot, { recursive: true, force: true }); }
     });

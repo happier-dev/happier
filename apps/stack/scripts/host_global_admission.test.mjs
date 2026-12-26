@@ -1,316 +1,13 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { spawn, spawnSync } from 'node:child_process';
-import { createConnection, createServer } from 'node:net';
-import { createInterface } from 'node:readline';
-import { pathToFileURL } from 'node:url';
-import { join } from 'node:path';
-import { access, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir } from 'node:fs/promises';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from './testkit/core/env_scope.mjs';
-import { writeFakeBin } from './testkit/core/fake_bin_harness.mjs';
-import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from './testkit/core/native_admission_fixture.mjs';
 import { withWorkspaceBundleLock } from '../../../packages/cli-common/workspaceBundleLock.mjs';
-import { resolveHeavyweightMemoryFloorKiB } from './utils/dev_targets/remote_commands.mjs';
-import { hostMemoryEmergencyKiB } from './utils/proc/admission_memory.mjs';
-import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../packages/cli-common/fileChangeObserver.mjs';
 
-// Standalone fixture leases are not the routed runner's charged workspace
-// leases. Native-admission fixtures explicitly supply their own restrictions.
+// Standalone lock fixtures choose their wait policy explicitly.
 withPatchedProcessEnv(test, { HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: undefined });
-
-async function waitForJointAdmission(condition, child, diagnostic) {
-  for (let attempt = 0; attempt < 500; attempt++) {
-    if (await condition()) return;
-    if (child?.exitCode !== null && child?.exitCode !== undefined) {
-      throw new Error(`joint admission exited before the observed condition: ${diagnostic()}`);
-    }
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
-  throw new Error(`joint admission condition was not reached: ${diagnostic()}`);
-}
-
-async function createJointAdmissionFixture(t, available = 9437184) {
-  const fixture = await createTempFixture(t, { prefix: 'host-joint-workspace-' });
-  const observedPidsPath = fixture.path('worker-pids.json');
-  await writeFile(observedPidsPath, '[]');
-  const native = await installNativeAdmissionFixture({ root: fixture.root, observedPidsPath });
-  const { launcher } = native;
-  await native.setMemoryObservation({ availableMemoryKiB: available, totalMemoryKiB: 73400320 });
-  writeFakeBin({ root: fixture.root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
-  const env = { ...buildNativeAdmissionFixtureEnv(), PATH: `${fixture.path('bin')}:/usr/bin:/bin`,
-    HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: '', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES: '',
-    HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '',
-    HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '', HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: '', HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: '' };
-  const start = (locks, args = ['/bin/sh', '-c', 'printf payload'], admissionClass = 'package-dist', options = []) => {
-    const child = spawn('/bin/sh', [launcher, '--heavyweight-admission', `--class=${admissionClass}`, '--machine=worker',
-      ...options,
-      ...(locks === null ? [] : [`--workspace-locks=${JSON.stringify(locks)}`]), '--', ...args], { env });
-    let stdout = '', stderr = '';
-    child.stdout.on('data', value => { stdout += value; });
-    child.stderr.on('data', value => { stderr += value; });
-    const exited = new Promise(resolve => child.once('exit', (status, signal) => resolve({ status, signal })));
-    const closed = new Promise(resolve => child.once('close', (status, signal) => resolve({ status, signal })));
-    t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); await exited; });
-    return { child, exited, closed, stdout: () => stdout, stderr: () => stderr };
-  };
-  return { ...fixture, ...native, env, start };
-}
-
-async function createSocketAdmissionFixture(t, totalSlots = 3) {
-  const fixture = await createTempFixture(t, { prefix: 'host-broker-contract-' });
-  const native = await installNativeAdmissionFixture({ root: fixture.root });
-  const owner = process.env.HAPPIER_TEST_NATIVE_ADMISSION_BROKER
-    ? pathToFileURL(process.env.HAPPIER_TEST_NATIVE_ADMISSION_BROKER).href
-    : new URL('./utils/proc/admission_broker.mjs', import.meta.url).href;
-  const { brokerAddress, createAdmissionBroker, readAdmissionMemorySample } = await import(owner);
-  const floorKiB = resolveHeavyweightMemoryFloorKiB('validation');
-  const totalMemoryKiB = 128 * 1024 * 1024;
-  const availableMemoryKiB = hostMemoryEmergencyKiB(totalMemoryKiB) + floorKiB * totalSlots;
-  let physicalReads = 0;
-  const broker = createAdmissionBroker({ root: native.admissionRoot, oldLockPath: join(native.admissionRoot, 'old-admission.lock'), sampleResources: ({ slots }) => readAdmissionMemorySample({ slots,
-    // OS memory and process observations are the only substituted boundary.
-    readMemory: () => { physicalReads++; return { availableMemoryKiB, totalMemoryKiB,
-      hostAvailableMemoryKiB: availableMemoryKiB, hostTotalMemoryKiB: totalMemoryKiB }; },
-    readProcesses: () => new Map(),
-  }) });
-  await broker.start();
-  t.after(() => broker.close());
-  const clients = [];
-  t.after(async () => { for (const client of clients) await client.release(); });
-  const acquire = (floor = floorKiB, pid = process.pid) => {
-    const socket = createConnection(brokerAddress(native.admissionRoot));
-    socket.on('error', () => {});
-    const lines = createInterface({ input: socket });
-    const messages = lines[Symbol.asyncIterator]();
-    const peers = new Set();
-    let witness;
-    socket.write(JSON.stringify({ kind: 'acquire', className: 'validation', floorKiB: floor, pid,
-      repoDir: `${fixture.root}/native-owner`, cacheBaseDir: fixture.root, locks: [], env: buildNativeAdmissionFixtureEnv() }) + '\n');
-    const admitted = (async () => {
-      let reserved;
-      for (;;) {
-        const first = await messages.next();
-        if (first.done) return { kind: 'closed' };
-        reserved = JSON.parse(first.value);
-        if (reserved.kind !== 'queued' && reserved.kind !== 'held') break;
-      }
-      if (reserved.kind !== 'reserved') return reserved;
-      witness = createServer(peer => { peers.add(peer); peer.on('error', () => {}); peer.once('close', () => peers.delete(peer)); });
-      await new Promise((resolve, reject) => { witness.once('error', reject); witness.listen(reserved.slotAddress, resolve); });
-      socket.write('{"kind":"ready"}\n');
-      const final = await messages.next();
-      return final.done ? { kind: 'closed' } : JSON.parse(final.value);
-    })();
-    admitted.catch(() => {});
-    const client = { admitted, release: async () => {
-      socket.destroy();
-      lines.close();
-      for (const peer of peers) peer.destroy();
-      if (witness?.listening) await new Promise(resolve => witness.close(resolve));
-      await Promise.allSettled([admitted]);
-    } };
-    clients.push(client);
-    return client;
-  };
-  return { ...fixture, ...native, broker, floorKiB, acquire,
-    physicalReads: () => physicalReads };
-}
-
-test('broker shares capacity samples across queued arrivals, releases and recovery ticks at the observed scale', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
-  // The clock is the substituted boundary; socket and capacity decisions stay real.
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const fixture = await createSocketAdmissionFixture(t);
-  const holder = fixture.acquire(3 * fixture.floorKiB);
-  assert.equal((await holder.admitted).kind, 'admitted');
-  assert.equal(fixture.broker.status().unreservedMemoryKiB, 0, 'holder must fill the simulated host before queuing demand');
-  // LOAD-AUDIT E1 observed 273 waiters on nl3. Keep that actual queue scale.
-  const waitingPids = Array.from({ length: 273 }, (_, index) => 100_000 + index);
-  const waiters = waitingPids.map(pid => fixture.acquire(fixture.floorKiB, pid));
-  while (fixture.broker.status().waitingCount !== waiters.length) {
-    t.signal.throwIfAborted();
-    await new Promise(setImmediate);
-  }
-  assert.equal(fixture.physicalReads(), 3, 'startup, holder and first waiting demand each sample once; queued arrivals share capacity');
-  const before = fixture.physicalReads();
-  t.mock.timers.tick(100);
-  await new Promise(setImmediate);
-  assert.equal(fixture.physicalReads(), before, 'queued demand performs no walks between recovery ticks');
-  t.mock.timers.tick(DEFAULT_FILE_CHANGE_CATCH_UP_MS);
-  while (fixture.broker.status().sampleCount === before) {
-    t.signal.throwIfAborted();
-    await new Promise(setImmediate);
-  }
-  assert.equal(fixture.physicalReads(), before + 1, 'one shared recovery tick samples once for all 273 waiters');
-  assert.equal(fixture.broker.status().unreservedMemoryKiB, 0, 'waiting clients do not create headroom');
-  await holder.release();
-  assert.equal((await waiters[0].admitted).kind, 'admitted', 'closing the holder pushes the oldest fitting request forward');
-  assert.equal(fixture.physicalReads(), before + 4, 'one release sample plus one live observation per fitting launch, independent of the 273 waiters');
-});
-
-test('a fitting head holds available capacity until the pending launch releases', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
-  const fixture = await createSocketAdmissionFixture(t, 4);
-  const floor = fixture.floorKiB;
-  const holder = fixture.acquire(3 * floor);
-  assert.equal((await holder.admitted).kind, 'admitted');
-  const head = fixture.acquire(2 * floor);
-  const small = fixture.acquire();
-  await waitForJointAdmission(() => fixture.broker.status().waitingCount === 2, null, () => JSON.stringify(fixture.broker.status()));
-  assert.equal(fixture.broker.status().head.reservationKiB, 2 * floor);
-  assert.equal(fixture.broker.status().unreservedMemoryKiB, 0);
-  await holder.release();
-  assert.equal((await head.admitted).kind, 'admitted');
-  assert.equal((await small.admitted).kind, 'admitted');
-  assert.equal(fixture.broker.status().reservedMemoryKiB, 3 * floor);
-  const later = fixture.acquire(3 * floor);
-  await waitForJointAdmission(() => fixture.broker.status().waitingCount === 1, null, () => JSON.stringify(fixture.broker.status()));
-  await small.release();
-  await waitForJointAdmission(() => fixture.broker.status().activeCount === 1, null, () => JSON.stringify(fixture.broker.status()));
-  assert.equal(fixture.broker.status().waitingCount, 1);
-  await head.release();
-  assert.equal((await later.admitted).kind, 'admitted');
-});
-
-test('partial releases accumulate for the head before younger fitting requests', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
-  const fixture = await createSocketAdmissionFixture(t, 8);
-  const floor = fixture.floorKiB;
-  const holders = [fixture.acquire(3 * floor), fixture.acquire(3 * floor)];
-  for (const holder of holders) assert.equal((await holder.admitted).kind, 'admitted');
-  const head = fixture.acquire(6 * floor);
-  const large = fixture.acquire(7 * floor);
-  const small = Array.from({ length: 4 }, () => fixture.acquire());
-  const order = [];
-  for (const [index, client] of [head, large, ...small].entries()) {
-    client.admitted.then(value => { if (value.kind === 'admitted') order.push(index); });
-  }
-  await waitForJointAdmission(() => fixture.broker.status().waitingCount === 6, null, () => JSON.stringify(fixture.broker.status()));
-  await holders[0].release();
-  await waitForJointAdmission(() => fixture.broker.status().activeCount === 1, null, () => JSON.stringify(fixture.broker.status()));
-  assert.equal(fixture.broker.status().unreservedMemoryKiB, 0);
-  await holders[1].release();
-  assert.equal((await head.admitted).kind, 'admitted');
-  assert.equal(order[0], 0);
-  await head.release();
-  assert.equal((await large.admitted).kind, 'admitted');
-  assert.equal(order[1], 1);
-  await large.release();
-  for (const client of small) assert.equal((await client.admitted).kind, 'admitted');
-  assert.equal(fixture.broker.status().reservedMemoryKiB, 4 * floor);
-});
-
-test('nested package and validation commands share their containing compilation slot without another admission', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
-  const fixture = await createJointAdmissionFixture(t, 73400320);
-  const clientOwner = pathToFileURL(fixture.admissionClientPath).href;
-  const nested = `import { requestAdmissionSample } from ${JSON.stringify(clientOwner)};
-process.stdout.write(JSON.stringify(await requestAdmissionSample(${JSON.stringify(fixture.admissionRoot)})));`;
-  const payload = `import { spawnSync } from 'node:child_process';
-import { requestAdmissionSample } from ${JSON.stringify(clientOwner)};
-const before = await requestAdmissionSample(${JSON.stringify(fixture.admissionRoot)});
-const children = [];
-for (const className of ['package-dist', 'validation']) {
-  const result = spawnSync('/bin/sh', [${JSON.stringify(fixture.launcher)}, '--heavyweight-admission', '--class=' + className,
-    '--machine=worker', '--', process.execPath, '--input-type=module', '-e', ${JSON.stringify(nested)}], { env: process.env, encoding: 'utf8' });
-  if (result.status !== 0) { process.stderr.write(result.stderr); process.exit(result.status ?? 1); }
-  children.push(JSON.parse(result.stdout));
-}
-const after = await requestAdmissionSample(${JSON.stringify(fixture.admissionRoot)});
-process.stdout.write(JSON.stringify({ before, children, after }));`;
-  const run = fixture.start(null, [process.execPath, '--input-type=module', '-e', payload], 'compilation');
-  assert.deepEqual(await run.exited, { status: 0, signal: null }, run.stderr());
-  const { before, children, after } = JSON.parse(run.stdout());
-  assert.equal(before.activeCount, 1);
-  for (const sample of [...children, after]) {
-    assert.equal(sample.activeCount, 1, 'nested commands retain their parent slot');
-    assert.equal(sample.sampleCount, before.sampleCount, 'nested commands and cached status reads perform no new admission sample');
-  }
-  await waitForJointAdmission(async () => (await fixture.brokerStatus()).activeCount === 0, null, () => run.stderr());
-});
-
-test('workspace-blocked demand releases partial leases and capacity while unrelated work enters', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
-  const fixture = await createJointAdmissionFixture(t, 73400320);
-  const first = fixture.path('first.lock');
-  const foreign = fixture.path('foreign.lock');
-  let blocked;
-  await withWorkspaceBundleLock(async () => {
-    blocked = fixture.start([{ path: first }, { path: foreign }], ['/usr/bin/printf', 'published']);
-    await waitForJointAdmission(async () => { const status = await fixture.brokerStatus(); return status.waitingCount === 1 && status.activeCount === 0; },
-      blocked.child, blocked.stderr);
-    await assert.rejects(access(first), { code: 'ENOENT' }, 'a blocked group releases its partial scope');
-    const plain = fixture.start(null, ['/usr/bin/printf', 'plain'], 'validation');
-    assert.deepEqual(await plain.exited, { status: 0, signal: null }, plain.stderr());
-    assert.equal(plain.stdout(), 'plain');
-    assert.equal(blocked.stdout(), '');
-  }, { lockPath: foreign, signal: t.signal });
-  assert.deepEqual(await blocked.exited, { status: 0, signal: null }, blocked.stderr());
-  assert.equal(blocked.stdout(), 'published', 'resource release wakes the existing request without relaunch');
-  await assert.rejects(access(first), { code: 'ENOENT' });
-});
-
-test('cancelling a workspace-blocked command removes only its demand and acquired scope', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
-  const fixture = await createJointAdmissionFixture(t, 73400320);
-  const first = fixture.path('first.lock');
-  const foreign = fixture.path('foreign.lock');
-  await withWorkspaceBundleLock(async () => {
-    const run = fixture.start([{ path: first }, { path: foreign }], ['/usr/bin/printf', 'unexpected']);
-    await waitForJointAdmission(async () => (await fixture.brokerStatus()).waitingCount === 1, run.child, run.stderr);
-    run.child.kill('SIGTERM');
-    assert.deepEqual(await run.exited, { status: 130, signal: null }, run.stderr());
-    assert.equal(run.stdout(), '');
-    await waitForJointAdmission(async () => { const status = await fixture.brokerStatus(); return status.activeCount === 0 && status.waitingCount === 0; }, null, run.stderr);
-    await assert.rejects(access(first), { code: 'ENOENT' });
-    await access(foreign);
-  }, { lockPath: foreign, signal: t.signal });
-});
-
-test('physical capacity refusal is typed and work starts at its exact measured floor', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
-  const cost = resolveHeavyweightMemoryFloorKiB('compilation');
-  // On small hosts the emergency level depends on the simulated total itself.
-  let floor = cost;
-  while (floor - hostMemoryEmergencyKiB(floor) < cost) floor = cost + hostMemoryEmergencyKiB(floor);
-  const fixture = await createJointAdmissionFixture(t, floor - 1);
-  await fixture.setMemoryObservation({ availableMemoryKiB: floor - 1, totalMemoryKiB: floor - 1 });
-  const refused = fixture.start(null, ['/usr/bin/printf', 'unexpected'], 'compilation', ['--no-wait', '--failure-id=physical-floor']);
-  assert.deepEqual(await refused.exited, { status: 75, signal: null }, refused.stderr());
-  assert.equal(refused.stdout(), '');
-  assert.match(refused.stderr(), /HSTACK_ADMISSION_CAPACITY:physical-floor/);
-  await fixture.setMemoryObservation({ availableMemoryKiB: floor, totalMemoryKiB: floor });
-  const admitted = fixture.start(null, ['/usr/bin/printf', 'admitted'], 'compilation');
-  assert.deepEqual(await admitted.exited, { status: 0, signal: null }, admitted.stderr());
-  assert.equal(admitted.stdout(), 'admitted');
-});
-
-test('payload exit and cancellation release the socket slot without replay', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
-  const fixture = await createJointAdmissionFixture(t, 73400320);
-  const failed = fixture.start(null, ['/bin/sh', '-c', 'printf entered; exit 37'], 'validation');
-  assert.deepEqual(await failed.closed, { status: 37, signal: null }, failed.stderr());
-  assert.equal(failed.stdout(), 'entered');
-  const running = fixture.start(null, ['/bin/sh', '-c', 'printf running; read finish'], 'validation');
-  await waitForJointAdmission(() => running.stdout() === 'running', running.child, running.stderr);
-  assert.equal((await fixture.brokerStatus()).activeCount, 1);
-  running.child.kill('SIGTERM');
-  assert.deepEqual(await running.exited, { status: 130, signal: null }, running.stderr());
-  await waitForJointAdmission(async () => (await fixture.brokerStatus()).activeCount === 0, null, running.stderr);
-});
-
-test('nested compilation reuses its containing validation slot without enlarging its floor', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
-  const fixture = await createJointAdmissionFixture(t, 73400320);
-  const payload = `import { spawnSync } from 'node:child_process';
-import { requestAdmissionSample } from ${JSON.stringify(pathToFileURL(fixture.admissionClientPath).href)};
-const before = await requestAdmissionSample(${JSON.stringify(fixture.admissionRoot)});
-const result = spawnSync('/bin/sh', [${JSON.stringify(fixture.launcher)}, '--heavyweight-admission', '--class=compilation',
- '--machine=worker', '--', '/usr/bin/printf', 'nested'], { env: process.env, encoding: 'utf8' });
-process.stdout.write(JSON.stringify({ before, status: result.status, stdout: result.stdout, stderr: result.stderr,
- sample: await requestAdmissionSample(${JSON.stringify(fixture.admissionRoot)}) }));`;
-  const run = fixture.start(null, [process.execPath, '--input-type=module', '-e', payload], 'validation');
-  assert.deepEqual(await run.exited, { status: 0, signal: null }, run.stderr());
-  const result = JSON.parse(run.stdout());
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, 'nested');
-  assert.equal(result.sample.sampleCount, result.before.sampleCount, 'an admitted compiler phase does not request capacity again');
-  assert.equal(result.sample.activeCount, 1);
-  assert.equal(result.sample.reservedMemoryKiB, resolveHeavyweightMemoryFloorKiB('validation'));
-});
 
 test('in-process workspace resources retain an older publication waiter ahead of a newer publisher', { timeout: 30_000 }, async t => {
   const { withWorkspaceBuildResources } = await import('./utils/proc/workspace_build_admission.mjs');
@@ -832,8 +529,6 @@ test('in-process dependency blocking does not retry on its own priority suspensi
   const installDir = fixture.path('install');
   await mkdir(installDir);
   const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('stack-home') };
-  delete env.HSTACK_ADMISSION_WAIT_ROOT;
-  delete env.HSTACK_ADMISSION_WAITER;
   const dependencyPath = resolveDependencyRefreshLockPath(installDir, env);
   assert.ok(dependencyPath.startsWith(`${fixture.root}${sep}`), 'the dependency writer must be fixture-owned');
   let entered, release;
@@ -936,6 +631,8 @@ test('in-process dependency continuation is exact to the declared writer or read
   const publication = fixture.path('publication.lock');
   let clock = Date.now();
   t.mock.method(Date, 'now', () => ++clock);
+  let waits;
+  t.mock.method(console, 'error', message => { if (String(message).includes('is busy')) waits?.(); });
   await withDependencyRefreshLock({ installDir, env, signal: t.signal }, async context => {
     const writerEnv = resolveLockedInstallEnv(env, context);
     for (const declared of [
@@ -945,7 +642,10 @@ test('in-process dependency continuation is exact to the declared writer or read
       const scope = createWorkspaceBundleLockPriorityScope({ resources: [{ path: publication }, declared], env });
       try {
         scope.activate();
-        const attempt = withWorkspaceBuildResources({ locks: [{ path: publication }], env: writerEnv, signal: t.signal }, () => 'continued');
+        const cancel = new AbortController();
+        const waiting = new Promise(resolve => { waits = () => resolve('waiting'); });
+        const attempt = withWorkspaceBuildResources({ locks: [{ path: publication }], env: writerEnv,
+          signal: AbortSignal.any([t.signal, cancel.signal]) }, () => 'continued');
         if (declared.path === path) assert.equal(await attempt, 'continued');
         else {
           assert.equal(await Promise.race([attempt, new Promise(resolve => setTimeout(resolve, 200, 'waiting'))]), 'waiting');
@@ -986,36 +686,4 @@ test('in-process cancellation removes priority without releasing a foreign publi
     await access(lockPath);
   } finally { cancellation.abort(); release(); await Promise.allSettled([holder, pending]); }
   assert.deepEqual(await readdir(fixture.root), []);
-});
-
-test('connected admission waiters recover external memory without a holder release', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
-  // Memory can recover without a socket release. Keep the real shared broker
-  // recovery clock and substitute only the OS memory observation.
-  const fixture = await createJointAdmissionFixture(t, 0);
-  const memory = await holdNativeAdmissionFixtureMemory(t, fixture, { totalKiB: 73400320, availableKiB: 0 });
-  const samples = fixture.resourceSamplesPath;
-  const waiters = Array.from({ length: 3 }, () => fixture.start(null, ['/usr/bin/printf', 'admitted'], 'validation'));
-  await waitForJointAdmission(async () => (await fixture.brokerStatus()).waitingCount === waiters.length,
-    waiters[0].child, () => waiters.map(run => run.stderr()).join('\n'));
-  const before = await readFile(samples, 'utf8');
-  await fixture.setMemoryObservation({ availableMemoryKiB: 73400320, totalMemoryKiB: 73400320 });
-  for (const run of waiters) {
-    assert.deepEqual(await run.exited, { status: 0, signal: null }, run.stderr());
-    assert.equal(run.stdout(), 'admitted', 'shared recovery wakes already-connected waiters without a new arrival');
-  }
-  assert.ok((await readFile(samples, 'utf8')).length > before.length, 'the broker resamples external memory pressure');
-  assert.equal(memory.child.exitCode, null, 'the original holder has not released its slot');
-  await memory.release();
-});
-
-test('native non-Linux execution preserves its existing path without resolving Linux host state', async t => {
-  const fixture = await createTempFixture(t, { prefix: 'host-admission-non-linux-' });
-  const { launcher, admissionRoot } = await installNativeAdmissionFixture({ root: fixture.root });
-  writeFakeBin({ root: fixture.root, name: 'uname', content: '#!/bin/sh\nprintf "Darwin\\n"\n' });
-  writeFakeBin({ root: fixture.root, name: 'stat', content: '#!/bin/sh\nexit 1\n' });
-  const result = spawnSync('/bin/sh', [launcher, '--heavyweight-admission', '--class=validation', '--', '/bin/sh', '-c', 'exit 42'], {
-    encoding: 'utf8', env: { ...buildNativeAdmissionFixtureEnv(), PATH: `${fixture.path('bin')}:/usr/bin:/bin` },
-  });
-  assert.equal(result.status, 42, result.stderr);
-  assert.deepEqual(await readdir(admissionRoot), [], 'the fixture-precreated socket root must remain untouched');
 });

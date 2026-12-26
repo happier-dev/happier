@@ -36,7 +36,7 @@ function integerFlag(argv, name, fallback, { minimum }) {
 function defaultOutputDir(env) {
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const suffix = randomUUID().slice(0, 8);
-  return join(getHappyStacksHomeDir(env), 'benchmarks', 'linux-agent-execution-fabric', `${timestamp}-${suffix}`);
+  return join(getHappyStacksHomeDir(env), 'benchmarks', 'linux-agent-execution', `${timestamp}-${suffix}`);
 }
 
 function usage(json) {

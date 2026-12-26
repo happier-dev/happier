@@ -7,7 +7,7 @@ set -euo pipefail
 main() {
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
-  printf '%s\n' "Usage: $0 start --owner=LANE [--target=NAME] [--queue-first] [--only=home|app] [--home=URL|--app=URL] LABEL" \
+  printf '%s\n' "Usage: $0 start --owner=LANE [--target=NAME] [--only=home|app] [--home=URL|--app=URL] LABEL" \
     "       App-only start accepts --home-stack=STACK to follow that Home's loaded source cut" \
     "       $0 [app|home] [--target=NAME] [--owner=LANE] LABEL FULL_COMMIT PEER_ORIGIN" \
     "       home also accepts --with-ui and peer origin self" \
@@ -35,14 +35,14 @@ home_ui=false
 home_env=()
 http_origin='https?://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?'
 orphan_stacks=()
-only=both home_peer= app_peer= home_stack= checkout_action= queue_first= refresh_revision=
+only=both home_peer= app_peer= home_stack= checkout_action= refresh_revision=
 while (($#)); do
   case "$1" in
     --target=*) target_override=${1#*=} ;;
     --target) shift; [[ $# -gt 0 ]] || fail 'Missing target'; target_override=$1 ;;
     --owner=*) owner=${1#*=} ;;
     --owner) shift; [[ $# -gt 0 ]] || fail 'Missing owner'; owner=$1 ;;
-    --queue-first) [[ $mode == start || $mode == refresh ]] || fail 'Use --queue-first with start or refresh'; queue_first='HAPPIER_QA_SEAT_QUEUE_FIRST=1 ' ;;
+    --queue-first) ;; # Written in many notes. There is no queue any more.
     --revision=*)
       [[ $mode == refresh && ${1#*=} =~ ^[0-9a-f]{40}$ ]] || fail 'Use --revision=FULL_COMMIT with refresh'
       refresh_revision=${1#*=} ;;
@@ -91,12 +91,9 @@ remote() {
       "$(shell_quote "$(<"$here/app-seat-consumers.mjs")")" "$worker"
   fi
   if [[ $1 == start || $1 == refresh ]]; then
-    local arrival_env= operation_env=
+    local operation_env=
     if [[ $1 == refresh ]]; then operation_env='HAPPIER_QA_SEAT_OPERATION=refresh '; fi
-    if [[ -n ${HAPPIER_COMMIT_GATE_ARRIVED_AT-} ]]; then
-      arrival_env="HAPPIER_COMMIT_GATE_ARRIVED_AT=$(shell_quote "$HAPPIER_COMMIT_GATE_ARRIVED_AT") "
-    fi
-    command="${queue_first}${arrival_env}${operation_env}node --input-type=module -e $(shell_quote "$(<"$here/app-seat-admission.mjs")") -- $(shell_quote "$executor_dir") $(shell_quote "$disk_floor") $(shell_quote "$program")"
+    command="${operation_env}node --input-type=module -e $(shell_quote "$(<"$here/app-seat-admission.mjs")") -- $(shell_quote "$executor_dir") $(shell_quote "$disk_floor") $(shell_quote "$program")"
     shift
   else
     ssh_args+=(-n)

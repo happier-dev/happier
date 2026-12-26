@@ -1,7 +1,7 @@
 /**
  * F20, F21, CT19 and CT20 against a live Database Workbench QA bed.
  *
- * ./apps/stack/bin/hstack-exec --heavyweight-admission --class=playwright-ui -- node \
+ * ./apps/stack/bin/hstack-exec --worker -- node \
  *   --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
  *   packages/tests/src/testkit/liveQa/databaseWorkbench.serviceColumns.browserCli.mjs \
  *   --bed-url=https://APP --home-url=https://HOME --loaded-sha=OBSERVED_SHA --daemon-stack=/absolute/daemon-stack \

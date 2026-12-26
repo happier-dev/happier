@@ -12,7 +12,7 @@ import {
   resolveSignalExitCode,
   runManagedChildCommand,
 } from '../../../scripts/testing/process/managedChildLifecycle.mjs';
-import { resolveVitestNodeCommand, yieldVitestWriterAfterSetup } from '../../../scripts/testing/vitestNodeCommand.mjs';
+import { resolveVitestNodeCommand } from '../../../scripts/testing/vitestNodeCommand.mjs';
 import {
   parseVitestListJson,
   shouldVitestShardRunProceedWithoutFiles,
@@ -369,7 +369,6 @@ function startVitestRun({ vitestCommand, configPath, env, passthroughArgs, posit
 }
 
 export async function runVitestShardRunPlan({ plan, concurrency, startShard }) {
-  await yieldVitestWriterAfterSetup();
   const shardPlan = Array.isArray(plan) ? plan : [];
   const limitRaw = Number.isFinite(concurrency) && concurrency > 0 ? Math.floor(concurrency) : 1;
   const limit = Math.max(1, limitRaw);
@@ -445,7 +444,6 @@ async function main(argv) {
     ...resolveVitestPoolEnv(workers),
     NODE_OPTIONS: nodeOptions,
   };
-  delete vitestEnv.HAPPIER_VITEST_YIELD_AFTER_SETUP;
   // Native CLI arguments, including percentages, retain Vitest's own resolution.
   if (options.maxWorkers !== undefined) delete vitestEnv.VITEST_MAX_WORKERS;
   const vitestCommand = resolveVitestNodeCommand(packageRoot);

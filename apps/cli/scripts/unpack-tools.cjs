@@ -486,15 +486,6 @@ module.exports = {
 };
 
 if (require.main === module) {
-    // A sparse validation replica carries the exact runner's CLI scripts without
-    // the platform archives. Only the install hook can omit this unpack. A
-    // direct tool request or a partial archive set still needs a real verdict.
-    if (process.env.npm_lifecycle_event === 'postinstall' && process.env.HAPPIER_ROUTED_VALIDATION_BORROWED === '0'
-        && !fs.existsSync(path.join(getToolsDir(), 'archives'))) {
-        console.error('Skipping CLI tool unpack for a validation replica without archives');
-        return;
-    }
-
     // Mitigation for nodejs/node#54918: process.exit() right after this JS-heavy
     // unpack can deadlock Node 24 in NodePlatform::Shutdown while V8 background
     // compile jobs wait for a main-thread GC. It wedged the CI install after the

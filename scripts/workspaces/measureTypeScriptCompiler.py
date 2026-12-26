@@ -35,14 +35,6 @@ def tree_rss(processes, root):
 
 
 def measurement_root(processes):
-    ancestors = []
-    current = os.getpid()
-    while current > 1 and current in processes:
-        ancestors.append(current)
-        current = processes[current][0]
-    admitted = os.environ.get('HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN', '').split(':')[0]
-    if admitted.isdecimal() and int(admitted) in ancestors:
-        return int(admitted), 'admitted-command'
     # The foreground custodian is this adapter's parent; its parent is the
     # canonical compiler runner. Include both plus the measurement adapter.
     custodian = os.getppid()

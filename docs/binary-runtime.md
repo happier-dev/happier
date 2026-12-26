@@ -1220,10 +1220,7 @@ manifest and lock, Rust pin, target and flags, `readSessionHolderInputIdentity`)
 output digest match (`isPublishedNativeArtifactCurrent`, records in
 `apps/cli/.project/tmp/`), never because the file exists. Source-only test collection
 does not compile: it refuses when a program is missing, and warns when one is older than its
-sources, with the command that builds it. A CLI Vitest command on a worker builds them first. On Linux workers, admission checks that preparation before starting Vitest.
-If the inputs changed while the run waited, the executor releases its validation reservation,
-uses the same fingerprinted preparation, and requests admission once more. Concurrent runs
-share the publication. If inputs become stale again, test setup reports the stale path.
+sources, with the command that builds it. A CLI Vitest command on a worker builds them first.
 The holder uses the Go helper for Windows Job membership, peer identity, the secure pipe
 relay, and confined file operations. The CLI release
 matrix has no musl target yet, and Windows payloads have no Authenticode signing,
@@ -1300,16 +1297,6 @@ for its own ignored outputs. Dispatch prepares required workspace outputs on
 the selected host before a validation payload runs, including after a worker
 reconnects. Current outputs are reused. Source-runtime resolution continues
 to use authored workspace exports independently of finite preparation.
-
-On a sibling command checkout, the dispatcher publishes its reservation under
-the replica lifecycle lock. After settlement, the last reservation on a
-worker releases the marker-owned command replica. The retirement owner checks
-worker process use and pauses the exact one-way writer before removing the
-replica. A first synchronization can fail before the replica exists. Settlement
-still pauses its writer if the session was created. A later dispatch
-rematerializes the replica and resumes the session through the normal
-synchronization barrier. Service placements, other workers and
-the controller checkout keep their own lifecycles.
 
 Remaining workspace dist consumers share build-mode selection and compiler
 arguments through `packages/cli-common/workspaceChildBuildEnv.mjs`, including the
@@ -2407,10 +2394,8 @@ hosts. Captured daemon dependencies reuse a sealed local predecessor when the
 emitted import roots and the installed dependency graph match. Each bundle keeps
 its own package links and reads its own payload paths. The capture owner copies
 from the installation when the predecessor is unavailable or cannot be linked.
-Unchanged adoption takes fingerprint and short publication custody before
-heavyweight admission, so it needs no compiler-memory reservation. Producer builds
-share host serialization as well as their existing input-fingerprint custody under
-the host-memory admission owner. Retention uses short
+Unchanged adoption takes fingerprint and short publication custody and builds
+nothing. Producer builds keep their input-fingerprint custody. Retention uses short
 JSON-metadata publication custody, not a compiler/workspace lease. The sole
 selection writer runs only after completion and read-only conversion succeed;
 failed construction or publication preserves the previous coherent selection.
@@ -2514,18 +2499,6 @@ export without changing another Stack's shared bytes. Export mode has no Metro
 process or hot reload. `--ui=borrowed` explicitly selects the default moving Expo
 producer. Code preparation precedes an explicit UI export,
 and one-shot bundlers release their services rather than retain idle heaps in the Stack lifecycle owner.
-
-In 0.3 development, command-replica retirement persists its intent before querying
-Mutagen; the next managed `hstack dev-targets sync-service start` retries pending
-work. Mutagen 0.18.1 termination leaves endpoint caches behind, so the shared
-Mutagen runtime owner removes only the terminated session's exact `_alpha` and
-`_beta` cache files in its controller data directory. A successful inventory can
-also settle a previously owned pending session's absence. Failed termination
-preserves caches; failed cleanup retains pending intent beside the termination
-result. Session-only project repair preserves the source and replacement project.
-The lock owner removes an empty waiter directory when its last participant exits.
-Native CLI auto-start alone does not drain retirement, and remote-agent cache
-directories remain outside this controller cleanup contract.
 
 On a live checkout, `hstack stack daemon <name> start|restart`
 prepares current daemon and plugin code on the observed host. A revision-pinned
@@ -2703,11 +2676,8 @@ launch another generation.
 QA host provisioning reuses managed JavaScript/Agent installers and the existing browser, power and
 disk-retention owners. The service-placement owner selects the QA pool host with the greatest
 observed unreserved memory for each browser lifetime, independently of the daemon pin. It does not
-write placement or fall back to the controller. Host selection observations bypass heavyweight
-admission, dependency preparation, and workspace synchronization through the exact observation
-commands in the canonical executor policy. The
-memory sampler still reads current native admission reservations; browser startup retains its
-source-readiness barrier. The browser lifecycle returns a loopback CDP endpoint to the controller.
+write placement or fall back to the controller. Host selection only observes: it prepares no
+dependencies and synchronizes no workspace. Browser startup retains its source-readiness barrier. The browser lifecycle returns a loopback CDP endpoint to the controller.
 When `observeSharedLoopback` verifies the same Linux boot and network namespace, the controller
 attaches to Chromium's own CDP listener and Chromium connects to Home and Expo directly.
 Otherwise, the lane owns an SSH CDP forward and a reverse SOCKS forward to reach the controller's

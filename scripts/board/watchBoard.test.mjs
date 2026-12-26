@@ -317,7 +317,7 @@ test('a tagged broadcast wakes only watchers whose --affects matches; untagged b
   // Delivered once, but it cannot end the watch: the heartbeat does.
   assert.deepEqual(await start(t, f, ['--affects', 'nl3'], initialHeartbeat).done, [foreign, 'HEARTBEAT']);
   const mine = heading('ALL leads', 'HOLD', 'nl3 is full');
-  await fs.appendFile(f.board, `\n${mine}\n\naffects: commit-gate, NL3\n`);
+  await fs.appendFile(f.board, `\n${mine}\n\naffects: build-tool, NL3\n`);
   assert.deepEqual(await start(t, f, ['--affects', 'nl3']).done, [mine]);
   const untagged = heading('ALL leads', 'URGENT', 'no tag');
   await fs.appendFile(f.board, `\n${untagged}\n- body\n`);

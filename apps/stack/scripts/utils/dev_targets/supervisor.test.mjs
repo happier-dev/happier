@@ -2385,12 +2385,8 @@ test('server-only remote source reload prepares opted-in guest archives and UI s
       'the Home server worker must receive the registered foreign archive for its production inputs');
     assert.ok(remoteCommand.replace(/["']/g, '').includes('HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK=producer'),
       'the target must consume the controller producer identity rather than inventing a mirror-local producer');
-    assert.ok(remoteCommand.includes('--validation-kind=source-test'), 'authored reload preparation must not consume shared dist');
     assert.ok(remoteCommand.includes('--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs'),
       'SSH workers need an explicit source preload before their initial static imports');
-    assert.ok(remoteCommand.indexOf('remote_validation_preparation.mjs') >= 0
-      && remoteCommand.indexOf('remote_validation_preparation.mjs') < remoteCommand.indexOf('prepareSourceRuntimeReload.mjs'),
-    'canonical workspace preparation must finish before the worker import graph loads');
     assert.doesNotMatch(remoteCommand, /UNRELATED_SECRET|not-a-forwarded-setting/);
     await prepared.activate();
   } finally { await prepared.close(); }

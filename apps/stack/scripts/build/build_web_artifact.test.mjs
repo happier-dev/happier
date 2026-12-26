@@ -136,7 +136,7 @@ test('web publication refreshes authored inputs at a stable captured Metro root 
       assert.equal(readFileSync(join(dir, 'sources/app/_layout.tsx'), 'utf8'), expectedUiSource);
       assert.equal(typeof env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'string', 'native export must consume its private authored-source inventory');
       const inventory = readFileSync(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8');
-      assert.match(inventory, /happier\.admission-fixture/);
+      assert.match(inventory, /happier\.source-web-fixture/);
       const artifacts = runInNewContext(`${inventory.replace(/^import .*$/gmu, '').replaceAll('export const ', 'const ')}\nBUNDLED_PLUGIN_UI_APP_ARTIFACTS`, { require: path => path });
       const module = { exports: {} };
       runInNewContext(readFileSync(artifacts[0].files[0].asset, 'utf8'), { module, exports: module.exports });
@@ -164,7 +164,7 @@ test('web publication refreshes authored inputs at a stable captured Metro root 
   assert.equal(reused.artifactDir, result.artifactDir);
   assert.equal(captureRoots.length, 1,
     'an unchanged build keeps its completed artifact');
-  expectedUiSource = 'export const admissionInput = "changed-ui-input";';
+  expectedUiSource = 'export const sourceWebInput = "changed-ui-input";';
   expectedPluginValue = 'changed-plugin-input';
   expectedPayload = 'browser payload changed';
   writeFileSync(uiInput, expectedUiSource);

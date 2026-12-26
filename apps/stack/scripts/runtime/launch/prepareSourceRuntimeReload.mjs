@@ -89,9 +89,6 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
   const started = performance.now();
   const request = resolveSourceRuntimeReloadArguments({ args });
   const { flags, kv, sourceCapturedAfter } = request;
-  if (flags.has('--queue-first')) {
-    env = { ...env, HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '1', HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1' };
-  }
   let revisionDir;
   args = request.args;
   const functionalQa = flags.has('--ui-export-functional-qa');

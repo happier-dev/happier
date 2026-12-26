@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
 
 import { resolveTypeScriptCliInvocation } from '../../workspaces/resolveTypeScriptCliInvocation.mjs';
-import { installNativeAdmissionFixture } from '../../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
 
 const uiDir = resolve('apps/ui');
 function readProject(name, packageDir = uiDir) {
@@ -28,7 +27,7 @@ function isSharedDeclaration(file) {
       || Boolean(statement.flags & ts.NodeFlags.GlobalAugmentation)));
 }
 
-function publicFiniteCompiler(packageDir, fixtureDir, write, invocation, admission = null) {
+function publicFiniteCompiler(packageDir, fixtureDir, write, invocation) {
   const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
   const [command, owner, ...compilerArgs] = pkg.scripts['typecheck:source:finite'].trim().split(/\s+/u);
   assert.equal(command, 'node');
@@ -51,10 +50,6 @@ function publicFiniteCompiler(packageDir, fixtureDir, write, invocation, admissi
       const compilerIndex = args.indexOf(${JSON.stringify(invocation.compilerPath)});
       const compilerArgs = compilerIndex >= 0 ? args.slice(compilerIndex + 1) : null;
       if (compilerArgs) require('node:fs').appendFileSync(${JSON.stringify(spawnLog)}, JSON.stringify(compilerArgs) + '\\n');
-      ${admission ? `
-      if (args[0] === '--heavyweight-admission') command = ${JSON.stringify(admission.launcher)};
-      if (command === 'python3' && args[3] === '--heavyweight-admission') args = [args[0], args[1], ${JSON.stringify(admission.launcher)}, ...args.slice(3)];
-      ` : ''}
       return spawn(command, args, options);
     };
     require('node:module').syncBuiltinESMExports();
@@ -64,8 +59,6 @@ function publicFiniteCompiler(packageDir, fixtureDir, write, invocation, admissi
     run: (extraArgs = []) => spawnSync(process.execPath, [resolve(packageDir, owner), ...fixtureArgs, ...extraArgs], {
       cwd: fixtureDir, encoding: 'utf8',
       env: { ...process.env, CI: 'true', HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS: '1',
-        ...(admission ? { PATH: `${join(fixtureDir, 'bin')}:${process.env.PATH}`, HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '',
-          HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: admission.admissionRoot } : {}),
         NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(preload)}` },
     }),
     nativeCalls: () => readFileSync(spawnLog, 'utf8').trim().split('\n').map(JSON.parse),
@@ -427,7 +420,7 @@ function assertNativeProjectBoundary(packageDir) {
 
 test('native UI projects redirect direct and transitive imports across the complete serial boundary', () => {
   const fixtureDir = mkdtempSync(join(tmpdir(), 'happier-ui-transitive-'));
-  const invocation = resolveTypeScriptCliInvocation({ repoRoot: resolve('.'), workspaceDir: uiDir, admissionClass: 'validation' });
+  const invocation = resolveTypeScriptCliInvocation({ repoRoot: resolve('.'), workspaceDir: uiDir });
   const write = (file, value) => {
     mkdirSync(dirname(join(fixtureDir, file)), { recursive: true });
     writeFileSync(join(fixtureDir, file), value);
@@ -566,11 +559,6 @@ test('native UI serial checker derives added and removed files while preserving 
   };
   try {
     mkdirSync(fixtureDir, { recursive: true });
-    const admission = await installNativeAdmissionFixture({ root: fixtureDir });
-    // This tiny native program has an isolated OS memory/admission fixture;
-    // compiler selection, native checking and process custody stay real.
-    write('bin/awk', '#!/bin/sh\ncase "$*" in\n*/proc/meminfo*) printf "67108864 100663296\\n" ;;\n*/proc/loadavg*|*/proc/pressure/*) printf "0\\n" ;;\n*) exec /usr/bin/awk "$@" ;;\nesac\n');
-    chmodSync(join(fixtureDir, 'bin/awk'), 0o755);
     write('package.json', JSON.stringify({ name: 'ui-compiler-input-fixture' }));
     write('app.json', JSON.stringify({ expo: { name: 'Compiler inputs', slug: 'compiler-inputs', experiments: { typedRoutes: false } } }));
     mkdirSync(join(fixtureDir, 'node_modules'), { recursive: true });
@@ -599,7 +587,7 @@ test('native UI serial checker derives added and removed files while preserving 
     write('entry.test.ts', "import { left } from './entry'; const result: string = left();\n");
     write('uiAmbient.d.ts', 'interface CliEnvironment { UI_ONLY: string }\n');
     const invocation = resolveTypeScriptCliInvocation({ env: { CI: 'true' } });
-    const compiler = publicFiniteCompiler(uiDir, fixtureDir, write, invocation, admission);
+    const compiler = publicFiniteCompiler(uiDir, fixtureDir, write, invocation);
     const authoredConfigs = names.map(name => readFileSync(join(fixtureDir, `tsconfig.${name}.json`), 'utf8'));
     const added = compiler.run();
     assert.equal(added.status, 0, added.stdout + added.stderr);
@@ -636,7 +624,7 @@ test('native UI serial checker derives added and removed files while preserving 
     writeCli('tsconfig.json', JSON.stringify({ compilerOptions: {
       strict: true, types: [], target: 'es2022', module: 'esnext', moduleResolution: 'bundler',
     }, files: ['cli.ts', 'consumer.test.ts', 'neighbor.test.ts', 'cliAmbient.d.ts'] }));
-    const cliCompiler = publicFiniteCompiler(resolve('apps/cli'), cliDir, writeCli, invocation, admission);
+    const cliCompiler = publicFiniteCompiler(resolve('apps/cli'), cliDir, writeCli, invocation);
     const cliSources = cliCompiler.projects.filter(name => name !== 'tsconfig.test.json');
     for (const [index, name] of cliSources.entries()) {
       const actual = readProject(name, resolve('apps/cli')).raw;
@@ -655,9 +643,6 @@ test('native UI serial checker derives added and removed files while preserving 
     writeCli('cliAmbient.d.ts', 'interface CliEnvironment {}\n');
     writeCli('consumer.test.ts', "import { left } from '../ui/entry'; export const value: string = left(); const env: CliEnvironment = {};\n");
     writeCli('neighbor.test.ts', 'export const neighbor: boolean = true;\n');
-    // The admission fixture's PATH is shared by these two tiny real compilers.
-    mkdirSync(join(cliDir, 'bin'));
-    symlinkSync(join(fixtureDir, 'bin/awk'), join(cliDir, 'bin/awk'));
     const cli = cliCompiler.run(['--listFiles']);
     assert.equal(cli.status, 0, cli.stdout + cli.stderr);
     const loaded = cli.stdout.trim().split(/\r?\n/u).map(file => resolve(file.trim()));
@@ -762,11 +747,9 @@ test('native UI configuration resolver compiles outside the derived CLI runtime 
         outDir: '../../cache/source', tsBuildInfoFile: '../../cache/source.tsbuildinfo' },
       files: closureFiles, include: [], references: [],
     }));
-    const { launcher } = await installNativeAdmissionFixture({ root: fixtureDir });
     const args = ['--singleThreaded', '--project', join(fixtureDir, 'apps/cli/tsconfig.source.json'), '--pretty', 'false'];
     const invocation = resolveTypeScriptCliInvocation({ repoRoot: resolve('.'), args });
-    const result = spawnSync(invocation.command.endsWith('/apps/stack/bin/hstack-exec') ? launcher : invocation.command,
-      [...invocation.argsPrefix, ...args], { encoding: 'utf8', cwd: fixtureDir });
+    const result = spawnSync(invocation.command, [...invocation.argsPrefix, ...args], { encoding: 'utf8', cwd: fixtureDir });
     assert.equal(result.status, 0, result.stdout + result.stderr);
   } finally {
     rmSync(fixtureDir, { recursive: true, force: true });
@@ -790,13 +773,9 @@ test('RNW source consumers compile module JSX with the Plugin UI producer contra
       files: ['consumer.ts', resolve('scripts/testing/vitestWorkspacePackageResolution.ts')],
       include: [], exclude: [],
     }));
-    // Isolate only OS admission state using the same canonical boundary
-    // fixture as neighboring native compiler tests; semantic checks stay real.
-    const { launcher } = await installNativeAdmissionFixture({ root: fixtureDir });
     const args = ['--noEmit', '--project', join(fixtureDir, 'tsconfig.json'), '--pretty', 'false'];
     const invocation = resolveTypeScriptCliInvocation({ repoRoot: resolve('.'), args });
-    const result = spawnSync(invocation.command.endsWith('/apps/stack/bin/hstack-exec') ? launcher : invocation.command,
-      [...invocation.argsPrefix, ...args], { encoding: 'utf8' });
+    const result = spawnSync(invocation.command, [...invocation.argsPrefix, ...args], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stdout + result.stderr);
   } finally {
     rmSync(fixtureDir, { recursive: true, force: true });

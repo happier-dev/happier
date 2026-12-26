@@ -29,9 +29,6 @@ const STACK_TEST_RUNNER_ENV_DENY_LIST = new Set([
   'HAPPIER_DAEMON_STARTUP_SOURCE',
   'HAPPIER_EXEC_CONFIG_PATH',
   'HAPPIER_HOME_DIR',
-  'HAPPIER_HSTACK_DISPATCH_CONTROL',
-  'HAPPIER_HSTACK_EXECUTION',
-  'HAPPIER_PREFERRED_EXECUTION',
   'HAPPIER_LOCAL_SERVER_URL',
   'HAPPIER_PUBLIC_SERVER_URL',
   'HAPPIER_SERVER_ID',
@@ -49,10 +46,7 @@ const STACK_TEST_REPO_DIR_MARKER = 'HAPPIER_STACK_TEST_REPO_DIR';
 
 export function sanitizeStackTestRunnerEnv(env = {}, { isolatedStackRoot = '', repoDir = '' } = {}) {
   const cleanEnv = sanitizeDefinedEnv(env);
-  // Stack/server scope is fixture-owned; placement and authenticated admission
-  // still belong to the actual executor. Scrubbing them makes compiler children
-  // queue a second reservation behind their own parent. Native admission remains
-  // responsible for validating every inherited identity before reentry.
+  // Preserve the executor's placement state so compiler children stay in its scope.
   const inheritedIsolatedStackRoot = String(cleanEnv[STACK_TEST_ISOLATED_ROOT_MARKER] ?? '').trim();
   const inheritedRepoDir = String(cleanEnv[STACK_TEST_REPO_DIR_MARKER] ?? '').trim();
 

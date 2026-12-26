@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { copyFile, lstat, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import fs from 'node:fs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { withWorkspaceBundleLock, WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE } from '../../../../../packages/cli-common/workspaceBundleLock.mjs';
@@ -12,16 +12,15 @@ import { resolveDependencyRefreshLockPath, withDependencyRefreshLock } from './d
 import * as dependencies from './dependency_refresh.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { resolveCommandWorkspaceLocks, resolveRemoteCommandPolicy } from '../dev_targets/remote_commands.mjs';
 import { spawnTestProcess } from '../../testkit/core/spawn_test_process.mjs';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
+import { buildWorkerFixtureEnv } from '../../testkit/core/build_lock_fixture.mjs';
 import { join } from 'node:path';
 import { ensureWebUiDependencies } from '../../build/build_web_artifact.mjs';
 import { once } from 'node:events';
 
 async function dependencyReadScopeFixture(t) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-read-scope-' });
-  const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_HOME_DIR: fixture.root,
+  const env = { ...buildWorkerFixtureEnv(), HAPPIER_STACK_HOME_DIR: fixture.root,
     HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' };
   delete env.HAPPIER_BUILD_DEPENDENCY_CUSTODY;
   await mkdir(fixture.path('node_modules'));
@@ -163,10 +162,14 @@ test('predecessor Yarn readiness waits for its unmarked installation writer', as
 
 test('web export mutates under exclusion only for changed canonical postinstall inputs or outputs', { skip: process.platform === 'win32' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-web-read-scope-' });
-  await installNativeAdmissionFixture({ root: fixture.root });
   const root = fixture.path('native-owner');
   const uiDir = join(root, 'apps', 'ui');
-  const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+  const { packageManager } = JSON.parse(await readFile(new URL('../../../../../package.json', import.meta.url), 'utf8'));
+  await mkdir(join(root, '.fixture-pnpm/bin'), { recursive: true });
+  await writeFile(join(root, 'package.json'), JSON.stringify({ private: true, packageManager }));
+  await writeFile(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+  await writeFile(join(root, 'pnpm-lock.yaml'), '# installed A\n');
+  await mkdir(join(root, 'node_modules'));
   for (const name of ['ui', 'cli', 'server']) {
     await mkdir(join(root, 'apps', name), { recursive: true });
     await writeFile(join(root, 'apps', name, 'package.json'), '{}');
@@ -200,11 +203,11 @@ test('web export mutates under exclusion only for changed canonical postinstall 
   // Only the package-manager executable is replaced. The real web entry,
   // dependency owner, task selector, freshness digests and locks all execute.
   await writeFile(join(root, '.fixture-pnpm/bin/pnpm'), `#!${process.execPath}
-if (process.argv.includes('--version')) { console.log(${JSON.stringify(/^pnpm@([^+]+)/u.exec(manifest.packageManager)[1])}); process.exit(0); }
+if (process.argv.includes('--version')) { console.log(${JSON.stringify(/^pnpm@([^+]+)/u.exec(packageManager)[1])}); process.exit(0); }
 if (!process.argv.includes('postinstall:real')) process.exit(97);
 require('node:child_process').execFileSync(process.execPath, [${JSON.stringify(join(root, 'postinstall.mjs'))}], { stdio: 'inherit' });
-`);
-  const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_HOME_DIR: fixture.root,
+`, { mode: 0o755 });
+  const env = { ...buildWorkerFixtureEnv(), HAPPIER_STACK_HOME_DIR: fixture.root,
     HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_UI_VENDOR_WEB_ASSETS: '0',
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0',
     PATH: `${join(root, '.fixture-pnpm/bin')}:${process.env.PATH}` };
@@ -302,45 +305,6 @@ test('a changed input refresh waits for a live local consumer and installs exact
   }
   assert.equal(installs, 1);
 });
-// Ordinary commands can release custody after an explicit import. Finite tests
-// have a separate contract because they resolve imports throughout the run.
-test('an idle ordinary payload retains zero dependency readers after its dependency read finishes', async t => {
-  const { fixture, env } = await dependencyReadScopeFixture(t);
-  const dependency = fixture.path('node_modules', 'initial-load.cjs');
-  const lateDependency = fixture.path('node_modules', 'late-load.cjs');
-  await writeFile(dependency, 'module.exports = "complete";');
-  await writeFile(lateDependency, 'module.exports = "late";');
-  const locks = resolveCommandWorkspaceLocks(resolveRemoteCommandPolicy(['node', 'load.mjs'],
-    { repoRoot: fixture.root }), fixture.root, env);
-  const loaded = Promise.withResolvers(), finish = Promise.withResolvers();
-  const payload = withWorkspaceBuildResources({ locks, env, signal: t.signal }, async () => {
-    const result = await dependencies.withDependencyConsumption({ installDir: fixture.root, env },
-      async () => (await import(pathToFileURL(dependency).href)).default);
-    loaded.resolve(result);
-    await finish.promise;
-    return await import(pathToFileURL(lateDependency).href);
-  });
-  const outcome = payload.then(result => ({ result }), error => ({ error }));
-  assert.equal(await loaded.promise, 'complete');
-  let writers = 0;
-  try {
-    const readers = await fs.promises.readdir(`${dependencies.resolveDependencyRefreshLockPath(fixture.root, env)}.readers`)
-      .catch(error => { if (error.code === 'ENOENT') return []; throw error; });
-    await withDependencyRefreshLock({ installDir: fixture.root, env, wait: false }, async () => {
-      writers++;
-      await unlink(lateDependency);
-    }).catch(error => { if (error.code !== 'EJSONOWNERFILELOCKBUSY') throw error; });
-    assert.equal(readers.length, 0, 'the completed dependency import must not retain custody for an idle payload');
-    assert.equal(writers, 1);
-  } finally {
-    finish.resolve();
-    await outcome;
-  }
-  const { error } = await outcome;
-  assert.equal(error?.code, 'ERR_MODULE_NOT_FOUND', 'late-load failures propagate to the requester');
-  assert.match(error.message, /late-load\.cjs/);
-});
-
 test('a refresh cannot remove a dependency during an explicit actual-import scope', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-refresh-consumption-' });
   const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root,
@@ -428,8 +392,8 @@ test('finite payloads retain publication custody and permit dependency refresh a
   const lockPath = fixture.path('publisher.lock');
   const leaseOwner = new URL('../../../../../packages/cli-common/workspaceBundleLock.mjs', import.meta.url).href;
   const dependencyOwner = new URL('./dependency_refresh.mjs', import.meta.url).href;
-  const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_HOME_DIR: fixture.root,
-    CI: '1', HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED: '' };
+  const env = { ...buildWorkerFixtureEnv(), HAPPIER_STACK_HOME_DIR: fixture.root,
+    CI: '1', HAPPIER_DEV_TARGET_EXECUTION: '' };
   const result = await runWorkspaceBuildAdmission({
     command: process.execPath,
     args: ['--input-type=module', '-e', `import {callerHoldsWorkspaceBundleLock} from ${JSON.stringify(leaseOwner)};
@@ -473,7 +437,7 @@ test('batch resource closure covers transitive publishers and detects graph chan
   assert.deepEqual(await collectWorkspaceBuildBatchResources([...selected].reverse()), before);
   assert.deepEqual(before.consumerOnlyPackageNames, ['@happier-dev/fixture-cli', '@happier-dev/fixture-ui']);
   let compilerCalls = 0;
-  await withWorkspaceBuildResources({ env: buildNativeAdmissionFixtureEnv(), signal: t.signal }, async env => {
+  await withWorkspaceBuildResources({ env: buildWorkerFixtureEnv(), signal: t.signal }, async env => {
     const result = await ensureWorkspacePackagesBuiltByName(fixture.root, before.packageNames, {
       env, buildMode: 'strict', inheritedAdmission: true, visitedNames: before.consumerOnlyPackageNames,
       signal: t.signal, workspaceBuildBoundary: {
@@ -517,12 +481,6 @@ test('Turbo preserves authenticated build transport context without forwarding u
   const contextKeys = [
     'HAPPIER_BUILD_DEPENDENCY_CUSTODY',
     'HAPPIER_DEV_TARGET_EXECUTION',
-    'HAPPIER_HSTACK_EXECUTION',
-    'HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN',
-    'HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT',
-    'HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE',
-    'HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT',
-    'HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB',
     'HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD',
     'HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES',
     'HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED',
@@ -560,7 +518,7 @@ test('Turbo preserves authenticated build transport context without forwarding u
   const received = JSON.parse(await readFile(join(packageDir, 'context.json'), 'utf8'));
   assert.equal(received[unrelatedKey], null, 'Turbo must retain strict filtering for unrelated environment');
   assert.deepEqual(received, { ...sentinels, [unrelatedKey]: null },
-    'finite descendants must retain placement, native admission and authenticated resource-custody transport');
+    'finite descendants must retain placement, authenticated resource-custody transport');
 });
 
 test('a build that already holds an output does not wait for a second one', async t => {
@@ -568,7 +526,7 @@ test('a build that already holds an output does not wait for a second one', asyn
   const owned = fixture.path('owned.lock');
   const foreign = fixture.path('foreign.lock');
   await withWorkspaceBundleLock(async ({ heldLockValue }) => {
-    const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: heldLockValue,
+    const env = { ...buildWorkerFixtureEnv(), HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: heldLockValue,
       HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' };
     await withWorkspaceBundleLock(async () => {
       await assert.rejects(withWorkspaceBuildResources({ locks: [{ path: foreign }], env }, () => assert.fail('foreign writer must not be acquired')), {
@@ -582,9 +540,9 @@ for (const cancelled of [false, true]) test(`standalone workspace admission rele
   const fixture = await createTempFixture(t, { prefix: 'happier-standalone-workspace-order-' });
   const first = fixture.path('first.lock');
   const second = fixture.path('second.lock');
-  const env = { ...buildNativeAdmissionFixtureEnv(), CI: '1', HAPPIER_DEV_TARGET_EXECUTION: '',
+  const env = { ...buildWorkerFixtureEnv(), CI: '1', HAPPIER_DEV_TARGET_EXECUTION: '',
     HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: '', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES: '[]',
-    HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '' };
+    HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '' };
   let notifyWaiting;
   const waiting = new Promise(resolve => { notifyWaiting = resolve; });
   const cancellation = new AbortController();
@@ -637,7 +595,7 @@ test('a build outside a run waits for its turn without holding an output, then r
   await git('git', ['-C', fixture.root, 'config', 'happier.directTests', 'true']);
   await git('git', ['-C', fixture.root, 'config', 'happier.directTestFreeMemory', '0']);
   const lockPath = fixture.path('output.lock');
-  const env = { ...process.env, HSTACK_RUNNING: '', CI: '', HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_HSTACK_EXECUTION: '' };
+  const env = { ...process.env, HSTACK_RUNNING: '', CI: '', HAPPIER_DEV_TARGET_EXECUTION: '' };
   const ahead = spawnTestProcess('flock', [fixture.path('.git/direct-tests/turn'), 'cat'], { stdio: ['pipe', 'pipe', 'inherit'] });
   ahead.stdin.write('holds the turn');
   await once(ahead.stdout, 'data');
@@ -657,20 +615,4 @@ test('a build outside a run waits for its turn without holding an output, then r
   assert.equal(limit, String(16 * 1024 ** 3));
   assert.equal(held, lockPath);
   await assert.rejects(lstat(lockPath), { code: 'ENOENT' });
-});
-
-// Goes together with hstack-exec-exact.
-test('a Stack started before this file changed can still build with the old arguments', async t => {
-  const fixture = await createTempFixture(t, { prefix: 'happier-build-old-arguments-' });
-  const lockPath = fixture.path('output.lock');
-  const { HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: _, ...env } = { ...process.env, HSTACK_RUNNING: '' };
-  for (const mode of ['--dev-startup', '--standalone', '--inherited-resources']) {
-    const failure = await promisify(execFile)(process.execPath, [
-      fileURLToPath(new URL('./workspace_build_admission.mjs', import.meta.url)), mode, JSON.stringify([{ path: lockPath }]),
-      '/old/launcher', 'package-dist', '--', process.execPath, '-e',
-      'console.log(process.env.HSTACK_RUNNING, require("fs").existsSync(process.argv[1])); process.exit(7)', lockPath,
-    ], { env }).catch(error => error);
-    assert.equal(failure.code, 7, failure.stderr);
-    assert.equal(failure.stdout, 'here true\n', mode);
-  }
 });

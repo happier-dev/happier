@@ -125,7 +125,6 @@ async function remoteDataCommand({ target, stackBaseDir, commandArgs, env }, run
   const result = await runCommand({
     target, stackBaseDir, env,
     commandArgs: ['node', WORKER_SCRIPT, ...commandArgs],
-    dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',
     persistOutput: false,
     lineFilter: ({ stream, line }) => {
       if (stream !== 'stdout') return true;

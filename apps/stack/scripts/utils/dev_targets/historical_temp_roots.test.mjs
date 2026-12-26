@@ -33,10 +33,9 @@ test('a host process census leaves the caller answering requests while it runs',
 test('historical sweep keeps shared service bindings while expiring adjacent job scratch', { skip: process.platform !== 'linux' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'sweep-', parentDir: '/tmp' });
   const uid = process.getuid();
-  const controller = `hstack-coalesce-${uid}`;
+  const controller = `happier-shared-service-${uid}`;
   const expired = `${controller}-job`;
-  const names = [controller, `hstack-commit-syntax-${uid}`, `happier-heavyweight-admission-v3-${uid}`,
-    'happier-heavyweight-admission-v3', `happier-ghops-brokers-${uid}`, 'happier-ssh-control', expired];
+  const names = [controller, 'happier-ssh-control', expired];
   const old = new Date(Date.now() - 48 * 3600000);
   for (const name of names) {
     if (name === expired) continue;

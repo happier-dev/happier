@@ -26,8 +26,8 @@ export async function bootstrapLocalStackSourceRuntime() {
     // The placed Stack owner holds the exact install for this committed root.
     await import(source.href);
   } else {
-    // Protect the mutable checkout's import before dependency repair and
-    // finite capacity admission, then release before the entry runs.
+    // Protect the mutable checkout's imports with the dependency lock,
+    // then release it before running the entrypoint.
     const { withDependencyConsumption } = await import('../scripts/utils/proc/dependency_refresh.mjs');
     // Relay shutdown must still be able to release a host when there is
     // no disk for an install. Read the published installation under the

@@ -33,11 +33,10 @@ export async function reuseSourceWebPublicationFromTarget({ sourceTarget, destin
     const { runDevTargetCommand } = await import('./executor.mjs');
     let out = '';
     let err = '';
-    const result = await runDevTargetCommand({ target, stackBaseDir: producerStackBaseDir, sourceDir: repoDir,
+    const result = await runDevTargetCommand({ target, stackBaseDir: producerStackBaseDir,
       toolingRepoDir: (await controlPreparation?.forTarget(target))?.root,
       commandArgs: ['node', '--conditions=happier-source', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
         './apps/stack/scripts/build/source_web_transfer.mjs', operation, JSON.stringify(input)],
-      dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',
       env, signal, silent: true, onLine: ({ stream, line }) => {
         if (stream === 'stderr') err = appendBoundedTail(err, `${line}\n`);
         if (stream === 'stdout' && line.startsWith('HSTACK_SOURCE_WEB_TRANSFER ')) out = line;
@@ -167,11 +166,6 @@ export async function resolveRuntimeArtifactClosure({ stackBaseDir, artifacts, t
     await visit(component, artifact.manifest.artifactFingerprint);
   }
   return [...closure.values()].sort((a, b) => Number(b.manifest.component.endsWith('-support')) - Number(a.manifest.component.endsWith('-support')));
-}
-
-export async function packRuntimeArtifactClosure({ stackBaseDir, artifacts, target, archivePath, env }) {
-  const closure = await resolveRuntimeArtifactClosure({ stackBaseDir, artifacts, target });
-  await runRuntimeArchiveCommand(['-cf', archivePath, '--', 'result.json', ...closure.map(({ artifactDir }) => relative(stackBaseDir, artifactDir))], { cwd: stackBaseDir, env });
 }
 
 export async function importRuntimeArtifactClosure({ sourceStackBaseDir, stackBaseDir, artifacts, target, snapshotId = null }) {

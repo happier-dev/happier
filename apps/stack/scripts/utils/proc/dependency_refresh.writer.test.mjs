@@ -4,15 +4,13 @@ import { execFile, spawnSync } from 'node:child_process';
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import * as dependencies from './dependency_refresh.mjs';
 import { dependencyWriterEnv } from './dependency_consumption.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { resolvePnpmCommandInvocation } from '../../../../../scripts/workspaces/execPnpmCommand.mjs';
-import { resolveCommandWorkspaceLocks, resolveRemoteCommandPolicy } from '../dev_targets/remote_commands.mjs';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
-import { withWorkspaceBuildResources } from './workspace_build_admission.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -35,64 +33,16 @@ function deferred() {
 
 
 
-test('lockfile-only input writers share refresh exclusion without retaining dependency reader custody', async t => {
-  const { fixture, env } = await setup(t);
-  const policy = resolveRemoteCommandPolicy(['pnpm', 'install', '--lockfile-only'], { repoRoot: fixture.root });
-  const locks = resolveCommandWorkspaceLocks(policy, fixture.root, env);
-  assert.equal(locks.length, 1);
-  assert.equal(locks[0].path, dependencies.resolveDependencyRefreshLockPath(fixture.root, env));
-  const held = deferred(), release = deferred();
-  const refresh = dependencies.withDependencyRefreshLock({ installDir: fixture.root, env }, async () => {
-    held.resolve(); await release.promise;
-  });
-  await held.promise;
-  const waiting = new AbortController();
-  const writer = withWorkspaceBuildResources({ locks, env, signal: AbortSignal.any([t.signal, waiting.signal]) },
-    () => 'entered');
-  try {
-    assert.equal(await Promise.race([writer, new Promise(resolve => setTimeout(resolve, 200, 'waiting'))]), 'waiting',
-      'an input writer waits for the refresh');
-    waiting.abort();
-    await assert.rejects(writer, { name: 'AbortError' });
-  } finally { release.resolve(); await refresh; }
-  const tryRefresh = deferred();
-  const competingRefresh = (async () => {
-    await tryRefresh.promise;
-    return await dependencies.withDependencyRefreshLock({ installDir: fixture.root, env, wait: false },
-      () => assert.fail('refresh raced input writer'));
-  })();
-  await withWorkspaceBuildResources({ locks, env, signal: t.signal }, async () => {
-    assert.equal(dependencies.isDependencyRefreshLockActive({ installDir: fixture.root, env }), true);
-    tryRefresh.resolve();
-    await assert.rejects(competingRefresh, { code: 'EJSONOWNERFILELOCKBUSY' });
-  });
-  assert.equal(dependencies.isDependencyRefreshLockActive({ installDir: fixture.root, env }), false);
-});
-
 test('lockfile-only launcher repairs mismatched patch inputs without preparing or mutating node_modules', { skip: process.platform !== 'linux' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-lockfile-writer-live-' });
-  const { launcher } = await installNativeAdmissionFixture({ root: fixture.root });
-  const root = join(fixture.root, 'native-owner');
-  const { packageManager } = JSON.parse(await readFile(new URL('../../../../../package.json', import.meta.url), 'utf8'));
-  await writeFile(join(root, 'package.json'), JSON.stringify({ private: true, packageManager,
-    scripts: { install: 'node scripts/api-governance/cli.mjs --write' } }));
+  const launcher = fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url));
+  const root = fixture.root;
+  const { packageManager } = JSON.parse(await readFile(new URL('../../../../../package.json', import.meta.url)));
+  await writeFile(join(root, 'package.json'), JSON.stringify({ private: true, packageManager }));
   const realPnpm = spawnSync('/bin/sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' });
   assert.equal(realPnpm.status, 0, realPnpm.stderr);
-  const writerEnv = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root };
-  const lockPath = dependencies.resolveDependencyRefreshLockPath(root, writerEnv);
-  // Replace the fixture's package-manager process boundary with real pinned
-  // pnpm; launcher, bootstrap, admission, locking and refresh stay real.
-  await writeFile(join(root, '.fixture-pnpm/bin/pnpm'), `#!${process.execPath}
-const {spawnSync}=require('node:child_process');
-if(process.argv.includes('--lockfile-only') && !require('node:fs').existsSync(${JSON.stringify(lockPath)})) process.exit(89);
-const child=spawnSync(${JSON.stringify(realPnpm.stdout.trim())},process.argv.slice(2),{stdio:'inherit'});
-if(child.error) throw child.error;
-process.exit(child.status ?? 1);
-`);
-  const env = { ...buildNativeAdmissionFixtureEnv(), CI: '',
-    HAPPIER_EXEC_CONFIG_PATH: '', HAPPIER_HSTACK_EXECUTION: '', HAPPIER_DEV_TARGET_EXECUTION: '',
-    HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0',
-    HAPPIER_STACK_HOME_DIR: fixture.root };
+  await execFileAsync('git', ['init', '-q'], { cwd: root });
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root };
   const pnpm = args => execFileAsync(realPnpm.stdout.trim(), args, { cwd: root, env, signal: t.signal });
   const workspace = 'packages:\n  - apps/*\nautoInstallPeers: true\n';
   await writeFile(join(root, 'pnpm-workspace.yaml'), workspace);
@@ -101,12 +51,13 @@ process.exit(child.status ?? 1);
   await mkdir(join(root, 'patches'));
   await writeFile(join(root, 'patches/dummy.patch'), 'diff --git a/dummy.txt b/dummy.txt\n--- a/dummy.txt\n+++ b/dummy.txt\n@@ -1 +1 @@\n-before\n+after\n');
   await writeFile(join(root, 'pnpm-workspace.yaml'), workspace + 'allowUnusedPatches: true\npatchedDependencies:\n  dummy@1.0.0: patches/dummy.patch\n');
+  await mkdir(join(root, 'node_modules'), { recursive: true });
   const sentinel = join(root, 'node_modules', 'retained.js');
   await writeFile(sentinel, 'retained tree\n');
   const tree = await lstat(join(root, 'node_modules'));
   await assert.rejects(pnpm(['install', '--frozen-lockfile', '--ignore-scripts', '--offline']),
     error => /ERR_PNPM_LOCKFILE_CONFIG_MISMATCH/u.test(error.stdout + error.stderr));
-  const written = await execFileAsync(launcher, ['--local', '--local-reason=exercise the fixture workspace lock', '--', 'pnpm', 'install', '--lockfile-only', '--offline'],
+  const written = await execFileAsync(launcher, ['--local', '--', 'pnpm', 'install', '--lockfile-only', '--offline'],
     { cwd: root, env, signal: t.signal });
   assert.doesNotMatch(written.stdout + written.stderr, /HAPPIER_DEPENDENCY_REFRESH_FAILED/u);
   assert.notEqual(await readFile(join(root, 'pnpm-lock.yaml'), 'utf8'), beforeLockfile);
@@ -166,7 +117,7 @@ test('frozen pnpm failure preserves the existing tree and marker and the correct
   assert.equal((await dependencies.inspectDependencyRefresh({ installDir: fixture.root, env })).required, false);
 });
 
-test('checkout-owned policy reads inside the exact launcher writer without admitting independent readers', async t => {
+test('checkout-owned policy reads inside the dependency writer without admitting independent readers', async t => {
   const { fixture, env } = await setup(t);
   // A distinct URL loads a second module instance, as in the worker's GREEN checkout.
   const checkout = await import(new URL('./dependency_refresh.mjs?checkout', import.meta.url));

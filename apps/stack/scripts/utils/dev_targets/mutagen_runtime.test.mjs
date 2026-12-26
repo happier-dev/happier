@@ -1,11 +1,14 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { copyFile, mkdir, symlink, writeFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { resolveMutagenSessionName } from './mutagen_project.mjs';
+import { classifyCleanMutagenReadiness } from './mutagen_runtime.mjs';
 
 test('one routing source keeps its session and replica across linked executor checkouts', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-sync-checkouts-' });
@@ -583,4 +586,33 @@ test('Mutagen conflict recovery recognizes plugin SDK example build output creat
   };
 
   assert.deepEqual(resolveRecoverableReplicaArtifactConflictRoots(recoverable), [root]);
+});
+
+test('hstack-dev-target-control judges a synchronization by the same rules', {
+  skip: process.platform === 'win32',
+}, () => {
+  const policy = readFileSync(new URL('./native_sync_readiness.sh', import.meta.url), 'utf8');
+  const clean = { watching: true, noWatch: true, scanned: false, cyclesValid: true, completed: false, scanProblems: false, transitionProblems: false };
+  const cases = [
+    clean,
+    { ...clean, noWatch: false },
+    { ...clean, watching: false },
+    { ...clean, cyclesValid: false },
+    { ...clean, scanProblems: true },
+    { ...clean, transitionProblems: true },
+    { ...clean, scanProblems: true, transitionProblems: true },
+    { ...clean, scanned: true, completed: true, scanProblems: true },
+    { ...clean, scanned: true, completed: true },
+    { ...clean, scanned: true, completed: true, watching: false },
+  ];
+  for (const facts of cases) {
+    const result = spawnSync('/bin/sh', ['-c', [
+      ...Object.entries(facts).map(([fact, value]) => `sync_fact_${fact}=${value ? 1 : 0}`),
+      policy,
+      'classify_clean_mutagen_readiness',
+      'printf "%s" "$sync_readiness"',
+    ].join('\n')], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, classifyCleanMutagenReadiness(facts), JSON.stringify(facts));
+  }
 });

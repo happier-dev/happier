@@ -643,7 +643,7 @@ await writeFile(join(web,'app.js'),await readFile(join(process.cwd(),'sources/ap
   assert.equal(adoptedUnchanged.uiDir, published.built.uiDir, 'a QA Stack on the unchanged revision adopts the existing export');
   assert.equal(adoptedUnchanged.sourceCapture.revision, first, 'the adopted export names the revision it was built from');
   // A HEAD advance that changes a UI input exports once; each QA Stack adopts its own revision's export.
-  await writeFile(uiInput, 'export const admissionInput = "changed-ui-input";');
+  await writeFile(uiInput, 'export const sourceWebInput = "changed-ui-input";');
   const changed = commit('ui change');
   assert.equal((await publish(changed)).exported, true);
   assert.equal((await publish(changed)).exported, false, 'a repeated HEAD notification publishes nothing');
@@ -656,7 +656,7 @@ await writeFile(join(web,'app.js'),await readFile(join(process.cwd(),'sources/ap
   // `--ui=export` on a QA Stack whose revision the producer has not exported yet
   // (Usage r182, servers-deploy #167, 2026-11-16) requests that revision's
   // producer-owned export once; later Stacks on the revision adopt it.
-  const requestedBytes = 'export const admissionInput = "requested-before-publication";\n' + '// compressible QA fixture\n'.repeat(300);
+  const requestedBytes = 'export const sourceWebInput = "requested-before-publication";\n' + '// compressible QA fixture\n'.repeat(300);
   await writeFile(uiInput, requestedBytes);
   const requested = commit('ui change the producer has not reached');
   const requestExport = async (functionalQa = false) => {
@@ -699,7 +699,7 @@ await writeFile(join(web,'app.js'),await readFile(join(process.cwd(),'sources/ap
   // moving (commits and edits) during that wait (INFRA-RESPONDER-3, 2026-11-16 19:20Z:
   // "capture differs from <rev> at 1424 path(s)"). The export reads the Stack's
   // revision tree (the revision's archive on its installation), so it builds that revision.
-  await writeFile(uiInput, 'export const admissionInput = "tree-revision";');
+  await writeFile(uiInput, 'export const sourceWebInput = "tree-revision";');
   const treeRevision = commit('ui change served from a revision tree');
   const described = await resolveSourceTreeRevision({ repoDir, treesRoot: fixture.path('trees'), rev: treeRevision,
     overlay: [], outputDir: fixture.path('tree-descriptors') });
@@ -711,9 +711,9 @@ await writeFile(join(web,'app.js'),await readFile(join(process.cwd(),'sources/ap
     workspaceDirs: (await readSourceComponentBuildInputs({ repoDir, component: 'expo' })).workspaceDirs });
   // A tree's files are its base's read-only inodes.
   await setBundleReadOnly(treeDir, true);
-  await writeFile(uiInput, 'export const admissionInput = "committed-during-the-wait";');
+  await writeFile(uiInput, 'export const sourceWebInput = "committed-during-the-wait";');
   commit('another lane commits while the export waits');
-  await writeFile(uiInput, 'export const admissionInput = "edited-during-the-wait";');
+  await writeFile(uiInput, 'export const sourceWebInput = "edited-during-the-wait";');
   const treeConsumer = fixture.path('stacks/tree-consumer');
   const treePending = await beginPendingSourceStart({ stackBaseDir: treeConsumer });
   pendings.push(treePending);
@@ -1231,7 +1231,7 @@ test('finite web captures share compiled plugin inputs across producer contexts'
       await withSourceWebUiInputs({
         repoDir, baseDir: fixture.path(`stacks/${name}/source-runtime`),
       }, async ({ inventoryPath }) => {
-        assert.match(await readFile(inventoryPath, 'utf8'), /happier\.admission-fixture/);
+        assert.match(await readFile(inventoryPath, 'utf8'), /happier\.source-web-fixture/);
       });
     } finally {
       capture.mock.restore();
@@ -1273,7 +1273,7 @@ test('finite source export retains reused plugin assets inside its private Metro
     env: { ...process.env, EXPO_PUBLIC_DEBUG: '0' },
     runImpl: async (_command, args, { env }) => {
       const artifacts = readFiniteSourceWebArtifacts(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY);
-      const retained = artifacts.find(artifact => artifact.pluginId === 'happier.admission-fixture');
+      const retained = artifacts.find(artifact => artifact.pluginId === 'happier.source-web-fixture');
       assert.ok(retained, 'last-green UI must remain admitted');
       for (const file of retained.files) {
         await access(file.asset);
@@ -1421,7 +1421,7 @@ assert.equal(readFileSync(join(capturedRepo,${JSON.stringify(specimen)}),'utf8')
 assert.equal(existsSync(join(capturedRepo,${JSON.stringify(lateUiInput)})),false);
 import {readFiniteSourceWebArtifacts} from ${JSON.stringify(new URL('../testkit/core/source_web_fixture.mjs', import.meta.url).href)};
 const artifacts=readFiniteSourceWebArtifacts(process.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY);
-assert.deepEqual(Array.from(artifacts,artifact=>artifact.pluginId),['happier.admission-fixture']);
+assert.deepEqual(Array.from(artifacts,artifact=>artifact.pluginId),['happier.source-web-fixture']);
 const module={exports:{}};
 runInNewContext(readFileSync(artifacts[0].files[0].asset,'utf8'),{module,exports:module.exports});
 assert.equal(module.exports.renderSurface(),'captured-plugin-input');
@@ -1436,7 +1436,7 @@ writeFileSync(join(output,'app.js'),'globalThis.ready=true;');
 export {prepareExpoCommandEnv,applyExpoExportMaxWorkersArgs} from ${JSON.stringify(new URL('../utils/expo/command.mjs', import.meta.url).href)};
 import {rm,writeFile} from 'node:fs/promises';
 export async function resolveExpoBin() {
-  await writeFile(${JSON.stringify(uiInput)},'export const admissionInput = "moving-ui-input";');
+  await writeFile(${JSON.stringify(uiInput)},'export const sourceWebInput = "moving-ui-input";');
   await writeFile(${JSON.stringify(pluginInput)},'export function renderSurface() { return "moving-plugin-input"; }');
   await rm(${JSON.stringify(join(repoDir, uiRemoval))});
   await writeFile(${JSON.stringify(join(repoDir, workspaceInput))},'export const value = "changed-live";');

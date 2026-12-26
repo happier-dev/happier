@@ -1,9 +1,8 @@
 /**
  * F2. Run with the signed DBW browser harness against a matched App, Home and daemon,
- * using the standard Playwright admission and a Docker-capable worker.
+ * on a worker with Docker.
  *
- * ./apps/stack/bin/hstack-exec --allow-target --target=WORKER -- \
- *   ./apps/stack/bin/hstack-exec --heavyweight-admission --class=playwright-ui --require-inherited -- \
+ * ./apps/stack/bin/hstack-exec --target=WORKER -- \
  *   env HAPPIER_STACK_STORAGE_DIR=/absolute/worker/stack-state TSX_TSCONFIG_PATH=apps/cli/tsconfig.runtime.json node \
  *   --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
  *   packages/tests/src/testkit/liveQa/databaseWorkbench.captureFindingBrief.browserCli.mjs --bed-url=https://APP \

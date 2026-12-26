@@ -48,7 +48,7 @@ const workloadCatalog = [
   },
   {
     id: 'validation-cli-typecheck',
-    description: 'Run the CLI package typecheck through the canonical preferred-execution wrapper.',
+    description: 'Run the CLI package typecheck through the hstack-exec command.',
     category: 'targeted-validation',
     sourceRequirement: 'working-tree',
     cwdRelative: 'apps/cli',
@@ -58,7 +58,7 @@ const workloadCatalog = [
   },
   {
     id: 'validation-cli-vitest-server-url',
-    description: 'Run one stable CLI Vitest slice through the canonical preferred-execution wrapper.',
+    description: 'Run one stable CLI Vitest slice through the hstack-exec command.',
     category: 'targeted-validation',
     sourceRequirement: 'working-tree',
     cwdRelative: 'apps/cli',
@@ -78,7 +78,7 @@ const workloadCatalog = [
   },
   {
     id: 'validation-full-typecheck',
-    description: 'Run the complete root typecheck pipeline through the canonical preferred-execution wrapper.',
+    description: 'Run the complete root typecheck pipeline through the hstack-exec command.',
     category: 'full-validation',
     sourceRequirement: 'working-tree',
     cwdRelative: '.',

@@ -164,4 +164,3 @@ for (const [command, expected] of [['completion-path', 'read'], ['completion-enu
     assert.ok(several.bodyReads.every(path => !/plugin\.json$|ui-artifacts/u.test(path)));
   });
 }
-

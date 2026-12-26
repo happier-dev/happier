@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { getCanonicalHomeDirFromEnv } from '../paths/canonical_home.mjs';
 
 // The daily maintenance timer runs once per day; a record older than two
@@ -78,4 +79,17 @@ export function readWorkerMaintenanceStatus({
   // A stopped timer hides behind an old failure otherwise; stale wins.
   const state = now - Date.parse(finishedAt) > STALE_AFTER_MS ? 'stale' : failures.length ? 'failed' : 'ok';
   return { state, finishedAt, failures, reclaimedBytes, filesystems };
+}
+
+// `dev-targets status` runs this file on the worker.
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  const attempt = async observe => {
+    try { return await observe(); } catch (error) { return { state: 'unavailable', error: error.message }; }
+  };
+  const disk = await attempt(async () => {
+    const { inspectWorkerDiskBudget } = await import('./worker_disk_budget.mjs');
+    return { state: 'observed', ...await inspectWorkerDiskBudget({ repoDir: process.cwd(),
+      cacheBaseDir: process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR }) };
+  });
+  process.stdout.write(JSON.stringify({ disk, maintenance: await attempt(() => readWorkerMaintenanceStatus()) }) + '\n');
 }

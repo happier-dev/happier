@@ -185,7 +185,6 @@ test('consumer diagnostics survive an upstream declaration emission error', asyn
     HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
   // This fixture is a local subprocess inside the admitted test, not a placed worker.
   delete env.HAPPIER_DEV_TARGET_EXECUTION;
-  delete env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
   const check = () => spawnSync(process.execPath, [fileURLToPath(new URL('./runTypeScriptCli.mjs', import.meta.url)),
     '-p', 'tsconfig.json', '--pretty', 'false'], { cwd: join(root, 'apps/server'), env, encoding: 'utf8' });
   const result = check();
@@ -247,7 +246,6 @@ for (const importsForeignSource of [false, true]) test(
     const env = { ...buildRunEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1',
       HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
     delete env.HAPPIER_DEV_TARGET_EXECUTION;
-    delete env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
     const result = spawnSync(process.execPath, [fileURLToPath(new URL('./runTypeScriptCli.mjs', import.meta.url)),
       '-p', 'tsconfig.json', '--pretty', 'false'], { cwd: join(root, 'apps/server'), env, encoding: 'utf8' });
     assert.ifError(result.error);
@@ -327,7 +325,6 @@ test('finite UI typecheck prepares an imported package without building unrelate
   const env = { ...buildRunEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1', HAPPIER_STACK_CANONICAL_HOME_DIR: root,
     HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
   delete env.HAPPIER_DEV_TARGET_EXECUTION;
-  delete env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
   const runnerArgs = [fileURLToPath(new URL('./runTypeScriptCli.mjs', import.meta.url)),
     '--pretty', 'false', ...projects.flatMap(name => ['-p', `tsconfig.${name}.json`])];
   const cwd = join(root, 'apps/ui');
@@ -413,7 +410,6 @@ test('finite UI typecheck prepares only the workspace closure of its referenced 
   const env = { ...buildRunEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1', HAPPIER_STACK_CANONICAL_HOME_DIR: root,
     HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
   delete env.HAPPIER_DEV_TARGET_EXECUTION;
-  delete env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('./runTypeScriptCli.mjs', import.meta.url)),
     '--pretty', 'false', ...projects.flatMap(name => ['-p', `tsconfig.${name}.json`])],
   { cwd: join(root, 'apps/ui'), env, encoding: 'utf8' });
@@ -481,7 +477,6 @@ test('a second finite app check is refused while the first holds its project inp
   const env = { ...buildRunEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1',
     HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' };
   delete env.HAPPIER_DEV_TARGET_EXECUTION;
-  delete env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
   const child = (app, preload) => {
     const options = { cwd: join(root, 'apps', app), env, stdio: ['pipe', 'pipe', 'pipe'] };
     if (preload) return spawn(process.execPath, ['--import', preload, runner, '--pretty', 'false', ...projectArgs(app)], options);

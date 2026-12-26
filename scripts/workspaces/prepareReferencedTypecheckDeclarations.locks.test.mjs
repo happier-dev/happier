@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { createTempFixture } from '../../apps/stack/scripts/testkit/core/temp_fixture.mjs';
 import { buildRunEnv } from '../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
 import { withDependencyRefresh } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
-import { tryWorkspaceBuildResources } from '../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
 import { prepareWorkspaceTypecheckDeclarations } from './prepareReferencedTypecheckDeclarations.mjs';
+import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { resolveWorkspacePackageBuildLockPath } from './workspacePackageBuildLock.mjs';
 
 const buildScript = `node ${JSON.stringify(fileURLToPath(new URL('./buildTypeScriptPackageDist.mjs', import.meta.url)))} -p tsconfig.json`;
@@ -50,11 +50,9 @@ test('a declaration pass takes the publication locks of only the packages it emi
   // A publisher holds the current base package's lock while only leaf changed.
   const baseDir = fixture.path('packages', 'base');
   const baseLock = resolveWorkspacePackageBuildLockPath(baseDir, JSON.parse(readFileSync(join(baseDir, 'package.json'), 'utf8')));
-  const publisher = await tryWorkspaceBuildResources({ locks: [{ path: baseLock }], env });
-  assert.equal(publisher.acquired, true);
-  try {
+  await withWorkspaceBundleLock(async () => {
     writeFileSync(fixture.path('packages/leaf/src/index.ts'), 'export const leaf = "changed";\n');
     const result = await prepare(AbortSignal.any([t.signal, AbortSignal.timeout(20_000)]));
     assert.deepEqual(result.declarations, ['@happier-dev/leaf'], 'the pass emits leaf without waiting for the base publisher');
-  } finally { await publisher.release(); }
+  }, { lockPath: baseLock, env, wait: false });
 });

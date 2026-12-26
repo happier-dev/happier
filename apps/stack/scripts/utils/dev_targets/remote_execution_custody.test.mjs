@@ -7,12 +7,24 @@ import { performance } from 'node:perf_hooks';
 import { mkdir, readFile, writeFile, access, chmod, readdir, copyFile, unlink, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture, processCensusEnv } from '../../testkit/core/native_admission_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 
 const custody = new URL('./remote_execution_custody.sh', import.meta.url).pathname;
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
 const tempHelper = new URL('../../../../../scripts/testing/process/temporaryDirectories.mjs', import.meta.url).href;
+
+// Restrict only the scratch census of a simulated Linux worker. Its process
+// identities and group membership still come from the real kernel.
+function processCensusEnv(root, pids, env = process.env) {
+  if (process.platform !== 'linux') return { ...env };
+  writeFakeBin({ root, name: 'ps', content: `#!/bin/sh
+if [ "$*" = '-eo pid=,pgid=,stat=,uid=' ]; then
+  exec /bin/ps -p ${pids.join(',')} -o pid=,pgid=,stat=,uid=
+fi
+exec /bin/ps "$@"
+` });
+  return { ...env, PATH: `${join(root, 'bin')}:${env.PATH}` };
+}
 
 test('cancelling an already retired wait leaves the same execution available for recovery', {
   skip: process.platform === 'win32',
@@ -33,20 +45,14 @@ test('a cancel transport that overtakes PID publication prevents the delayed pay
   const record = join(root, 'remote-exec', `${execution}.pid`);
   const payloadMarker = join(root, 'payload-started');
   const body = `printf started > ${quote(payloadMarker)}`;
-  // The actual SSH framing boundary can pause before the worker publishes
-  // its PID. Use separate processes for the two custody channels.
-  const run = spawn('/bin/bash', [custody, 'run', record, execution, '/bin/bash', '-c'], {
-    stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HAPPIER_REMOTE_EXEC_SCRIPT_STDIN: '1',
-      HAPPIER_REMOTE_EXEC_SCRIPT_WAIT_SECONDS: '60', TMPDIR: root },
+  // The cancel request arrives before the worker gets the delayed payload.
+  const cancel = spawnSync('/bin/bash', [custody, 'cancel', record, execution]);
+  assert.equal(cancel.status, 0, String(cancel.stderr));
+  const run = spawnSync('/bin/bash', [custody, 'run', record, execution, '/bin/bash', '-c', body], {
+    env: { ...process.env, TMPDIR: root },
+    encoding: 'utf8',
   });
-  const runComplete = once(run, 'close');
-  run.stdout.resume();
-  run.stderr.resume();
-  t.after(async () => { run.stdin.end(); await runComplete; });
-  const cancel = spawn('/bin/bash', [custody, 'cancel', record, execution], { stdio: 'ignore' });
-  assert.deepEqual(await once(cancel, 'close'), [0, null], 'the cancellation transport acknowledged');
-  run.stdin.end(`${Buffer.byteLength(body)}\n${body}`);
-  await runComplete;
+  assert.equal(run.status, 130, run.stderr);
   await assert.rejects(access(payloadMarker), { code: 'ENOENT' }, 'a delayed worker must not start after cancellation returned');
 });
 
@@ -81,7 +87,7 @@ function spawnObservedCustody(args, options) {
 }
 
 function signalEvents(stderr) {
-  const prefix = '[preferred-execution] custody_signal ';
+  const prefix = '[hstack-exec] custody_signal ';
   return stderr.split(/\r?\n/u).filter(line => line.startsWith(prefix))
     .map(line => JSON.parse(line.slice(prefix.length)));
 }
@@ -117,7 +123,7 @@ test('unrelated nondumpable process does not veto abandoned scratch while a live
   const { root } = await createTempFixture(t, { prefix: 'hstack-temp-nondumpable-' });
   const bootId = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
   const identity = new URL('../proc/native_process_identity.sh', import.meta.url).pathname;
-  const token = spawnSync('/bin/bash', ['-c', '. "$1"; heavyweight_process_token "$2"', 'identity', identity, String(process.pid)], { encoding: 'utf8' }).stdout.trim();
+  const token = spawnSync('/bin/bash', ['-c', '. "$1"; native_process_token "$2"', 'identity', identity, String(process.pid)], { encoding: 'utf8' }).stdout.trim();
   const directories = Array.from({ length: 8 }, (_, index) => join(root, `happier-stack-unit-abandoned-${index}`));
   const held = join(root, 'happier-stack-unit-held');
   const opaqueHeld = join(root, 'happier-stack-unit-opaque-held');
@@ -337,11 +343,11 @@ test('private scratch cleanup retains an older process that receives its binding
     if (scratch) await rm(scratch, { recursive: true, force: true });
   });
   const identity = new URL('../proc/native_process_identity.sh', import.meta.url).pathname;
-  const olderToken = Number(spawnSync('/bin/bash', ['-c', '. "$1"; heavyweight_process_token "$2"', 'identity', identity, String(older.pid)], { encoding: 'utf8' }).stdout);
+  const olderToken = Number(spawnSync('/bin/bash', ['-c', '. "$1"; native_process_token "$2"', 'identity', identity, String(older.pid)], { encoding: 'utf8' }).stdout);
   assert.ok(olderToken > 0);
   // Establish a strictly older holder, so this detects an age-based shortcut.
   // Observe a later kernel identity without guessing a tick duration.
-  await waitFor(() => Number(spawnSync('/bin/bash', ['-c', '. "$1"; heavyweight_process_token "$$"', 'identity', identity], { encoding: 'utf8' }).stdout) > olderToken,
+  await waitFor(() => Number(spawnSync('/bin/bash', ['-c', '. "$1"; native_process_token "$$"', 'identity', identity], { encoding: 'utf8' }).stdout) > olderToken,
     'kernel birth token did not advance past the older fixture');
   const env = await processCensusEnv(root, [older.pid]);
   env.TMPDIR = explicit;
@@ -365,7 +371,7 @@ test('private scratch cleanup retains an older process that receives its binding
   t.after(() => { if (launcher.exitCode === null && launcher.signalCode === null) launcher.kill('SIGTERM'); });
   assert.deepEqual(await closed, [0, null], error);
   scratch = output.trim();
-  assert.equal(Number(spawnSync('/bin/bash', ['-c', '. "$1"; heavyweight_process_token "$2"', 'identity', identity, String(older.pid)], { encoding: 'utf8' }).stdout), olderToken);
+  assert.equal(Number(spawnSync('/bin/bash', ['-c', '. "$1"; native_process_token "$2"', 'identity', identity, String(older.pid)], { encoding: 'utf8' }).stdout), olderToken);
   assert.ok(running(older.pid), 'scratch cleanup must leave the external holder alive');
   await access(scratch);
 });
@@ -415,7 +421,7 @@ test('explicit maintenance reclaims marked dead temp owners while retaining live
   const { root } = await createTempFixture(t, { prefix: 'hstack-temp-custody-' });
   const bootId = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
   const identity = new URL('../proc/native_process_identity.sh', import.meta.url).pathname;
-  const token = spawnSync('/bin/bash', ['-c', '. "$1"; heavyweight_process_token "$2"', 'identity', identity, String(process.pid)], { encoding: 'utf8' }).stdout;
+  const token = spawnSync('/bin/bash', ['-c', '. "$1"; native_process_token "$2"', 'identity', identity, String(process.pid)], { encoding: 'utf8' }).stdout;
   const liveGroup = spawn('/bin/sleep', ['300'], { detached: true, stdio: 'ignore' });
   t.after(() => liveGroup.kill('SIGTERM'));
   const env = await processCensusEnv(root, [process.pid, liveGroup.pid]);
@@ -446,7 +452,7 @@ test('abandoned test Home reclamation observes the process census once per pass,
   const { root } = await createTempFixture(t, { prefix: 'hstack-temp-batch-' });
   const bootId = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
   const identity = new URL('../proc/native_process_identity.sh', import.meta.url).pathname;
-  const token = spawnSync('/bin/bash', ['-c', '. "$1"; heavyweight_process_token "$2"', 'identity', identity, String(process.pid)], { encoding: 'utf8' }).stdout;
+  const token = spawnSync('/bin/bash', ['-c', '. "$1"; native_process_token "$2"', 'identity', identity, String(process.pid)], { encoding: 'utf8' }).stdout;
   const abandoned = Array.from({ length: 8 }, (_, index) => join(root, `happier-test-home-abandoned-${index}`));
   for (const directory of abandoned) await mkdir(directory);
   // A live process that dropped the binding but still works inside a root.
@@ -476,7 +482,7 @@ test('test-root reclamation skips the process census when every candidate is ret
   const { root } = await createTempFixture(t, { prefix: 'hstack-temp-live-groups-' });
   const bootId = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
   const identity = new URL('../proc/native_process_identity.sh', import.meta.url).pathname;
-  const token = spawnSync('/bin/bash', ['-c', '. "$1"; heavyweight_process_token "$2"', 'identity', identity, String(process.pid)], { encoding: 'utf8' }).stdout;
+  const token = spawnSync('/bin/bash', ['-c', '. "$1"; native_process_token "$2"', 'identity', identity, String(process.pid)], { encoding: 'utf8' }).stdout;
   const liveGroup = spawn('/bin/sleep', ['300'], { detached: true, stdio: 'ignore' });
   t.after(() => liveGroup.kill('SIGTERM'));
   const env = await processCensusEnv(root, [process.pid, liveGroup.pid]);
@@ -500,7 +506,7 @@ exec ${quote(process.execPath)} "$@"
 test('maintenance reclaims dead scratch when a census process exits before its environment is read', { skip: process.platform !== 'linux' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-temp-stale-census-' });
   const identity = new URL('../proc/native_process_identity.sh', import.meta.url).pathname;
-  const token = spawnSync('/bin/bash', ['-c', '. "$1"; heavyweight_process_token "$2"', 'identity', identity, String(process.pid)], { encoding: 'utf8' }).stdout;
+  const token = spawnSync('/bin/bash', ['-c', '. "$1"; native_process_token "$2"', 'identity', identity, String(process.pid)], { encoding: 'utf8' }).stdout;
   const bootId = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
   const directory = join(root, 'happier-stack-unit-dead');
   await mkdir(directory);
@@ -510,7 +516,7 @@ test('maintenance reclaims dead scratch when a census process exits before its e
   const exiting = spawn('/usr/bin/true', [], { stdio: 'ignore' });
   const result = spawnSync('/bin/bash', ['-c', `
     . ${quote(identity)}
-    while heavyweight_process_is_current ${exiting.pid} -; do sleep 0.01; done
+    while native_process_is_current ${exiting.pid} -; do sleep 0.01; done
     ps() {
       if [ "$*" = '-eo pid=,pgid=,stat=,uid=' ]; then
         command ps -p ${exiting.pid} -o pid=,pgid=,stat=,uid= | awk '{$3="S"; print}'
@@ -527,7 +533,7 @@ test('dispatch cost does not scale with retained temporary roots sharing one pro
   const { root } = await createTempFixture(t, { prefix: 'hstack-temp-inventory-' });
   const bootId = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
   const identity = new URL('../proc/native_process_identity.sh', import.meta.url).pathname;
-  const token = spawnSync('/bin/bash', ['-c', '. "$1"; heavyweight_process_token "$2"', 'identity', identity, String(process.pid)], { encoding: 'utf8' }).stdout;
+  const token = spawnSync('/bin/bash', ['-c', '. "$1"; native_process_token "$2"', 'identity', identity, String(process.pid)], { encoding: 'utf8' }).stdout;
   const directories = Array.from({ length: 64 }, (_, index) => join(root, `happier-stack-unit-retained-${index}`));
   // A surviving OS process is the genuine custody boundary. The synthetic
   // environment makes repeated /proc scans dominate launch noise on small hosts.
@@ -851,73 +857,6 @@ test('remote lifetime custody does not leak its private pipe descriptor to the p
   assert.equal(output, 'payload-complete\n', error);
 });
 
-test('a remote script cut short on stdin never runs, and a complete one leaves the following input unread', { skip: process.platform === 'win32' }, async t => {
-  const { root } = await createTempFixture(t, { prefix: 'hstack-remote-script-frame-' });
-  const marker = join(root, 'partial-script-ran');
-  const script = `printf 'script-ran\\n'; read -r control; printf 'control=%s\\n' "$control"; : > ${quote(marker)}`;
-  // Without a lifetime pipe the payload reads custody's stdin directly, so it
-  // observes exactly the bytes that follow the declared script length.
-  const env = { ...process.env, HAPPIER_REMOTE_EXEC_SCRIPT_STDIN: '1', HAPPIER_REMOTE_EXEC_SCRIPT_WAIT_SECONDS: '30' };
-  const run = (id, input) => spawnSync('/bin/bash', [custody, 'run', join(root, `remote-exec/${id}.pid`), id, '/bin/bash', '-c'],
-    { env, input, encoding: 'utf8' });
-
-  const truncated = run('truncated', `${Buffer.byteLength(script) + 1}\n${script}`);
-  assert.equal(truncated.status, 255, truncated.stderr);
-  assert.equal(truncated.stdout, '');
-  await assert.rejects(access(marker), { code: 'ENOENT' });
-
-  const complete = run('complete', `${Buffer.byteLength(script)}\n${script}following-input\n`);
-  assert.equal(complete.status, 0, complete.stderr);
-  assert.equal(complete.stdout, 'script-ran\ncontrol=following-input\n');
-  await access(marker);
-});
-
-for (const [name, payload] of [
-  ['small', 'expected output\n'],
-  ['CRLF', 'first line\r\nsecond line\r\n'],
-  ['over the Linux argv limit', 'λ quoted text\r\n'.repeat(10_000)],
-]) {
-  test(`remote custody executes a framed script byte for byte (${name})`, {
-    skip: process.platform === 'win32' || (name === 'over the Linux argv limit' && process.platform !== 'linux'),
-  }, async t => {
-    const { root } = await createTempFixture(t, { prefix: 'hstack-frame-bytes-' });
-    const pidFile = join(root, 'remote-exec/frame.pid');
-    const script = `printf '%s' ${quote(payload)}`;
-    const result = spawnSync('/bin/bash', [custody, 'run', pidFile, 'frame', '/bin/bash', '-c'], {
-      env: { ...process.env, HAPPIER_REMOTE_EXEC_SCRIPT_STDIN: '1', HAPPIER_REMOTE_EXEC_SCRIPT_WAIT_SECONDS: '30' },
-      input: `${Buffer.byteLength(script)}\n${script}`,
-    });
-    assert.equal(result.status, 0, result.stderr.toString());
-    assert.deepEqual(result.stdout, Buffer.from(payload));
-    assert.deepEqual(await readdir(dirname(pidFile)), []);
-  });
-}
-
-// A connected controller that sends none, or only part, of its script while
-// keepalives hold the lifetime pipe open must still settle (a coalesced leader
-// hung 4.5 h this way, holding every joined entry-load).
-for (const [name, partial] of [['never arrives', false], ['arrives only in part', true]]) {
-test(`a remote script frame that ${name} fails fast with a named cause instead of hanging`, { skip: process.platform === 'win32', timeout: 15000 }, async t => {
-  const { root } = await createTempFixture(t, { prefix: 'hstack-remote-script-wait-' });
-  const marker = join(root, 'payload-ran');
-  const child = spawn('/bin/bash', [custody, 'run', join(root, 'remote-exec/silent.pid'), 'silent', '/bin/bash', '-c'], {
-    env: { ...process.env, HAPPIER_REMOTE_EXEC_SCRIPT_STDIN: '1', HAPPIER_REMOTE_EXEC_LIFELINE: '1',
-      HAPPIER_REMOTE_EXEC_SCRIPT_WAIT_SECONDS: '1' },
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  t.after(() => { child.stdin.destroy(); if (child.exitCode === null) child.kill('SIGKILL'); });
-  // A partial frame declares more bytes than it sends.
-  const body = `: > ${quote(marker)}`;
-  if (partial) child.stdin.write(`${Buffer.byteLength(body) + 100}\n${body}`);
-  let error = '';
-  child.stderr.on('data', chunk => { error += chunk; });
-  const [code] = await once(child, 'close');
-  assert.equal(code, 255, error);
-  assert.match(error, /remote script frame did not arrive in full within 1 s/u);
-  await assert.rejects(access(marker), { code: 'ENOENT' });
-});
-}
-
 test('control input reaches the admitted payload and EOF cancels its process tree', { skip: process.platform === 'win32' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-remote-control-' });
   const pidFile = join(root, 'remote-exec/control-custody.pid');
@@ -1002,69 +941,6 @@ test('lifeline EOF cancels a detached payload without an owned job scope', { ski
   await waitFor(() => !running(detachedPid), 'detached worker survived loss of its lifeline');
 });
 
-test('exact scratch keeps the eager native path and refuses an unregistrable launch without cancellation', {
-  skip: process.platform !== 'linux',
-}, async t => {
-  const { root } = await createTempFixture(t, { prefix: 'exact-control-' });
-  const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_REMOTE_EXEC_LIFELINE: '1',
-    HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1', HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE: '1' };
-  delete env.TMPDIR;
-  for (const mode of ['legacy', 'collision']) {
-    const child = spawn('/bin/bash', [custody, 'run', join(root, 'remote-exec', mode + '.pid'), mode,
-      process.execPath, '--input-type=module', '-e', `
-        import { writeFileSync } from 'node:fs';
-        import { receiveExactLaunch } from ${JSON.stringify(new URL('../proc/admission_client.mjs', import.meta.url).href)};
-        const path = process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
-        if (!path || process.env.TMPDIR !== path) process.exit(91);
-        const marker = path + '/.happier-test-temp-owner';
-        if (process.argv[1] === 'collision') writeFileSync(marker, 'occupied', { flag: 'wx' });
-        await receiveExactLaunch('fixture', process.env);
-        console.log('launched');
-      `, mode], { env: mode === 'legacy' ? env : { ...env, HAPPIER_REMOTE_EXEC_EXACT_LAUNCH: '1' },
-        stdio: ['pipe', 'pipe', 'pipe'] });
-    const closed = once(child, 'close');
-    let output = '', error = '';
-    child.stderr.on('data', chunk => { error += chunk; });
-    child.stdout.on('data', chunk => {
-      output += chunk;
-      if (output.trimEnd() === 'HSTACK_EXACT_REQUEST_TURN:fixture') child.stdin.write('"exit 0"\n');
-    });
-    const result = await closed;
-    if (mode === 'legacy') {
-      assert.deepEqual(result, [0, null], error);
-      assert.match(output, /launched/);
-    } else {
-      assert.doesNotMatch(output, /launched/);
-      assert.deepEqual(result, [1, null], error);
-      assert.match(error, /registration failed/);
-    }
-  }
-});
-
-test('control input survives the native admitted process tree', { skip: process.platform !== 'linux' }, async t => {
-  const { root } = await createTempFixture(t, { prefix: 'hstack-admitted-control-' });
-  const native = await installNativeAdmissionFixture({ root, prepareDependencies: true });
-  writeFakeBin({ root, name: 'awk', content: '#!/bin/sh\ncase "$*" in */proc/meminfo*) printf "28000000 30000000\\n" ;; */proc/loadavg*|*/proc/pressure/*) printf "0\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n' });
-  writeFakeBin({ root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
-  const child = spawn('/bin/bash', [custody, 'run', join(root, 'remote-exec/native-input.pid'), 'native-input', '/bin/sh', native.launcher, '--heavyweight-admission', '--class=runtime-build', '--machine=worker', '--', process.execPath, '-e', `
-    console.log('READY');
-    process.stdin.once('data', chunk => { console.log('BODY:' + chunk.toString().trim()); process.exit(0); });
-    process.stdin.once('end', () => process.exit(91));
-  `], { env: { ...buildNativeAdmissionFixtureEnv(), PATH: join(root,'bin') + ':' + process.env.PATH, HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_REMOTE_EXEC_LIFELINE: '1', HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
-  t.after(() => child.kill('SIGTERM'));
-  let output = '', error = '';
-  child.stdout.on('data', chunk => { output += chunk; });
-  child.stderr.on('data', chunk => { error += chunk; });
-  const closed = once(child, 'close');
-  await waitFor(() => output.includes('READY\n') || child.exitCode !== null || child.signalCode !== null,
-    () => `native controller did not become ready (exit=${child.exitCode}, signal=${child.signalCode}): ${error}`);
-  assert.match(output, /READY\n/u, `native controller exited before readiness (exit=${child.exitCode}, signal=${child.signalCode}): ${error}`);
-  child.stdin.write('{"requestPath":"/tmp/request"}\n');
-  assert.deepEqual(await closed, [0, null], error);
-  assert.match(output, /BODY:/);
-  assert.deepEqual(signalEvents(error), [], 'normal completion leaves no process-custody alarm');
-});
-
 test('a finished worker with no surviving group avoids a host-wide group census', { skip: process.platform !== 'linux' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-empty-group-' });
   const trace = join(root, 'census');
@@ -1095,7 +971,7 @@ test('remote custody cleans up stubborn descendants after the command leader exi
     return childPid > 0;
   }, 'descendant did not start');
   const identity = new URL('../proc/native_process_identity.sh', import.meta.url).pathname;
-  const token = spawnSync('/bin/bash', ['-c', '. "$1"; heavyweight_process_token "$2"', 'identity', identity, String(childPid)], { encoding: 'utf8' }).stdout.trim();
+  const token = spawnSync('/bin/bash', ['-c', '. "$1"; native_process_token "$2"', 'identity', identity, String(childPid)], { encoding: 'utf8' }).stdout.trim();
   assert.deepEqual(await closed, [7, null]);
   await waitFor(() => !running(childPid), 'descendant survived normal command leader exit');
   const events = assertSignalEvents(error, 'leader-exit', child.custodySignalTrace());
@@ -1216,14 +1092,14 @@ test('delayed group cancellation reports unavailable identity without signaling 
     }
     read() {
       builtin read "$@" || return
-      [ "$#" = 2 ] && [ "$1" = -r ] && [ "$2" = heavyweight_stat_line ] || return 0
+      [ "$#" = 2 ] && [ "$1" = -r ] && [ "$2" = native_stat_line ] || return 0
       # Native identity now reads procfs with Bash rather than awk. Substitute
       # only this OS stat record, keeping its real parser and guards active.
-      case "\${heavyweight_stat_line-}" in
+      case "\${native_stat_line-}" in
         '${leader.pid} ('*)
-          heavyweight_stat_line="${leader.pid} (fixture) S ${process.pid} ${leader.pid} ${Array(16).fill('0').join(' ')} 101"
+          native_stat_line="${leader.pid} (fixture) S ${process.pid} ${leader.pid} ${Array(16).fill('0').join(' ')} 101"
           if [ -s ${quote(signals)} ]; then
-            ${identityState === 'unavailable' ? 'heavyweight_stat_line=unavailable' : 'heavyweight_stat_line="${heavyweight_stat_line% *} 202"'}
+            ${identityState === 'unavailable' ? 'native_stat_line=unavailable' : 'native_stat_line="${native_stat_line% *} 202"'}
           fi ;;
       esac
     }

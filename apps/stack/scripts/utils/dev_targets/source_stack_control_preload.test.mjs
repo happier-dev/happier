@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { buildRemoteExecCommand, resolveRemoteCommandPolicy } from './remote_commands.mjs';
+import { buildRemoteExecCommand } from './remote_commands.mjs';
 import * as stackControl from './source_stack_control.mjs';
 import { defaultSpawnProcess } from './executor.mjs';
 import { inspectDependencyInputs } from '../proc/dependency_refresh.mjs';
@@ -80,9 +80,8 @@ test('a pinned preparation worker loads the committed entry and preload before r
   const target = { name: 'local', platform: 'linux', repoDir: mirror, cliHomeDir: fixture.path('home') };
   const commandArgs = [process.execPath, '--conditions=happier-source',
     `--import=./${bootstrap}`, entry, '--worker', JSON.stringify({ repoDir: mirror })];
-  const commandPolicy = resolveRemoteCommandPolicy(commandArgs, { cwd: mirror, repoRoot: mirror });
   const command = buildRemoteExecCommand(target, { executionId: 'pinned-prepare-test', toolingRepoDir: toolingRoot,
-    commandArgs, commandPolicy });
+    commandArgs });
   const launched = await execFileAsync('bash', ['-c', command], { env: { ...process.env, NODE_OPTIONS: '' } });
   assert.equal(launched.stdout.trim(), mirror);
 });

@@ -6,8 +6,7 @@ import { join } from 'node:path';
 import { registerTestCleanup, removeDirForce, removeDirForceSync } from '../../utils/test/test_cleanup.mjs';
 
 // node:test runs no after hooks when its process is stopped by a signal, so a
-// registered root (and a fixture broker that exits with its root) would outlive
-// the run (P03-BROKER-W2: four /tmp/ha-* brokers, 2026-11-18). Remove every live
+// registered root would outlive the run. Remove every live
 // registered root on termination: on the signal itself, and at exit for a signal
 // that another module's handler turns into process.exit() before this one runs.
 const liveRoots = new Set();

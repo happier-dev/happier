@@ -91,7 +91,7 @@ export async function installSourcePreparationInputs(repoDir, component) {
   if (existsSync(sdk) && JSON.parse(await readFile(sdk, 'utf8')).happier?.publicSdkRelease) {
     const canonicalRoot = fileURLToPath(new URL('../../../../../packages/cli-common/', import.meta.url));
     const sharedPackages = await realpath(join(repoDir, 'packages')) === await realpath(dirname(canonicalRoot));
-    // Native-admission fixtures borrow the canonical packages through a link.
+    // Worker fixtures borrow the canonical packages through a link.
     // Capturing onto that same authority would unlink its source files.
     if (!sharedPackages) {
       await captureBuildInputFiles({ sourceDir: canonicalRoot, captureDir: join(repoDir, 'packages/cli-common'),

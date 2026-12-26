@@ -1,4 +1,3 @@
-import { HOST_ADMISSION_ROOT } from '../proc/admission_socket.mjs';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -7,9 +6,6 @@ import { getHappierTempRootForUid, isHappierTempRootForUid, readHappierTempDirOw
 import { removeOwnedDirectorySync } from '../fs/fs.mjs';
 import { linuxProcessPathnameTasks, visitLinuxProcessPathnameTask } from '../proc/process_pathnames.mjs';
 import { readSourceRevisionUploadCommandPaths } from './source_revision_upload_paths.mjs';
-import {
-  focusedIdleDirectories, focusedIdlePoolDirectory, publishFocusedWorktree, retireHistoricalFocusedWorktree,
-} from './focused_worktree_pool.mjs';
 
 // Approved historical sweep: legitimate builds run <=3h and watchers <=2h.
 // A full day is the explicit margin, not an admission or execution deadline.
@@ -18,7 +14,7 @@ export { historicalAgeMs as HISTORICAL_TEMP_RETENTION_MS };
 const knownRoot = /^(?:happier-|hstack-|docs-check-|yarn--)/;
 // These service directories outlive individual jobs. An open Unix listener
 // appears as socket:[inode] in /proc, not as a reference to its binding path.
-const serviceRoot = /^(?:hstack-(?:coalesce|commit-syntax)-\d+|happier-heavyweight-admission-v3(?:-\d+)?|happier-ghops-brokers-\d+|happier-ssh-control)$/u;
+const serviceRoot = /^(?:happier-ghops-brokers-\d+|happier-ssh-control)$/u;
 const identity = info => `${info.dev}:${info.ino}`;
 
 function inspectTree(path, countedInodes = new Set(), ownerUid = process.getuid(), device) {
@@ -29,11 +25,11 @@ function inspectTree(path, countedInodes = new Set(), ownerUid = process.getuid(
   let bytes = countedInodes.has(key) ? 0 : info.blocks * 512;
   countedInodes.add(key);
   const identities = new Set([key]);
-  let ownedRootActive = false;
+  let ownedRootActive = info.isSocket();
   if (info.isDirectory()) {
     if (isHappierTempRootForUid(dirname(path), ownerUid)) {
       const owner = readHappierTempDirOwnerForDirectory(path, ownerUid);
-      ownedRootActive = !owner || readHappierTempDirOwnerLiveness(owner) !== 'gone';
+      ownedRootActive ||= !owner || readHappierTempDirOwnerLiveness(owner) !== 'gone';
     }
     for (const name of readdirSync(path)) {
       const child = inspectTree(join(path, name), countedInodes, ownerUid, device);
@@ -313,13 +309,10 @@ export function isHistoricalTempPathReferenced(path, references) {
     || references.identities.has(identity(statSync(path)));
 }
 
-function removeHistoricalCandidate(directory, expected) {
-  if (!retireHistoricalFocusedWorktree(directory, expected)) removeOwnedDirectorySync(directory, { force: false });
-}
-
 export async function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   candidateNames, ownerUid = process.getuid(), minimumAgeMs = historicalAgeMs, dryRun = false, retainCandidate, processIds, singleDevice = false,
-  registeredDirectories, bindingFree = false, removeCandidate = removeHistoricalCandidate,
+  registeredDirectories, bindingFree = false,
+  removeCandidate = directory => removeOwnedDirectorySync(directory, { force: false }),
 } = {}) {
   const result = { reclaimedBytes: 0, reclaimedRoots: 0, retainedRoots: 0, observationUnavailable: null,
     reclaimableBytes: 0, reclaimableRoots: 0, reclaimedNames: [], reclaimedDirectories: [] };
@@ -343,13 +336,6 @@ export async function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
     throw new Error('historical cleanup candidate must be a direct child name');
   }
   const directories = registeredDirectories ?? names.filter(name => name !== 'happier-commit-tree').map(name => join(parent, name));
-  const focusedPool = focusedIdlePoolDirectory(parent, ownerUid);
-  const expandFocusedPool = focusedPool && !registeredDirectories && (!candidateNames || candidateNames.includes(basename(focusedPool)));
-  if (expandFocusedPool) {
-    for (const directory of focusedIdleDirectories(parent, ownerUid)) {
-      if (dirname(directory) === focusedPool) directories.push(directory);
-    }
-  }
   const commitTrees = join(parent, 'happier-commit-tree', 'trees');
   const expandCommitTrees = !registeredDirectories && (!candidateNames || candidateNames.includes('happier-commit-tree'));
   if (expandCommitTrees) {
@@ -367,7 +353,6 @@ export async function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   }
   const namespaces = [parent, registeredDirectories && getHappierTempRootForUid(parent, ownerUid)];
   if (expandCommitTrees) namespaces.push(commitTrees);
-  if (focusedPool && (expandFocusedPool || registeredDirectories)) namespaces.push(focusedPool);
   for (const directory of directories) {
     if (!isChildName(basename(directory)) || !namespaces.includes(dirname(directory))) {
       throw new Error('historical cleanup candidate must be a child of its owning parent or scratch namespace');
@@ -375,7 +360,7 @@ export async function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
     try {
       // A shared SDK namespace is never a historical job root. Its creators'
       // markers own lifetime, including live JS-only publication references.
-      if (directory === focusedPool || isHappierTempRootForUid(directory, ownerUid) || serviceRoot.test(basename(directory))) {
+      if (isHappierTempRootForUid(directory, ownerUid) || serviceRoot.test(basename(directory))) {
         result.retainedRoots++;
         continue;
       }
@@ -387,7 +372,7 @@ export async function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
     } catch (error) {
       if (error.code === 'ENOENT') continue;
       result.retainedRoots++;
-      console.error(`[preferred-execution] retaining historical temporary root ${directory}: ${error.code ?? error.message}`);
+      console.error(`[hstack-exec] retaining historical temporary root ${directory}: ${error.code ?? error.message}`);
     }
   }
   if (!candidates.length) return result;
@@ -396,7 +381,7 @@ export async function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   catch (error) {
     result.retainedRoots += candidates.length;
     result.observationUnavailable = error.message;
-    console.error(`[preferred-execution] historical temporary sweep retained ${candidates.length} roots: ${error.message}`);
+    console.error(`[hstack-exec] historical temporary sweep retained ${candidates.length} roots: ${error.message}`);
     return result;
   }
   const qualified = [];
@@ -415,7 +400,7 @@ export async function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
     } catch (error) {
       if (error.code === 'ENOENT') continue;
       result.retainedRoots++;
-      console.error(`[preferred-execution] retaining historical temporary root ${directory}: ${error.code ?? error.message}`);
+      console.error(`[hstack-exec] retaining historical temporary root ${directory}: ${error.code ?? error.message}`);
     }
   }
   if (!qualified.length) return result;
@@ -424,7 +409,7 @@ export async function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   catch (error) {
     result.retainedRoots += qualified.length;
     result.observationUnavailable = error.message;
-    console.error(`[preferred-execution] historical temporary sweep retained ${qualified.length} remaining roots: ${error.message}`);
+    console.error(`[hstack-exec] historical temporary sweep retained ${qualified.length} remaining roots: ${error.message}`);
     return result;
   }
   for (const { directory, tree: current } of qualified) {
@@ -446,21 +431,16 @@ export async function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
       result.reclaimableRoots++;
       result.reclaimableBytes += current.bytes;
       if (dryRun) continue;
-      const retainedCheckout = removeCandidate(directory, info) === true;
+      removeCandidate(directory);
       result.reclaimedRoots++;
       result.reclaimedDirectories.push(directory);
       result.reclaimedNames.push(basename(directory));
-      if (retainedCheckout) {
-        result.reclaimableBytes -= current.bytes;
-        console.error(`[preferred-execution] retired command temporary root ${directory}; retained focused checkout`);
-      } else {
-        result.reclaimedBytes += current.bytes;
-        console.error(`[preferred-execution] reclaimed historical temporary root ${directory} (${current.bytes} allocated bytes)`);
-      }
+      result.reclaimedBytes += current.bytes;
+      console.error(`[hstack-exec] reclaimed historical temporary root ${directory} (${current.bytes} allocated bytes)`);
     } catch (error) {
       if (error.code === 'ENOENT') continue;
       result.retainedRoots++;
-      console.error(`[preferred-execution] retaining historical temporary root ${directory}: ${error.code ?? error.message}`);
+      console.error(`[hstack-exec] retaining historical temporary root ${directory}: ${error.code ?? error.message}`);
     }
   }
   return result;
@@ -477,25 +457,13 @@ function readProcessCensus() {
   return processIds;
 }
 
-export async function reapCompletedCommandTempRoot(directory, { completedScope } = {}) {
+export async function reapCompletedCommandTempRoot(directory) {
   // Custody supplies the lifetime boundary. Build artifacts can preserve
   // future timestamps, so only historical discovery applies an age cutoff.
   if (!knownRoot.test(basename(directory))) throw new Error('Owned temporary root required');
   return reapHistoricalTempRoots(dirname(directory), '/proc', {
     candidateNames: [basename(directory)], minimumAgeMs: null,
-    // Focused source can be returned to a later command. Re-enumerate actual
-    // tasks on both passes so a new alien holder can retain that checkout.
-    processIds: completedScope && process.platform === 'linux' ? undefined : readProcessCensus(),
-    removeCandidate(candidate) {
-      let retainedCheckout;
-      try {
-        retainedCheckout = publishFocusedWorktree(candidate, completedScope, process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT || HOST_ADMISSION_ROOT);
-      } catch (error) {
-        console.error(`[preferred-execution] focused checkout publication unavailable (${error.code ?? error.name})`);
-      }
-      removeOwnedDirectorySync(candidate, { force: false });
-      return retainedCheckout;
-    },
+    processIds: readProcessCensus(),
     // macOS exposes no process environments. Custody has already proved the
     // command's process group gone; the lsof census still retains any cwd,
     // descriptor or mapping holder. A detached descendant holding only an
@@ -526,7 +494,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       }
       process.stdout.write([...users].join('\n') + '\n');
     } catch (error) {
-      console.error(`[preferred-execution] temporary custody observation unavailable: ${error.message}`);
+      console.error(`[hstack-exec] temporary custody observation unavailable: ${error.message}`);
       process.exitCode = 2;
     }
   } else if (process.argv[2] === '--remove-owned-temp-root') {

@@ -41,7 +41,7 @@ export async function prepareFiniteSourceWebFixture({ sourceRepo, repoDir }) {
   await mountCapturedWorkspaceDependencies({ sourceDir: sourceRepo, captureDir: repoDir, workspaceDirs });
   // Keep the real captured compiler/tooling, but author one small app/plugin.
   // The separate whole-app export case exercises the complete plugin census.
-  const pluginName = '@happier-dev/plugins-admission-fixture';
+  const pluginName = '@happier-dev/plugins-source-web-fixture';
   await writeFile(join(repoDir, 'apps/cli/package.json'), JSON.stringify({ name: '@happier-dev/cli',
     type: 'module', bundledDependencies: [pluginName] }));
   const uiManifestPath = join(repoDir, 'apps/ui/package.json');
@@ -50,17 +50,17 @@ export async function prepareFiniteSourceWebFixture({ sourceRepo, repoDir }) {
     dependencies: { [pluginName]: '0.0.0' } }));
   await mkdir(join(repoDir, 'apps/ui/sources/app'), { recursive: true });
   const uiInput = join(repoDir, 'apps/ui/sources/app/_layout.tsx');
-  const uiSource = 'export const admissionInput = "captured-ui-input";';
+  const uiSource = 'export const sourceWebInput = "captured-ui-input";';
   await writeFile(uiInput, uiSource);
   // The tiny app still goes through the real source asset generators.
   await mkdir(join(repoDir, 'apps/ui/sources/text'), { recursive: true });
   await writeFile(join(repoDir, 'apps/ui/sources/text/_all.ts'), 'export const DEFAULT_LANGUAGE = "en"; export const SUPPORTED_LANGUAGE_CODES = ["en"] as const;');
-  const pluginRoot = join(repoDir, 'packages/plugins/admission-fixture');
+  const pluginRoot = join(repoDir, 'packages/plugins/source-web-fixture');
   await mkdir(join(pluginRoot, 'src'), { recursive: true });
   await writeFile(join(pluginRoot, 'package.json'), JSON.stringify({ name: pluginName, version: '0.0.0',
     type: 'module', exports: { './manifest': './src/manifest.ts', './happier-plugin-ui/panel': './src/panel.ts' } }));
   await writeFile(join(pluginRoot, 'src/manifest.ts'), `export const PLUGIN_MANIFEST = ${JSON.stringify({
-    schemaVersion: 2, id: 'happier.admission-fixture', version: '0.0.0', displayName: 'Admission fixture',
+    schemaVersion: 2, id: 'happier.source-web-fixture', version: '0.0.0', displayName: 'Source web fixture',
     contributes: { ui: {
       renderers: [{ id: 'panel', kind: 'reactNative', artifact: 'panel' }],
     } },

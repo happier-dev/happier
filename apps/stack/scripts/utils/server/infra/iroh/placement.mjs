@@ -16,11 +16,11 @@ async function runRelayOnTarget({ serverTarget, repoDir, stackBaseDir, env, sign
   }
   let output = '';
   try {
-    const result = await runDevTargetCommand({ target: serverTarget, sourceDir: repoDir, stackBaseDir,
+    const result = await runDevTargetCommand({ target: serverTarget, stackBaseDir,
       commandArgs: ['node', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
         './apps/stack/scripts/utils/server/infra/iroh/placement.mjs', inspect ? '--inspect-worker' : '--worker'],
       // Inspection reads host runtime state; only preparation consumes fresh source.
-      environment, sourceAdmission: inspect ? 'skip' : 'auto', dependencyAdmission: 'skip', provenance: 'skip', signal,
+      environment, sourceAdmission: inspect ? 'skip' : 'auto', signal,
       env: { ...env, HAPPIER_STACK_SYNC_SOURCE_DIR: repoDir }, silent: true, persistOutput: false,
       onLine: ({ stream, line }) => { if (stream === 'stdout') output += `${line}\n`; },
     }, executorDependencies);

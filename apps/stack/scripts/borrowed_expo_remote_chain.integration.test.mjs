@@ -170,8 +170,6 @@ else if (command.includes('uname -sm')) {
     const env = {
       ...process.env,
       HAPPIER_DEV_TARGET_EXECUTION: '',
-      HAPPIER_HSTACK_EXECUTION: '',
-      HAPPIER_HSTACK_DISPATCH_CONTROL: '',
       HAPPIER_STACK_STORAGE_DIR: storageDir,
       HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: producerStack,
       HAPPIER_STACK_EXPO_METRO_STATUS_TIMEOUT_MS: '20',

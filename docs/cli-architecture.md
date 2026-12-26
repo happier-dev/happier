@@ -9074,13 +9074,10 @@ Membership comes from the census cgroup path, not a persisted containment regist
 Unavailable user-manager/cgroup support is an unavailable fence, not fabricated proof.
 macOS has no such fence and uses exact tree, marker and group/port evidence.
 
-In unreleased 0.3 source, Stack's executor and native-admission payload entry share
-`apps/stack/scripts/utils/proc/native_process_priority.sh`. Classified background
-work keeps the same scheduling floor during explicit `--local` execution.
-A missing user manager falls back to niceness without a second capacity decision;
-relative `nice` adjustments do not accumulate across nested launches.
-Linux remote admission owns its payload's priority rather than adding another
-relative adjustment outside that owner.
+In unreleased 0.3 source, a Stack command that runs on a Linux worker gets its scheduling
+priority from `apps/stack/scripts/utils/proc/native_process_priority.sh`. A missing user
+manager falls back to niceness; relative `nice` adjustments do not accumulate across
+nested launches.
 
 The Ubuntu provisioner's `resources` profile owns the existing user slice
 definitions. Host toolchain onboarding runs it through a fresh SSH connection as
@@ -12677,18 +12674,10 @@ Metro reads explicit authored workspace exports, preferring nested `browser` or
 `react-native` source targets before the portable `happier-source` target. It
 preserves platform implementations without inferring source paths from dist.
 
-Finite web exports on Linux use the `source-web-export` admission class.
-The destination broker sizes the worker range from completed export CPU history,
-using the catalog's eight-core cold charge when history is unavailable. It fits
-the range against available cores and the export's memory model, which uses the
-measured one-, eight-, and 47-worker points plus the broker's recorded working
-set when available. The reservation charges the same number of cores that the
-export passes to Expo as `--max-workers`. The grant controls admitted exports,
-including nested producers. Outside admission, Expo retains its caller worker
-options and the executor default. Transform concurrency does not invalidate
-an otherwise identical completed source export.
-Runtime source bundles retain their smaller `source-bundle` envelope.
-Re-measure the export tree when changing its workload or concurrency model.
+A finite web export passes `--max-workers` to Expo only when a caller names a number
+(`HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS`, or a processor budget in `GOMAXPROCS`, at most
+eight). Otherwise `apps/ui/metro.config.js` decides. The number of workers does not
+invalidate an otherwise identical completed source export.
 
 In current 0.3 development, CLI source-test preparation runs the process-custody
 Go build under the separately measured 2 GiB `native-custody` envelope. Go's build

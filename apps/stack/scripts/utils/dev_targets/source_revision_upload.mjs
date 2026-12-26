@@ -82,10 +82,10 @@ export async function uploadSourceRevisionDescriptor({ target, localPath, remote
   const cleanup = async () => {
     try {
       // Cancellation ends consumption, not the cleanup's transport lifetime.
-      const result = await runDevTargetCommand({ target, stackBaseDir, sourceDir: repoDir,
+      const result = await runDevTargetCommand({ target, stackBaseDir,
         toolingRepoDir,
         commandArgs: ['node', entry, '--remove-source-revision-upload', remotePath],
-        sourceAdmission: 'skip', dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',
+        sourceAdmission: 'skip',
         env, silent: true, onLine: ({ stream, line }) => {
           if (stream === 'stderr' && line.startsWith('[source-revision]')) logger.error?.(line);
         } }, executorDependencies);

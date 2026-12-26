@@ -819,9 +819,8 @@ test('one command starts a paired bed at the revision acquired by the worker and
       '  *"/proc/meminfo"*) case "$host" in nl1) m=130000000;; *) m=80000000;; esac; printf "linux\\n%s\\n%s.test\\n%s-worker.test\\n.2\\n" "$m" "$host" "$host";;',
       '  *"node --input-type=module -e "*"\'demo\' \'current\' "*" \'current\'"*)',
       '    [ "$host" = nl1 ] || exit 86',
-      `    env -u HAPPIER_COMMIT_GATE_ARRIVED_AT bash -c '
+      `    bash -c '
         node() {
-          printf "worker arrival %s\\n" "\${HAPPIER_COMMIT_GATE_ARRIVED_AT-unset}" >&2
           printf "HSTACK_SEAT_GENERATED_CUT\\n"
           read -r picked && [ "$picked" = "$TEST_EXPECTED_CUT" ] || exit 89
           if [ "$picked" = current ]; then picked=$TEST_REVISION; fi
@@ -872,23 +871,17 @@ test('one command starts a paired bed at the revision acquired by the worker and
     TEST_NEXT_HOME_RELOAD: nextHomeReload,
     TEST_REVISION: revision, TEST_EXPECTED_CUT: generated, TEST_PROBES: probes, TEST_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
   };
-  delete env.HAPPIER_COMMIT_GATE_ARRIVED_AT;
   const flow = (...args) => spawnSync('bash', [launcher, ...args, '--owner=lane-a'], { cwd: root, env, encoding: 'utf8' });
   const start = flow('start', 'demo');
   assert.equal(start.status, 0, start.stderr || start.stdout);
-  assert.match(start.stderr, /worker arrival unset/);
   assert.match(start.stdout, /HOME https:\/\/nl1\.test:9480/);
   assert.match(start.stdout, /APP https:\/\/nl1\.test:9481/);
   assert.deepEqual(start.stdout.split('\n').filter(line => line.includes(generated)), [`SOURCE ${generated} overlay=none`]);
   assert.equal(execFileSync('cat', [probes], { encoding: 'utf8' }), 'https://nl1.test:9480/health\nhttps://nl1.test:9481/\n');
   realGit('update-ref', '-d', 'refs/p03/generated-current');
   env.TEST_EXPECTED_CUT = 'current';
-  const originalArrival = '1797953238077';
-  env.HAPPIER_COMMIT_GATE_ARRIVED_AT = originalArrival;
   const reoffer = flow('start', '--target=nl1', 'demo');
-  delete env.HAPPIER_COMMIT_GATE_ARRIVED_AT;
   assert.equal(reoffer.status, 0, reoffer.stderr || reoffer.stdout);
-  assert.ok(reoffer.stderr.includes(`worker arrival ${originalArrival}`), reoffer.stderr);
   assert.match(reoffer.stderr, /generated-current.*absent/u);
   assert.ok(reoffer.stdout.includes(`SOURCE ${revision} overlay=none`));
   // The remote launch returns only after the open controller script was edited.

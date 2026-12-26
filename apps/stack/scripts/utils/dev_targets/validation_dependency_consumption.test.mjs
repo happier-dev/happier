@@ -13,38 +13,6 @@ import {
   withDependencyRefreshLock,
 } from '../proc/dependency_refresh.mjs';
 import { inspectUiPostinstallOutputs } from '../proc/ui_postinstall.mjs';
-import { prepareRemoteValidationWorkspace } from './remote_validation_preparation.mjs';
-
-test('validation preparation waits for an active dependency refresh before loading its build owner', async t => {
-  const fixture = await createTempFixture(t, { prefix: 'validation-dependency-consumption-' });
-  await writeFile(fixture.path('package.json'), JSON.stringify({ private: true, workspaces: ['apps/*'] }));
-  await writeFile(fixture.path('pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
-  for (const app of ['ui', 'cli', 'server']) {
-    await mkdir(fixture.path('apps', app), { recursive: true });
-    await writeFile(fixture.path('apps', app, 'package.json'), JSON.stringify({ name: `@fixture/${app}` }));
-  }
-  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root };
-  let releaseWriter, writerStarted;
-  const held = new Promise(resolve => { releaseWriter = resolve; });
-  const started = new Promise(resolve => { writerStarted = resolve; });
-  const writer = withDependencyRefreshLock({ installDir: fixture.root, env }, async () => {
-    writerStarted();
-    await held;
-  });
-  await started;
-  let settled = false;
-  const preparation = prepareRemoteValidationWorkspace({ repoDir: fixture.root,
-    componentRelativeDir: 'apps/server', validationKind: 'runtime', env });
-  preparation.then(() => { settled = true; }, () => { settled = true; });
-  try {
-    await new Promise(resolve => setTimeout(resolve, 100));
-    assert.equal(settled, false, 'preparation must wait while the installed tree is being refreshed');
-  } finally {
-    releaseWriter();
-    await writer;
-    await preparation;
-  }
-});
 
 test('UI readiness can abort behind a draining writer while inspection still waits for complete outputs', async t => {
   const fixture = await createTempFixture(t, { prefix: 'ui-dependency-consumption-' });

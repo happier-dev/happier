@@ -3,7 +3,7 @@
 # Canonical native owner for dev-target control placement and causal sync admission.
 # A queued request can share only a successful flush started after its demand.
 # Requests arriving during a flush require a later cycle. Every admission also
-# inspects fresh exact-session health. It stays native because every preferred-execution
+# inspects fresh exact-session health. It stays native because every hstack-exec
 # command crosses this boundary, including commands used while the JavaScript
 # runtime is busy.
 

@@ -8,7 +8,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import yaml from 'js-yaml';
-import { installWorkspaceAdmissionProcessFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { installWorkspaceBuildProcessFixture } from '../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
 import { captureDevTargetSyncFixture } from '../../apps/stack/scripts/testkit/core/dev_target_sync.mjs';
 import { runDevTargetCommand } from '../../apps/stack/scripts/utils/dev_targets/executor.mjs';
 
@@ -60,7 +60,7 @@ writeFileSync(join(output, 'index.js'), 'export const value = ' + JSON.stringify
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@fixture/${app}`,
       dependencies: { '@happier-dev/example': '0.0.0' }, bundledDependencies: ['@happier-dev/example'] }));
   }
-  const native = await installWorkspaceAdmissionProcessFixture(t, repoRoot);
+  const native = await installWorkspaceBuildProcessFixture(t, repoRoot);
   const env = { ...native.env, npm_execpath: fixtureCompilerPackageManager(repoRoot),
     HAPPIER_STACK_CANONICAL_HOME_DIR: join(repoRoot, '.fixture-home'),
     FIXTURE_PREPARATION_VALUE: 'from-root-preparation' };
@@ -125,7 +125,7 @@ writeFileSync(join(output, 'index.js'), 'export const value = ' + JSON.stringify
 test('a configured workspace build refreshes controller and reachable target dist even with a disconnected mirror', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'happier-target-workspace-build-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
+  const native = await installWorkspaceBuildProcessFixture(t, root);
   const env = { ...native.env, npm_execpath: fixtureCompilerPackageManager(root) };
   const controller = join(root, 'controller');
   const replicas = ['command-worker', 'runtime-only-worker'].map(name => join(root, name));
@@ -184,6 +184,8 @@ writeFileSync(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR + '/index.js', readF
           },
         });
       }
+      // Installing the target's dependencies runs over the same SSH boundary.
+      if (commandArgs[1].endsWith('/remote_dependency_bootstrap.mjs')) return { code: 0, signal: null };
       const child = spawnSync(process.execPath, [cli, ...commandArgs.slice(2)], {
         cwd: target.repoDir, env: { ...env, HAPPIER_DEV_TARGET_EXECUTION: '1' }, encoding: 'utf8',
       });

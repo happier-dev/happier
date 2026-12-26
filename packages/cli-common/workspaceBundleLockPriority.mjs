@@ -207,13 +207,6 @@ export function createWorkspaceBundleLockPriorityOwner(policy) {
     snapshot(lockPath, options) {
       return observationSnapshot(inspect(lockPath, options));
     },
-    state(lockPath, options) {
-      const observed = inspect(lockPath, options);
-      return {
-        snapshot: observationSnapshot(observed),
-        firstScopeId: firstEligible(observed)?.id,
-      };
-    },
     observation(lockPath, scope, options) {
       const state = scopes.get(scope);
       if (!state) throw new Error('Workspace priority requires an owner-created scope');
@@ -222,10 +215,7 @@ export function createWorkspaceBundleLockPriorityOwner(policy) {
       }
       const observed = inspect(lockPath, { ...options, priorityScope: scope });
       const first = firstEligible(observed);
-      // The broker can serve its granted work through a peer's existing turn.
-      // The turn is usable only while that same scope is first on this path.
-      const predecessor = first && compare(first, state) < 0 && options.offeredPublicationPreferences?.get(lockPath) !== first.id
-        ? first : null;
+      const predecessor = first && compare(first, state) < 0 ? first : null;
       return {
         predecessor,
         snapshot: observationSnapshot(observed),

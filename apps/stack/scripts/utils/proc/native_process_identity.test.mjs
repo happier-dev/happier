@@ -9,14 +9,14 @@ import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/proc
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { isRecordedStackProcessRetired } from './ownership.mjs';
 
-test('native admission retirement agrees with shared recorded-process retirement on the same host evidence', { skip: process.platform !== 'linux' }, async t => {
+test('native process retirement agrees with shared recorded-process retirement on the same host evidence', { skip: process.platform !== 'linux' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'native-retirement-parity-' });
   const source = new URL('./native_process_identity.sh', import.meta.url).pathname;
   const fingerprint = readProcessInstanceFingerprintSync(process.pid);
   const token = fingerprint.slice('linux-proc:'.length);
   const native = (pid, birth, path = source, signalBoundary = '') => {
     const result = spawnSync('/bin/sh', ['-c', `. "$1"; ${signalBoundary}
-      if heavyweight_process_is_provably_retired "$2" "$3"; then printf retired; else printf retained; fi`,
+      if native_process_is_provably_retired "$2" "$3"; then printf retired; else printf retained; fi`,
     'retirement-parity', path, String(pid), birth], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout === 'retired';
@@ -26,7 +26,7 @@ test('native admission retirement agrees with shared recorded-process retirement
     assert.equal(native(pid, birth), shared, `same-host pid=${pid} birth=${birth}`);
   }
   const unavailable = fixture.path('unavailable.sh');
-  await writeFile(unavailable, (await readFile(source, 'utf8')).replaceAll('/proc/$heavyweight_token_pid/stat', fixture.path('missing-stat')));
+  await writeFile(unavailable, (await readFile(source, 'utf8')).replaceAll('/proc/$native_token_pid/stat', fixture.path('missing-stat')));
   const read = fs.readFileSync;
   t.mock.method(fs, 'readFileSync', (path, ...args) => {
     if (path === `/proc/${process.pid}/stat`) throw Object.assign(new Error('denied'), { code: 'EACCES' });
@@ -59,10 +59,10 @@ test('native process identity recognizes the same live process with spaces and p
   const token = fingerprint.slice('linux-proc:'.length);
   const observed = spawnSync('/bin/sh', ['-c', `
     . "$1"
-    heavyweight_process_token "$2"
+    native_process_token "$2"
     printf '\\n'
-    heavyweight_process_is_current "$2" "$3" && printf 'current\\n'
-    heavyweight_process_is_current "$2" "$4" || printf 'mismatch\\n'
+    native_process_is_current "$2" "$3" && printf 'current\\n'
+    native_process_is_current "$2" "$4" || printf 'mismatch\\n'
   `, 'identity', new URL('./native_process_identity.sh', import.meta.url).pathname,
   String(child.pid), token, String(BigInt(token) + 1n)], { encoding: 'utf8' });
   assert.equal(observed.status, 0, observed.stderr);
@@ -70,9 +70,9 @@ test('native process identity recognizes the same live process with spaces and p
   const fields = spawnSync('/bin/sh', ['-c', `
     . "$1"
     ps() { exit 1; }
-    heavyweight_process_field "$2" ppid
-    heavyweight_process_field "$2" pgid
-    heavyweight_process_field "$2" ni
+    native_process_field "$2" ppid
+    native_process_field "$2" pgid
+    native_process_field "$2" ni
   `, 'identity', new URL('./native_process_identity.sh', import.meta.url).pathname, String(child.pid)], { encoding: 'utf8' });
   const expected = spawnSync('ps', ['-p', String(child.pid), '-o', 'ppid=,pgid=,ni='], { encoding: 'utf8' });
   assert.equal(fields.status, 0, fields.stderr);
@@ -85,9 +85,9 @@ test('native liveness rejects unreaped terminal processes without expiring idle 
   const owner = fixture.path('identity.sh');
   const stat = fixture.path('stat');
   // Only the kernel stat boundary is replaced; identity and liveness logic run unchanged.
-  await writeFile(owner, source.replaceAll('/proc/$heavyweight_token_pid/stat', stat)
-    .replaceAll('/proc/$heavyweight_current_pid/stat', stat));
-  const observe = token => spawnSync('/bin/sh', ['-c', '. "$1"; heavyweight_process_is_current "$2" "$3"',
+  await writeFile(owner, source.replaceAll('/proc/$native_token_pid/stat', stat)
+    .replaceAll('/proc/$native_current_pid/stat', stat));
+  const observe = token => spawnSync('/bin/sh', ['-c', '. "$1"; native_process_is_current "$2" "$3"',
     'liveness', owner, String(process.pid), token], { encoding: 'utf8' });
   const setState = (state, parent = 1) => writeFile(stat,
     `${process.pid} (worker (idle)) ${state} ${parent} ${Array(17).fill('0').join(' ')} 12345\n`);
@@ -128,7 +128,7 @@ os.waitpid(pid, 0)
   }
   const fields = stat.slice(stat.lastIndexOf(') ') + 2).trim().split(/\s+/);
   assert.equal(fields[0], 'Z', 'the real kernel process is terminal but still present');
-  const observed = spawnSync('/bin/sh', ['-c', '. "$1"; heavyweight_process_is_current "$2" "$3"',
+  const observed = spawnSync('/bin/sh', ['-c', '. "$1"; native_process_is_current "$2" "$3"',
     'kernel-liveness', new URL('./native_process_identity.sh', import.meta.url).pathname, String(pid), fields[19]], { encoding: 'utf8' });
   assert.equal(observed.status, 1, 'an unreaped process must not keep a native reservation alive');
 });

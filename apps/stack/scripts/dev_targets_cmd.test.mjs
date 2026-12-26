@@ -1,7 +1,7 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -9,7 +9,7 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { readyDevTargetSyncResult } from './testkit/core/dev_target_sync.mjs';
 import { writeFakeBin } from './testkit/core/fake_bin_harness.mjs';
-import { resolveHeavyweightMemoryFloorKiB, resolveRemoteStackStatePaths } from './utils/dev_targets/remote_commands.mjs';
+import { resolveRemoteStackStatePaths } from './utils/dev_targets/remote_commands.mjs';
 import { resolveDevTargetMutagenRuntime } from './utils/dev_targets/mutagen_runtime.mjs';
 import { DEV_TARGET_SYNC_EXECUTOR_REPO, resolveMutagenSessionName } from './utils/dev_targets/mutagen_project.mjs';
 import { loadDevTargetExecutionConfig, loadDevTargetsConfig } from './utils/dev_targets/config.mjs';
@@ -105,22 +105,6 @@ test('an AUTO command pool member needs a host disk floor, set through add or di
     { floored: 20000000000, bare: 10000000000 }, 're-adding a target keeps its floor');
 });
 
-test('dev-targets add preserves an explicit AUTO resource class restriction', async t => {
-  const { root, overridePath, env } = await createConfigPathFixture(t);
-  const classes = ['focused-validation', 'focused-validation-cli'];
-  const add = ['add', 'small-worker', '--platform=posix', '--ssh=small-worker', '--repo-dir=/repo/small-worker',
-    '--cli-home-dir=/state/small-worker', '--host-disk-floor-bytes=20000000000'];
-
-  const added = await run([...add, `--auto-resource-classes=${classes.join(',')}`], root, env);
-  assert.deepEqual(added.target.autoResourceClasses, classes);
-  await run(['placement', 'set', 'commands', 'auto', '--targets=nl1,small-worker'], root, env);
-  await run(add, root, env);
-
-  const saved = JSON.parse(await readFile(overridePath, 'utf8'));
-  assert.deepEqual(saved.commandExecution.targets, ['nl1', 'small-worker']);
-  assert.deepEqual(saved.targets.find(target => target.name === 'small-worker').autoResourceClasses, classes);
-});
-
 test('changing a placement, a disk floor or a target keeps how many runs hstack-exec starts there', async t => {
   const { root, overridePath, env } = await createConfigPathFixture(t);
   const saved = JSON.parse(await readFile(overridePath, 'utf8'));
@@ -131,39 +115,6 @@ test('changing a placement, a disk floor or a target keeps how many runs hstack-
   await run(['add', 'nl1', '--platform=posix', '--ssh=nl1', '--repo-dir=/repo/nl1', '--cli-home-dir=/state/nl1'], root, env);
   const { places, smallPlaces } = JSON.parse(await readFile(overridePath, 'utf8')).targets.find(target => target.name === 'nl1');
   assert.deepEqual({ places, smallPlaces }, { places: 1, smallPlaces: 3 });
-});
-
-test('focused primary can move or clear without changing command pools or service placement', async t => {
-  const { root, overridePath, env } = await createConfigPathFixture(t);
-  await run(['placement', 'set', 'commands', 'auto', '--targets=nl1,nl3'], root, env);
-  const read = async () => JSON.parse(await readFile(overridePath, 'utf8'));
-  const before = await read();
-  for (const name of ['nl1', 'nl3']) {
-    await run(['placement', 'set', 'focused-primary', name], root, env);
-    const current = await read();
-    assert.deepEqual(current.targets.filter(target => target.focusedPrimary).map(target => target.name), [name]);
-    assert.deepEqual(current.commandExecution, before.commandExecution);
-    assert.deepEqual(current.runtimePlacement, before.runtimePlacement);
-  }
-  await run(['placement', 'clear', 'focused-primary'], root, env);
-  assert.deepEqual(await read(), before);
-});
-
-test('dev-targets add rejects an invalid AUTO resource class list before provisioning', async t => {
-  const { root, overridePath, env } = await createConfigPathFixture(t);
-  const before = await readFile(overridePath);
-  const binDir = writeFakeBin({ root, name: 'ssh-keygen', content: '#!/bin/sh\nexit 97\n' }).binDir;
-  const add = ['add', 'invalid-worker', '--host=invalid.example', '--user=fixture'];
-  const provisioningDir = join(root, 'scratch', 'dev-target-ssh', 'invalid-worker');
-
-  const invalid = await runRaw([...add, '--auto-resource-classes=not-a-resource-class'], root, { ...env, PATH: `${binDir}:${env.PATH}` });
-  assert.equal(invalid.code, 1);
-  assert.match(invalid.stderr, /autoResourceClasses must list known admission resource classes/);
-  const missing = await runRaw([...add, '--auto-resource-classes'], root, { ...env, PATH: `${binDir}:${env.PATH}` });
-  assert.equal(missing.code, 1);
-  assert.match(missing.stderr, /--auto-resource-classes requires a comma-separated class list/);
-  await assert.rejects(stat(provisioningDir), { code: 'ENOENT' });
-  assert.deepEqual(await readFile(overridePath), before);
 });
 
 test('config path override isolates command placement writes from the default stack', async t => {
@@ -327,39 +278,6 @@ test('QA setup reports independently completed dependencies and OS prerequisites
   assert.match(missingReport.dependencies.error, /without a result/);
   assert.deepEqual(missingReport.disk, disk);
   assert.equal(missingReport.powerReady, false);
-});
-
-test('dev-targets status exposes cached broker capacity and observation failures', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'hstack-admission-status-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, 'repo-test'), { recursive: true });
-  await writeFile(join(root, 'repo-test', 'dev-targets.json'), JSON.stringify({ version: 1,
-    targets: [{ name: 'linux', platform: 'posix', ssh: 'linux', repoDir: '/repo', cliHomeDir: '/state' }] }));
-  const { binDir } = writeFakeBin({ root, name: 'mutagen', content: '#!/bin/sh\nprintf \'[{"name":"happier-linux","paused":false,"status":"watching","successfulCycles":1,"alpha":{"connected":true,"scanned":true},"beta":{"connected":true,"scanned":true}}]\\n\'\n' });
-  const sample = { state: 'observed', kind: 'sample', activeCount: 1, waitingCount: 2, sampleCount: 3,
-    availableMemoryKiB: 100, totalMemoryKiB: 200, reservedMemoryKiB: 20,
-    unreservedMemoryKiB: 80, achievableMemoryKiB: 180, residentMemoryKiB: 0, queuedMemoryKiB: 40 };
-  writeFakeBin({ root, name: 'ssh', content: [
-    '#!/bin/sh',
-    'case "$*" in',
-    '  *__HAPPIER_WORKER_POWER__*) printf \'__HAPPIER_WORKER_POWER__={"ok":true,"detail":"systemd sleep targets must all be masked"}\\n\' ;;',
-    '  *--admission-status*) [ "$OBSERVATION_FAIL" != 1 ] || exit 1; printf \'%s\\n\' \'' + JSON.stringify(sample) + '\' ;;',
-    'esac',
-    '',
-  ].join('\n') });
-  const env = { PATH: `${binDir}:${process.env.PATH}` };
-  const status = await run(['status', 'linux', '--stack=repo-test'], root, env);
-  assert.equal(status.admission?.state, 'observed');
-  assert.equal(status.admission.activeCount, 1);
-  assert.equal(status.admission.waitingCount, 2);
-  assert.equal(status.admission.sampleCount, 3);
-  assert.equal(status.powerPolicy.ok, true);
-  const text = await runRaw(['status', 'linux', '--stack=repo-test'], root, env);
-  assert.match(text.stdout, /1 active, 2 waiting; 80 KiB unreserved/);
-  const failed = await run(['status', 'linux', '--stack=repo-test'], root, { ...env, OBSERVATION_FAIL: '1' });
-  assert.equal(failed.admission.state, 'unavailable');
-  assert.equal(failed.status.state, 'ready', 'failed observation does not fabricate empty capacity or alter sync health');
-  assert.equal(failed.powerPolicy.ok, true, 'an admission observation failure does not alter independent power health');
 });
 
 test('dev-targets conflict refusals identify the root and recovery without restarting synchronization', async t => {
@@ -644,18 +562,12 @@ test('dev-targets placement upgrades v1 safely, preserves policy while editing t
     const automatic = await run(
       [
         'placement', 'set', 'commands', 'auto', '--stack=repo-test',
-        '--include-local', '--fallback=error', '--load-probe-ttl-ms=20000',
-        '--unavailable-probe-ttl-ms=180000',
       ],
       root,
     );
     assert.deepEqual(automatic.config.commandExecution, {
       mode: 'auto',
       targets: ['mac'],
-      includeLocal: true,
-      fallback: 'error',
-      loadProbeTtlMs: 20000,
-      unavailableProbeTtlMs: 180000,
     });
 
     await run([
@@ -717,8 +629,6 @@ test('dev-targets placement upgrades v1 safely, preserves policy while editing t
 
 test('dev-targets status, sync and ssh use the moving mirror, exec the launcher', async () => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-dev-targets-exec-'));
-  // Transport behavior needs an admitted fake worker, independent of current compiler envelopes.
-  const compilerMemory = resolveHeavyweightMemoryFloorKiB('compilation');
   try {
     const binDir = join(root, 'bin');
     const logPath = join(root, 'commands.log');
@@ -742,7 +652,6 @@ test('dev-targets status, sync and ssh use the moving mirror, exec the launcher'
         'printf "ssh|%s\\n" "$*" >> "$DEV_TARGET_COMMAND_LOG"',
         'case "$*" in',
         '  *__HAPPIER_WORKER_POWER__*) printf \'__HAPPIER_WORKER_POWER__={"ok":true,"detail":"masked"}\\n\'; exit 0 ;;',
-        `  *getconf*) printf "8 1 0.066667 ${compilerMemory} 20 0 ${compilerMemory} ${compilerMemory} 0 0 0 0 0 0 0 darwin\\n"; exit 0 ;;`,
         '  *command\\ -v*|*-MNf*|*-O\\ exit*) exit 0 ;;',
         'esac',
         'exit "${DEV_TARGET_SSH_EXIT:-0}"',

@@ -1,7 +1,7 @@
-import { dirname, resolve } from 'node:path';
+import { dirname } from 'node:path';
 
 import { loadDevTargetExecutionConfig } from '../../apps/stack/scripts/utils/dev_targets/config.mjs';
-import { DevTargetSourceNotReadyError, runDevTargetCommand } from '../../apps/stack/scripts/utils/dev_targets/executor.mjs';
+import { DevTargetSourceNotReadyError, runDevTargetCommand, runDevTargetDependencyBootstrap } from '../../apps/stack/scripts/utils/dev_targets/executor.mjs';
 import { resolveDevTargetSshDiagnostic } from '../../apps/stack/scripts/utils/dev_targets/ssh_transport.mjs';
 import { resolveRepoStackIdentity } from '../../apps/stack/scripts/utils/stack/repo_stack_identity.mjs';
 
@@ -23,11 +23,12 @@ export async function prepareWorkspacePackageBuildTargets({
   const results = await Promise.allSettled(config.targets.map(async target => {
     let result;
     try {
-      result = await runDevTargetCommandImpl({
-        target, stackBaseDir: dirname(path), sourceDir: resolve(repoRoot),
+      result = await runDevTargetDependencyBootstrap({ target, stackBaseDir: dirname(path), env },
+        { runCommand: runDevTargetCommandImpl });
+      if (result.code === 0) result = await runDevTargetCommandImpl({
+        target, stackBaseDir: dirname(path),
         commandArgs: ['node', './scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs', `--worker-request=${request}`],
         // The requested finite owner prepares exactly the selected package graph.
-        workspacePreparation: 'skip',
         ...(env.HAPPIER_WORKSPACE_BUILD_MODE ? {
           environment: { HAPPIER_WORKSPACE_BUILD_MODE: env.HAPPIER_WORKSPACE_BUILD_MODE },
         } : {}),

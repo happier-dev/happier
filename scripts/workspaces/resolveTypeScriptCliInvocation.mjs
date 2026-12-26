@@ -41,24 +41,14 @@ export async function matchesNativeTypeScriptInputVersion(contents, version) {
 export function shouldRouteTypeScriptCliThroughHstack(params) {
   if (params.args.length === 1 && ['--version', '-v', '--help', '-h'].includes(params.args[0])) return false;
   if (params.env.HAPPIER_DEV_TARGET_EXECUTION === '1') return false;
-  if (params.env.HAPPIER_HSTACK_EXECUTION === '1') return false;
   if (params.env.HAPPIER_TYPECHECK_DISPATCHED === '1' || params.env.HSTACK_RUNNING) return false;
   return true;
-}
-
-export function assertTypeScriptCompilationAllowed(args, env) {
-  if (env.HAPPIER_COMMIT_ENTRY_LOAD === '1' && isNativeTypeScriptCompile(args)) {
-    throw Object.assign(new Error('Commit entry loads cannot run TypeScript compilation. Use the rolling worker typecheck.'), {
-      code: 'COMMIT_ENTRY_LOAD_COMPILATION_REFUSED',
-    });
-  }
 }
 
 // Placement can outlive the controller's installation. Resolve the executable
 // only in the process preparing the actual compiler invocation.
 export function selectTypeScriptCompiler(params) {
   const env = params.env ?? process.env;
-  assertTypeScriptCompilationAllowed(params.args, env);
   const compilerOverride = env.HAPPIER_TYPESCRIPT_COMPILER || 'auto';
   if (!['auto', 'microsoft', 'tsrs'].includes(compilerOverride)) {
     throw new Error('HAPPIER_TYPESCRIPT_COMPILER must be auto, microsoft or tsrs');

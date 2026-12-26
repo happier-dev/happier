@@ -249,10 +249,7 @@ for (const scenario of [
       child.stderr.on('data', chunk => { output += chunk; });
       const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
       assert.equal(code, 0, output);
-      const hasNativeOverride = scenario.args.some((arg) => arg.startsWith('--maxWorkers'));
-      const admission = Number(env.HAPPIER_ADMISSION_WORKERS) || Infinity;
-      const maxWorkers = hasNativeOverride ? scenario.workers : Math.min(scenario.workers, admission);
-      assert.deepEqual(JSON.parse(await readFile(recordPath, 'utf8')), { maxWorkers });
+      assert.deepEqual(JSON.parse(await readFile(recordPath, 'utf8')), { maxWorkers: scenario.workers });
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }

@@ -1,5 +1,4 @@
 import './utils/env/env.mjs';
-import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +8,6 @@ import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 import {
   loadDevTargetsConfig,
   loadDevTargetExecutionConfig,
-  normalizeTargetAutoResourceClasses,
   parseDevTargetsConfig,
   resolveDevTargetsConfigPath,
   upgradeDevTargetsConfigToVersion3,
@@ -170,14 +168,6 @@ function setPlacement(config, surface, destination, options = {}) {
         ? {
             mode: 'auto',
             ...(options.targets ? { targets: options.targets } : {}),
-            includeLocal: options.includeLocal === true,
-            fallback: options.fallback ?? 'local',
-            ...(options.loadProbeTtlMs != null
-              ? { loadProbeTtlMs: options.loadProbeTtlMs }
-              : {}),
-            ...(options.unavailableProbeTtlMs != null
-              ? { unavailableProbeTtlMs: options.unavailableProbeTtlMs }
-              : {}),
           }
         : { mode: 'prefer-target', target: normalizedDestination, fallback: 'local' };
     return parseDevTargetsConfig({ ...upgraded, commandExecution: placement });
@@ -301,19 +291,9 @@ function assertCommandPoolDiskFloors(config) {
   }
 }
 
-async function writeConfig(path, config, repoRoot) {
+async function writeConfig(path, config) {
   assertCommandPoolDiskFloors(config);
-  await persistConfig(path, config, repoRoot);
-}
-
-async function persistConfig(path, config, repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')) {
-  const { writeNativeExecutionProjection } = await import('./utils/dev_targets/native_execution_projection.mjs');
   await writeDevTargetsConfigFile(path, config);
-  await writeNativeExecutionProjection({
-    configPath: path,
-    outputPath: join(dirname(path), 'dev-target-exec-v1.sh'),
-    repoRoot,
-  });
 }
 
 async function main() {
@@ -373,12 +353,10 @@ async function main() {
         '  hstack dev-targets placement apply expo TARGET/STACK --rev=SHA [--stack=NAME]',
         '  hstack dev-targets placement retire expo [--stack=NAME]',
         '  hstack dev-targets move-server TARGET [--stack=NAME]',
-        '  hstack dev-targets placement set focused-primary TARGET [--stack=NAME]',
-        '  hstack dev-targets placement clear focused-primary [--stack=NAME]',
         '  hstack dev-targets placement set server|expo local|TARGET [--stack=NAME]',
         '  hstack dev-targets placement set qa local|TARGET|ordered|auto [--targets=NAME,...] [--fallback=local] [--stack=NAME]',
         '  hstack dev-targets placement set daemon local|TARGET|local-and-targets [--targets=NAME,...] [--stack=NAME]',
-        '  hstack dev-targets placement set commands local|TARGET|auto [--repo=ABSOLUTE_SIBLING] [--targets=NAME,...] [--include-local] [--fallback=local|error] [--load-probe-ttl-ms=MS] [--unavailable-probe-ttl-ms=MS] [--stack=NAME]',
+        '  hstack dev-targets placement set commands local|TARGET|auto [--targets=NAME,...] [--stack=NAME]',
         '  hstack dev-targets placement clear --downgrade-v1 [--stack=NAME]',
         '  hstack dev-targets add NAME --host=HOST --user=USER [--managed-lima] [--lima-instance=NAME] [--lima-home=PATH] [--lima-profile=worker-balanced] [--repo-dir=PATH] [--cli-home-dir=PATH] [--stack=NAME]',
         '  hstack dev-targets add NAME --managed-lima --outer-target=NAME [--lima-instance=NAME] [--lima-home=PATH] [--lima-profile=worker-balanced] [--repo-dir=PATH] [--cli-home-dir=PATH] [--stack=NAME]',
@@ -388,7 +366,6 @@ async function main() {
         '  hstack dev-targets disk-floor NAME BYTES [--stack=NAME]',
         '    Sets the free-space floor below which the target admits no command work; every AUTO command pool member needs one.',
         '    add accepts --host-disk-floor-bytes=BYTES; re-adding a target keeps its floor.',
-        '    add accepts --auto-resource-classes=CLASS,... to limit AUTO routing. Re-adding keeps the configured classes.',
         '',
         'Mutagen is intentionally user-installed and remains available as the normal `mutagen` CLI.',
       ].join('\n'),
@@ -413,7 +390,7 @@ async function main() {
     if (!entry) throw new Error(`[dev-targets] target not found: ${name}`);
     entry.hostDiskFloorBytes = positionals[2] ? Number(positionals[2]) : Number.NaN;
     const config = parseDevTargetsConfig(raw);
-    await persistConfig(path, config);
+    await writeDevTargetsConfigFile(path, config);
     printResult({ json, data: { path, stackName, target: config.targets.find((target) => target.name === name) },
       text: `[dev-targets] ${name} host disk floor ${entry.hostDiskFloorBytes} bytes for stack ${stackName}` });
     return;
@@ -423,17 +400,8 @@ async function main() {
     ? await loadDevTargetExecutionConfig({ stackName, env: process.env })
     : await loadDevTargetsConfig({ path, env: process.env, allowMissing: !process.env.HAPPIER_EXEC_CONFIG_PATH });
   if (command === 'exec') path = loaded.path;
-  if (commandRepoRoot !== executorRepoRoot && !scopedSyncService) {
-    if (!['placement', 'status', 'sync', 'path', 'list', 'show'].includes(command)
-      || (command === 'placement' && positionals[1] === 'set' && positionals[2] !== 'commands')) {
-      throw new Error('[dev-targets] --repo scopes command placement and mirror inspection/synchronization only');
-    }
-    const { prepareCommandRepository } = await import('./utils/dev_targets/native_execution_projection.mjs');
-    const prepared = await prepareCommandRepository({
-      configPath: loaded.path, executorRepoRoot, repoRoot: commandRepoRoot, synchronize: false,
-    });
-    path = prepared.path;
-    loaded = { path, config: prepared.config };
+  if (commandRepoRoot !== executorRepoRoot && !['status', 'sync', 'sync-service'].includes(command)) {
+    throw new Error('[dev-targets] --repo is for status, sync and sync-service');
   }
   if (loaded.config.targets.length === 0 && (command === 'move-server'
     || (command === 'placement' && positionals[1] === 'set' && positionals[2] === 'qa'))) {
@@ -599,10 +567,10 @@ async function main() {
   }
   if (command === 'status') {
     const target = requireTarget(loaded.config.targets, positionals[1], command);
-    const { inspectDevTargetSync, inspectDevTargetAdmission } = await import('./utils/dev_targets/executor.mjs');
+    const { inspectDevTargetSync, inspectDevTargetStorage } = await import('./utils/dev_targets/executor.mjs');
     const { doctorManagedDevTargetRuntime } = await import('./utils/dev_targets/managed_runtime.mjs');
     const { inspectDevTargetPower } = await import('./utils/dev_targets/worker_power.mjs');
-    const [status, managedRuntime, admission, powerPolicy] = await Promise.all([
+    const [status, managedRuntime, storage, powerPolicy] = await Promise.all([
       inspectDevTargetSync({
         target,
         stackBaseDir: dirname(loaded.path),
@@ -612,7 +580,7 @@ async function main() {
       target.managedRuntime
         ? doctorManagedDevTargetRuntime({ target, env: process.env })
         : null,
-      inspectDevTargetAdmission({ target, env: process.env }),
+      inspectDevTargetStorage({ target, env: process.env }),
       inspectDevTargetPower({ target, env: process.env }),
     ]);
     printResult({
@@ -622,15 +590,15 @@ async function main() {
         stackName,
         target,
         status,
-        admission,
+        storage,
         powerPolicy,
         ...(managedRuntime ? { managedRuntime } : {}),
       },
       text: [
         formatSyncStatus(target, status),
-        `[dev-targets] ${target.name} admission\t${admission.state}${admission.state === 'observed' ? '\t' + `${admission.activeCount} active, ${admission.waitingCount} waiting; ${admission.unreservedMemoryKiB} KiB unreserved` : admission.error ? '\t' + admission.error : ''}`,
-        ...(admission.disk ? [`[dev-targets] ${target.name} disk\t${admission.disk.state}\t${admission.disk.state === 'observed' ? `${admission.disk.reason}; ${admission.disk.commandClass}; ${admission.disk.filesystems.map(fs => `free=${fs.availableBytes}/${fs.totalBytes}`).join('; ')}` : admission.disk.error}`] : []),
-        ...(admission.maintenance ? [`[dev-targets] ${target.name} maintenance\t${admission.maintenance.state}${admission.maintenance.finishedAt ? `\t${admission.maintenance.finishedAt}` : ''}${admission.maintenance.failures?.length ? `\t${admission.maintenance.failures.join('; ')}` : admission.maintenance.error ? `\t${admission.maintenance.error}` : ''}`] : []),
+        ...(storage.state === 'observed' ? [] : [`[dev-targets] ${target.name} storage\t${storage.state}${storage.error ? '\t' + storage.error : ''}`]),
+        ...(storage.disk ? [`[dev-targets] ${target.name} disk\t${storage.disk.state}\t${storage.disk.state === 'observed' ? `${storage.disk.reason}; ${storage.disk.commandClass}; ${storage.disk.filesystems.map(fs => `free=${fs.availableBytes}/${fs.totalBytes}`).join('; ')}` : storage.disk.error}`] : []),
+        ...(storage.maintenance ? [`[dev-targets] ${target.name} maintenance\t${storage.maintenance.state}${storage.maintenance.finishedAt ? `\t${storage.maintenance.finishedAt}` : ''}${storage.maintenance.failures?.length ? `\t${storage.maintenance.failures.join('; ')}` : storage.maintenance.error ? `\t${storage.maintenance.error}` : ''}`] : []),
         ...powerPolicy.results.map(result => `[dev-targets] ${target.name} ${result.role} power\t${result.ok ? 'ok' : 'failed'}${result.detail ? '\t' + result.detail : ''}`),
         ...(managedRuntime
           ? [`[dev-targets] ${target.name} managed ${target.managedRuntime.kind}\t${managedRuntime.status}\t${managedRuntime.ok ? 'ok' : 'failed'}`]
@@ -845,7 +813,6 @@ async function main() {
       result = await runDevTargetCommand({
         target,
         stackBaseDir: dirname(loaded.path),
-        sourceDir: repoRoot,
         commandArgs: remoteCommandArgs,
         cwd: kv.get('--cwd') ?? '.',
         environment: parseRemoteEnvironment(wrapperArgs),
@@ -899,28 +866,10 @@ async function main() {
       });
       return;
     }
-    if (positionals[2] === 'focused-primary' && (action === 'set' || action === 'clear')) {
-      const name = action === 'set' ? String(positionals[3] ?? '').trim().toLowerCase() : undefined;
-      if (action === 'set' && (!name || !loaded.config.targets.some(target => target.name === name
-        && target.platform === 'posix' && loaded.config.commandExecution?.mode === 'auto'
-        && loaded.config.commandExecution.targets.includes(name)))) {
-        throw new Error('[dev-targets] focused primary must be a POSIX target in the AUTO command pool');
-      }
-      const targets = loaded.config.targets.map(({ focusedPrimary, ...target }) =>
-        target.name === name ? { ...target, focusedPrimary: true } : target);
-      const config = parseDevTargetsConfig({ ...loaded.config, targets });
-      await writeConfig(path, config);
-      printResult({ json, data: { path, stackName, config },
-        text: `[dev-targets] focused primary ${name ?? 'cleared'} for stack ${stackName}` });
-      return;
-    }
     if (action === 'set') {
       const options = {
         targets: parseTargetNames(kv.get('--targets')),
-        includeLocal: flags.has('--include-local'),
         fallback: kv.get('--fallback'),
-        loadProbeTtlMs: kv.get('--load-probe-ttl-ms'),
-        unavailableProbeTtlMs: kv.get('--unavailable-probe-ttl-ms'),
       };
       let config = setPlacement(loaded.config, positionals[2], positionals[3], options);
       if (positionals[2] === 'commands' && config.commandExecution?.mode === 'auto') {
@@ -930,10 +879,7 @@ async function main() {
         const current = await loadDevTargetsConfig({ stackName, path, env: process.env });
         config = setPlacement(current.config, positionals[2], positionals[3], options);
       }
-      await writeConfig(path, {
-        ...config,
-        ...(commandRepoRoot !== executorRepoRoot ? { commandExecutionExplicit: true } : {}),
-      }, commandRepoRoot);
+      await writeConfig(path, config);
       printResult({
         json,
         data: { path, stackName, config },
@@ -974,11 +920,6 @@ async function main() {
   if (command === 'add') {
     const name = String(positionals[1] ?? '').trim();
     if (!name) throw new Error('[dev-targets] add requires a target name');
-    if (flags.has('--auto-resource-classes')) {
-      throw new Error('[dev-targets] --auto-resource-classes requires a comma-separated class list');
-    }
-    const requestedClasses = kv.get('--auto-resource-classes')?.split(',').map(resourceClass => resourceClass.trim());
-    const explicitClasses = normalizeTargetAutoResourceClasses(requestedClasses, name.toLowerCase());
     const host = kv.get('--host');
     const outerTargetName = String(kv.get('--outer-target') ?? '').trim().toLowerCase();
     let candidate;
@@ -1112,14 +1053,10 @@ async function main() {
     const hostDiskFloorBytes = floorOption != null
       ? (floorOption ? Number(floorOption) : Number.NaN)
       : previousTarget?.hostDiskFloorBytes;
-    const autoResourceClasses = explicitClasses ?? previousTarget?.autoResourceClasses;
     if (hostDiskFloorBytes !== undefined) candidate = { ...candidate, hostDiskFloorBytes };
-    if (previousTarget?.focusedPrimary) candidate = { ...candidate, focusedPrimary: true };
     for (const key of ['places', 'smallPlaces']) {
       if (previousTarget?.[key] !== undefined) candidate = { ...candidate, [key]: previousTarget[key] };
     }
-    if (previousTarget?.focusedSlots) candidate = { ...candidate, focusedSlots: previousTarget.focusedSlots };
-    if (autoResourceClasses !== undefined) candidate = { ...candidate, autoResourceClasses };
     const config = withTargets(loaded.config, [...remaining, candidate]);
     await writeConfig(path, config);
     const target = config.targets.find((entry) => entry.name === name.toLowerCase());

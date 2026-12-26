@@ -9,8 +9,6 @@ import { captureDevTargetSyncFixture } from '../../apps/stack/scripts/testkit/co
 import { fakeChromeCommandLine } from '../../apps/stack/scripts/testkit/core/fake_chrome_command_line.mjs';
 import { createTempFixture } from '../../apps/stack/scripts/testkit/core/temp_fixture.mjs';
 import { runQaBrowserSession, runQaBrowserWorker } from '../../apps/stack/scripts/utils/dev_targets/qa_browser.mjs';
-import { createAdmissionBroker } from '../../apps/stack/scripts/utils/proc/admission_broker.mjs';
-import { runHostAdmittedTask, watchAdmissionSamples } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { runRetainedReviewBrowserPhase } from '../../packages/tests/src/testkit/uiE2e/retainedReviewBrowserPhase.mjs';
 
 class ReadyCdpSocket extends EventTarget {
@@ -32,25 +30,16 @@ class ReadyCdpSocket extends EventTarget {
 
 async function fixture(t, { contextCloseError, connectionCloseError, workerExitCode = 0 } = {}) {
   const { root, cleanup } = await createTempFixture(t, { prefix: 'retained-browser-phase-', registerCleanup: false });
-  // Scratch and the broker belong only to this fixture; the validation job has
-  // a separate inherited reservation.
   const originalTmpdir = process.env.TMPDIR;
   process.env.TMPDIR = root;
-  const memoryKiB = 64 * 1024 * 1024;
-  const broker = createAdmissionBroker({
-    root, oldLockPath: join(root, 'legacy.lock'), readCpuCapacity: () => 16,
-    sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
-  });
   const children = [];
   t.after(async () => {
     for (const { stdin } of children) stdin.end();
     await Promise.allSettled(children.map(({ completion }) => completion));
-    await broker.close();
     if (originalTmpdir === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = originalTmpdir;
     await cleanup();
   });
-  await broker.start();
   const port = await fakeChromeCommandLine(t);
   const started = [];
   const completed = [];
@@ -74,20 +63,17 @@ async function fixture(t, { contextCloseError, connectionCloseError, workerExitC
           return captureDevTargetSyncFixture(command, args) ?? { ok: true, exitCode: 0, out: '', err: '' };
         },
         // Substitute only SSH and the external Chromium launch. The managed
-        // controller, worker, custody pipe and independent broker are real.
+        // controller, worker and custody pipe are real.
         spawnProcess(_label, command, _args, launchEnv, adapter) {
           assert.equal(command, 'ssh');
           const input = new PassThrough();
           endWorker = () => input.end();
           started.push(input);
           const completion = runQaBrowserWorker({
-            sessionName: 'phase', input, env: { ...launchEnv, HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1',
-              HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: root, HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'review-fixture',
-              HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: '', HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '',
-              HAPPIER_STACK_PM_CACHE_BASE_DIR: '' },
+            sessionName: 'phase', input, env: { ...launchEnv, HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1' },
             writeReady: ready => adapter.onLine({ stream: 'stdout', line: `HSTACK_QA_BROWSER=${JSON.stringify(ready)}` }),
           }, {
-            signalSource: new EventEmitter(), admit: runHostAdmittedTask,
+            signalSource: new EventEmitter(),
             async capture(_command, args) {
               if (args.includes('open')) {
                 await writeFile(join(args[args.indexOf('--profile') + 1], 'DevToolsActivePort'),
@@ -123,13 +109,8 @@ async function fixture(t, { contextCloseError, connectionCloseError, workerExitC
       };
     },
   };
-  async function waitForRelease() {
-    for await (const sample of watchAdmissionSamples(root)) {
-      if (sample.activeCount === 0) return;
-    }
-    assert.fail('the fixture broker ended before releasing capacity');
-  }
-  return { options, started, completed, contexts, broker, waitForRelease, signalSource,
+  const waitForRelease = () => Promise.all(children.map(({ completion }) => completion));
+  return { options, started, completed, contexts, waitForRelease, signalSource,
     sessionEnded: sessionEnded.promise, exitWorker: () => endWorker() };
 }
 
@@ -138,12 +119,12 @@ const accountState = account => ({
   origins: [{ origin: 'http://127.0.0.1:3080', localStorage: [{ name: 'account', value: account }] }],
 });
 
-test('one managed admission serves adjacent fresh Account contexts and retires before a later phase',
+test('one managed browser serves adjacent fresh Account contexts and retires before a later phase',
   { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
-  const { options, started, completed, contexts, broker, waitForRelease } = await fixture(t);
+  const { options, started, completed, contexts, waitForRelease } = await fixture(t);
   function open(account) {
     return { storageState: accountState(account), async run(page) {
-      assert.equal(broker.status().activeCount, 1);
+      assert.equal(started.length - completed.length, 1);
       assert.equal(page.storage.get('account'), account);
       assert.equal(page.storage.has('scratch'), false);
       page.storage.set('scratch', account);
@@ -158,7 +139,7 @@ test('one managed admission serves adjacent fresh Account contexts and retires b
   assert.deepEqual(await runRetainedReviewBrowserPhase([open('owner'), open('viewer'), unsigned, open('owner')], options),
     ['owner', 'viewer', 'unsigned', 'owner']);
   assert.ok(contexts.every(context => context.closed), 'each step closes its fresh context');
-  assert.equal(completed.length, 1, 'one admitted worker runs the consecutive steps');
+  assert.equal(completed.length, 1, 'one worker runs the consecutive steps');
   await waitForRelease();
   assert.deepEqual(await runRetainedReviewBrowserPhase([open('owner')], options), ['owner']);
   await waitForRelease();
@@ -166,7 +147,7 @@ test('one managed admission serves adjacent fresh Account contexts and retires b
 });
 
 for (const termination of ['worker exit', 'controller cancellation']) {
-  test(`retained browser phase drains an in-flight side effect after ${termination} releases capacity`,
+  test(`retained browser phase drains an in-flight side effect after ${termination}`,
     { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
     const { options, started, exitWorker, signalSource, sessionEnded, waitForRelease } = await fixture(t);
     const first = Promise.withResolvers();
@@ -223,7 +204,7 @@ test('retained browser phase reports cleanup failures beside a successful result
   await waitForRelease();
 });
 
-test('retained browser phase preserves a step failure and closes its context and admission',
+test('retained browser phase preserves a step failure and closes its context and browser',
   { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
   const { options, contexts, completed, waitForRelease } = await fixture(t);
   const failure = new Error('Review step failed');

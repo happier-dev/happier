@@ -223,15 +223,15 @@ export function trimTsxTransformCache(root, { maxEntries = 16_384, maxBytes = 25
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [, , operation, directory, completedScope] = process.argv;
-  if (process.argv.length !== 4 && !(operation === '--retire-command-temp-root' && process.argv.length === 5)) {
+  const [, , operation, directory] = process.argv;
+  if (process.argv.length !== 4) {
     throw new Error('Expected an operation and a temporary directory');
   }
   if (operation === '--trim-tsx-transform-cache') {
     const result = trimTsxTransformCache(directory);
     if (result.removed) console.log(`[tsx-transform-cache] ${JSON.stringify(result)}`);
   } else if (operation === '--retire-command-temp-root') {
-    reapCompletedCommandTempRoot(directory, { completedScope }).then(
+    reapCompletedCommandTempRoot(directory).then(
       () => { void reclaimScratchBeforeAllocation(dirname(directory)); },
       (error) => { console.error(error); process.exitCode = 1; },
     );

@@ -1245,9 +1245,6 @@
   "apps/stack/scripts/utils/dev_targets/qa_browser.mjs": {
     "require-setinterval-owner-comment": 1
   },
-  "apps/stack/scripts/utils/proc/admission_broker.mjs": {
-    "require-setinterval-owner-comment": 1
-  },
   "apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs": {
     "require-setinterval-owner-comment": 1
   },

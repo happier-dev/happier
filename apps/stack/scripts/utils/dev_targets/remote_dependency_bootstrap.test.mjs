@@ -1,9 +1,8 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import { access, chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { execFile, execFileSync } from 'node:child_process';
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import fsPromises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,15 +10,11 @@ import { delimiter, dirname, join, sep } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { promisify } from 'node:util';
-import { inspectWorkerDiskBudget } from './worker_disk_budget.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture, installWorkspaceAdmissionProcessFixture } from '../../testkit/core/native_admission_fixture.mjs';
-import { prepareRemoteValidationWorkspace } from './remote_validation_preparation.mjs';
+import { buildWorkerFixtureEnv, installWorkspaceBuildProcessFixture } from '../../testkit/core/build_lock_fixture.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { inspectDependencyRefresh, resolveDependencyRefreshLockPath, withDependencyConsumption, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
-import { resolveRemoteCommandPolicy } from './remote_commands.mjs';
 import { ensureWorkspacePackagesBuiltForComponent, inspectWorkspaceQaStalePackages, WORKSPACE_BUILD_MODE_ENV } from '../../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
 import { resolveTypeScriptCliInvocation } from '../../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
 import { execPnpm } from '../../../../../scripts/workspaces/execPnpmCommand.mjs';
@@ -34,7 +29,6 @@ import { LEGEND_RUNTIME_BUILDS } from '../../../../ui/tools/postinstall/verifyVe
 import { UNISTYLES_PATCHED_FILES } from '../../../../ui/tools/postinstall/verifyVendoredUnistylesPatchMarkers.mjs';
 import { ensureDepsInstalled, ensureServerGeneratedProviderOutputs } from '../proc/pm.mjs';
 import { assertDependenciesReady } from '../proc/dependency_refresh.mjs';
-import { createAdmissionBroker } from '../proc/admission_broker.mjs';
 import { observePidLiveness } from '../proc/pids.mjs';
 import { buildSourceRuntimeBundle } from '../../build/build_source_runtime.mjs';
 import { withPnpmInstallGuard } from '../worktrees/pnpm_install_guard.mjs';
@@ -300,7 +294,6 @@ test('concurrent actual-import scopes register shared readers with zero exclusiv
   }
 });
 
-
 test('Prisma readiness rejects a schema-only change and generation repairs it under the dependency writer', async t => {
   const { root, server, env } = await setupPrismaFreshness(t);
   await assertDependenciesReady({ installDir: root, env });
@@ -350,7 +343,6 @@ test('local source-test bootstrap has zero dependency waits behind a writer drai
   assert.equal(waits, 0);
   assert.equal(installs, 0);
 });
-
 
 test('Prisma warm worker bootstrap repairs schema-only changes without reinstalling dependencies', async t => {
   const { root, server, env } = await setupPrismaFreshness(t);
@@ -676,7 +668,7 @@ if (args[0] === 'install') {
   const options = { repoDir, validationKind: 'source-test', componentRelativeDir: 'apps/cli', env: {
     ...process.env, PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`, npm_execpath: '',
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '',
-    HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: '', HAPPIER_ROUTED_VALIDATION_BORROWED: '0',
+    HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: '',
     HAPPIER_STACK_HOME_DIR: join(repoDir, 'home'), HAPPIER_STACK_ENV_FILE: '', HAPPIER_UI_VENDOR_WEB_ASSETS: '0',
     HAPPIER_DEV_TARGET_EXECUTION: '1',
   } };
@@ -828,66 +820,6 @@ else throw new Error('Unexpected package-manager command: ' + JSON.stringify(arg
   await assert.rejects(stat(installTrace), { code: 'ENOENT' });
 });
 
-
-test('runtime worker bootstrap emits package prerequisites by default while explicit publication checks remain strict', async t => {
-  const repoDir = await mkdtemp(join(tmpdir(), 'happier-runtime-bootstrap-default-'));
-  t.after(async () => rm(repoDir, { recursive: true, force: true }));
-  await writeFile(join(repoDir, 'package.json'), JSON.stringify({ private: true, workspaces: ['apps/*', 'packages/*'] }));
-  await writeFile(join(repoDir, 'pnpm-lock.yaml'), '# fixture\n');
-  await writeFile(join(repoDir, 'pnpm-workspace.yaml'), 'packages:\n  - "apps/*"\n  - "packages/*"\n');
-  for (const name of ['cli', 'ui', 'server', 'stack']) {
-    await mkdir(join(repoDir, 'apps', name), { recursive: true });
-    await writeFile(join(repoDir, 'apps', name, 'package.json'), JSON.stringify({ name: `@fixture/${name}`,
-      ...(name === 'stack' ? { dependencies: { '@fixture/emitted': '1.0.0' } } : {}) }));
-  }
-  const packageDir = join(repoDir, 'packages/emitted');
-  await mkdir(join(packageDir, 'src'), { recursive: true });
-  const builder = new URL('../../../../../scripts/workspaces/buildTypeScriptPackageDist.mjs', import.meta.url).href;
-  await writeFile(join(packageDir, 'compile.mjs'), `import { buildTypeScriptPackageDist } from ${JSON.stringify(builder)}; await buildTypeScriptPackageDist({ args: ['-p', 'tsconfig.json'] });\n`);
-  await writeFile(join(packageDir, 'package.json'), JSON.stringify({ name: '@fixture/emitted', version: '1.0.0', type: 'module',
-    main: './dist/index.js', types: './dist/index.d.ts', scripts: { build: 'node compile.mjs' } }));
-  await writeFile(join(packageDir, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
-    target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', rootDir: 'src', declaration: true, strict: true, types: [],
-  }, include: ['src/**/*.ts'] }));
-  await writeFile(join(packageDir, 'src/index.ts'), 'export const value: string = 1;\n');
-  for (const domain of ['workspaces', 'process']) {
-    await mkdir(join(repoDir, 'packages/cli-common/dist', domain), { recursive: true });
-    await writeFile(join(repoDir, 'packages/cli-common/dist', domain, 'index.js'), 'export {};\n');
-  }
-  await mkdir(join(repoDir, 'node_modules'), { recursive: true });
-  // This pnpm workspace has its own fixture install. The exact runner can
-  // borrow dependencies for the test process, but that lender is not the
-  // installation or publication owner for the nested workspace.
-  const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_REPO_DIR: repoDir,
-    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', CI: '1' };
-  delete env.HAPPIER_ROUTED_VALIDATION_BORROWED;
-  delete env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR;
-  delete env[WORKSPACE_BUILD_MODE_ENV];
-  delete env.npm_lifecycle_event;
-  const emitted = join(packageDir, 'dist/index.js');
-  const bootstrap = ({ workspacePreparationFollows = false, ...extra } = {}) => bootstrapRemoteDependencies({
-    repoDir, componentRelativeDir: 'apps/stack', workspacePreparationFollows, env: { ...env, ...extra },
-  });
-  await bootstrap({ workspacePreparationFollows: true });
-  await assert.rejects(readFile(emitted, 'utf8'), { code: 'ENOENT' },
-    'paired dependency bootstrap leaves cold Stack outputs for workspace preparation');
-  await bootstrap();
-  assert.match(await readFile(emitted, 'utf8'), /value = 1/);
-  await writeFile(join(packageDir, 'src/index.ts'), 'export const value: string = 2;\n');
-  await bootstrap({ workspacePreparationFollows: true });
-  assert.match(await readFile(emitted, 'utf8'), /value = 1/,
-    'paired dependency bootstrap leaves warm Stack outputs for workspace preparation');
-  await prepareRemoteValidationWorkspace({ repoDir, componentRelativeDir: 'apps/stack', env });
-  assert.match(await readFile(emitted, 'utf8'), /value = 2/);
-  const reader = await prepareRemoteValidationWorkspace({ repoDir, componentRelativeDir: 'apps/stack',
-    validationKind: 'typecheck', env });
-  assert.deepEqual(reader.built, []);
-  assert.match(await readFile(join(packageDir, 'dist/index.js'), 'utf8'), /value = 2/);
-  await assert.rejects(bootstrap({ [WORKSPACE_BUILD_MODE_ENV]: 'strict' }), { code: 'EEXIT' });
-  await assert.rejects(bootstrap({ npm_lifecycle_event: 'prepack' }), { code: 'EEXIT' });
-  assert.match(await readFile(join(packageDir, 'dist/index.js'), 'utf8'), /value = 2/);
-});
-
 async function copyColdPreparationSourceGraph(repoDir) {
   const sourceRepoDir = fileURLToPath(new URL('../../../../../', import.meta.url));
   for (const relativeDir of ['apps/stack/scripts/utils', 'scripts/workspaces']) {
@@ -911,7 +843,7 @@ async function copyColdPreparationSourceGraph(repoDir) {
 test('runtime worker bootstrap retains coherent last-green output in explicit QA mode while release stays strict', async (t) => {
   const repoDir = await mkdtemp(join(tmpdir(), 'happier-runtime-bootstrap-qa-'));
   t.after(async () => rm(repoDir, { recursive: true, force: true }));
-  const native = await installWorkspaceAdmissionProcessFixture(t, repoDir);
+  const native = await installWorkspaceBuildProcessFixture(t, repoDir);
   await writeFile(join(repoDir, 'package.json'), JSON.stringify({ private: true, workspaces: ['apps/*', 'packages/*'] }));
   await writeFile(join(repoDir, 'pnpm-workspace.yaml'), 'packages:\n  - "apps/*"\n  - "packages/*"\n');
   for (const name of ['cli', 'ui', 'server', 'stack']) {
@@ -1148,16 +1080,14 @@ if (args[0] === '--version') {
     await writeFile(executablePath, packageManagerFixture);
     await chmod(executablePath, 0o755);
   }
-  const uiUnitPolicy = resolveRemoteCommandPolicy(['hstack-exec', '--heavyweight-admission',
-    '--class=targeted-validation', '--', 'pnpm', '--dir', 'apps/ui', 'run', '--silent', 'test:unit']);
   const bootstrapOptions = {
     repoDir,
-    validationKind: uiUnitPolicy.kind,
-    componentRelativeDir: uiUnitPolicy.component,
+    validationKind: 'source-test',
+    componentRelativeDir: 'apps/ui',
     env: {
       ...process.env,
       HAPPIER_STACK_SKIP_REFRESH_DEPS: '', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '',
-      HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: '', HAPPIER_ROUTED_VALIDATION_BORROWED: '0',
+      HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: '',
       PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
       npm_execpath: '',
       HAPPIER_DEV_TARGET_EXECUTION: '1',
@@ -1201,7 +1131,7 @@ if (args[0] === '--version') {
 test('source-test bootstrap admits installed tools without requiring a compiled Stack owner', async (t) => {
   const repoDir = await mkdtemp(join(tmpdir(), 'happier-source-test-bootstrap-'));
   t.after(async () => rm(repoDir, { recursive: true, force: true }));
-  const native = await installWorkspaceAdmissionProcessFixture(t, repoDir);
+  const native = await installWorkspaceBuildProcessFixture(t, repoDir);
   const { binDir } = writeFakeBin({ root: repoDir, name: 'pnpm', content: `#!${process.execPath}
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
@@ -1265,7 +1195,7 @@ else if (args.join(' ') === 'run --silent build') {
 test('a provisioner-installed tree is adopted once and honors no-refresh validation afterward', async (t) => {
   const repoDir = await mkdtemp(join(tmpdir(), 'happier-adopt-installed-'));
   t.after(async () => rm(repoDir, { recursive: true, force: true }));
-  const native = await installWorkspaceAdmissionProcessFixture(t, repoDir);
+  const native = await installWorkspaceBuildProcessFixture(t, repoDir);
   await mkdir(join(repoDir, 'apps/stack'), { recursive: true });
   await writeFile(join(repoDir, 'package.json'), JSON.stringify({ private: true, workspaces: ['apps/*'] }));
   await writeFile(join(repoDir, 'apps/stack/package.json'), '{"name":"@fixture/stack","version":"1.0.0"}');
@@ -1644,73 +1574,11 @@ test('remote Yarn predecessor bootstrap executes the source-owned bootstrap entr
   });
 });
 
-test('routed Yarn predecessor cannot write across the host disk floor', {
-  skip: process.platform !== 'linux',
-}, async t => {
-  const fixture = await createTempFixture(t, { prefix: 'hstack-predecessor-admission-' });
-  const repoDir = fixture.path('predecessor');
-  const sourceBootstrap = join(repoDir, 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs');
-  const sentinel = fixture.path('installer-started');
-  await mkdir(dirname(sourceBootstrap), { recursive: true });
-  await writeFile(join(repoDir, 'package.json'), JSON.stringify({ packageManager: 'yarn@1.22.22' }));
-  await writeFile(sourceBootstrap, `
-    import { writeFile } from 'node:fs/promises';
-    await writeFile(${JSON.stringify(sentinel)}, 'predecessor writer');
-    process.exit(17);
-  `);
-  const native = await installNativeAdmissionFixture({ root: fixture.root });
-  const hostMemory = { availableMemoryKiB: 64 * 1024 * 1024, totalMemoryKiB: 64 * 1024 * 1024 };
-  let availableBytes = 21_000_000_000;
-  let totalBytes = 26_000_000_000;
-  const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
-    observeFilesystem: () => ({ device: 'fixture', availableBytes, totalBytes }),
-  });
-  const broker = createAdmissionBroker({ root: native.admissionRoot, oldLockPath: fixture.path('legacy.lock'),
-    sampleResources: async () => hostMemory,
-    readHostMemory: () => ({ hostAvailableMemoryKiB: hostMemory.availableMemoryKiB, hostTotalMemoryKiB: hostMemory.totalMemoryKiB }),
-    readCpuCapacity: () => 16, admitDisk: disk, checkDisk: disk });
-  await broker.start();
-  t.after(() => broker.close());
-
-  const invoke = () => promisify(execFile)(process.execPath, [
-    fileURLToPath(new URL('./remote_dependency_bootstrap.mjs', import.meta.url)),
-    `--repo-dir=${repoDir}`, '--execution-placement=remote', '--tools-only',
-  ], { env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1',
-    HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot, HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
-    HAPPIER_STACK_PM_CACHE_BASE_DIR: fixture.path('cache'), HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000',
-  } });
-  await assert.rejects(invoke(), error => {
-    assert.match(error.stderr, /HSTACK_DISK_UNAVAILABLE/);
-    return true;
-  });
-  await assert.rejects(access(sentinel), { code: 'ENOENT' });
-
-  availableBytes = 28_000_000_000;
-  totalBytes = 120_000_000_000;
-  await assert.rejects(invoke(), error => {
-    assert.equal(error.code, 17, error.stderr);
-    return true;
-  });
-  assert.equal(await readFile(sentinel, 'utf8'), 'predecessor writer');
-  assert.equal((await broker.status()).activeCount, 0);
-});
-
 test('cancelling remote bootstrap drains the installer process tree before releasing dependency custody', {
   skip: process.platform !== 'linux',
   timeout: 15_000,
 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-cancel-remote-install-' });
-  const native = await installNativeAdmissionFixture({ root: fixture.root });
-  const totalMemoryKiB = 64 * 1024 * 1024;
-  const broker = createAdmissionBroker({
-    root: native.admissionRoot,
-    oldLockPath: fixture.path('legacy-admission.lock'),
-    sampleResources: async () => ({ availableMemoryKiB: totalMemoryKiB, totalMemoryKiB }),
-    readCpuCapacity: () => 16,
-    admitDisk: () => ({ admitted: true }),
-  });
-  await broker.start();
-  t.after(() => broker.close());
   const repoDir = fixture.path('checkout');
   await mkdir(repoDir);
   await writeFile(join(repoDir, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
@@ -1727,23 +1595,19 @@ const child = spawn(process.execPath, [${JSON.stringify(descendantPath)}], { std
 child.on('close', code => { process.exitCode = code ?? 1; });
 ` });
   const env = {
-    ...buildNativeAdmissionFixtureEnv(), PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
+    ...buildWorkerFixtureEnv(), PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
     npm_execpath: '', pnpm_config_store_dir: fixture.path('store'),
     HAPPIER_STACK_HOME_DIR: fixture.root, HAPPIER_STACK_PM_CACHE_BASE_DIR: '',
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0',
-    HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: '', HAPPIER_ROUTED_VALIDATION_BORROWED: '0',
+    HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: '',
     HAPPIER_BUILD_DEPENDENCY_CUSTODY: '',
-    HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot,
-    HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
   };
   const writerPath = resolveDependencyRefreshLockPath(repoDir, env);
   await writeFile(descendantPath, `
-const { existsSync, readdirSync, renameSync, writeFileSync } = require('node:fs');
+const { existsSync, renameSync, writeFileSync } = require('node:fs');
 const ready = ${JSON.stringify(readyPath)};
 const custody = () => ({
   writerHeld: existsSync(${JSON.stringify(writerPath)}),
-  slotHeld: readdirSync(${JSON.stringify(native.admissionRoot)}).some(name =>
-    name.startsWith('slot-' + Number(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT).toString(36) + '-')),
 });
 process.once('SIGTERM', () => {
   // An installer lifecycle child still owns write work after it gets TERM.
@@ -1778,9 +1642,7 @@ setInterval(() => {}, 60_000);
     if (settled?.error) throw settled.error;
     assert.ok(started, 'dependency installation must launch a real lifecycle child');
     ({ installer, descendant } = started);
-    assert.deepEqual({ writerHeld: started.writerHeld, slotHeld: started.slotHeld },
-      { writerHeld: true, slotHeld: true });
-    assert.equal(broker.status().activeCount, 1);
+    assert.equal(started.writerHeld, true);
     assert.equal(observePidLiveness(installer).status, 'alive');
     assert.equal(observePidLiveness(descendant).status, 'alive');
 
@@ -1789,10 +1651,9 @@ setInterval(() => {}, 60_000);
     assert.equal(settled.error, reason, 'cancellation must prevent publication and preserve the abort cause');
     assert.equal(observePidLiveness(installer).status, 'dead');
     assert.equal(observePidLiveness(descendant).status, 'dead', 'bootstrap settled while its install descendant could still mutate');
-    assert.deepEqual(JSON.parse(await readFile(stoppedPath, 'utf8')), { writerHeld: true, slotHeld: true });
+    assert.deepEqual(JSON.parse(await readFile(stoppedPath, 'utf8')), { writerHeld: true });
     await assert.rejects(stat(writerPath), { code: 'ENOENT' });
     await assert.rejects(stat(join(repoDir, 'node_modules/.happier-stack-dependencies-ready')), { code: 'ENOENT' });
-    while (broker.status().activeCount > 0) await delay(10, undefined, { signal: t.signal });
   } finally {
     cancellation.abort(reason);
     for (const pid of [descendant, installer]) {

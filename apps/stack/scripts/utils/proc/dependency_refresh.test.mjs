@@ -418,7 +418,7 @@ test('Expo consumes a routed revision install under its view custody', { skip: p
     await symlink(join(owner, 'node_modules', '@fixture'), scope, 'dir');
     await symlink(scratch.root, temporaryDependencyViewMarker(modules), 'dir');
     const routedEnv = resolveLockedInstallEnv({ ...commandEnv,
-      HAPPIER_ROUTED_VALIDATION_BORROWED: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch.root,
+      HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch.root,
       HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: owner }, custody);
     const before = await snapshot();
     await assert.rejects(inspectDependencyRefresh({ installDir: borrower, env: {

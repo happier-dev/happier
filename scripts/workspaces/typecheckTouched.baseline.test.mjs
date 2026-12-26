@@ -5,7 +5,6 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import * as touched from './typecheckTouched.mjs';
 import { compareTouchedTypecheckLocations } from './typecheckDiagnostics.mjs';
-import { isSelfDispatchingPackageCommand, renderNativeCommandPolicy, resolveRemoteCommandPolicy } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 
 test('explicit shared baseline ignores newer corridor inventories and normalizes both recorded formats', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-touched-'));
@@ -92,26 +91,6 @@ test('missing baseline is unavailable, whereas an empty completed baseline is a 
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, 'ui-green.locs'), '');
   assert.deepEqual((await touched.readSharedTypecheckBaseline(root, 'apps/ui', '.project/tmp/systemic-orch/ui-green.locs')).locations, []);
-});
-
-test('touched typecheck keeps baseline comparison on the controller', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'touched-controller-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await writeFile(join(root, 'package.json'), JSON.stringify({ scripts: {
-    'typecheck:touched': 'node scripts/workspaces/typecheckTouched.mjs',
-  } }));
-  assert.equal(resolveRemoteCommandPolicy(['node', 'scripts/workspaces/typecheckTouched.mjs'],
-    { repoRoot: root, cwd: root }).controllerDispatcher, '1');
-  assert.equal(resolveRemoteCommandPolicy(['node', 'scripts/workspaces/runTypeScriptCli.mjs'],
-    { repoRoot: root, cwd: root }).controllerDispatcher, '0');
-  assert.equal(await isSelfDispatchingPackageCommand(['pnpm', 'run', 'typecheck:touched'],
-    { repoRoot: root, cwd: root }), true);
-});
-
-test('worker compiler transport preserves location-report mode', () => {
-  const payload = renderNativeCommandPolicy().split('\n').find(line => line.startsWith('command_payload_environment_names='));
-  assert.ok(payload.includes('HAPPIER_TYPECHECK_LOCATIONS_ONLY'));
-  assert.ok(payload.includes('HAPPIER_TYPECHECK_SELECTION'));
 });
 
 test('touched dispatch identity distinguishes file selection and baseline', () => {

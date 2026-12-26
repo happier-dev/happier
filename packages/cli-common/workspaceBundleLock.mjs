@@ -843,9 +843,8 @@ function createWorkspaceBundleLockOwnershipLostError(lockPath) {
 }
 
 function assertWorkspaceLockMayWait(options, lockPath, snapshot) {
-  // Native admission alone marks charged payloads. This restriction cannot
-  // admit a process or transfer a lease; even an explicit wait:true must not
-  // let a lock-only consumer wait while its ancestor's envelope is charged.
+  // A nested publisher holding an output lock cannot block on another output
+  // lock, even with wait: true. The holder may be waiting for the first lock.
   const admitted = options.env?.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED === '0'
     || process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED === '0';
   if (options.wait !== false && !admitted) return;
@@ -862,9 +861,8 @@ function resolveHeldLockValues(options) {
   const env = options.env ?? process.env;
   const primary = String(options.heldLockValue ?? options.heldLockPath
     ?? env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD ?? '').trim();
-  // Joint build admission may own both publication and package leases. Each
-  // remains an ordinary token-authenticated lease of the existing lock owner;
-  // the outermost legacy value cannot represent both exact paths.
+  // A build can hold publication and package locks. Keep each lock's token
+  // alongside the outermost lock so each path can be matched exactly.
   let leases;
   try { leases = JSON.parse(env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES ?? '[]'); }
   catch { return [primary]; }
@@ -962,10 +960,6 @@ export function createWorkspaceBundleLockPriorityScope(options) {
 
 export function observeWorkspaceBundleLockPriority(lockPath, options = {}) {
   return workspaceBundlePriority.snapshot(lockPath, options);
-}
-
-export function readWorkspaceBundleLockPriorityState(lockPath, options = {}) {
-  return workspaceBundlePriority.state(lockPath, options);
 }
 
 export function isWorkspaceBundleLockPriorityChange(lockPath, filename, priorityScope) {

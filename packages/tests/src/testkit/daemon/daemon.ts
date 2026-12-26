@@ -17,7 +17,6 @@ import {
 import { redactHarnessLogText } from '../process/harnessLogRedaction';
 import { spawnLoggedProcess, type SpawnedProcess } from '../process/spawnProcess';
 import {
-  resolveBorrowedSourceCliDependencyEnv,
   resolveCliTestLaunchSpec,
   resolveCliTestLaunchSpecOrOverride,
   shouldUseCliSourceEntrypoint,
@@ -1116,7 +1115,6 @@ export async function startTestDaemon(params: {
           HAPPIER_HOME_DIR: params.happyHomeDir,
           HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT: directPeerBindPort,
         }),
-        ...resolveBorrowedSourceCliDependencyEnv(cliLaunchSpec),
       },
       stdoutPath,
       stderrPath,
@@ -1296,7 +1294,6 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
           HAPPIER_HOME_DIR: params.happyHomeDir,
           HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT: directPeerBindPort,
         }),
-        ...resolveBorrowedSourceCliDependencyEnv(cliLaunchSpec),
       },
       stdoutPath,
       stderrPath,

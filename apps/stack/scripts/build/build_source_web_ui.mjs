@@ -766,7 +766,6 @@ async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, ret
   console.log(`[source-ui] phase=${preparePlugins ? 'plugin-ui-preparation' : 'source-assets-preparation'} elapsedMs=${Math.round(performance.now() - preparationStartedAt)} plugins=${preparePlugins ? plugins.length : 0}`);
 }
 
-// Finite preparation and Expo reuse one containing native admission envelope.
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const options = JSON.parse(process.argv[2]);
   if (options.retireExpoCacheKeys) {

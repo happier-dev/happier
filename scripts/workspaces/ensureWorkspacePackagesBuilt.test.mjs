@@ -4,23 +4,8 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import {
-  chmodSync,
-  cpSync,
-  existsSync,
-  linkSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  utimesSync,
-  watch,
-  writeFileSync,
+  chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -34,12 +19,8 @@ import { promisify } from 'node:util';
 import { bundleWorkspaceDeps } from '../../apps/cli/scripts/bundleWorkspaceDeps.mjs';
 import { runPluginSdkPreparedScript } from '../../packages/plugin-sdk/scripts/bundleWorkspaceDeps.mjs';
 import {
-  buildBundledWorkspaceDependenciesForCli,
-  inspectSourceDevSharedDepsForSourceDev,
-  inspectUsableSourceDevSharedDepsLastGreen,
-  prepareBundledWorkspaceDependenciesForCli,
-  prepareSourceDevAuthorPackages,
-  syncSharedDepsForSourceDev,
+  buildBundledWorkspaceDependenciesForCli, inspectSourceDevSharedDepsForSourceDev,
+  inspectUsableSourceDevSharedDepsLastGreen, prepareBundledWorkspaceDependenciesForCli, prepareSourceDevAuthorPackages, syncSharedDepsForSourceDev,
 } from '../../apps/cli/scripts/buildSharedDeps.mjs';
 import {
   ensureWorkspacePackagesBuiltByName as ensureStackWorkspacePackagesBuiltByName,
@@ -60,6 +41,7 @@ import {
 import {
   resolveWorkspaceBundleLockPath,
   withWorkspaceBundleLock,
+  WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE,
 } from './workspaceBundleLock.mjs';
 import { createWorkspaceChildBuildEnv } from './workspaceChildBuildEnv.mjs';
 import { resolveWorkspacePackageBuildLockPath } from './workspacePackageBuildLock.mjs';
@@ -229,20 +211,18 @@ if (['--workspace-package-batch-worker', '--workspace-package-worker'].includes(
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   env.BATCH_LOCK_TEST_PORT = String(server.address().port);
   writeFileSync(join(repoRoot, 'packages/transfers/src/index.ts'), 'export const ready = false;\n');
-  const { tryWorkspaceBuildResources } = await import('../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs');
+  const lockOptions = name => {
+    const dir = join(repoRoot, 'packages', name);
+    const packageJson = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    return { lockPath: resolveWorkspacePackageBuildLockPath(dir, packageJson), env, wait: false };
+  };
   const rebuilding = build();
   try {
     await compilerStarted;
-    const currentDir = join(repoRoot, 'packages/agents');
-    const lease = await tryWorkspaceBuildResources({ locks: [{ path: resolveWorkspacePackageBuildLockPath(
-      currentDir, JSON.parse(readFileSync(join(currentDir, 'package.json'), 'utf8'))) }], env });
-    if (lease.acquired) await lease.release();
-    assert.equal(lease.acquired, true, 'a second publisher gets the current package lease before the batch ends');
-    const staleDir = join(repoRoot, 'packages/transfers');
-    const activeLease = await tryWorkspaceBuildResources({ locks: [{ path: resolveWorkspacePackageBuildLockPath(
-      staleDir, JSON.parse(readFileSync(join(staleDir, 'package.json'), 'utf8'))) }], env });
-    if (activeLease.acquired) await activeLease.release();
-    assert.equal(activeLease.acquired, false, 'the package being compiled stays under its publication lease');
+    assert.equal(await withWorkspaceBundleLock(() => 'acquired', lockOptions('agents')), 'acquired',
+      'a second publisher gets the current package lease before the batch ends');
+    await assert.rejects(withWorkspaceBundleLock(() => {}, lockOptions('transfers')),
+      { code: WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE }, 'the package being compiled stays under its publication lease');
   } finally {
     compilerSocket?.end('release');
     await rebuilding;
@@ -1289,8 +1269,7 @@ test('QA runtime builds use coherent last-green package outputs only for compile
         target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', rootDir: 'src', declaration: true, strict: true, types: [],
       }, include: ['src/**/*.ts'] }));
       // This test already injects the compiler-process boundary. Execute the
-      // selected real TS7 binary there; native admission belongs to the default
-      // process adapter, not this intentionally in-process publisher fixture.
+      // selected real TS7 binary in this in-process publisher fixture.
       const compiler = resolveTypeScriptCliInvocation({});
       const consumer = join(root, 'packages', 'consumer');
       if (scenario === 'last-green') {

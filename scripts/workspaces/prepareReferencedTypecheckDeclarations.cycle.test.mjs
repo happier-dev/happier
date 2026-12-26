@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { createTempFixture } from '../../apps/stack/scripts/testkit/core/temp_fixture.mjs';
-import { buildNativeAdmissionFixtureEnv } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { buildWorkerFixtureEnv } from '../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
 import { withDependencyRefresh } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { ensureWorkspacePackagesBuiltByName, isWorkspacePackageOutputCurrent } from './ensureWorkspacePackagesBuilt.mjs';
 import { prepareWorkspaceTypecheckDeclarations } from './prepareReferencedTypecheckDeclarations.mjs';
@@ -47,8 +47,8 @@ for (const dependent of ['alpha', 'beta']) test(`consumers entering a declaratio
     writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { declaration: true, rootDir: 'src',
       outDir: 'dist', module: 'esnext', moduleResolution: 'bundler', types: [] }, include: ['src/**/*.ts'] }));
   }
-  const env = { ...buildNativeAdmissionFixtureEnv(), CI: '1', HAPPIER_DEV_TARGET_EXECUTION: '',
-    HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED: '', HAPPIER_STACK_HOME_DIR: root, HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_STACK_ENV_FILE: '',
+  const env = { ...buildWorkerFixtureEnv(), CI: '1', HAPPIER_DEV_TARGET_EXECUTION: '',
+    HAPPIER_STACK_HOME_DIR: root, HAPPIER_STACK_CANONICAL_HOME_DIR: root, HAPPIER_STACK_ENV_FILE: '',
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '' };
   await withDependencyRefresh({ installDir: root, env }, async () => {});
   const prepare = async component => await prepareWorkspaceTypecheckDeclarations(fixture.path('apps', component),
@@ -73,7 +73,6 @@ for (const dependent of ['alpha', 'beta']) test(`consumers entering a declaratio
   assert.deepEqual((await prepare('server')).declarations, []);
 });
 
-
 test('typechecks and runtime preparation share the canonical mapped declaration publication', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-declaration-reuse-' });
   const write = (path, value) => {
@@ -95,8 +94,8 @@ test('typechecks and runtime preparation share the canonical mapped declaration 
     declaration: true, declarationMap: true, module: 'esnext', moduleResolution: 'bundler', types: [] }, include: ['src/**/*.ts'] });
   write('packages/example/src/index.ts', 'export const value = "original";\n');
   write('packages/example/src/retired.ts', 'export const retired = true;\n');
-  const env = { ...buildNativeAdmissionFixtureEnv(), CI: '1', HAPPIER_DEV_TARGET_EXECUTION: '',
-    HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED: '', HAPPIER_STACK_HOME_DIR: fixture.root, HAPPIER_STACK_CANONICAL_HOME_DIR: fixture.root, HAPPIER_STACK_ENV_FILE: '',
+  const env = { ...buildWorkerFixtureEnv(), CI: '1', HAPPIER_DEV_TARGET_EXECUTION: '',
+    HAPPIER_STACK_HOME_DIR: fixture.root, HAPPIER_STACK_CANONICAL_HOME_DIR: fixture.root, HAPPIER_STACK_ENV_FILE: '',
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '' };
   mkdirSync(fixture.path('node_modules'));
   await withDependencyRefresh({ installDir: fixture.root, env }, async () => {});

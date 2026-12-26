@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { installWorkspaceAdmissionProcessFixture } from '../../testkit/core/native_admission_fixture.mjs';
+import { installWorkspaceBuildProcessFixture } from '../../testkit/core/build_lock_fixture.mjs';
 
 import { inspectProvisionedPosixDevTarget, provisionPosixDevTarget, prepareDevTargetHost } from './provision.mjs';
 
@@ -78,9 +78,9 @@ test('QA provisioning refreshes the worker catalog before importing its installe
   await writeFile(join(packageDir, 'build.mjs'), buildScript);
   await writeFile(join(packageDir, 'dist/index.js'), "throw new Error('catalog-budget=402653184');\n");
   await writeFile(join(packageDir, 'src/index.js'), "throw new Error('catalog-budget=536870912');\n");
-  // This workspace is independent of the admitted public runner. Redirect
-  // only its native process/OS boundary; build, leases and imports stay real.
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
+  // Redirect only the process boundary. Workspace builds, locks, and imports
+  // run against the fixture checkout.
+  const native = await installWorkspaceBuildProcessFixture(t, root);
   const moduleUrl = pathToFileURL(join(directory, 'provision.mjs')).href;
   // A fresh worker resolves its own packages; the containing suite's source
   // loader is registered globally and would redirect these imports elsewhere.

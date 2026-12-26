@@ -1,14 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-import { resolveAdmissionCheckoutTree } from '../proc/admission_client.mjs';
 import { killProcessTree, runCaptureResult, spawnProc } from '../proc/proc.mjs';
 import {
   buildRemoteCancelCommand,
   buildRemoteExecCommand,
   buildSshWorkerArgs,
-  resolvePackageCommandPolicy,
 } from './remote_commands.mjs';
 import {
   MUTAGEN_SYNC_LIST_JSON_TEMPLATE,
@@ -18,7 +14,6 @@ import {
   resolveDevTargetSshConfigFile,
 } from './mutagen_runtime.mjs';
 import { resolveMutagenSessionName } from './mutagen_project.mjs';
-import { appendExecutionProvenance, readExecutionDurationP99 } from './execution_provenance.mjs';
 import { buildDevTargetControlLaunch, formatDevTargetSyncServiceScope } from './sync_project.mjs';
 import { classifyDevTargetSshDiagnostic, runDevTargetSshProcess } from './ssh_transport.mjs';
 
@@ -124,53 +119,23 @@ export async function prepareDevTargetSourceCommand(options, dependencies = {}) 
   return status;
 }
 
-/** Read-only worker observation, independent of admission and sync readiness. */
-export async function inspectDevTargetAdmission({ target, env = process.env },
+/** Read-only: free disk space on the worker and what its last daily clean-up did. */
+export async function inspectDevTargetStorage({ target, env = process.env },
   { runCaptureResult: capture = defaultRunCaptureResult } = {}) {
   if (target.platform === 'windows') return { state: 'unsupported' };
   const remoteCommand = buildRemoteExecCommand(target, {
-    executionId: randomUUID(), commandArgs: ['node', './apps/stack/scripts/utils/proc/service_memory.mjs', '--admission-status'],
+    executionId: randomUUID(), commandArgs: ['node', './apps/stack/scripts/utils/dev_targets/worker_maintenance_record.mjs'],
     environment: { HAPPIER_STACK_PM_CACHE_BASE_DIR: `${target.cliHomeDir.replace(/[\\/]+$/, '')}/cache` },
   });
   try {
     const result = await capture({ command: 'ssh', args: buildSshWorkerArgs(target, {
       remoteCommand, tty: false, sshArgs: target.sshConfigFile ? ['-F', target.sshConfigFile] : [],
     }), env });
-    if (!result?.ok) return { state: 'unavailable', error: result?.err || 'worker admission observation failed' };
-    const progress = JSON.parse(result.out);
-    if (progress?.state === 'unsupported') return { state: 'unsupported' };
-    const fields = ['activeCount', 'waitingCount', 'sampleCount', 'availableMemoryKiB', 'totalMemoryKiB',
-      'reservedMemoryKiB', 'unreservedMemoryKiB', 'achievableMemoryKiB', 'residentMemoryKiB', 'queuedMemoryKiB'];
-    if (progress?.state !== 'observed' || fields.some(field => !Number.isSafeInteger(progress[field]) || progress[field] < 0)) {
-      return { state: 'unavailable', error: 'invalid worker admission observation' };
-    }
-    return progress;
+    if (!result?.ok) return { state: 'unavailable', error: result?.err || 'worker storage observation failed' };
+    return { state: 'observed', ...JSON.parse(result.out) };
   } catch (error) {
     return { state: 'unavailable', error: error instanceof Error ? error.message : String(error) };
   }
-}
-
-/** The broker pushes observations; transport lifetime/cancellation stays with
- * the ordinary remote execution owner, independent of source readiness. */
-export async function watchDevTargetAdmission({ target, stackBaseDir, env = process.env, signal, onSample }) {
-  if (target.platform === 'windows') return { state: 'unsupported' };
-  const result = await runDevTargetCommand({
-    target, stackBaseDir, env, signal,
-    commandArgs: ['node', './apps/stack/scripts/utils/proc/service_memory.mjs', '--admission-watch'],
-    environment: { HAPPIER_STACK_PM_CACHE_BASE_DIR: `${target.cliHomeDir.replace(/[\\/]+$/, '')}/cache` },
-    sourceAdmission: 'skip', dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',
-    silent: true, persistOutput: false,
-    onLine: ({ stream, line }) => {
-      if (stream !== 'stdout') return;
-      let sample;
-      try { sample = JSON.parse(line); } catch { return; }
-      onSample(sample);
-    },
-  });
-  if (result.code !== 0 && !signal?.aborted) {
-    throw Object.assign(new Error('Worker admission watch unavailable'), { code: 'HSTACK_ADMISSION_WATCH_UNAVAILABLE' });
-  }
-  return result;
 }
 
 async function flushDevTarget(
@@ -257,8 +222,6 @@ export async function runDevTargetDependencyBootstrap(
     environment: {
       HAPPIER_STACK_PM_CACHE_BASE_DIR: `${String(target.cliHomeDir).replace(/[\\/]+$/, '')}/cache`,
     },
-    dependencyAdmission: 'skip',
-    provenance: 'skip',
     onLine,
     signal,
     syncAlreadyVerified,
@@ -267,43 +230,6 @@ export async function runDevTargetDependencyBootstrap(
     env,
   });
   return result;
-}
-
-export async function runDevTargetWorkspacePreparation(
-  {
-    target,
-    stackBaseDir,
-    cwd,
-    validationKind = 'runtime',
-    requiredTools = '',
-    preparationScope = '',
-    defaultBuildMode = 'strict',
-    syncAlreadyVerified = false,
-    env = process.env,
-  },
-  { runCommand = runDevTargetCommand } = {},
-) {
-  return await runCommand({
-    target,
-    stackBaseDir,
-    commandArgs: [
-      'node',
-      './apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs',
-      `--component-relative-dir=${cwd}`,
-      `--validation-kind=${validationKind}`,
-      ...(preparationScope ? [`--preparation-scope=${preparationScope}`] : []),
-      ...(requiredTools ? [`--required-tools=${requiredTools}`] : []),
-      `--default-build-mode=${env.HAPPIER_WORKSPACE_BUILD_MODE ?? defaultBuildMode}`,
-    ],
-    environment: {
-      HAPPIER_STACK_PM_CACHE_BASE_DIR: `${String(target.cliHomeDir).replace(/[\\/]+$/, '')}/cache`,
-    },
-    dependencyAdmission: 'skip',
-    workspacePreparation: 'skip',
-    provenance: 'skip',
-    syncAlreadyVerified,
-    env,
-  });
 }
 
 export async function runDevTargetCommand(
@@ -317,13 +243,8 @@ export async function runDevTargetCommand(
     tty = false,
     controlStdin = false,
     sourceAdmission = 'auto',
-    dependencyAdmission = 'auto',
-    admissionMode = 'wait',
-    workspacePreparation = 'auto',
-    provenance = 'auto',
     syncAlreadyVerified = false,
     toolingRepoDir,
-    sourceDir = fileURLToPath(new URL('../../../../../', import.meta.url)),
     onLine,
     silent = false,
     lineFilter,
@@ -337,108 +258,28 @@ export async function runDevTargetCommand(
     stopProcess = defaultStopProcess,
     signalSource = process,
     createExecutionId = randomUUID,
-    runDependencyBootstrap = runDevTargetDependencyBootstrap,
-    runWorkspacePreparation = runDevTargetWorkspacePreparation,
-    recordExecutionProvenance = appendExecutionProvenance,
-    now = Date.now,
   } = {},
 ) {
   signal?.throwIfAborted();
-  const commandPolicy = await resolvePackageCommandPolicy(commandArgs, {
-    cwd: resolve(sourceDir, cwd), repoRoot: sourceDir, env: { ...env, ...environment },
-  });
-  if (commandPolicy.placement === 'primary-only') {
-    if (commandPolicy.generator === '1') {
-      throw new Error('[dev-targets] tracked-source writer must execute on the authoritative primary checkout');
-    }
-    if (commandPolicy.commandClass === 'source-search') {
-      throw new Error('[dev-targets] source searches must execute on the authoritative primary checkout');
-    }
-    throw new Error('[dev-targets] Git/index/worktree commands must execute on the authoritative primary checkout');
-  }
   // Runtime-state observations do not consume a fresh source snapshot. Keep
   // their transport/cancellation without requiring mirror readiness or a flush.
-  const syncStatus = sourceAdmission === 'skip' ? { state: 'not-required' } : await prepareDevTargetSourceCommand(
+  if (sourceAdmission !== 'skip') await prepareDevTargetSourceCommand(
     { target, stackBaseDir, syncAlreadyVerified, flush, env },
     { runCaptureResult: runCaptureResultImpl },
   );
 
-  // The committed tooling owner has already admitted this root's exact install.
-  // Generic workspace preparation also refreshes dependencies and only runs on the mutable mirror.
-  const usesAdmittedTooling = Boolean(toolingRepoDir);
-  const bootstrapRequired = !usesAdmittedTooling && dependencyAdmission !== 'skip' && commandPolicy.bootstrap === '1';
-  const preparationRequired = !usesAdmittedTooling && workspacePreparation !== 'skip'
-    && commandPolicy.commandClass === 'targeted-validation';
-  const validationKind = commandPolicy.kind;
-  const defaultBuildMode = environment.HAPPIER_WORKSPACE_BUILD_MODE ?? env.HAPPIER_WORKSPACE_BUILD_MODE
-    ?? commandPolicy.preparationBuildMode;
-  // POSIX preparation shares the payload's execution custody, but completes
-  // before its native admission. Windows retains its separate transport.
-  if (target.platform === 'windows' && bootstrapRequired) {
-    const bootstrap = await runDependencyBootstrap({
-      target,
-      stackBaseDir,
-      validationKind,
-      defaultBuildMode,
-      componentRelativeDir: commandPolicy.component,
-      workspacePreparationFollows: preparationRequired,
-      syncAlreadyVerified: true,
-      env: { ...env, HAPPIER_WORKSPACE_BUILD_MODE: defaultBuildMode },
-    });
-    if (bootstrap?.code !== 0) return bootstrap;
-  }
-
-  if (
-    target.platform === 'windows' && preparationRequired
-  ) {
-    const preparation = await runWorkspacePreparation({
-      target,
-      stackBaseDir,
-      cwd: commandPolicy.component,
-      validationKind,
-      requiredTools: commandPolicy.requiredTools,
-      preparationScope: commandPolicy.preparationScope,
-      defaultBuildMode,
-      syncAlreadyVerified: true,
-      env: { ...env, HAPPIER_WORKSPACE_BUILD_MODE: defaultBuildMode },
-    });
-    if (preparation?.code !== 0) return preparation;
-  }
-
   const executionId = createExecutionId();
   signal?.throwIfAborted();
   const lifetimeStdin = target.platform !== 'windows' && !tty;
-  const durationP99 = commandPolicy.heavyClass
-    ? await readExecutionDurationP99(stackBaseDir, commandPolicy.commandClass, target.name) : null;
-  const sourceTree = target.platform !== 'windows' && (commandPolicy.heavyClass || commandPolicy.placementHeavyClass)
-    ? await resolveAdmissionCheckoutTree(sourceDir, { env, signal }) : '';
   const remoteCommand = buildRemoteExecCommand(target, {
     executionId,
-    arrivedAt: env.HAPPIER_COMMIT_GATE_ARRIVED_AT,
     cwd,
     toolingRepoDir,
     commandArgs,
-    commandPolicy,
-    ...(target.platform === 'windows' ? {} : {
-      preparation: bootstrapRequired || preparationRequired ? {
-        bootstrap: bootstrapRequired,
-        bootstrapComponentRelativeDir: commandPolicy.component,
-        ...(preparationRequired ? { componentRelativeDir: commandPolicy.component } : {}),
-        validationKind,
-        defaultBuildMode,
-      } : null,
-      admissionClass: commandPolicy.heavyClass,
-    }),
     environment: {
       ...environment,
       ...(toolingRepoDir ? { HAPPIER_STACK_COMMITTED_TOOLING_REPO: toolingRepoDir } : {}),
-      ...(sourceTree ? { HAPPIER_ADMISSION_SOURCE_TREE: sourceTree } : {}),
-      ...(durationP99 === null ? {} : {
-        HAPPIER_ADMISSION_DURATION_CLASS: commandPolicy.commandClass,
-        HAPPIER_ADMISSION_DURATION_P99_MS: String(durationP99),
-      }),
     },
-    admissionMode,
     lifetimeStdin,
     controlStdin,
   });
@@ -450,9 +291,6 @@ export async function runDevTargetCommand(
     '-o',
     'ConnectTimeout=10',
   ];
-  const admittedAt = now();
-  let admissionDeclined = false;
-  let runMs;
   let child;
   let stopPromise = null;
   const completion = runDevTargetSshProcess({
@@ -473,24 +311,11 @@ export async function runDevTargetCommand(
       onLine?.({ stream, line });
       if (stream === 'stderr') {
         diagnosticReason ??= classifyDevTargetSshDiagnostic(line);
-        if ([`HSTACK_ADMISSION_BUSY:${executionId}`, `HSTACK_ADMISSION_DISK:${executionId}`, `HSTACK_ADMISSION_CAPACITY:${executionId}`].includes(line)) admissionDeclined = true;
-        // Wall time below includes the worker queue; the admitted client reports run time.
-        const reportedRunMs = line.startsWith(`HSTACK_ADMISSION_RUN_MS:${executionId}:`)
-          ? Number(line.slice(`HSTACK_ADMISSION_RUN_MS:${executionId}:`.length)) : NaN;
-        if (Number.isSafeInteger(reportedRunMs) && reportedRunMs > 0) runMs = reportedRunMs;
       }
     } });
     const result = await child.completion;
     return { ...result, ...(diagnosticReason ? { diagnosticReason } : {}) };
   });
-  const recordProvenance = async (record) => {
-    if (provenance === 'skip') return;
-    try {
-      await recordExecutionProvenance(stackBaseDir, record);
-    } catch {
-      // Diagnostics must never change command execution behavior.
-    }
-  };
   const listeners = new Map(
     ['SIGINT', 'SIGTERM', 'SIGHUP'].map((signal) => [signal, () => {
       stopPromise ??= Promise.resolve()
@@ -537,33 +362,10 @@ export async function runDevTargetCommand(
   signal?.addEventListener('abort', abortListener, { once: true });
   if (signal?.aborted) abortListener();
   try {
-    await recordProvenance({
-      phase: 'admitted',
-      executionId,
-      timestamp: admittedAt,
-      target: target.name,
-      commandClass: commandPolicy.commandClass,
-      syncStatus: syncStatus.state,
-      syncSuccessfulCycles: syncStatus.session?.successfulCycles ?? 0,
-    });
     const result = await completion;
     const stopError = stopPromise ? await stopPromise : null;
     if (stopError) throw stopError;
-    const completedAt = now();
-    await recordProvenance({
-      phase: 'completed',
-      executionId,
-      timestamp: completedAt,
-      target: target.name,
-      commandClass: commandPolicy.commandClass,
-      exitCode: result.code,
-      signal: result.signal,
-      durationMs: completedAt - admittedAt,
-      ...(runMs === undefined ? {} : { runMs }),
-    });
-    return admissionMode === 'try' && result.code === 75 && admissionDeclined
-      ? { ...result, admissionUnavailable: true }
-      : result;
+    return result;
   } finally {
     signal?.removeEventListener('abort', abortListener);
     for (const [signal, listener] of listeners) {

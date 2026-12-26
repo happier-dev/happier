@@ -211,12 +211,6 @@ function refusedPosition(waitersPath, names, key) {
   return position;
 }
 
-export function hasRetainedJsonOwnerFileLockPosition(lockPath, { key, revision }) {
-  const waitersPath = `${lockPath}.waiters`;
-  const position = refusedPosition(waitersPath, queueNames(waitersPath), key);
-  return Boolean(position && position.revision !== revision);
-}
-
 function nextQueueSequence(waitersPath, names) {
   let last = 0n;
   for (const name of names) {

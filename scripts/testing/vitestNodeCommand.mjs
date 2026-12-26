@@ -4,19 +4,6 @@ import { dirname, resolve } from 'node:path';
 
 const require = createRequire(import.meta.url);
 
-// Only the directly admitted wrapper owns this handoff. It gives back install
-// space. The checkout, memory and CPU stay reserved until exit.
-export async function yieldVitestWriterAfterSetup() {
-  if (!process.env.HAPPIER_VITEST_YIELD_AFTER_SETUP) return;
-  delete process.env.HAPPIER_VITEST_YIELD_AFTER_SETUP;
-  try {
-    const { setCommitAdmissionDiskIdle } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
-    await setCommitAdmissionDiskIdle(process.env, true);
-  } catch (error) {
-    console.warn('Vitest could not give back its install space after setup:', error.message);
-  }
-}
-
 export function resolveVitestNodeCommand(packageRoot) {
   const manifestPath = require.resolve('vitest/package.json', { paths: [packageRoot] });
   const cli = JSON.parse(readFileSync(manifestPath, 'utf8')).bin?.vitest;

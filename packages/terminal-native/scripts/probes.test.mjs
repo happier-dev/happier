@@ -1295,7 +1295,7 @@ test('iOS GhosttyKit XCFramework is ignored and not package-included before proo
     ]);
     assert.match(stdout, /ios\/Vendor\/GhosttyKit\.xcframework/);
   } catch (error) {
-    // Preferred execution mirrors intentionally omit repository metadata. The
+    // Worker source mirrors intentionally omit repository metadata. The
     // checked-in package ignore policy remains the canonical portable proof.
     if (error?.code !== 128) throw error;
   }

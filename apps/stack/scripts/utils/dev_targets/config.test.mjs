@@ -13,14 +13,17 @@ import {
   writeDevTargetsConfigFile,
 } from './config.mjs';
 
-test('automatic placement accepts caller cache lifetimes without arbitrary duration limits', () => {
+test('settings left in an older file are ignored, whatever they say', () => {
   const config = parseDevTargetsConfig({
     version: 3,
-    targets: [{ name: 'linux', platform: 'posix', ssh: 'linux', repoDir: '/repo', cliHomeDir: '/state/linux' }],
-    commandExecution: { mode: 'auto', loadProbeTtlMs: 1, unavailableProbeTtlMs: 7_200_000 },
+    targets: [{ name: 'linux', platform: 'posix', ssh: 'linux', repoDir: '/repo', cliHomeDir: '/state/linux',
+      focusedPrimary: 'yes', focusedSlots: 0, autoResourceClasses: ['retired'], autoHostMemoryFloorKiB: -1 }],
+    commandExecution: { mode: 'auto', includeLocal: true, fallback: 'error', loadProbeTtlMs: 0, unavailableProbeTtlMs: 'never' },
   });
-  assert.equal(config.commandExecution.loadProbeTtlMs, 1);
-  assert.equal(config.commandExecution.unavailableProbeTtlMs, 7_200_000);
+  assert.deepEqual(config.commandExecution, { mode: 'auto', targets: ['linux'] });
+  for (const key of ['focusedPrimary', 'focusedSlots', 'autoResourceClasses', 'autoHostMemoryFloorKiB']) {
+    assert.equal(Object.hasOwn(config.targets[0], key), false, key);
+  }
 });
 
 test('target names preserve safe complete identity rather than an arbitrary length budget', () => {
@@ -47,7 +50,6 @@ test('QA placement shares ordered and automatic normalization', () => {
   };
   const automatic = parseDevTargetsConfig({ ...base, runtimePlacement: { qa: { mode: 'auto', targets: ['qa2', 'qa1', 'qa2'], fallback: 'local' } } });
   assert.deepEqual(automatic.runtimePlacement.qa.targets, ['qa2', 'qa1']);
-  assert.equal(automatic.runtimePlacement.qa.includeLocal, false);
   assert.deepEqual(resolveDevTargetExecutionPolicy(automatic).qa, automatic.runtimePlacement.qa);
   const ordered = parseDevTargetsConfig({ ...base, runtimePlacement: { qa: { mode: 'prefer-target', targets: ['qa2', 'qa1', 'qa2'], fallback: 'local' } } });
   assert.deepEqual(ordered.runtimePlacement.qa, { mode: 'prefer-target', targets: ['qa2', 'qa1'], fallback: 'local' });
@@ -223,10 +225,6 @@ test('version 1 configuration preserves service placement while augmenting comma
     commands: {
       mode: 'auto',
       targets: ['mac', 'linux'],
-      includeLocal: false,
-      fallback: 'local',
-      loadProbeTtlMs: 15_000,
-      unavailableProbeTtlMs: 120_000,
     },
   });
 });
@@ -336,10 +334,6 @@ test('configured targets default bounded commands to automatic least-load execut
   })).commands, {
     mode: 'auto',
     targets: ['mac', 'mac2'],
-    includeLocal: false,
-    fallback: 'local',
-    loadProbeTtlMs: 15_000,
-    unavailableProbeTtlMs: 120_000,
   });
 
   assert.deepEqual(parseDevTargetsConfig({
@@ -348,14 +342,10 @@ test('configured targets default bounded commands to automatic least-load execut
   }).commandExecution, {
     mode: 'auto',
     targets: ['mac', 'mac2'],
-    includeLocal: false,
-    fallback: 'local',
-    loadProbeTtlMs: 15_000,
-    unavailableProbeTtlMs: 120_000,
   });
 });
 
-test('automatic command execution normalizes target selection, local participation, and fallback independently', () => {
+test('automatic command execution normalizes target selection', () => {
   const targets = [
     { name: 'mac', platform: 'posix', ssh: 'mac', repoDir: '/repo-mac', cliHomeDir: '/home-mac' },
     { name: 'mac2', platform: 'posix', ssh: 'mac2', repoDir: '/repo-mac2', cliHomeDir: '/home-mac2' },
@@ -366,20 +356,12 @@ test('automatic command execution normalizes target selection, local participati
     commandExecution: {
       mode: 'auto',
       targets: ['MAC2', 'mac'],
-      includeLocal: true,
-      fallback: 'error',
-      loadProbeTtlMs: 20_000,
-      unavailableProbeTtlMs: 300_000,
     },
   });
 
   assert.deepEqual(config.commandExecution, {
     mode: 'auto',
     targets: ['mac2', 'mac'],
-    includeLocal: true,
-    fallback: 'error',
-    loadProbeTtlMs: 20_000,
-    unavailableProbeTtlMs: 300_000,
   });
 });
 

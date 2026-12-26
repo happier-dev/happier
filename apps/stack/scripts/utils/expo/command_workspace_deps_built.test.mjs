@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 
 import { expoExec, expoSpawn, resolveExpoBin, hasUsableExpoWorkspaceLastGreen, ensureExpoWorkspacePrepared } from './command.mjs';
 import { withDependencyRefresh } from '../proc/dependency_refresh.mjs';
-import { installWorkspaceAdmissionProcessFixture } from '../../testkit/core/native_admission_fixture.mjs';
+import { installWorkspaceBuildProcessFixture } from '../../testkit/core/build_lock_fixture.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -341,7 +341,7 @@ test('expoExec builds workspace dist deps for the projectDir (not the runnerDir)
     OUTPUT_PATH: outputPath,
     HAPPIER_STACK_ENV_FILE: null,
   });
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
+  const native = await installWorkspaceBuildProcessFixture(t, root);
 
   await expoExec({
     dir: root,
@@ -414,7 +414,7 @@ test('expoExec falls back to the monorepo root expo bin when runnerDir lacks nod
     OUTPUT_PATH: outputPath,
     HAPPIER_STACK_ENV_FILE: null,
   });
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
+  const native = await installWorkspaceBuildProcessFixture(t, root);
 
   await expoExec({
     dir: join(root, 'apps', 'ui'),

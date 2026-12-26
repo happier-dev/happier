@@ -4,7 +4,6 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, watch as watchFiles, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { createRequire } from 'node:module';
 import { dirname, join, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +19,7 @@ import { WORKSPACE_BUILD_MODE_ENV } from './workspaceChildBuildEnv.mjs';
 import { ensureWorkspacePackagesBuiltByName, isWorkspacePackageOutputCurrent } from './ensureWorkspacePackagesBuilt.mjs';
 import { parseWorkspaceBuildArgs } from './ensureWorkspacePackagesBuiltCli.mjs';
 import { sourceTypecheckCompilerOptions } from './workspaceSourceTypecheck.mjs';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { buildWorkerFixtureEnv } from '../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
 
 const runner = fileURLToPath(new URL('./runTypeScriptCli.mjs', import.meta.url));
 const serverRunner = fileURLToPath(new URL('../../apps/server/scripts/runTypeScriptCli.mjs', import.meta.url));
@@ -32,9 +31,7 @@ const procModule = new URL('../../apps/stack/scripts/utils/proc/proc.mjs', impor
 const rootTypecheckModule = new URL('../testing/runTypecheck.ts', import.meta.url).href;
 const measurementLeaf = fileURLToPath(new URL('./measureTypeScriptCompiler.py', import.meta.url));
 const measuredEnv = { CI: 'true', HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS: '1' };
-// Exercise the compiler's own terminal status without a native admission
-// shell in fixtures whose subject is project ordering or signal custody.
-const directCompilerEnv = { CI: 'true', HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED: '' };
+const directCompilerEnv = { CI: 'true' };
 const repositoryPackageManager = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')).packageManager;
 
 async function waitUntil(predicate, message) {
@@ -85,18 +82,7 @@ async function fixture(t, { tree = false, route = false, windows = false, platfo
     setInterval(() => {}, 1000);
   `);
   const invocation = resolveTypeScriptCliInvocation({});
-  const admission = await installNativeAdmissionFixture({ root });
   await mkdir(join(root, 'bin'));
-  await writeFile(join(root, 'bin', 'awk'), `#!/bin/sh
-case "$*" in
-  */proc/meminfo*) printf '67108864 100663296\\n' ;;
-  */proc/loadavg*|*/proc/pressure/*) printf '0\\n' ;;
-  *) exec /usr/bin/awk "$@" ;;
-esac
-`);
-  await writeFile(join(root, 'bin', 'systemctl'), '#!/bin/sh\nexit 1\n');
-  await chmod(join(root, 'bin', 'awk'), 0o755);
-  await chmod(join(root, 'bin', 'systemctl'), 0o755);
   // The compiler process is the OS boundary. Keep the runner and selection owner real.
   await writeFile(preload, `
     ${windows ? `require('node:os').tmpdir = () => ${JSON.stringify(root)};` : ''}
@@ -123,27 +109,14 @@ esac
     for (const name of ['spawn', 'spawnSync']) {
       const original = cp[name];
       cp[name] = function(command, args, options) {
-        // Package publication now reaches native admission through a shell
-        // worker. Keep that genuine OS boundary on this fixture's machine.
-        if (command === '/bin/sh' && args[0] === ${JSON.stringify(fileURLToPath(new URL('../../apps/stack/bin/hstack-exec', import.meta.url)))}
-          && args[1] === '--heavyweight-admission') {
-          args = [${JSON.stringify(admission.launcher)}, ...args.slice(1)];
-        }
         ${windows ? `if (args.join(' ').includes('hstack-exec')) {
           return original(process.execPath, ['-e', 'process.exit(7)'], options);
         }` : ''}
-        ${route ? `if (command === ${JSON.stringify(fileURLToPath(new URL('../../apps/stack/bin/hstack-exec', import.meta.url)))} && args[0] !== '--heavyweight-admission') {
+        ${route ? `if (command === ${JSON.stringify(fileURLToPath(new URL('../../apps/stack/bin/hstack-exec', import.meta.url)))}) {
           require('node:fs').writeFileSync(${JSON.stringify(routedArgsFile)}, JSON.stringify({ args, cwd: options.cwd ?? process.cwd() }));
           command = process.execPath;
           args = [${JSON.stringify(fakeCompiler)}];
         }` : ''}
-        if (args[0] === '--heavyweight-admission' && args.includes(${JSON.stringify(invocation.compilerPath)})) {
-          // Remap only host state and the native compiler process boundary.
-          // The selector and actual admission decision remain exercised.
-          command = ${JSON.stringify(admission.launcher)};
-          args = args.map(arg => arg === ${JSON.stringify(invocation.compilerPath)} ? ${JSON.stringify(fakeCompiler)} : arg);
-          ${spawnError ? `if (args.includes('missing.json')) command = ${JSON.stringify(join(root, 'missing-native'))};` : ''}
-        }
         if (command === process.execPath && args[0] === ${JSON.stringify(invocation.compilerPath)}) {
           ${spawnError ? `if (args.includes('missing.json')) command = ${JSON.stringify(join(root, 'missing-native'))};` : ''}
           args = [${JSON.stringify(fakeCompiler)}, ...args.slice(1)];
@@ -151,7 +124,6 @@ esac
         // Python is an OS adapter: substitute only its canonical compiler argv, not its wait4 logic.
         if (command === 'python3' && args[0] === ${JSON.stringify(measurementLeaf)} && args.includes(${JSON.stringify(invocation.compilerPath)})) {
           args = [...args];
-          if (args[3] === '--heavyweight-admission') args[2] = ${JSON.stringify(admission.launcher)};
           ${spawnError ? `if (args.includes('missing.json')) args[2] = ${JSON.stringify(join(root, 'missing-native'))};` : ''}
           args = args.map(arg => arg === ${JSON.stringify(invocation.compilerPath)} ? ${JSON.stringify(fakeCompiler)} : arg);
         }
@@ -175,7 +147,6 @@ esac
     await rm(root, { recursive: true, force: true });
   });
   return {
-    admission,
     pidFile,
     workerPidFile,
     root,
@@ -183,19 +154,17 @@ esac
     routedArgsFile,
     start(args, options = {}) {
       const { command = process.execPath, ...childOptions } = options;
-      const env = { ...buildNativeAdmissionFixtureEnv(),
-        // This OS-boundary fixture is an independent admitted machine, not
-        // the AUTO test runner's worker cache or parent reservation.
-        HAPPIER_HSTACK_EXECUTION: '1', HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '',
-        HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: '', HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: '',
-        HAPPIER_STACK_PM_CACHE_BASE_DIR: '',
+      const env = { ...buildWorkerFixtureEnv(),
+        HAPPIER_DEV_TARGET_EXECUTION: '',
+        // A package build inside the fixture starts here, not through hstack-exec.
+        HSTACK_RUNNING: 'here',
         // These fixtures exercise Microsoft's process boundary; tsrs selection
         // and its real incremental recovery are covered by the selector suite.
         HAPPIER_TYPESCRIPT_COMPILER: 'microsoft',
         ...options.env, PATH: `${join(root, 'bin')}:${options.env?.PATH ?? process.env.PATH}`,
         NODE_OPTIONS: `--require=${JSON.stringify(preload)}`, COMPILER_PID_FILE: pidFile };
       if (route || windows) {
-        delete env.HAPPIER_HSTACK_EXECUTION;
+        delete env.HSTACK_RUNNING;
         delete env.HAPPIER_DEV_TARGET_EXECUTION;
         delete env.HAPPIER_TYPECHECK_DISPATCHED;
       }
@@ -401,9 +370,8 @@ for (const scenario of ['stale', 'current', 'pass']) {
       }));
     }
     const buildOptions = {
-      quiet: true, buildMode: 'strict', env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_WORKSPACE_CAPTURE_INPUTS: '0' },
+      quiet: true, buildMode: 'strict', env: { ...buildWorkerFixtureEnv(), HAPPIER_WORKSPACE_CAPTURE_INPUTS: '0', HSTACK_RUNNING: 'here' },
       workspaceBuildBoundary: {
-        workerLauncherPath: setup.admission.launcher,
         async prepareEnv(_dir, env) { return env; },
         // The package compiler is the external process boundary; publication,
         // graph ordering, fingerprints and record verification remain real.
@@ -479,11 +447,11 @@ for (const args of [[], ['-p', 'apps/ui/tsconfig.json'], ['--build', 'apps/ui/ts
   });
 }
 
-for (const marker of ['HAPPIER_HSTACK_EXECUTION', 'HAPPIER_DEV_TARGET_EXECUTION', 'HAPPIER_TYPECHECK_DISPATCHED']) {
+for (const marker of ['HSTACK_RUNNING', 'HAPPIER_DEV_TARGET_EXECUTION', 'HAPPIER_TYPECHECK_DISPATCHED']) {
   test(`executor-internal compiler retains placement: ${marker}`, async t => {
     const setup = await fixture(t, { exitCode: 7 });
     const { child, stderr } = setup.start([runner], { env: {
-      HAPPIER_HSTACK_EXECUTION: '', HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_TYPECHECK_DISPATCHED: '', [marker]: '1',
+      HSTACK_RUNNING: '', HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_TYPECHECK_DISPATCHED: '', [marker]: '1',
     } });
     assert.deepEqual(await once(child, 'exit'), [7, null], stderr());
     await assert.rejects(readFile(setup.routedArgsFile), { code: 'ENOENT' });
@@ -493,17 +461,17 @@ for (const marker of ['HAPPIER_HSTACK_EXECUTION', 'HAPPIER_DEV_TARGET_EXECUTION'
 
 test('direct compiler --local delegates the explicit escape to executor policy', { skip: process.platform === 'win32' }, async t => {
   const setup = await fixture(t, { route: true, exitCode: 0 });
-  const { child, stderr } = setup.start([runner, '--local', '--local-reason=fixture checkout', '--allow-local-compilation', '-p', 'tsconfig.json']);
+  const { child, stderr } = setup.start([runner, '--local', '--local-reason=fixture checkout', '-p', 'tsconfig.json']);
   assert.deepEqual(await once(child, 'exit'), [0, null], stderr());
   const routed = JSON.parse(await readFile(setup.routedArgsFile, 'utf8'));
-  assert.deepEqual(routed.args.slice(0, 5), ['--local', '--local-reason=fixture checkout', '--allow-local-compilation', '--', 'node']);
-  assert.equal(fileURLToPath(new URL(routed.args[5], `file://${setup.root}/`)), runner);
-  assert.deepEqual(routed.args.slice(6), ['-p', 'tsconfig.json']);
+  assert.deepEqual(routed.args.slice(0, 4), ['--local', '--local-reason=fixture checkout', '--', 'node']);
+  assert.equal(fileURLToPath(new URL(routed.args[4], `file://${setup.root}/`)), runner);
+  assert.deepEqual(routed.args.slice(5), ['-p', 'tsconfig.json']);
 });
 
 test('compiler --local executes on its current worker without forwarding executor flags to TypeScript', { skip: process.platform === 'win32' }, async t => {
   const setup = await fixture(t, { exitCode: 0, compilerBody: `
-    if (process.argv.includes('--local') || process.argv.includes('--allow-local-compilation')) process.exit(9);
+    if (process.argv.includes('--local')) process.exit(9);
   ` });
   const { child, stderr } = setup.start([runner, '--local'], { env: { HAPPIER_DEV_TARGET_EXECUTION: '1' } });
   assert.deepEqual(await once(child, 'exit'), [0, null], stderr());
@@ -667,7 +635,7 @@ test('package build cancellation reaps the compiler, preserves dist, and exits w
   assert.equal(await readFile(join(setup.root, 'dist', 'index.js'), 'utf8'), 'last-green');
 });
 
-test('package build cancellation while queued releases its waiter and preserves the foreign publisher', { skip: process.platform !== 'linux' }, async t => {
+test('package build cancellation while another build holds its output preserves the foreign publisher', { skip: process.platform !== 'linux' }, async t => {
   const setup = await fixture(t);
   await writeFile(join(setup.root, 'tsconfig.json'), JSON.stringify({ files: ['source.ts'] }));
   await writeFile(join(setup.root, 'source.ts'), 'export const value = 1;\n');
@@ -1257,7 +1225,6 @@ for (const helper of ['run', 'runCapture', 'runCaptureResult']) {
     await waitUntil(() => !alive(pid), `${helper} child ${pid} survived wrapper cancellation`);
   });
 }
-
 
 test('preparation failures report their stage without starting the compiler', async t => {
   const setup = await fixture(t, { exitCode: 0 });

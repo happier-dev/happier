@@ -8,8 +8,6 @@ import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import timers from 'node:timers/promises';
 import { appendBoundedTail, redactFailureDiagnostic, runCaptureResult, spawnProc, killProcessTree } from '../proc/proc.mjs';
-import { runHostAdmittedTask } from '../proc/admission_client.mjs';
-import { QA_BROWSER_ADMISSION_CLASS } from './command_resources.mjs';
 import { runDevTargetCommand } from './executor.mjs';
 import { resolveDevTargetSshConfigFile } from './mutagen_runtime.mjs';
 import { classifyDevTargetSshDiagnostic, resolveDevTargetSshDiagnostic, runDevTargetSshProcess } from './ssh_transport.mjs';
@@ -162,7 +160,7 @@ function workerLoopbackOrigin(value) {
 export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki = '', fakeAudio = '', gpu = false,
   workerLoopbackUrl, input = process.stdin, env = process.env,
   writeReady = value => process.stdout.write(`${READY_MARKER}${JSON.stringify(value)}\n`),
-}, { capture = runCaptureResult, signalSource = process, admit } = {}) {
+}, { capture = runCaptureResult, signalSource = process } = {}) {
   requireSessionName(sessionName);
   const localOrigin = workerLoopbackOrigin(workerLoopbackUrl ?? env.HAPPIER_STACK_QA_BROWSER_WORKER_LOOPBACK_URL);
   const extensionPath = env.HAPPIER_STACK_QA_BROWSER_EXTENSION_PATH;
@@ -193,31 +191,8 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
   const stops = new Map(['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => [signal, () => close(signal)]));
   for (const [signal, stop] of stops) signalSource.on(signal, stop);
   try {
-    const open = browserEnv => runOwnedQaBrowser({ sessionName, proxy, trustSpki, fakeAudio, gpu, localOrigin, extensionPath,
-      env: browserEnv, audio, closed, signal: lifetimeAbort.signal, writeReady, capture });
-    if (!admit) return await open(env);
-
-    // Loss of the controller must leave the queue immediately. Once granted,
-    // use the same control signal to close Chromium under the live reservation.
-    const queued = new AbortController();
-    const cancelQueue = () => {
-      const reason = lifetimeAbort.signal.reason;
-      console.error(`[dev-targets] QA browser admission cancelled session=${sessionName} pid=${process.pid} reason=${reason.message}`);
-      queued.abort(reason);
-    };
-    lifetimeAbort.signal.addEventListener('abort', cancelQueue, { once: true });
-    try {
-      await admit({ className: QA_BROWSER_ADMISSION_CLASS, env, signal: queued.signal, handleProcessSignals: false },
-        async admittedEnv => {
-          lifetimeAbort.signal.removeEventListener('abort', cancelQueue);
-          if (!lifetimeAbort.signal.aborted) await open(admittedEnv);
-          return 0;
-        });
-    } catch (error) {
-      if (!queued.signal.aborted || (error !== queued.signal.reason && error?.cause !== queued.signal.reason)) throw error;
-    } finally {
-      lifetimeAbort.signal.removeEventListener('abort', cancelQueue);
-    }
+    return await runOwnedQaBrowser({ sessionName, proxy, trustSpki, fakeAudio, gpu, localOrigin, extensionPath,
+      env, audio, closed, signal: lifetimeAbort.signal, writeReady, capture });
   } finally {
     clearInterval(lifetime);
     control.close();
@@ -517,8 +492,8 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
         let readinessExit;
         // Match Playwright connectOverCDP's documented default connection window:
         // https://playwright.dev/docs/api/class-browsertype#browser-type-connect-over-cdp
-        // Bound the admission probe, not the browser's later rendering lifetime.
-        const admissionTimeout = readiness ? [] : [timers.setTimeout(30_000, undefined, { signal: readinessAbort.signal })
+        // Bound the first probe, not the browser's later rendering lifetime.
+        const firstProbeTimeout = readiness ? [] : [timers.setTimeout(30_000, undefined, { signal: readinessAbort.signal })
           .then(() => { throw unavailableCdp(); })];
         // HTTP can remain pending after its SSH stream disappears. Observe
         // transport completion throughout readiness, as during the live session.
@@ -539,7 +514,7 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
                   method: 'Browser.getVersion', signal: readinessSignal, WebSocketImpl });
               }
             })(),
-            ...admissionTimeout,
+            ...firstProbeTimeout,
             ...(forward ? [forward.completion.then(result => {
               readinessExit = result;
               throw forwardFailure(result);
@@ -602,7 +577,7 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
     if (gpu) args.push('gpu');
     if (cancelled) return;
     const result = await runDevTargetCommand({ target, stackBaseDir, commandArgs: ['node', ...args],
-      environment: workerEnv, env, onLine, silent: true, controlStdin: true, signal: executionAbort.signal, workspacePreparation: 'skip', dependencyAdmission: 'skip', provenance: 'skip',
+      environment: workerEnv, env, onLine, silent: true, controlStdin: true, signal: executionAbort.signal,
     }, { signalSource: signalBus,
       // Keep the remote executor real while sharing this owner's OS boundaries.
       runCaptureResult: ({ command, args, ...options }) => capture(command, args, options),
@@ -654,8 +629,7 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--worker') {
-  await runQaBrowserWorker({ sessionName: process.argv[3], proxy: process.argv[4] === 'remote', trustSpki: process.argv[5], fakeAudio: process.argv[6], gpu: process.argv[7] === 'gpu' },
-    { admit: runHostAdmittedTask });
+  await runQaBrowserWorker({ sessionName: process.argv[3], proxy: process.argv[4] === 'remote', trustSpki: process.argv[5], fakeAudio: process.argv[6], gpu: process.argv[7] === 'gpu' });
 }
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--cleanup') {
   requireSessionName(process.argv[3]);

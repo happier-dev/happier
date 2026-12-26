@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { mountCapturedWorkspaceDependencies, readBuildInputDependencies, withBuildInputDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readWorkspacePackages } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
-import { INSTALLS, INSTALL_MARKER, isRevisionInstallComplete, revisionInstallDir, revisionInstallDiskDemand, sourceRevisionTreesRoot } from './source_revision_install_disk.mjs';
+import { INSTALLS, INSTALL_MARKER, isRevisionInstallComplete, revisionInstallDir, sourceRevisionTreesRoot } from './source_revision_install_disk.mjs';
 import { isPidAlive } from '../utils/proc/pids.mjs';
 import { run } from '../utils/proc/proc.mjs';
 import { removeOwnedDirectory } from '../utils/fs/remove_owned_directory.mjs';
@@ -18,7 +18,7 @@ import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './s
 import { isHistoricalTreeReferenced, reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { cloneTree, extractRevision, isInsideDir } from './source_immutable_payload.mjs';
 
-export { cloneTree, extractRevision, INSTALLS, revisionInstallDir, revisionInstallDiskDemand, sourceRevisionTreesRoot };
+export { cloneTree, extractRevision, INSTALLS, revisionInstallDir, sourceRevisionTreesRoot };
 
 /**
  * The one owner of a source revision's dependency installation, for revision

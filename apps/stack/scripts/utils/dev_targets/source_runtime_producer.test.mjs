@@ -6,9 +6,8 @@ import { createHappierTempDir } from '../../../../../packages/cli-common/tempDir
 import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { startDevReloadCoordinator } from '../dev/devReloadCoordinator.mjs';
-import { resolveRemoteCommandPolicy, renderNativeCommandPolicy } from './remote_commands.mjs';
 import { fileURLToPath } from 'node:url';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { runCaptureResult, spawnProc } from '../proc/proc.mjs';
@@ -16,7 +15,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { PassThrough } from 'node:stream';
 import { createSourceRevisionArchiveRequests } from './source_revision_archive_transport.mjs';
 import { captureDevTargetSyncFixture } from '../../testkit/core/dev_target_sync.mjs';
-import { buildNativeAdmissionFixtureEnv } from '../../testkit/core/native_admission_fixture.mjs';
+import { buildWorkerFixtureEnv } from '../../testkit/core/build_lock_fixture.mjs';
 import { resolveSourceRevision } from '../../build/source_revision.mjs';
 import { INSTALL_MARKER, revisionInstallDir } from '../../build/source_revision_install_disk.mjs';
 import { inspectDependencyInputs } from '../proc/dependency_refresh.mjs';
@@ -109,7 +108,6 @@ test('remote producer dispatch carries the controller authority and requested ho
     assert.match(script, /repo-source-fixture/);
     assert.match(script, /sqlite/);
     assert.match(script, /2026-11-09T00:00:00\.000Z/);
-    assert.doesNotMatch(script, /--heavyweight-admission/);
   }
 });
 
@@ -193,7 +191,7 @@ test('a remote runtime producer pins its warm installation until the finite buil
   const result = await runCaptureResult(process.execPath, ['--conditions=happier-source', '--import', sourceLoader,
     '--import', preload, worker, '--worker', JSON.stringify({
       repoDir, stackBaseDir: fixture.path('producer'), components: [{ component: 'daemon' }], sourceRevision: { descriptorPath },
-    })], { env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_SOURCE_MIRROR: '1',
+    })], { env: { ...buildWorkerFixtureEnv(), HAPPIER_STACK_SOURCE_MIRROR: '1',
     HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_STACK_STACK: 'producer', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer',
     HAPPIER_STACK_STORAGE_DIR: fixture.root } });
   assert.equal(result.exitCode, 1, result.err);
@@ -240,11 +238,6 @@ test('rolling production keeps local activation and other hosts moving through a
   gitIn('init', '--quiet');
   gitIn('add', '-A');
   gitIn('commit', '--quiet', '-m', 'rev');
-  const finitePriorityEnv = {
-    HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '1',
-    HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1',
-  };
-  const finiteArrivedAt = String(Date.now() - 60_000);
   const syncSourceDir = fixture.path('primary-checkout');
   const services = { server: false, daemon: false, expo: false };
   const targets = ['windows', 'nl3', 'mac-disabled'].map(name => ({ name, platform: 'posix', ssh: name,
@@ -263,8 +256,7 @@ test('rolling production keeps local activation and other hosts moving through a
     localComponents: [{ component: 'server', serverComponent: 'happier-server-light', dbProvider: 'sqlite' }, { component: 'daemon' }],
     remoteComponents: [{ component: 'server', serverComponent: 'happier-server-light', dbProvider: 'sqlite' }, { component: 'daemon' }],
     env: { PATH: process.env.PATH, HAPPIER_STACK_STORAGE_DIR: fixture.root,
-      HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-source-fixture', ...finitePriorityEnv,
-      HAPPIER_COMMIT_GATE_ARRIVED_AT: finiteArrivedAt },
+      HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-source-fixture' },
     logger: { log() {}, error(message) {
       if (message.includes('unavailable')) {
         failures.push(message);
@@ -349,16 +341,6 @@ test('rolling production keeps local activation and other hosts moving through a
   assert.ok(nextWeb?.args.includes('nl3'), 'the formerly queued worker skips the intermediate revision');
   assert.equal(requests.filter(request => request.args.includes('windows')).length, 3,
     'an independently settled peer receives later requests while nl3 waits');
-  for (const request of [webRequests[0], nextWeb]) {
-    const remoteCommand = request.args.at(-1);
-    for (const key of Object.keys(finitePriorityEnv)) {
-      assert.ok(!remoteCommand.includes(`${key}=`), `rolling App publication must start without inherited ${key}`);
-      assert.equal(request.env[key], undefined, `rolling worker subprocesses must start without inherited ${key}`);
-    }
-    // Remote command preparation can stamp a new arrival for this turn.
-    assert.ok(!remoteCommand.includes(finiteArrivedAt), 'rolling App publication must discard the finite request arrival');
-    assert.equal(request.env.HAPPIER_COMMIT_GATE_ARRIVED_AT, undefined);
-  }
 });
 
 test('describing a new revision leaves the launcher event loop free', { timeout: 240_000 }, async t => {
@@ -411,23 +393,6 @@ test('describing a new revision leaves the launcher event loop free', { timeout:
   await coordinator.requestReload('source-runtime');
   await uploaded.promise;
   assert.ok(longestStall < 300, `the launcher event loop stalled for ${Math.round(longestStall)} ms while describing the revision`);
-});
-
-test('source producer transport leaves finite compiler admission at the producer', async t => {
-  const root = fileURLToPath(new URL('../../../../../', import.meta.url)).replace(/\/$/, '');
-  const args = ['node', '--conditions=happier-source', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
-    './apps/stack/scripts/utils/dev_targets/source_runtime_producer.mjs', '--worker', '{}'];
-  const policy = resolveRemoteCommandPolicy(args, { cwd: root });
-  assert.equal(policy.selfPublisher, '1', 'a rolling coordinator must not reserve capacity before its finite producer');
-  assert.equal(policy.kind, 'source-test', 'the source preloaded worker consumes no emitted workspace closure');
-  if (process.platform === 'win32') return;
-  const fixture = await createTempFixture(t, { prefix: 'source-producer-policy-' });
-  const artifact = fixture.path('policy.sh');
-  await fs.writeFile(artifact, renderNativeCommandPolicy());
-  const native = spawnSync('/bin/sh', ['-c', '. "$1"; repo_root=$2; invoked_cwd=$2; shift 2; resolve_native_command_policy "$@"; printf "%s,%s" "$policy_kind" "$policy_selfPublisher"',
-    'policy', artifact, root, ...args], { encoding: 'utf8' });
-  assert.equal(native.status, 0, native.stderr);
-  assert.equal(native.stdout, 'source-test,1');
 });
 
 test('source changes start rolling production and coalesce 24 edits to the latest capture', async t => {

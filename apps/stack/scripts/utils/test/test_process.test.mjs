@@ -56,7 +56,7 @@ for (const locked of [false, true]) test(`managed test lane ${locked ? 'behind t
     console.log(fixture.root);
     try {
       const result = await runNodeTestFiles([${JSON.stringify(file)}], {
-        admission: ${locked ? '{}' : 'undefined'},
+        placement: ${locked},
         env: { ...process.env, HAPPIER_STACK_TEST_ISOLATED_ROOT: fixture.root }, stdio: 'ignore' });
       process.exitCode = result.ok ? result.code ?? 143 : 1;
     } finally { fixture.cleanup(); }

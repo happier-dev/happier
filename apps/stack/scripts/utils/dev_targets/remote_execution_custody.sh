@@ -18,65 +18,10 @@ pid_file=$2
 execution_id=$3
 initiating_execution_id=$execution_id
 shift 3
-framed_script=0
-if [ "$mode" = run ] && { [ "${HAPPIER_REMOTE_EXEC_SCRIPT_STDIN-0}" = 1 ] || [ -n "${HAPPIER_REMOTE_EXEC_SCRIPT_FILE-}" ]; }; then
-  if [ "$#" -ne 2 ] || [ "$2" != -c ]; then
-    printf '%s\n' '[preferred-execution] remote script frame requires a shell command' >&2
-    exit 255
-  fi
-  # hstack-exec sends the command's final operand (its remote script) as a
-  # frame: the byte count on one line, then the bytes. Quoted into the SSH
-  # command it would exceed the per-argument exec limit (Linux MAX_ARG_STRLEN,
-  # 128 KiB). It arrives on stdin ahead of the lifetime pipe, or for a --tty
-  # command (whose stdin is a terminal) in a file this custody consumes. Read
-  # exactly that count so the lifeline stays unread; macOS bash 3.2 lacks
-  # read -N and reads byte by byte instead.
-  # The controller sends the frame as soon as SSH starts, so its arrival is
-  # bounded by the SSH liveness window the controller passes (keepalive
-  # interval x count); a controller that never sends it fails here, named,
-  # instead of leaving this custody blocked on the open lifetime pipe.
-  remote_script_wait=${HAPPIER_REMOTE_EXEC_SCRIPT_WAIT_SECONDS-}
-  case "$remote_script_wait" in
-    ''|*[!0-9]*|0) printf '%s\n' '[preferred-execution] remote script frame has no arrival window (HAPPIER_REMOTE_EXEC_SCRIPT_WAIT_SECONDS)' >&2; exit 255 ;;
-  esac
-  remote_script_missing() {
-    if [ "$1" -gt 128 ]; then
-      printf '[preferred-execution] remote script frame did not arrive in full within %s s; the controller never sent it\n' "$remote_script_wait" >&2
-    else
-      printf '%s\n' "$2" >&2
-    fi
-    exit 255
-  }
-  if [ -n "${HAPPIER_REMOTE_EXEC_SCRIPT_FILE-}" ]; then
-    exec 6< "$HAPPIER_REMOTE_EXEC_SCRIPT_FILE" || exit 255
-    rm -f -- "$HAPPIER_REMOTE_EXEC_SCRIPT_FILE"
-  else
-    exec 6<&0
-  fi
-  IFS= read -r -t "$remote_script_wait" remote_script_bytes <&6 || remote_script_missing $? '[preferred-execution] remote script frame is malformed'
-  case "$remote_script_bytes" in
-    ''|*[!0-9]*) printf '%s\n' '[preferred-execution] remote script frame is malformed' >&2; exit 255 ;;
-  esac
-  if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }; then
-    LC_ALL=C IFS= read -r -t "$remote_script_wait" -N "$remote_script_bytes" remote_script <&6
-  else
-    LC_ALL=C IFS= read -r -t "$remote_script_wait" -d '' -n "$remote_script_bytes" remote_script <&6
-  fi || remote_script_missing $? '[preferred-execution] remote script ended before its declared length'
-  exec 6<&-
-  framed_script=1
-  unset remote_script_bytes
-fi
-unset HAPPIER_REMOTE_EXEC_SCRIPT_STDIN HAPPIER_REMOTE_EXEC_SCRIPT_FILE HAPPIER_REMOTE_EXEC_SCRIPT_WAIT_SECONDS
-
 exec_worker_payload() {
-  local own_scope=${HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE-0}
-  unset HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE
-  # All Linux worker payloads share scheduling, including unclassified commands
-  # and controlled QA browsers. Each multiplexed exact attempt owns its scope
-  # so its terminal cleanup can reach detached work without stopping siblings.
-  case "$(uname -s):$own_scope" in
-    Linux:1) exec_in_new_jobs_scope "$@" ;;
-    Linux:*) exec_in_jobs_slice "$@" ;;
+  # All Linux worker payloads share scheduling, including controlled QA browsers.
+  case "$(uname -s)" in
+    Linux) exec_in_jobs_slice "$@" ;;
     *) exec "$@" ;;
   esac
 }
@@ -84,7 +29,7 @@ exec_worker_payload() {
 group_identities() {
   local member token
   for member in $(ps -eo pid=,pgid= | awk -v group="$1" '$2 == group {print $1}'); do
-    token=$(heavyweight_process_token "$member")
+    token=$(native_process_token "$member")
     [ "$token" = - ] || printf '%s:%s ' "$member" "$token"
   done
 }
@@ -93,8 +38,8 @@ group_has_current_member() {
   local identity member token current_group
   for identity in $2; do
     member=${identity%%:*}; token=${identity#*:}
-    heavyweight_process_is_current "$member" "$token" || continue
-    current_group=$(heavyweight_process_field "$member" pgid)
+    native_process_is_current "$member" "$token" || continue
+    current_group=$(native_process_field "$member" pgid)
     [ "$current_group" = "$1" ] && return 0
   done
   return 1
@@ -126,7 +71,7 @@ if [ "$mode" = payload ]; then
   wrapper_pid=$1
   wrapper_token=$2
   shift 2
-  publish_record "$wrapper_pid" "$$" "$wrapper_token" "$(heavyweight_process_token "$$")" || exit 1
+  publish_record "$wrapper_pid" "$$" "$wrapper_token" "$(native_process_token "$$")" || exit 1
   jobs_scope_owner_pid=$wrapper_pid
   jobs_scope_owner_token=$wrapper_token
   # A routed payload (a typecheck, a test run) consumes the installed tree for
@@ -137,7 +82,7 @@ if [ "$mode" = payload ]; then
   if [ -L "$custody_checkout/node_modules/.happier-dependency-generation" ]; then
     { [ -n "${HAPPIER_REMOTE_EXEC_NODE-}" ] &&
       "$HAPPIER_REMOTE_EXEC_NODE" "$custody_checkout/apps/stack/scripts/utils/proc/retain_dependency_generation.mjs" "$custody_checkout" "$$"; } \
-      || printf '%s\n' '[preferred-execution] dependency generation retention failed; this payload may lose its installed tree to a concurrent refresh' >&2
+      || printf '%s\n' '[hstack-exec] dependency generation retention failed; this payload may lose its installed tree to a concurrent refresh' >&2
   fi
   unset HAPPIER_REMOTE_EXEC_NODE
   exec_worker_payload "$@"
@@ -147,7 +92,7 @@ finish_group_cancellation() {
   if group_has_current_member "$1" "$2"; then
     signal_member "$3" KILL pgid "$1" "$2"
   elif kill -0 -- "-$1" 2>/dev/null; then
-    printf '[preferred-execution] cancellation incomplete for remote process group %s of %s: original process identity unavailable; skipping delayed KILL\n' "$1" "$execution_id" >&2
+    printf '[hstack-exec] cancellation incomplete for remote process group %s of %s: original process identity unavailable; skipping delayed KILL\n' "$1" "$execution_id" >&2
     return 1
   fi
 }
@@ -166,7 +111,7 @@ descendant_identities() {
         }
       }
     }'); do
-    token=$(heavyweight_process_token "$member")
+    token=$(native_process_token "$member")
     if [ "$token" != - ]; then printf '%s:%s ' "$member" "$token"; fi
   done
 }
@@ -175,9 +120,9 @@ signal_current_descendants() {
   local reason=$1 signal=$2 identity member token result=0
   for identity in $3; do
     member=${identity%%:*}; token=${identity#*:}
-    if heavyweight_process_is_current "$member" "$token"; then
+    if native_process_is_current "$member" "$token"; then
       if ! signal_member "$reason" "$signal" pid "$member" "$identity" &&
-          [ "$signal" = KILL ] && heavyweight_process_is_current "$member" "$token"; then
+          [ "$signal" = KILL ] && native_process_is_current "$member" "$token"; then
         result=1
       fi
     fi
@@ -209,13 +154,11 @@ scope_has_members() {
 stop_owned_jobs_scope() {
   local unit=${2##*/}
   signal_member "$1" KILL scope "$unit" '' || true
-  # Stop waits for the unit, so its admission client's lifetime socket closes
-  # through the existing broker release protocol.
   if systemctl --user stop "$unit" >/dev/null 2>&1; then return 0; fi
   case "$(systemctl --user show "$unit" --property=ActiveState --value 2>/dev/null)" in
     inactive|failed) return 0 ;;
   esac
-  (printf '[preferred-execution] cleanup incomplete for remote job scope %s of %s (reason=%s)\n' "$unit" "$execution_id" "$1" >&2) || true
+  (printf '[hstack-exec] cleanup incomplete for remote job scope %s of %s (reason=%s)\n' "$unit" "$execution_id" "$1" >&2) || true
   return 1
 }
 
@@ -223,7 +166,7 @@ cancel_owned_group() {
   local reason=$1 group=$2 group_token=$3 scope=$4 members identities result=0
   members=$(group_identities "$group")
   identities=$(descendant_identities "$group" "$group")
-  if [ -n "$group_token" ] && ! heavyweight_process_is_current "$group" "$group_token"; then return 1; fi
+  if [ -n "$group_token" ] && ! native_process_is_current "$group" "$group_token"; then return 1; fi
   if [ -n "$scope" ]; then signal_member "$reason" TERM scope "${scope##*/}" '' || true; fi
   signal_current_descendants "$reason" TERM "$identities"
   signal_member "$reason" TERM pgid "$group" "$members"
@@ -242,12 +185,12 @@ cancel_record() {
   recorded_token=$(sed -n '3p' "$pid_file")
   group=$(sed -n '2p' "$pid_file")
   group_token=$(sed -n '4p' "$pid_file")
-  if heavyweight_process_is_provably_retired "$pid" "${recorded_token:--}"; then
+  if native_process_is_provably_retired "$pid" "${recorded_token:--}"; then
     # The birth token still identifies a live process group or an owned Linux
     # scope when its original wrapper has been retired.
     scope=$(owned_jobs_scope "$pid" "${recorded_token:--}") || scope=
-    if [ "$group_token" != - ] && heavyweight_process_is_current "$group" "$group_token" &&
-        [ "$(heavyweight_process_field "$group" pgid)" = "$group" ]; then
+    if [ "$group_token" != - ] && native_process_is_current "$group" "$group_token" &&
+        [ "$(native_process_field "$group" pgid)" = "$group" ]; then
       cancel_owned_group "$reason" "$group" "$group_token" "$scope" || return $?
     elif [ -n "$scope" ]; then
       stop_owned_jobs_scope "$reason" "$scope" || return $?
@@ -258,22 +201,22 @@ cancel_record() {
   command=$(ps -p "$pid" -o command= 2>/dev/null || true)
   case "$command" in *"$execution_id"*) ;; *) rm -f -- "$pid_file"; return 0 ;; esac
   recorded_token=$(sed -n '3p' "$pid_file")
-  if [ -n "$recorded_token" ] && [ "$recorded_token" != - ] && ! heavyweight_process_is_current "$pid" "$recorded_token"; then
+  if [ -n "$recorded_token" ] && [ "$recorded_token" != - ] && ! native_process_is_current "$pid" "$recorded_token"; then
     rm -f -- "$pid_file"
     return 0
   fi
-  root_token=$(heavyweight_process_token "$pid")
+  root_token=$(native_process_token "$pid")
   scope=$(owned_jobs_scope "$pid" "$root_token") || scope=
   case "$group" in
     ''|*[!0-9]*) ;;
     *)
-      group_parent=$(heavyweight_process_field "$group" ppid)
-      group_id=$(heavyweight_process_field "$group" pgid)
+      group_parent=$(native_process_field "$group" ppid)
+      group_id=$(native_process_field "$group" pgid)
       if [ "$group_parent" = "$pid" ] && [ "$group_id" = "$group" ] &&
-          { [ -z "$group_token" ] || heavyweight_process_is_current "$group" "$group_token"; }; then
-        if ! heavyweight_process_is_current "$pid" "$root_token"; then return 1; fi
+          { [ -z "$group_token" ] || native_process_is_current "$group" "$group_token"; }; then
+        if ! native_process_is_current "$pid" "$root_token"; then return 1; fi
         cancel_owned_group "$reason" "$group" "$group_token" "$scope" || result=$?
-        if heavyweight_process_is_current "$pid" "$root_token"; then
+        if native_process_is_current "$pid" "$root_token"; then
           signal_member "$reason" TERM pid "$pid" "$pid:$root_token" || true
         fi
         return "$result"
@@ -283,13 +226,13 @@ cancel_record() {
   # An interactive wrapper can defer TERM in fg. When there is no dedicated
   # PGID, snapshot the same command's descendants and signal them directly.
   identities=$(descendant_identities "$pid" '')
-  if ! heavyweight_process_is_current "$pid" "$root_token"; then return 1; fi
+  if ! native_process_is_current "$pid" "$root_token"; then return 1; fi
   if [ -n "$scope" ]; then signal_member "$reason" TERM scope "${scope##*/}" '' || true; fi
   signal_current_descendants "$reason" TERM "$identities"
   sleep 2
   signal_current_descendants "$reason" KILL "$identities" || result=$?
   if [ -n "$scope" ]; then stop_owned_jobs_scope "$reason" "$scope" || result=$?; fi
-  if heavyweight_process_is_current "$pid" "$root_token"; then
+  if native_process_is_current "$pid" "$root_token"; then
     signal_member "$reason" TERM pid "$pid" "$pid:$root_token" || true
   fi
   [ "$result" -ne 0 ] || rm -f -- "$pid_file"
@@ -328,7 +271,7 @@ reap_test_temp_roots() {
     case "$owner_pid:$owner_token:$owner_group" in *[!0-9:]*|:*|*::*|*:) continue ;; esac
     [ "$owner_pid" -gt 1 ] && [ "$owner_group" -gt 1 ] || continue
     [ "$owner_boot" = "$boot_id" ] || continue
-    heavyweight_process_is_current "$owner_pid" "$owner_token" && continue
+    native_process_is_current "$owner_pid" "$owner_token" && continue
     candidates+=("$directory"); candidate_pids+=("$owner_pid"); candidate_tokens+=("$owner_token"); candidate_groups+=("$owner_group")
   done
   [ "${#candidates[@]}" -gt 0 ] || return 0
@@ -356,8 +299,8 @@ reap_test_temp_roots() {
   for index in "${undecided[@]}"; do
     directory=${candidates[$index]}
     printf '%s\n' "$test_temp_root_users" | grep -Fx -- "$directory" >/dev/null && continue
-    heavyweight_process_is_current "${candidate_pids[$index]}" "${candidate_tokens[$index]}" && continue
-    printf '[preferred-execution] removing abandoned test temporary root %s\n' "$directory" >&2
+    native_process_is_current "${candidate_pids[$index]}" "${candidate_tokens[$index]}" && continue
+    printf '[hstack-exec] removing abandoned test temporary root %s\n' "$directory" >&2
     rm -rf -- "$directory" 2>/dev/null || node "${BASH_SOURCE[0]%/*}/historical_temp_roots.mjs" --remove-owned-temp-root "$directory"
   done
 }
@@ -397,8 +340,6 @@ command_temp=
 command_temp_parent=
 command_temp_token=
 command_temp_group=
-reserved_temp=
-unset HAPPIER_REMOTE_EXEC_RESERVED_TEMP
 if [ -d /proc/self ]; then
   command_temp_parent=/var/tmp
 elif [ -z "${TMPDIR-}" ]; then
@@ -420,13 +361,13 @@ for pid_file in "${requested_pid_file%/*}"/native-*.pid; do
   case "$pid" in ''|*[!0-9]*) continue ;; esac
   if [ -d /proc/self ]; then
     # No per-record subshell on the native startup sweep.
-    heavyweight_read_process_token "$pid"
-    parent=${heavyweight_process_parent-}
+    native_read_process_token "$pid"
+    parent=${native_process_parent-}
   else
-    parent=$(heavyweight_process_field "$pid" ppid)
+    parent=$(native_process_field "$pid" ppid)
   fi
   if [ "$parent" = 1 ]; then
-    printf '[preferred-execution] reaping orphaned remote execution %s\n' "$execution_id" >&2
+    printf '[hstack-exec] reaping orphaned remote execution %s\n' "$execution_id" >&2
     cancel_record reaper_orphan
   elif [ -z "$parent" ]; then
     # Wrapper loss does not prove its recorded worker group has finished.
@@ -438,7 +379,7 @@ execution_id=$requested_execution_id
 HAPPIER_REMOTE_EXECUTION_ID=$execution_id
 export HAPPIER_REMOTE_EXECUTION_ID
 mkdir -p -- "${pid_file%/*}"
-wrapper_token=$(heavyweight_process_token "$$")
+wrapper_token=$(native_process_token "$$")
 if ! claim_record "$$" '' "$wrapper_token" ''; then
   IFS= read -r existing < "$pid_file" || exit 1
   if [ "$existing" = cancelled ]; then
@@ -452,17 +393,14 @@ lifetime_pid=
 lifetime_token=
 termination_reason=completed
 control_pipe=
-payload_script=
-completed_scope=
 cleanup() {
-  [ -z "$payload_script" ] || rm -f -- "$payload_script"
   [ -z "$control_pipe" ] || { exec 4>&-; rm -f -- "$control_pipe"; }
-  if [ -n "$lifetime_pid" ] && heavyweight_process_is_current "$lifetime_pid" "$lifetime_token"; then
+  if [ -n "$lifetime_pid" ] && native_process_is_current "$lifetime_pid" "$lifetime_token"; then
     if [ "$termination_reason" = completed ]; then
       # Reap the helper we started and already verified. Record actual
       # cancellation and descendant cleanup through signal_member below.
       kill -TERM "$lifetime_pid" 2>/dev/null ||
-        (printf '[preferred-execution] could not stop completed lifeline %s\n' "$lifetime_pid" >&2) || true
+        (printf '[hstack-exec] could not stop completed lifeline %s\n' "$lifetime_pid" >&2) || true
     else
       signal_member "$termination_reason" TERM pid "$lifetime_pid" "$lifetime_pid:$lifetime_token"
     fi
@@ -479,7 +417,7 @@ cleanup() {
     printf '%s\n' "$snapshot" | awk -v group="$command_temp_group" '$2 == group && $3 !~ /^Z/ {found=1} END {exit !found}' && return
     [ -d "$command_temp" ] && [ ! -L "$command_temp" ] && [ -O "$command_temp" ] || return
     TMPDIR= HAPPIER_TEST_TEMP_ROOTS= HAPPIER_REMOTE_EXEC_COMMAND_TEMP= \
-      node "${BASH_SOURCE[0]%/*}/registered_scratch.mjs" --retire-command-temp-root "$command_temp" ${completed_scope:+"$completed_scope"} <<< "$snapshot"
+      node "${BASH_SOURCE[0]%/*}/registered_scratch.mjs" --retire-command-temp-root "$command_temp" <<< "$snapshot"
   fi
 }
 terminate_command() {
@@ -491,13 +429,13 @@ terminate_command() {
       { IFS= read -r recorded_wrapper && IFS= read -r recorded_child &&
         IFS= read -r recorded_wrapper_token && IFS= read -r recorded_child_token; } 2>/dev/null < "$pid_file" &&
       [ "$recorded_wrapper:$recorded_wrapper_token:$recorded_child" = "$$:$wrapper_token:$remote_child_pid" ] &&
-      heavyweight_process_is_current "$remote_child_pid" "$recorded_child_token"; then
+      native_process_is_current "$remote_child_pid" "$recorded_child_token"; then
     # Snapshot before any TERM can reparent a detached shard. This also covers
     # workers that have no per-execution scope, including inherited Linux scopes.
     detached=$(descendant_identities "$remote_child_pid" "$remote_child_pid")
-    heavyweight_process_is_current "$remote_child_pid" "$recorded_child_token" || detached=
+    native_process_is_current "$remote_child_pid" "$recorded_child_token" || detached=
   fi
-  if [ "$reason" = lifeline_eof ] && heavyweight_process_is_current "$$" "$wrapper_token"; then
+  if [ "$reason" = lifeline_eof ] && native_process_is_current "$$" "$wrapper_token"; then
     signal_member "$reason" TERM pid "$$" "$$:$wrapper_token"
   fi
   if [ "${HAPPIER_STACK_PROCESS_KIND-}" = browser ] && [ "$control_stdin" = 1 ]; then
@@ -507,7 +445,7 @@ terminate_command() {
     # The original parent reaps it; the lifeline reader is not its wait owner.
     # A reaped child must not authorize a recycled PID. The existing parent
     # edge identifies this still-owned worker without another custody record.
-    if [ "$(heavyweight_process_field "$remote_child_pid" ppid)" = "$$" ]; then
+    if [ "$(native_process_field "$remote_child_pid" ppid)" = "$$" ]; then
       printf 'close\n' > "$control_pipe" || return 1
     fi
     # In the reader subshell this is not our child and wait returns immediately;
@@ -515,11 +453,11 @@ terminate_command() {
     wait "$remote_child_pid" 2>/dev/null || true
     return 0
   fi
-  # The scope, unlike a process group, retains admitted/detached workers.
+  # The scope, unlike a process group, retains detached workers.
   # Name only the scope this wrapper could have created; inherited scopes
   # belong to their containing executor and are never cancelled here.
   if owned_scope=$(owned_jobs_scope "$$" "$wrapper_token") && scope_has_members "$owned_scope"; then
-    (printf '[preferred-execution] stopping owned job scope %s (reason=%s)\n' "${owned_scope##*/}" "$reason" >&2) || true
+    (printf '[hstack-exec] stopping owned job scope %s (reason=%s)\n' "${owned_scope##*/}" "$reason" >&2) || true
     signal_member "$reason" TERM scope "${owned_scope##*/}" '' || true
   else
     owned_scope=
@@ -547,8 +485,7 @@ terminate_command() {
   finish_group_cancellation "$remote_child_pid" "$members" "$reason"
   if [ -n "$owned_scope" ]; then
     # Reuse custody's existing TERM grace above, including when the group
-    # leader departed before its detached workers. Admission releases its
-    # existing slot through socket close; there is no separate release path.
+    # leader departed before its detached workers.
     stop_owned_jobs_scope "$reason" "$owned_scope"
   fi
 }
@@ -564,27 +501,11 @@ if [ -n "$command_temp_parent" ]; then
   # socket suffix leaves 62 bytes of the 107-byte Linux limit for TMPDIR.
   # /var/tmp/hstack-XXXXXX is 22 bytes, independent of the target name.
   command_temp=$(mktemp -d "$command_temp_parent/hstack-XXXXXX") || exit 1
-  command_temp_token=$(heavyweight_process_token "$$")
+  command_temp_token=$(native_process_token "$$")
   export HAPPIER_REMOTE_EXEC_COMMAND_TEMP="$command_temp"
   if [ -z "${TMPDIR-}" ]; then
     export TMPDIR="$command_temp"
-    # Preserve eager disk accounting with older native clients. Only an
-    # opted-in exact launch can defer its marker until the first control line.
-    if [ "${HAPPIER_REMOTE_EXEC_EXACT_LAUNCH-}:$lifetime_stdin:$control_stdin:$framed_script" = 1:1:1:0 ]; then
-      reserved_temp=$command_temp
-      export HAPPIER_REMOTE_EXEC_RESERVED_TEMP="$command_temp"
-    fi
   fi
-fi
-unset HAPPIER_REMOTE_EXEC_EXACT_LAUNCH
-if [ "$framed_script" = 1 ]; then
-  # A framed body can exceed the exec argument limit again at the custody
-  # payload or jobs-slice boundary. Execute the exact bytes from a private file
-  # while leaving stdin available for the existing control or terminal stream.
-  payload_script=$(mktemp "${command_temp:-${pid_file%/*}}/payload.XXXXXX") || exit 1
-  printf '%s' "$remote_script" > "$payload_script" || exit 1
-  unset remote_script
-  set -- "$1" "$payload_script"
 fi
 # The dispatcher has already projected the worker's login PATH. Select Node
 # from that same environment before handing off to the non-login payload.
@@ -614,10 +535,10 @@ register_command_temp() {
     (umask 077; set -C; printf '%s\n' "$owner_record" > "$command_temp/.happier-test-temp-owner"); then
     return 0
   fi
-  printf '[preferred-execution] command temporary root registration failed: %s\n' "$command_temp" >&2
+  printf '[hstack-exec] command temporary root registration failed: %s\n' "$command_temp" >&2
   return 1
 }
-if [ -n "$command_temp" ] && [ -z "$reserved_temp" ]; then register_command_temp; fi
+if [ -n "$command_temp" ]; then register_command_temp; fi
 if [ "$lifetime_stdin" = 1 ]; then
   (
     [ -z "$control_pipe" ] || exec 4>&-
@@ -625,12 +546,6 @@ if [ "$lifetime_stdin" = 1 ]; then
     # external registry, or process-name scan supplies execution authority.
     while IFS= read -r line; do
       if [ "$control_stdin" = 1 ]; then
-        if [ -n "$reserved_temp" ]; then
-          # The exact reader rejects a non-string launch as an error. EOF
-          # instead means cancellation and would hide the setup failure.
-          register_command_temp || line=null
-          reserved_temp=
-        fi
         printf '%s\n' "$line" > "$control_pipe"
       fi
     done
@@ -641,27 +556,19 @@ if [ "$lifetime_stdin" = 1 ]; then
     rm -f -- "$pid_file"
   ) <&3 &
   lifetime_pid=$!
-  lifetime_token=$(heavyweight_process_token "$lifetime_pid")
+  lifetime_token=$(native_process_token "$lifetime_pid")
   exec 3<&-
 fi
 if [ -t 0 ]; then fg %1; else wait "$remote_child_pid"; fi
 command_status=$?
-# A scope OOM can terminate the admission client before it reports its own
-# payload's limit. Only the owning systemd unit can distinguish that from TERM.
+# Only the owning systemd unit can distinguish a scope OOM from a signal exit.
 if [ "$command_status" = 143 ] || [ "$command_status" = 137 ] || [ "$command_status" = 130 ]; then
   unit=$(jobs_scope_unit "$$" "$wrapper_token")
   if [ "$(systemctl --user show "$unit" --property=Result --value 2>/dev/null)" = oom-kill ]; then
-    printf '[preferred-execution] HSTACK_SCOPE_OOM: %s\n' "$unit" >&2
+    printf '[hstack-exec] HSTACK_SCOPE_OOM: %s\n' "$unit" >&2
   fi
 fi
-if terminate_command && [ "${HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE-0}" = 1 ] &&
-    [ -f "${command_temp}/focused-source.scope" ]; then
-  unit=$(jobs_scope_unit "$$" "$wrapper_token")
-  # Only the actual owned scope's terminal state authorizes a source return.
-  case "$(systemctl --user show "$unit" --property=ActiveState --value 2>/dev/null)" in
-    inactive|failed) completed_scope=$unit ;;
-  esac
-fi
+terminate_command || true
 remote_child_pid=
 exit "$command_status"
 }

@@ -26,9 +26,6 @@ async function main() {
   try {
     const res = await runStackTestFiles(testFiles, {
       cwd: packageRoot,
-      // Preparation publishes through its finite owner before this separate
-      // test envelope. Managed-child custody still owns cancellation/cleanup.
-      admission: { repoDir: monorepoRoot || packageRoot },
       env: sanitizeStackTestRunnerEnv(process.env, {
         isolatedStackRoot: temporary.root,
         repoDir: monorepoRoot || packageRoot,

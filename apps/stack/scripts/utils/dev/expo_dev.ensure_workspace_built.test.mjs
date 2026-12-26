@@ -13,7 +13,7 @@ import { inspectDependencyRefresh, withDependencyRefresh } from '../proc/depende
 import { beginPendingSourceStart } from '../../runtime/shared/pending_source_start.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
-import { installWorkspaceAdmissionProcessFixture } from '../../testkit/core/native_admission_fixture.mjs';
+import { installWorkspaceBuildProcessFixture } from '../../testkit/core/build_lock_fixture.mjs';
 
 async function createExpoWorkspaceFixture({ workspaceBuildFails = false } = {}) {
   const tmp = await mkdtemp(join(tmpdir(), 'hstack-expo-preflight-'));
@@ -139,7 +139,7 @@ async function startFixtureExpo({ tmp, uiDir, spawnOptions = undefined, waitForE
 test('ensureDevExpoServer rejects a fresh workspace build failure before starting Expo', async t => {
   const fixture = await createExpoWorkspaceFixture({ workspaceBuildFails: true });
   try {
-    const { env } = await installWorkspaceAdmissionProcessFixture(t, fixture.tmp, { env: createExpoBaseEnv(fixture.tmp) });
+    const { env } = await installWorkspaceBuildProcessFixture(t, fixture.tmp, { env: createExpoBaseEnv(fixture.tmp) });
     await assert.rejects(startFixtureExpo({ ...fixture, baseEnv: env }), /fixture workspace build failed/);
     await assert.rejects(readFile(fixture.expoStartedMarker), { code: 'ENOENT' });
   } finally {
@@ -152,7 +152,7 @@ for (const ownStart of [false, true]) test(`Expo dependency refresh proceeds dur
   let pending;
   let startup;
   try {
-    const { env: admittedEnv } = await installWorkspaceAdmissionProcessFixture(t, fixture.tmp, { env: createExpoBaseEnv(fixture.tmp) });
+    const { env: admittedEnv } = await installWorkspaceBuildProcessFixture(t, fixture.tmp, { env: createExpoBaseEnv(fixture.tmp) });
     const installMarker = join(fixture.tmp, 'dependency-install-ran');
     // Replace only the external package-manager executable. The real Expo
     // startup, PM adapter, refresh admission, pending lifecycle and spawn run.
@@ -641,6 +641,7 @@ test('Expo is serving before plugin retirement runs and cleanup settles after re
     await stat(stage);
     await writeFile(releasePath, 'serve');
     await result.proc.completion;
+    await result.close();
     await assert.rejects(stat(stage), { code: 'ENOENT' },
       'once Metro serves, canonical maintenance reclaims the unpublished stage');
   } finally {

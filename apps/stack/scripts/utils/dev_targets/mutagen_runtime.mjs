@@ -26,22 +26,6 @@ export function classifyCleanMutagenReadiness(facts) {
   )).state;
 }
 
-export function renderNativeSyncReadinessPolicy() {
-  return [
-    '# Generated from mutagen_runtime.mjs; do not edit.',
-    '# Regenerate: node apps/stack/scripts/utils/dev_targets/native_execution_projection.mjs --write-sync-policy',
-    'classify_clean_mutagen_readiness() {',
-    ...SYNC_READINESS_RULES.flatMap(({ when, state }) => {
-      const conditions = Object.entries(when).map(([fact, value]) => `[ "$sync_fact_${fact}" = ${value ? '1' : '0'} ]`);
-      return conditions.length
-        ? [`  if ${conditions.join(' && ')}; then`, `    sync_readiness=${state}`, '    return', '  fi']
-        : [`  sync_readiness=${state}`];
-    }),
-    '}',
-    '',
-  ].join('\n');
-}
-
 const MUTAGEN_SYNCHRONIZING_STATUSES = new Set([
   'scanning',
   'waiting-for-rescan',

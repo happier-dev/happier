@@ -553,7 +553,7 @@ export async function ensureWorkspacePackagesBuiltForComponents(componentDirs, {
       quiet, deferBundledWorkspaceSync };
     try {
       const result = await runWorkspaceBuildAdmission({ command: process.execPath,
-        args: [fileURLToPath(new URL('../../apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs', import.meta.url)),
+        args: [fileURLToPath(import.meta.url),
           '--typecheck-batch-worker', JSON.stringify(request)],
         cwd: demand.monorepoRoot, env, signal,
       });
@@ -578,7 +578,7 @@ export async function ensureWorkspacePackagesBuiltForComponents(componentDirs, {
 
 /** Existing queued worker requests default to strict publication and bundled
  * synchronization. Only the public compiler explicitly requests source-dev. */
-export async function runWorkspaceBuildBatchWorker(request) {
+async function runWorkspaceBuildBatchWorker(request) {
   try {
     if (Object.hasOwn(request, 'reader')) {
       throw Object.assign(new Error('Typecheck publication workers cannot run readers; rerun the batch from current source'),
@@ -1597,7 +1597,7 @@ async function ensureWorkspacePackageBuiltUnderLock(options) {
 // cache copies do not request new capacity. Inspect the actual write roots
 // without ever joining a queue while holding publication leases.
 async function assertWorkspacePackageWriteBudget(env, packageDir, additionalWriteRoots) {
-  const minimumFreeBytes = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
+  const minimumFreeBytes = Number(env.HAPPIER_WORKER_DISK_FLOOR_BYTES ?? 0);
   if (minimumFreeBytes === 0) return;
   const { createWorkerFilesystemSweep, inspectWorkerDiskBudget } =
     await import('../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs');
@@ -2438,8 +2438,7 @@ async function runWorkspacePackageBatchWorker(rawRequest) {
       throw Object.assign(new Error('Workspace package batch resources changed while queued; retry after releasing admission'),
         { code: 'HSTACK_WORKSPACE_BUILD_RESOURCES_CHANGED' });
     }
-    // Keep compiler subprocesses and per-package publication leases, without
-    // launching an inherited admission client and publisher for every package.
+    // Run each compiler in the batch's existing run, under its publication lock.
     const { prepareEnv, runPackageBuild, runPackageScript } = (await import(request.boundaryModule))[request.boundaryExport];
     const workspaceBuildBoundary = { prepareEnv, runPackageBuild, runPackageScript };
     const result = await ensureWorkspacePackagesBuiltByName(request.monorepoRoot, request.packageNames, {
@@ -2496,6 +2495,14 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url
   && process.argv[2] === '--workspace-package-batch-worker') {
   runWorkspacePackageBatchWorker(process.argv[3]).catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url
+  && process.argv[2] === '--typecheck-batch-worker') {
+  runWorkspaceBuildBatchWorker(JSON.parse(process.argv[3])).catch(error => {
     console.error(error.message);
     process.exitCode = 1;
   });

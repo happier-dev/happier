@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
-import { fileURLToPath, URL as NodeURL } from 'node:url';
 import { createTestTempDirectory } from './process/temporaryDirectories.mjs';
 
 // Capture the worker's installed tools before isolating HOME. Only native
@@ -122,16 +121,9 @@ function isolateTestExecutables(root) {
 }
 
 export function installTestHomeEnvironment({ isolateExecutables = false } = {}) {
-  // The routed checkout and its lender are one dependency view. Keep the
-  // binding only in the checkout that installed this setup module.
-  const checkout = process.env.HAPPIER_STACK_REPO_DIR;
-  const borrowed = process.env.HAPPIER_ROUTED_VALIDATION_BORROWED === '1'
-    && process.env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR && checkout && isAbsolute(checkout)
-    && resolve(checkout) === resolve(fileURLToPath(new NodeURL('../../', import.meta.url)));
   // Test workers cannot borrow a daemon's selected server/Stack identity.
   // Cases that exercise these inputs set them explicitly after setup.
   for (const key of Object.keys(process.env)) {
-    if (borrowed && key === 'HAPPIER_STACK_REPO_DIR') continue;
     if (key === 'HAPPIER_ACTIVE_SERVER_ID' || key === 'HAPPIER_SERVER_ID'
       || key === 'HAPPIER_LOCAL_SERVER_URL' || key === 'HAPPIER_PUBLIC_SERVER_URL'
       || key === 'HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID' || key.startsWith('HAPPIER_STACK_')) {

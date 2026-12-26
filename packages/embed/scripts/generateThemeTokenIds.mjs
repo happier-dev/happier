@@ -8,7 +8,7 @@ const target = new URL('../src/themeTokenIds.ts', import.meta.url);
 
 /**
  * The published copy of the token ids. Embed's published types stay free of Protocol's theme definitions (and the
- * schema types they reach), so the ids are copied here and the commit gate keeps the copy current.
+ * schema types they reach), so the generator copies the ids into Embed.
  */
 export function renderThemeTokenIds(source) {
   const parsed = ts.createSourceFile('themeProfileTokens.ts', source, ts.ScriptTarget.Latest, true);

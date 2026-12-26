@@ -31,11 +31,11 @@ test('incomplete package results show a bounded redacted stderr reason', async t
     process.stderr.write('HSTACK_TRACE: discarded-start\\n' + 'HSTACK_TRACE: padding\\n'.repeat(1000));
     process.stderr.write('[typecheck-failure] compiler: exit=2 signal=none reason=no-complete-diagnostics\\n');
     process.stdout.write('\\u001b[31m\\u2009ERR_PNPM_NO_SCRIPT\\u2009 Missing script: typecheck\\u001b[0m\\n');
-    process.stderr.write('HSTACK_ADMISSION_REFUSED: worker unavailable\\n');
+    process.stderr.write('HSTACK_EXEC_REFUSED: worker unavailable\\n');
     process.stderr.write('ssh: Connection reset by peer\\n');
     process.stderr.write('ssh_dispatch_run_fatal: Connection reset by peer\\n');
     process.stderr.write('Shared connection to worker closed.\\n');
-    process.stderr.write('[preferred-execution] Bearer ' + process.env.TOUCHED_FAILURE_SECRET + '\\n');
+    process.stderr.write('[hstack-exec] Bearer ' + process.env.TOUCHED_FAILURE_SECRET + '\\n');
     process.stderr.write('HSTACK_REFUSED: pushToken=' + ${JSON.stringify(unboundSecret)} + '\\n');
     process.stderr.write('HSTACK_REFUSED: apiKey=' + ${JSON.stringify(unboundSecret)} + '\\n');
     process.stderr.write('HSTACK_REFUSED: pairingSecret=' + ${JSON.stringify(unboundSecret)} + '\\n');
@@ -62,7 +62,7 @@ test('incomplete package results show a bounded redacted stderr reason', async t
   assert.equal(status, 2, redactFailureDiagnostic(stderr, { TOUCHED_FAILURE_SECRET: secret }));
   assert.ok(stderr.includes('reason=no-complete-diagnostics'), 'compiler failure reason is visible');
   assert.ok(stderr.includes('ERR_PNPM_NO_SCRIPT'), 'package manager stdout failure is visible');
-  assert.ok(stderr.includes('HSTACK_ADMISSION_REFUSED: worker unavailable'), 'admission reason is visible');
+  assert.ok(stderr.includes('HSTACK_EXEC_REFUSED: worker unavailable'), 'the reason is visible');
   assert.ok(stderr.includes('Connection reset by peer'), 'SSH transport reason is visible');
   assert.ok(stderr.includes('ssh_dispatch_run_fatal:'), 'fatal SSH transport reasons are visible');
   assert.ok(stderr.includes('Shared connection to worker closed.'), 'multiplexed SSH closure is visible');

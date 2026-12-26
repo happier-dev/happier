@@ -1,5 +1,4 @@
-# Generated from mutagen_runtime.mjs; do not edit.
-# Regenerate: node apps/stack/scripts/utils/dev_targets/native_execution_projection.mjs --write-sync-policy
+# The same rules as SYNC_READINESS_RULES in mutagen_runtime.mjs; mutagen_runtime.test.mjs compares the two.
 classify_clean_mutagen_readiness() {
   if [ "$sync_fact_scanProblems" = 1 ]; then
     sync_readiness=rescan

@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { withPatchedProcessEnv } from '../../apps/stack/scripts/testkit/core/env_scope.mjs';
 import { createTempFixtureSync } from '../../apps/stack/scripts/testkit/core/temp_fixture.mjs';
-import { prepareRemoteValidationWorkspace } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs';
 import { ensureWorkspacePackagesBuiltForComponent } from './ensureWorkspacePackagesBuilt.mjs';
 
 test('component preparation settles concurrent roots sharing a workspace dependency cycle', async (t) => {
@@ -29,9 +28,7 @@ test('component preparation settles concurrent roots sharing a workspace depende
         writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@happier-dev/${name}`,
           [peerCycle ? 'peerDependencies' : 'dependencies']: { [`@happier-dev/${dependency}`]: 'workspace:*' } }));
       }
-      const result = peerCycle
-        ? await prepareRemoteValidationWorkspace({ repoDir: root, componentRelativeDir: 'apps/cli' })
-        : await ensureWorkspacePackagesBuiltForComponent(join(root, 'apps', 'cli'));
+      const result = await ensureWorkspacePackagesBuiltForComponent(join(root, 'apps', 'cli'));
       assert.equal(result.ok, true);
       assert.deepEqual(result.built, []);
     });

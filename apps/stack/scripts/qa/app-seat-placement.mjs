@@ -5,7 +5,6 @@ import { dirname } from 'node:path';
 import { promisify } from 'node:util';
 import { commandExecutionUsesTarget, loadDevTargetExecutionConfig, resolveDevTargetExecutionPolicy } from '../utils/dev_targets/config.mjs';
 import { resolveDevTargetSshConfigFile } from '../utils/dev_targets/mutagen_runtime.mjs';
-import { hostMemoryEmergencyKiB } from '../utils/proc/admission_memory.mjs';
 import { resolveRepoStackIdentity } from '../utils/stack/repo_stack_identity.mjs';
 
 const exec = promisify(execFile);
@@ -52,7 +51,7 @@ function fields(target) {
 }
 
 function admissionTarget(target) {
-  return [target.executorRepoDir ?? target.repoDir, String(target.hostDiskFloorBytes ?? '-')];
+  return [target.repoDir, String(target.hostDiskFloorBytes ?? '-')];
 }
 
 function diskCheck(target) {
@@ -86,7 +85,8 @@ async function probe(target, requiredKiB) {
       || !host || !Number.isFinite(load) || load < 0 || !/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(dns ?? '')) {
       throw new Error('ineligible host or invalid memory/load/DNS observation');
     }
-    const emergencyKiB = hostMemoryEmergencyKiB(totalKiB);
+    // Keep 10 GB or 15 % of the memory free, whichever is less.
+    const emergencyKiB = Math.min(10_000_000_000 / 1024, Math.ceil((totalKiB || Infinity) * 0.15));
     const headroomKiB = availableKiB - emergencyKiB;
     if (headroomKiB < requiredKiB) {
       throw new Error(`insufficient QA seat headroom (${availableKiB} KiB available, ${requiredKiB} KiB seat peak, ${emergencyKiB} KiB emergency reserve)`);
@@ -99,7 +99,7 @@ async function probe(target, requiredKiB) {
 }
 
 if (operation === 'configured' || operation === 'registered') {
-  for (const target of targets) console.log([...fields(target), target.executorRepoDir ?? target.repoDir].join('\t'));
+  for (const target of targets) console.log([...fields(target), target.repoDir].join('\t'));
 } else {
   const requiredKiB = Math.ceil(observedSeatPeakBytes[mode] / 1024);
   const [selected] = (await Promise.all(targets.map(target => probe(target, requiredKiB)))).filter(Boolean)

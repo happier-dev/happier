@@ -3,78 +3,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmod, cp, mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
-import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join } from 'node:path';
 
 import { ensureWorkspacePackagesBuiltForComponent } from './pm.mjs';
 import {
   ensureWorkspacePackagesBuiltForComponent as ensureWorkspacePackagesBuiltForComponentCanonical,
 } from '../../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
 import { buildBundledWorkspaceDependenciesForCli } from '../../../../cli/scripts/buildSharedDeps.mjs';
-import { installWorkspaceAdmissionProcessFixture } from '../../testkit/core/native_admission_fixture.mjs';
-import { runWorkspaceBuildAdmission } from './workspace_build_admission.mjs';
-import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
-
-test('native workspace fixture routes serialized foreground custody to its isolated admission owner',
-  { skip: process.platform !== 'linux' }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'hs-native-custody-routing-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const childProcess = createRequire(import.meta.url)('node:child_process');
-  const originalFork = childProcess.fork;
-  const procPath = fileURLToPath(new URL('./proc.mjs', import.meta.url));
-  const canonicalLauncher = fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url));
-  let fixtureLauncher;
-  // This is the real OS launch boundary. Refuse a wrong-host request before
-  // it can enter the containing suite's admission domain.
-  childProcess.fork = (modulePath, args, options) => {
-    if (modulePath === procPath && args[0] === '--happier-foreground-custody') {
-      const invocation = JSON.parse(args[1]);
-      if (invocation.args.includes(canonicalLauncher) || invocation.args.includes(fixtureLauncher)) {
-        assert.ok(invocation.args.includes(fixtureLauncher), 'foreground custody escaped the fixture admission owner');
-      }
-    }
-    return originalFork(modulePath, args, options);
-  };
-  syncBuiltinESMExports();
-  const guardPath = join(root, 'guard-native-domain.mjs');
-  await writeFile(guardPath, `
-    import {createRequire,syncBuiltinESMExports} from 'node:module';
-    const cp=createRequire(import.meta.url)('node:child_process'), fork=cp.fork;
-    cp.fork=(modulePath,args,options)=>{
-      if(modulePath===${JSON.stringify(procPath)} && args[0]==='--happier-foreground-custody') {
-        const invocation=JSON.parse(args[1]);
-        if(invocation.args.includes(${JSON.stringify(canonicalLauncher)}))
-          throw new Error('child foreground custody escaped fixture admission');
-      }
-      return fork(modulePath,args,options);
-    };
-    syncBuiltinESMExports();
-    globalThis.fixtureGuardLoaded = true;
-  `);
-  withPatchedProcessEnv(t, { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(guardPath).href}`.trim() });
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
-  fixtureLauncher = native.launcher;
-  t.after(() => { childProcess.fork = originalFork; syncBuiltinESMExports(); });
-  const result = await runWorkspaceBuildAdmission({ command: process.execPath,
-    args: ['-e', 'process.stdout.write(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT)'],
-    env: native.env, stdio: ['ignore', 'pipe', 'pipe'] });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, native.admissionRoot);
-  const nested = await runWorkspaceBuildAdmission({ command: process.execPath,
-    args: ['--input-type=module', '-e', `
-      import {runWorkspaceBuildAdmission} from ${JSON.stringify(new URL('./workspace_build_admission.mjs', import.meta.url).href)};
-      if(!globalThis.fixtureGuardLoaded) throw new Error('existing NODE_OPTIONS preload was lost');
-      const result=await runWorkspaceBuildAdmission({command:process.execPath,
-        args:['-e','process.stdout.write(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT)'],
-        env:process.env,stdio:['ignore','pipe','pipe']});
-      if(result.status!==0) throw new Error(result.stderr || result.error?.message || 'nested admission failed');
-      process.stdout.write(result.stdout);
-    `], env: native.env,
-    stdio: ['ignore', 'pipe', 'pipe'] });
-  assert.equal(nested.status, 0, nested.stderr);
-  assert.equal(nested.stdout, native.admissionRoot);
-});
+import { installWorkspaceBuildProcessFixture } from '../../testkit/core/build_lock_fixture.mjs';
 
 async function waitForFile(path, { timeoutMs = 5_000 } = {}) {
   const startedAt = Date.now();
@@ -203,10 +139,10 @@ async function applyEnvOverrides(t, root, vars) {
     if (error.code !== 'ENOENT') throw error;
     await writePnpmWorkspace(root);
   }
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
+  const native = await installWorkspaceBuildProcessFixture(t, root);
   const removed = Object.fromEntries(Object.keys(process.env).filter(key => !(key in native.env)).map(key => [key, null]));
   vars = { ...removed, ...native.env, npm_execpath: '', npm_node_execpath: '', ...vars,
-    PATH: native.launcher ? `${native.binDir}${delimiter}${vars.PATH}` : vars.PATH };
+    PATH: vars.PATH };
   const previous = {};
   for (const key of Object.keys(vars)) {
     previous[key] = process.env[key];
@@ -302,11 +238,11 @@ async function createQuietWorkspaceBuildFailureFixture(t, { packageManager }) {
     buildArgs: ['run', '--silent', 'build'],
   });
 
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
+  const native = await installWorkspaceBuildProcessFixture(t, root);
   await linkNativeWorkspaceTools(binDir);
   const env = {
     ...native.env,
-    PATH: native.launcher ? `${native.binDir}${delimiter}${binDir}` : binDir,
+    PATH: binDir,
     HAPPIER_STACK_BINARY_MODE: packageManager === 'npm' ? '1' : '0',
     HAPPIER_STACK_ENV_FILE: '',
     HAPPIER_STACK_WORKSPACE_TEST_SECRET: 'must-not-escape',
@@ -597,11 +533,11 @@ test('ensureWorkspacePackagesBuiltForComponent uses inherited Pnpm JS entrypoint
     'utf-8',
   );
 
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
+  const native = await installWorkspaceBuildProcessFixture(t, root);
   await linkNativeWorkspaceTools(binDir);
   const env = {
     ...native.env,
-    PATH: native.launcher ? `${native.binDir}${delimiter}${binDir}` : binDir,
+    PATH: binDir,
     npm_execpath: pnpmEntrypointPath,
     PNPM_INVOCATION_LOG: invocationLogPath,
   };
@@ -1265,7 +1201,6 @@ test('ensureWorkspacePackagesBuiltForComponent rebuilds prior outputs without a 
   assert.deepEqual(admitted.built, ['@happier-dev/protocol']);
   assert.equal(await readFile(join(protocolDir, 'dist', 'index.js'), 'utf-8'), 'export const current = true;\n');
 });
-
 
 test('ensureWorkspacePackagesBuiltForComponent keeps previous dist readable while rebuilding a workspace package', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hs-ensure-workspaces-built-live-dist-'));

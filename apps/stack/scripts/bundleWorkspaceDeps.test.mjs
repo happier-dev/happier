@@ -13,7 +13,7 @@ import { ensureWorkspacePackagesBuiltByName } from '../../../scripts/workspaces/
 import { resolveWorkspaceBundleLockPath, withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
 import { resolveWorkspacePackageBuildLockPath } from '../../../scripts/workspaces/workspacePackageBuildLock.mjs';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
-import { buildNativeAdmissionFixtureEnv } from './testkit/core/native_admission_fixture.mjs';
+import { buildWorkerFixtureEnv } from './testkit/core/build_lock_fixture.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
@@ -45,7 +45,7 @@ for (const heldProducer of ['cli-common', 'fixture']) test(`Stack bundle prepare
       scripts: { build: 'node build.mjs' },
     });
   }
-  const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0' };
+  const env = { ...buildWorkerFixtureEnv(), HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0' };
   // Only compiler execution is replaced. Graph traversal, admission, output
   // publication, the helper loader and the final copier all remain real.
   const prepare = (repo, names, options) => ensureWorkspacePackagesBuiltByName(repo, names, {

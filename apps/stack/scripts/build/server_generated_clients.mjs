@@ -112,7 +112,7 @@ async function copyWorkerClients({ cacheDir, cached, own }, publish, signal) {
   } catch (error) {
     signal?.throwIfAborted();
     if (!publish) removeOwnedDirectorySync(own);
-    console.error(`[exact-tree] could not ${publish ? 'retain' : 'reuse'} worker Prisma clients (${error.code})`);
+    console.error(`[server generated clients] could not ${publish ? 'retain' : 'reuse'} worker Prisma clients (${error.code})`);
     return false;
   }
 }
@@ -133,14 +133,14 @@ export async function prepareExactServerClients({ dir, installIdentity, root, re
   }
   if (!retain && existsSync(cached)) {
     try { await rename(cached, own); }
-    catch (error) { console.error(`[exact-tree] could not reuse Prisma clients (${error.code}), preparing fresh outputs`); }
+    catch (error) { console.error(`[server generated clients] could not reuse Prisma clients (${error.code}), preparing fresh outputs`); }
   }
   await generate();
   if (retain && existsSync(own)) {
     try { await copyClients(own, cached); }
     catch (error) {
       // RED finishes before GREEN can start. Retire a failed copy before the next phase.
-      console.error(`[exact-tree] could not retain Prisma clients (${error.code}), GREEN will generate its own`);
+      console.error(`[server generated clients] could not retain Prisma clients (${error.code}), the build will generate its own`);
       removeOwnedDirectorySync(cached);
     }
   }

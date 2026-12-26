@@ -137,7 +137,7 @@ export async function createStackRequestSampler(stack) {
       const result = await runDevTargetCommand({
         target, stackBaseDir: dirname(configPath),
         commandArgs: ['node', 'apps/stack/scripts/perf/host-snapshot.mjs', JSON.stringify(options)],
-        sourceAdmission: 'skip', workspacePreparation: 'skip', dependencyAdmission: 'skip', provenance: 'skip',
+        sourceAdmission: 'skip',
         silent: true, persistOutput: false,
         onLine: ({ stream, line }) => {
           if (stream === 'stdout' && line.startsWith(prefix)) projected = line.slice(prefix.length);
@@ -267,7 +267,7 @@ export async function startHostObserver(stackName = 'agent-qa-perf') {
   };
   const completion = runDevTargetCommand({ target, stackBaseDir: dirname(configPath),
     commandArgs: ['node', 'apps/stack/scripts/perf/host-snapshot.mjs', JSON.stringify({ observe: true, stack: stackName, stackBaseDir: paths.stackBaseDir })],
-    controlStdin: true, silent: true, workspacePreparation: 'skip', dependencyAdmission: 'skip', provenance: 'skip',
+    controlStdin: true, silent: true,
     onLine: ({ stream, line }) => {
       if (stream !== 'stdout' || !line.startsWith('HAPPIER_PERF_')) return;
       const index = line.indexOf('=');

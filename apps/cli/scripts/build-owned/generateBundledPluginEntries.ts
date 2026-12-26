@@ -4973,31 +4973,7 @@ export type BundledPluginPublicationResult = Readonly<{
   failures: readonly BundledPluginPublicationFailure[];
 }>;
 
-async function writeCommitTranslationOutputs(rootDir: string): Promise<void> {
-  const dependencies = await loadBundledPluginManifestDependencies(rootDir);
-  await loadPluginAuthorRuntimeForScope('manifest');
-  const bundledPluginPackageNames = readBundledPluginPackageNames(rootDir, { requireManifestSource: true });
-  const { sourcePluginPackages, failures } = await collectBundledPluginSourcePackages({
-    repoRoot: rootDir,
-    bundledPluginPackageNames,
-    mode: 'check',
-    dependencies,
-    synchronizeSerializedManifest: false,
-    daemonProjectionsOnly: true,
-    reuseAuthorRuntimeGraph: true,
-  });
-  assertNoBundledPluginPublicationFailures(failures, 'check');
-  for (const { outPath, out } of renderBundledPluginTranslationOutputs(sourcePluginPackages, rootDir)) {
-    writeFileAtomic(outPath, out);
-  }
-}
-
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<BundledPluginPublicationResult | void> {
-  // The commit gate invokes this mode only in its disposable exact-tree capture.
-  if (argv.length === 1 && argv[0] === '--write-commit-translations') {
-    await writeCommitTranslationOutputs(process.cwd());
-    return;
-  }
   const parsed = parseGeneratorCliArgs(argv);
   const bundledPluginPackageNames = readBundledPluginPackageNames(parsed.rootDir,
     { requireManifestSource: !parsed.daemonOutputRoot && parsed.mode !== 'write'

@@ -72,7 +72,7 @@ export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, sy
         repoDir, stackBaseDir: producerStackBaseDir, toolingRepoDir, env, signal, logger }, executorDependencies, transferFile);
       sourceRevision = { descriptorPath };
     }
-    result = await runDevTargetCommand({ target, stackBaseDir: producerStackBaseDir, sourceDir: repoDir,
+    result = await runDevTargetCommand({ target, stackBaseDir: producerStackBaseDir,
       toolingRepoDir,
       commandArgs: ['node', '--conditions=happier-source', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
         `./${workerPath}`, '--worker', JSON.stringify({ repoDir: target.repoDir, stackBaseDir: paths.stackBaseDir,
@@ -81,14 +81,10 @@ export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, sy
         HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: producerStackName,
         HAPPIER_STACK_STORAGE_DIR: paths.stackStorageDir,
         ...(target.hostDiskFloorBytes === undefined ? {}
-          : { HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(target.hostDiskFloorBytes) }),
+          : { HAPPIER_WORKER_DISK_FLOOR_BYTES: String(target.hostDiskFloorBytes) }),
         HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES: '0', HAPPIER_STACK_SOURCE_MIRROR: '1',
-        // On a cache miss the publisher owns the same finite reload work as the serving host.
-        ...(env.HAPPIER_SOURCE_RELOAD_QUEUE_FIRST === '1' ? { HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '1' } : {}),
-        ...(env.HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST === '1' ? { HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1' } : {}),
-        ...(env.HAPPIER_COMMIT_GATE_ARRIVED_AT ? { HAPPIER_COMMIT_GATE_ARRIVED_AT: env.HAPPIER_COMMIT_GATE_ARRIVED_AT } : {}),
         ...projectRemoteGuestCliPayloadEnvironment(env) },
-      controlStdin: true, dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',
+      controlStdin: true,
       env: { ...env, HAPPIER_STACK_SYNC_SOURCE_DIR: syncSourceDir, HAPPIER_STACK_PROCESS_KIND: 'infra' },
       signal, silent: true, onLine: ({ stream, line }) => {
         if (respondToSourceRevisionArchiveRequest({ stream, line, target, repoDir, transferFile, signal,
@@ -115,11 +111,6 @@ export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, sy
  * service plans remain on-demand rather than speculative cold producers. */
 export async function createSourceRuntimeProducerReload({ repoDir, syncSourceDir, stackBaseDir, stackName, servicePlans, localServicePlan,
   localComponents, remoteComponents, env = process.env, signal, logger = console }, executorDependencies, transport) {
-  // Each watched revision starts its own admission after the request that launched dev.
-  env = { ...env };
-  delete env.HAPPIER_SOURCE_RELOAD_QUEUE_FIRST;
-  delete env.HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST;
-  delete env.HAPPIER_COMMIT_GATE_ARRIVED_AT;
   await publishCommittedMigrationSelection({ repoDir, env });
   const authority = resolveRuntimeBuildAuthority({ rootDir: getRootDir(import.meta.url), consumerStackName: stackName,
     env: { ...env, HAPPIER_STACK_REPO_DIR: repoDir }, createRepoIdentityIfMissing: false });
@@ -265,7 +256,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
       try { if (request.components?.length) prepared = await prepareSourceRuntimeProducer({ ...request, requestBaseArchive, env: process.env }); }
       catch (error) { failure = error; }
       // The web export follows the runtime bundles in this same worker, so the two
-      // heavyweight admissions run one after the other, never side by side; a
+      // builds run one after the other, never side by side; a
       // runtime refusal does not withhold the independent web publication.
       if (request.web) await (await import('../../build/build_source_web_ui.mjs')).publishProducerSourceWebUi({
         repoDir: request.repoDir, stackBaseDir: request.stackBaseDir, revision: request.web,

@@ -380,8 +380,6 @@ function createPrivatePluginEntryResolver(privateEntries, forwarderDir) {
 
 /** CLI exports/imports and the generated semantic projection are the entry
  * authority for both retained source QA and native artifact construction. */
-// readText/exists default to the checkout; the commit gate passes Git-revision readers so a candidate's
-// entries never depend on other lanes' uncommitted bytes.
 export async function readCliSourceEntries({ repoDir, manifest, transform,
   readText = (path) => readFile(path, 'utf8'), exists = existsSync,
   projectionRoot = repoDir,

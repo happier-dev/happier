@@ -1,7 +1,7 @@
 // @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { chmod, mkdir, open, symlink, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,6 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
-import { admitWorkerDiskBudget } from './worker_disk_budget.mjs';
 
 const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
 const dayMs = 24 * 60 * 60 * 1000;
@@ -62,15 +61,11 @@ printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\nfixture 1700000
     for (const entry of [file, path]) await utimes(entry, at, at);
     return path;
   };
-  const admit = availableBytes => admitWorkerDiskBudget({
-    repoDir: mirror, cacheBaseDir, commandClass: 'validation', procRoot: join(root, 'proc'),
-    observeFilesystem: () => ({ device: 'fixture', totalBytes: 1_700e9, availableBytes }),
-  });
   // The hourly clean-up starts the sweep on the worker.
   const sweepArgs = ['--conditions=happier-source', '--import', join(mirror, 'packages/cli-common/registerSourceRuntime.mjs'),
     join(mirror, 'apps/stack/scripts/utils/dev_targets/worker_disk_reclaim.mjs'), JSON.stringify({ repoDir: mirror, cacheBaseDir })];
   const lock = join(home, '.happier/stacks/worker-disk-reclaim.lock');
-  return { root, treesRoot, base, log, admit, sweepArgs, lock, started, freed, release };
+  return { root, treesRoot, base, log, sweepArgs, lock, started, freed, release };
 }
 
 test('the sweep stops at 200 GB and keeps everything in use or recent', {
@@ -106,14 +101,6 @@ test('the sweep stops at 200 GB and keeps everything in use or recent', {
   assert.deepEqual(await sweep(), [0, null]);
   assert.equal(existsSync(next), false);
   for (const path of [live, locked, previous, newest]) assert.ok(existsSync(path), path);
-});
-
-test('a short worker admits a job without starting a sweep', { skip: process.platform !== 'linux' }, async t => {
-  const f = await fixture(t);
-  await writeFile(f.release, '');
-  assert.equal((await f.admit(90e9)).admitted, true);
-  await new Promise(next => setTimeout(next, 3_000));
-  assert.equal(existsSync(f.started), false);
 });
 
 test('a short host runs one sweep at a time', { skip: process.platform !== 'linux' }, async t => {

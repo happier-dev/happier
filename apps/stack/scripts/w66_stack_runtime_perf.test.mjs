@@ -6,7 +6,6 @@ import {
   parsePsPidCommandOutputForNeedles,
   parsePsPidCommandOutputForNeedlesAndEnvBindingNames,
 } from './utils/proc/ownership.mjs';
-import { readProcessJobScopeWorkingSetKiB } from './utils/proc/admission_memory.mjs';
 
 test('ownership.mjs precompiles needle RegExps once per query instead of once per process line', () => {
   const lines = [];
@@ -78,32 +77,4 @@ test('ownership.mjs listPsPidsForEnvQueries scans Linux /proc once across multip
   assert.equal(readdirCalls, 1, `expected 1 /proc readdir call, got ${readdirCalls}`);
   assert.equal(readEnvironCalls, 12, `expected 12 environ reads, got ${readEnvironCalls}`);
   assert.ok(maxInFlight > 1, `expected concurrent environ reads (maxInFlight > 1), got ${maxInFlight}`);
-});
-
-test('admission_memory.mjs readProcessJobScopeWorkingSetKiB compiles 0 RegExps per call', () => {
-  const uid = process.getuid();
-  const jobScope = `/user.slice/user-${uid}.slice/user@${uid}.service/happier.slice/happier-jobs.slice/happier-jobs-999-test.scope`;
-  const fakeRead = (path) => {
-    const p = String(path);
-    if (p === '/proc/self/cgroup') return '0::/user.slice/other.scope\n';
-    if (p.endsWith('/cgroup')) return `0::${jobScope}\n`;
-    return 'anon 1048576\nfile 2048\nshmem 524288\nkernel 262144\n';
-  };
-  const OriginalRegExp = globalThis.RegExp;
-  let regexpCtors = 0;
-  globalThis.RegExp = new Proxy(OriginalRegExp, {
-    construct(target, args, newTarget) {
-      regexpCtors += 1;
-      return Reflect.construct(target, args, newTarget);
-    },
-  });
-  try {
-    for (let i = 0; i < 40; i += 1) {
-      const kib = readProcessJobScopeWorkingSetKiB(12345, fakeRead);
-      assert.equal(kib, Math.ceil((1048576 + 524288 + 262144) / 1024));
-    }
-    assert.equal(regexpCtors, 0, `expected 0 RegExp constructions, got ${regexpCtors}`);
-  } finally {
-    globalThis.RegExp = OriginalRegExp;
-  }
 });

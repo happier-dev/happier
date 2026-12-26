@@ -35,7 +35,7 @@ export async function provisionQaDevTarget({ target, stackName, stackBaseDir, en
       commandArgs: ['node', './apps/stack/scripts/utils/dev_targets/provision.mjs', '--qa-setup-worker'],
       environment: { HAPPIER_HOME_DIR: paths.cliHomeDir, HAPPIER_STACK_STACK: stackName,
         HAPPIER_STACK_ENV_FILE: paths.stackEnvPath, HAPPIER_STACK_PROCESS_KIND: 'infra' },
-      dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip', env, silent: true,
+      env, silent: true,
       onLine: ({ line }) => {
         if (line.startsWith('HSTACK_QA_SETUP=')) dependencies = JSON.parse(line.slice('HSTACK_QA_SETUP='.length));
         else process.stderr.write(`${line}\n`);
@@ -49,7 +49,7 @@ export async function provisionQaDevTarget({ target, stackName, stackBaseDir, en
     const maintenance = await runDevTargetCommand({ target, stackBaseDir,
       commandArgs: ['node', './apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs', '--maintenance',
         '--class=dependency-install', `--repo=${target.repoDir}`, `--cache=${target.cliHomeDir.replace(/[\\/]+$/, '')}/cache`],
-      dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip', env, silent: true,
+      env, silent: true,
       onLine: ({ stream, line }) => {
         if (stream === 'stdout' && line.startsWith('{')) disk = JSON.parse(line);
         else process.stderr.write(`${line}\n`);

@@ -115,7 +115,6 @@ test('HEAD commits with unchanged source trigger the boot graph through Git noti
   const watching = watchLoadSentinel({ repoDir: fixture.root, signal: controller.signal,
     graphs: [{ id: 'head-daemon-boot', entry: 'apps/cli/scripts/importCycleGuard.mjs' }],
     post: async () => assert.fail('a healthy daemon must not alarm'),
-    watchAdmissions: async () => {},
     runHeadBootCommand: options => probeRuntimeImport({ ...options, entrypoint: entry, args: [] }),
     onResult: result => {
       revisions.push(result.revision);
@@ -127,68 +126,6 @@ test('HEAD commits with unchanged source trigger the boot graph through Git noti
   await watching;
   assert.equal(revisions.length, 2);
   assert.notEqual(revisions[0], revisions[1]);
-});
-
-const SLOT_A = '11111111-2222-3333-4444-555555555555';
-const SLOT_B = '66666666-7777-8888-9999-000000000000';
-const overrun = (slotId, ageMs, p99DurationMs = 100) => ({ slotId, durationClass: 'targeted-validation', ageMs, p99DurationMs });
-
-test('admission overruns post once when a queue forms after the broker threshold without rerunning graphs', { timeout: 2_000 }, async t => {
-  const { fixture, graph } = await fixtureGraph(t);
-  const controller = new AbortController();
-  t.after(() => controller.abort());
-  const ready = Promise.withResolvers();
-  const posted = Promise.withResolvers();
-  const posts = [];
-  let publish;
-  let graphLoads = 0;
-  const watching = watchLoadSentinel({ repoDir: fixture.root, graphs: [graph], signal: controller.signal,
-    onResult: () => { graphLoads += 1; ready.resolve(); },
-    post: async notice => { posts.push(notice); posted.resolve(); },
-    watchAdmissions: async ({ signal, onSample }) => {
-      publish = onSample;
-      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
-    } });
-  await ready.promise;
-  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
-  const requester = { entry: 'vitest', component: 'apps/ui' };
-  publish({ target: 'fixture', waitingCount: 3, overruns: [] });
-  await settle();
-  publish({ target: 'fixture', waitingCount: 0, overruns: [{ ...overrun(SLOT_A, 401), requester }] });
-  await settle();
-  assert.equal(posts.length, 0, 'a flag without waiters is ledger material');
-  const ledger = JSON.parse(await readFile(fixture.path('.project/tmp/load-sentinel/OVERRUNS.json'), 'utf8'));
-  assert.deepEqual(ledger.active.map(row => row.slotId), [SLOT_A]);
-  publish({ target: 'fixture', waitingCount: 2, overruns: [{ ...overrun(SLOT_A, 402), requester }] });
-  await posted.promise;
-  publish({ target: 'fixture', waitingCount: 2, overruns: [overrun(SLOT_A, 470)] });
-  await settle();
-  controller.abort();
-  await watching;
-  assert.equal(posts.length, 1, 'a persisting, blocking overrun posts once');
-  assert.match(String(posts[0]).split('\n')[0], / → Systemic \(overruns\) — ASK — admission overrun blocking waiters /);
-  assert.match(posts[0], /waiting=2/);
-  assert.match(posts[0], /launcher=vitest/);
-  assert.match(posts[0], /component=apps\/ui/);
-  assert.equal(graphLoads, 1, 'admission-only pushes perform zero additional source graph loads');
-});
-
-test('a restarted sentinel never reposts an escalated overrun, including legacy announced slots', async t => {
-  const { fixture } = await fixtureGraph(t);
-  const posts = [];
-  await mkdir(fixture.path('.project/tmp/load-sentinel'), { recursive: true });
-  await writeFile(fixture.path('.project/tmp/load-sentinel/OVERRUNS.json'), JSON.stringify({ active: [],
-    announced: { [`fixture/${SLOT_A}`]: '2026-11-15T14:00:59.062Z' } }));
-  const overruns = [overrun(SLOT_A, 500), overrun(SLOT_B, 500)];
-  const start = () => createLoadSentinel({ repoDir: fixture.root, graphs: [], post: async notice => { posts.push(notice); },
-    readAdmissionSamples: async () => [{ target: 'fixture', waitingCount: 1, overruns }] });
-  await start().sampleAdmissions();
-  await start().sampleAdmissions();
-  assert.equal(posts.length, 1, 'only the not-yet-escalated slot posts, once across restarts');
-  assert.match(String(posts[0]), new RegExp(`slot=${SLOT_B}`));
-  const status = JSON.parse(await readFile(fixture.path('.project/tmp/load-sentinel/OVERRUNS.json'), 'utf8'));
-  assert.deepEqual(status.active.map(row => row.slotId).sort(), [SLOT_A, SLOT_B]);
-  assert.deepEqual(Object.keys(status.escalated).sort(), [`fixture/${SLOT_A}`, `fixture/${SLOT_B}`]);
 });
 
 test('a break goes to the attributed writer first, escalates to ALL leads only while still red, and stays quiet while red', async t => {
@@ -368,7 +305,6 @@ test('source changes renew the confirmation quiet window and a transient watcher
   let passedAfterQuiet;
   let probes = 0;
   await watchLoadSentinel({ repoDir: fixture.root, graphs: [graph], signal: controller.signal,
-    watchAdmissions: async () => {},
     onResult: result => {
       probes++;
       if (probes === 1) edit = (async () => {
@@ -438,7 +374,6 @@ test('foreground watcher detects a nested fixture edit and stops without leaving
   const posts = [];
   let edit;
   await watchLoadSentinel({ repoDir: fixture.root, graphs: [graph], signal: controller.signal,
-    watchAdmissions: async () => {},
     onResult: result => {
       if (result.status === 'passed' && !edit) edit = writeFile(entry, 'throw new ReferenceError("watcherBinding is not defined");');
     },
@@ -641,7 +576,6 @@ test('web bundle catches Metro-only declare failure, deduplicates, and clears re
   assert.equal(posts.length, 4, 'endpoint outage must not announce a source break');
 });
 
-
 test('web bundle follows checkout identity without a selected stack and preserves breaks across outages', async t => {
   const { fixture } = await fixtureGraph(t);
   const { createServer } = await import('node:http');
@@ -694,7 +628,6 @@ test('web bundle follows checkout identity without a selected stack and preserve
   assert.equal(posts.length, 2); assert.match(posts[1], /cleared/);
 });
 
-
 test('UI graph includes generated voice declarations in its strict boot-contract check', async t => {
   const { fixture } = await fixtureGraph(t);
   const graph = ENTRY_GRAPHS.find(graph => graph.id === 'ui-catalog');
@@ -723,7 +656,6 @@ test('generated voice boot contract', () => {
   assert.equal(posts.length, 2);
   assert.match(posts[1], /cleared/);
 });
-
 
 test('machine recipe, firewall and contributions cycle reaches the sentinel as a real TDZ', async t => {
   const { fixture, graph, entry } = await fixtureGraph(t);

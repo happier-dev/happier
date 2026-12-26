@@ -21,7 +21,7 @@ if (!config) {
   process.exit(2);
 }
 
-if (process.platform === 'linux' && !process.env.CI && !process.env.HSTACK_RUNNING && !process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT) {
+if (process.platform === 'linux' && !process.env.CI && !process.env.HSTACK_RUNNING) {
   const cwd = process.cwd();
   const relativeCwd = relative(repoRoot, cwd);
   const relativeConfig = relative(repoRoot, resolve(cwd, config));
@@ -32,7 +32,7 @@ if (process.platform === 'linux' && !process.env.CI && !process.env.HSTACK_RUNNI
   // Current-stack, packed-artifact and interactive runs need the host that
   // holds their inputs. A placed command already has a selected host.
   const hostOptions = /^(HAPPIER_E2E_|HAPPY_E2E_|HAPPIER_QA_STACK|HAPPIER_PACKED_|HAPPIER_PLAYWRIGHT_|PLAYWRIGHT_|PWDEBUG$|HAPPIER_PLUGIN_PLATFORM_CANDIDATE_MANIFEST$|HAPPIER_CI_DIAGNOSTIC_PATH$|DATABASE_URL$)/u;
-  const local = process.env.HAPPIER_DEV_TARGET_EXECUTION === '1' || process.env.HAPPIER_HSTACK_EXECUTION === '1'
+  const local = process.env.HAPPIER_DEV_TARGET_EXECUTION === '1'
     || relativeCwd === '..' || relativeCwd.startsWith('../')
     || relativeConfig === '..' || relativeConfig.startsWith('../') || isAbsolute(config)
     || Object.keys(process.env).some(name => hostOptions.test(name) && process.env[name])

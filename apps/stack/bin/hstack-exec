@@ -25,14 +25,6 @@ parse() {
   where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large='' first='' arch='' docker=''
   case "$0" in */*) root=${0%/*} ;; *) root=$(command -v -- "$0"); root=${root%/*} ;; esac
   root=$(cd "$root/../../.." && pwd -P) || exit 1; own_root=$root
-  # Until the exact-tree runner and the Stack builds are converted, their options still go to the old launcher.
-  for one in "$@"; do
-    case "$one" in
-      --|--script=*|[!-]*) break ;;
-      --worker|--workers=*|--base=*|--patch=*|--target=*|--repo=*|--cwd=*|--env=*|--local|--local-reason=*|--allow-target|--queue-first|--required-tools=*|--large|--arch=*) ;;
-      *) [ ! -f "$root/apps/stack/bin/hstack-exec-exact" ] || exec "$root/apps/stack/bin/hstack-exec-exact" "$@" ;;
-    esac
-  done
   while [ $# -gt 0 ]; do
     case "$1" in
       --) shift; break ;;
@@ -56,7 +48,7 @@ parse() {
       --required-tools=docker) docker=docker ;;
       --required-tools=*) say "$1: only docker can be asked for"; exit 64 ;;
       --allow-target) ;;
-      -*) say "unknown option $1; the command goes after --"; exit 64 ;;
+      -*) say "unknown option $1. Use --worker or --target=NAME for another computer, --large for more memory, --base=COMMIT for another commit, and put the command after --"; exit 64 ;;
       *) break ;;
     esac
     shift
@@ -66,7 +58,7 @@ parse() {
   if ! command -v pnpm >/dev/null 2>&1 && [ -x "${HOME-}/.local/bin/pnpm" ]; then export PATH="$HOME/.local/bin:$PATH"; fi
   direct=$(git -C "$root" config --bool happier.directTests 2>/dev/null || git -C "$own_root" config --bool happier.directTests 2>/dev/null)
   # Inside a run, in CI and without bash the command simply starts.
-  if [ -n "${CI-}${HSTACK_RUNNING-}${HAPPIER_DEV_TARGET_EXECUTION-}${HAPPIER_HSTACK_EXECUTION-}" ] || [ -z "${BASH_VERSION-}" ]; then direct=''; fi
+  if [ -n "${CI-}${HSTACK_RUNNING-}${HAPPIER_DEV_TARGET_EXECUTION-}" ] || [ -z "${BASH_VERSION-}" ]; then direct=''; fi
   if [ -n "${CI-}${HAPPIER_DEV_TARGET_EXECUTION-}" ] || [ "${HSTACK_RUNNING-}" = worker ]; then where=here; fi
   if [ -n "$script" ]; then
     set -- pnpm --silent run "$script" "$@"
@@ -601,7 +593,7 @@ run_there() {
     [ "$size" = large ] || places=$small
     # Commands for a phone or a simulator and the release tool need no files of the checkout.
     case "${1##*/}" in adb|xcrun|hmaint)
-      ssh -F "$ssh_config" -o BatchMode=yes "$host" "PATH=$(printf %q "${path#-}"):\$PATH$(printf ' %q' "$@")"; status=$?; return "$status" ;;
+      ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none "$host" "PATH=$(printf %q "${path#-}"):\$PATH$(printf ' %q' "$@")"; status=$?; return "$status" ;;
     esac
     connect "$@" && return "$status"
   done
@@ -618,7 +610,7 @@ ask_worker() {
   if [ $(($(date +%s) - $(head -n 1 "$mine" 2>/dev/null || echo 0))) -ge 10 ]; then
     [ "$size" = large ] || places=$small
     { prelude; echo "probe_worker $(hostname) $size $needs ${places#-}"; } 2>/dev/null 5>&- \
-      | ssh -F "$ssh_config" -o BatchMode=yes -o ConnectTimeout=6 -o ServerAliveInterval=5 "$host" bash 2>/dev/null >"$own/said.$one" 5>&-
+      | ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=6 -o ServerAliveInterval=5 "$host" bash 2>/dev/null >"$own/said.$one" 5>&-
     { date +%s; cat "$own/said.$one"; } >"$mine"
     # Written aside, so that nobody reads a half one.
     cp "$mine" "$file.new" && mv "$file.new" "$file"
@@ -638,7 +630,7 @@ prelude() {
 # One session with a worker; it bears five minutes of silence from a busy host. Fails when its places were taken meanwhile.
 connect() {
   rm -f "$own/in" "$own/out"; mkfifo "$own/in" "$own/out"
-  ssh -F "$ssh_config" -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=20 "$host" bash <"$own/in" >"$own/out" & session=$!
+  ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=20 "$host" bash <"$own/in" >"$own/out" & session=$!
   exec 3>"$own/in" 4<"$own/out"
   {
     prelude
@@ -664,7 +656,7 @@ connect() {
   (umask 022; cd "$root" && git checkout-index --quiet --ignore-skip-worktree-bits --stdin --prefix="$own/index/") <"$own/left-out"
   for from in "$root" "$own/index"; do
     list=$own/left-out; [ "$from" != "$root" ] || { list=$own/send; [ -z "$base" ] || continue; }
-    [ ! -s "$list" ] || rsync -lptz --ignore-times --force --ignore-missing-args --files-from="$list" -e "ssh -F '$ssh_config' -o BatchMode=yes" \
+    [ ! -s "$list" ] || rsync -lptz --ignore-times --force --ignore-missing-args --files-from="$list" -e "ssh -F '$ssh_config' -o BatchMode=yes -o ControlPath=none" \
       --rsync-path="PATH='${path#-}':\$PATH rsync" "$from/" "$host:.happier-stack/run/mirrors/$id/src/"
     # 24: somebody deleted a file meanwhile.
     case $? in 0|24) ;; *) say "could not copy the files to $name"; status=1; return 0 ;; esac

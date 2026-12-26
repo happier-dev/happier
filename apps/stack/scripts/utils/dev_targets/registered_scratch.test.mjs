@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createTempFixtureSync } from '../../testkit/core/temp_fixture.mjs';
 import { getHappierTempDirOwnerPath, getHappierTempRoot, readHappierTempDirOwnerForDirectory } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
+import { CONTROLLER_DISK_FLOOR_BYTES } from '../../../../../scripts/workspaces/controllerDiskFloorBytes.mjs';
 import { allocateRegisteredScratch, reclaimRegisteredScratch, removeRegisteredScratch } from './registered_scratch.mjs';
 
 test('the producer registers and removes scratch through the canonical private namespace', { skip: process.platform !== 'linux' }, t => {
@@ -61,7 +62,7 @@ test('pre-allocation reclaims oldest registered scratch and preserves process re
   writeFileSync(join(proc, 'maps'), '');
   symlinkSync(cwd, join(proc, 'cwd'));
   symlinkSync(opened, join(proc, 'fd', '10'));
-  const observe = () => ({ availableBytes: (existsSync(first) ? 29 : 30) * 1024 ** 3 });
+  const observe = () => ({ availableBytes: CONTROLLER_DISK_FLOOR_BYTES - Number(existsSync(first)) });
   await reclaimRegisteredScratch(root, { observe, procRoot });
   assert.equal(existsSync(first), false);
   assert.equal(existsSync(getHappierTempDirOwnerPath(first)), false);
@@ -79,7 +80,7 @@ test('pressure reclaims an abandoned native test root before newer registered sc
   const native = mkdtempSync(join(root, 'happier-test-'));
   const nativeIdentity = new URL('../proc/native_process_identity.sh', import.meta.url);
   const [pid, token] = execFileSync('/bin/bash', ['-c',
-    '. "$1"; printf "%s %s" "$BASHPID" "$(heavyweight_process_token "$BASHPID")"',
+    '. "$1"; printf "%s %s" "$BASHPID" "$(native_process_token "$BASHPID")"',
     'test-temp-owner', fileURLToPath(nativeIdentity)], { encoding: 'utf8' }).trim().split(' ');
   const bootId = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
   writeFileSync(join(native, '.happier-test-temp-owner'), `happier-test-temp-v1\n${bootId}\n${pid}\n${token}\n${pid}\n`, { mode: 0o600 });
@@ -88,7 +89,7 @@ test('pressure reclaims an abandoned native test root before newer registered sc
   writeFileSync(getHappierTempDirOwnerPath(newer), JSON.stringify({
     v: 1, purpose: 'commit-scratch', pid: Number(pid), processInstanceFingerprint: 'finished',
   }));
-  const observe = () => ({ availableBytes: (existsSync(native) ? 29 : 30) * 1024 ** 3 });
+  const observe = () => ({ availableBytes: CONTROLLER_DISK_FLOOR_BYTES - Number(existsSync(native)) });
   await reclaimRegisteredScratch(root, { observe, procRoot });
   assert.equal(existsSync(native), false);
   assert.equal(existsSync(newer), false);

@@ -271,7 +271,7 @@ test('routes direct compilation through hstack but runs it directly inside a run
   }), false);
   assert.equal(shouldRouteTypeScriptCliThroughHstack({
     args: ['--noEmit'],
-    env: { HAPPIER_HSTACK_EXECUTION: '1' },
+    env: { HSTACK_RUNNING: 'here' },
   }), false);
   assert.equal(shouldRouteTypeScriptCliThroughHstack({
     args: ['--noEmit'],
@@ -367,12 +367,4 @@ test('checks every requested project sequentially even when source checking fail
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-});
-
-test('commit entry loads refuse project compilation before resolving the binary', () => {
-  assert.throws(() => resolveTypeScriptCliInvocation({
-    args: ['-p', 'apps/ui', '--noEmit'],
-    env: { HAPPIER_COMMIT_ENTRY_LOAD: '1' },
-    requireResolve() { assert.fail('a compile must stop before selecting a binary'); },
-  }), { code: 'COMMIT_ENTRY_LOAD_COMPILATION_REFUSED' });
 });

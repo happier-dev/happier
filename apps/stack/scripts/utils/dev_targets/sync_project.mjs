@@ -9,20 +9,10 @@ import { runCaptureResult } from '../proc/proc.mjs';
 import { runDevTargetSshProcess } from './ssh_transport.mjs';
 import { loadDevTargetsConfig } from './config.mjs';
 import {
-  buildMutagenProjectArgs,
-  DEV_TARGET_SYNC_EXECUTOR_REPO,
-  hasCurrentMutagenProjectTarget,
-  resolveMutagenProjectTargets,
-  isEquivalentMutagenProject,
-  isExecutionHostCandidateSyncOwner,
-  isMutagenProjectOwnedBy,
-  renderMutagenProject,
-  resolveLegacyMutagenSessionName,
-  resolveMutagenRepositoryKey,
-  resolveMutagenSessionName,
-  resolvePrimaryStandbySessionName,
-  resolvePrimaryStandbySessionNames,
-  withoutMutagenProjectOwner,
+  buildMutagenProjectArgs, DEV_TARGET_SYNC_EXECUTOR_REPO, hasCurrentMutagenProjectTarget,
+  resolveMutagenProjectTargets, isEquivalentMutagenProject, isExecutionHostCandidateSyncOwner,
+  isMutagenProjectOwnedBy, renderMutagenProject, resolveLegacyMutagenSessionName, resolveMutagenSessionName,
+  resolvePrimaryStandbySessionName, resolvePrimaryStandbySessionNames, withoutMutagenProjectOwner,
 } from './mutagen_project.mjs';
 import {
   MUTAGEN_SYNC_LIST_JSON_TEMPLATE,
@@ -126,18 +116,6 @@ export async function withDevTargetSyncProjectLifecycleLock(
 ) {
   const { mutagenDir } = resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir, env });
   return await withDevTargetLifecycleFileLock(join(mutagenDir, 'hstack-lifecycle.lock'), signal, fn);
-}
-
-export async function withCommandReplicaLifecycleLock(
-  { stackBaseDir, sourceDir, env = process.env, signal },
-  fn,
-) {
-  const { mutagenDir } = resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir, env });
-  // Outside the reclaimed project/state directory. An offline worker delays
-  // only admissions for this source, never unrelated repository dispatches.
-  return await withDevTargetLifecycleFileLock(
-    join(mutagenDir, `${resolveMutagenRepositoryKey(sourceDir)}.command-replica.lock`), signal, fn,
-  );
 }
 
 async function withDevTargetLifecycleFileLock(lockPath, signal, fn) {

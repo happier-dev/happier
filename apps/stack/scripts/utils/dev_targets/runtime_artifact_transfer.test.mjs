@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { getFirstPartyComponentCatalogEntry } from '@happier-dev/cli-common/firstPartyRuntime/componentCatalog';
 import { linkDaemonSupportPayload } from '../../build/build_daemon_artifact.mjs';
 import { readReusableArtifactManifest } from '../../runtime/shared/artifact_manifest.mjs';
-import { importRuntimeArtifactClosure, packControlledRuntimeSnapshot, packRuntimeArtifactClosure, runRuntimeArchiveCommand } from './runtime_artifact_transfer.mjs';
+import { importRuntimeArtifactClosure, packControlledRuntimeSnapshot } from './runtime_artifact_transfer.mjs';
 import { symlink } from 'node:fs/promises';
 
 

@@ -137,8 +137,7 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
       let phaseError;
       workers.push(worker);
       worker.completion = runDevTargetCommand({ target: plan.target,
-        stackBaseDir: placement.authority.producerStackBaseDir, sourceDir: repoDir,
-        toolingRepoDir,
+        stackBaseDir: placement.authority.producerStackBaseDir, toolingRepoDir,
         commandArgs: ['node', '--conditions=happier-source', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
           './apps/stack/scripts/runtime/launch/prepareSourceRuntimeReload.mjs', '--worker',
           JSON.stringify({ stackName, stackBaseDir: paths.stackBaseDir, repoDir: plan.target.repoDir, args: hostArgs,
@@ -154,7 +153,7 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
           ...(env.HAPPIER_WEBAPP_URL ? { HAPPIER_WEBAPP_URL: env.HAPPIER_WEBAPP_URL } : {}),
           HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES: '0', HAPPIER_STACK_SOURCE_MIRROR: '1',
           ...(env.HAPPIER_STACK_EXPO_SOURCE_STACK ? { HAPPIER_STACK_EXPO_SOURCE_STACK: env.HAPPIER_STACK_EXPO_SOURCE_STACK } : {}) },
-        controlStdin: true, dependencyAdmission: 'skip', provenance: 'skip',
+        controlStdin: true,
         signal: cancellation.signal, env, silent: true,
         onLine: ({ stream, line }) => {
           printed = true;
@@ -1032,8 +1031,7 @@ export async function startStackDevTargets(
               try {
                 await removeRemoteRuntimeTransferArchives({ archivePaths: [remoteArchive],
                   runCommand: commandArgs => runCommand({ target, stackBaseDir, commandArgs,
-                    syncAlreadyVerified: true, dependencyAdmission: 'skip', workspacePreparation: 'skip',
-                    provenance: 'skip', env: infraEnv }),
+                    syncAlreadyVerified: true, env: infraEnv }),
                 });
               } catch (error) {
                 logger.error?.(`[dev-targets] ${target.name} transfer archive cleanup failed: ${error instanceof Error ? error.message : String(error)}`);

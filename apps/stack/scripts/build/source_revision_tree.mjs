@@ -24,7 +24,6 @@ import { run, runCapture } from '../utils/proc/proc.mjs';
 import { resolveProcessCustodySupportExecutable } from '@happier-dev/cli-common/process';
 import { inspectDependencyInputs, publishDependencyRefreshMarker, resolveDependencyInstallRoot, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
 import { cloneTree, extractRevision, isRevisionDependencyInput, mountRevisionWorkspaceDependencies, pinExistingRevisionInstall, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, revisionInstallDir, revisionReclaimableBytes, sourceRevisionTreesRoot, releaseRevisionInstallPins, retirePublishedRevision, sweepUnreferencedInstalls, withBaseLock } from './source_revision_install.mjs';
-import { SOURCE_RELOAD_ADMISSION_CLASS, resolveColdAdmissionCpuCost } from '../utils/dev_targets/command_resources.mjs';
 import { sourceBuildNodeArgs } from '../utils/proc/sourceBuildNodeArgs.mjs';
 import { readSourceSelectionPaths, readSourceSelectionRollbackPaths } from '../runtime/shared/source_selection_rollback.mjs';
 import { pendingSourceSelectionAwaitsActivation } from '../runtime/shared/pending_source_start.mjs';
@@ -312,7 +311,8 @@ const reused = prepare && await withSourcePluginUiInputCache(${JSON.stringify(tr
   inputCacheDir }));
 if (reuseOnly && !reused) process.exitCode = ${cacheMissExit};`;
   const buildEnv = process.platform === 'linux' ? env : {
-    ...env, GOMAXPROCS: String(resolveColdAdmissionCpuCost(SOURCE_RELOAD_ADMISSION_CLASS)),
+    // The compiler used 1.9 cores on average over 54 runs (2026-11-21).
+    ...env, GOMAXPROCS: '3',
   };
   const args = sourceBuildNodeArgs({ repoDir: treeDir, scriptPath: '--input-type=module', args: ['-e', code] });
   const runCompiler = args => run(process.execPath, args, { cwd: treeDir, env: buildEnv, signal,

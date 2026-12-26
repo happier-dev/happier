@@ -96,11 +96,9 @@ measurement. Use `placement --only=home` or `placement --only=app` to check a
 standalone seat. The default checks a pair. Placement requires live host
 `MemAvailable` to cover the seat peak plus 10 GB of emergency headroom.
 Before selection, the worker disk budget checks the seat's
-measured installed footprint against the target's disk floor on the same
-write filesystems as the startup grant. If every worker refuses, the launcher exits
-with the reasons. It does not queue a seat request. For a seat that serves every
-programme, pass `start --queue-first` to take the worker's next priority turn. Placement tries eligible
-dedicated workers before the controller host. Among dedicated workers it
+measured installed footprint against the target's disk floor. If every worker refuses, the launcher exits
+with the reasons. Seat placement is immediate. `start --queue-first` is accepted and has no effect.
+Placement tries eligible dedicated workers before the controller host. Among dedicated workers it
 prefers load below one per CPU, then ranks by room. Use
 `--target=<target>` to pin a seat to an eligible worker or restrict listing and
 stopping to that worker. Use `start --only=home` for a standalone Home, with `--app=<origin>`
@@ -160,15 +158,9 @@ backend, and the absence of an unstopped seat claim. An audited old Stack with
 no seat record can release its matching pin with `--orphan-stack=LABEL` and one
 port. The worker checks that the Stack has no seat record or active seat units.
 
-The worker's finite host admission reserves disk for the Git store, seat and
-Stack directories, and the canonical pnpm store before startup writes begin.
-The grant uses the selected worker's disk floor and the measured installed
-seat footprint. The install passes the worker's pnpm store explicitly. The
-launcher releases the grant once readiness and ingress are established, or
-after stopping an interrupted startup. The running seat stays in the QA slice.
-The broker binds that same startup compute grant to the seat's detached service
-cgroup for its source-bundle and validation builds. The binding ends with the
-launcher grant, so later builds on a running seat use normal admission.
+If the SSH connection is lost during a start, the worker stops what it started.
+The install passes the worker's pnpm store explicitly. The running seat
+stays in the QA slice.
 
 If Home is starting independently, set the Stack's existing
 `HAPPIER_STACK_SERVER_READY_TIMEOUT_MS` to the remaining QA window. The

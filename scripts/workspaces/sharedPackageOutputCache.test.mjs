@@ -60,7 +60,7 @@ test('the worker disk floor applies at package capture and shared-output restore
   const workspaceBuildBoundary = createFixtureBoundary(builds);
   const prepare = (checkout, floor, options) => owner.ensureWorkspacePackagesBuiltByName(checkout.root, [packageName], {
     env: { ...process.env, HAPPIER_STACK_CANONICAL_HOME_DIR: join(workDir, 'host-state'),
-      HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(floor) },
+      HAPPIER_WORKER_DISK_FLOOR_BYTES: String(floor) },
     workspaceBuildBoundary, quiet: true, buildMode: 'source-dev', ...options,
   });
   const blocked = Number.MAX_SAFE_INTEGER;

@@ -33,7 +33,7 @@ A lane brief must be detailed and self-contained about the task while referencin
 - required adjacent callers/readers/writers/tests/compatibility paths;
 - falsifiable success/review claim and deciding checks;
 - output mode, write authorization and prohibitions (not exclusive file ownership), and shared seam/resource coordination;
-- scratch placement: bulk scratch (copies, captures, RED bases, tool caches) goes under the routed command's `$TMPDIR` (`$HAPPIER_REMOTE_EXEC_COMMAND_TEMP`), which custody removes at command end; never a lane-named directory in the checkout, the controller's `/tmp`, or a per-worktree cache;
+- scratch placement: run bulk work (copies, captures, RED bases, tool caches) through `hstack-exec --worker` and use the command's `$TMPDIR`, which the launcher removes at command end;
 - lane report/evidence paths;
 - required skill/reference paths;
 - stop/fallback conditions and reviewer trigger.

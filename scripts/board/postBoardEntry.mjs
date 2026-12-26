@@ -1,5 +1,4 @@
 import fs from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import path from 'node:path';
@@ -242,7 +241,6 @@ export async function liveBoardArchives(board, cutoff, { covered = false } = {})
     .map(file => path.join(directory, file));
   // Recovery can fill a hole inside the live window. Only a recent reconstruction
   // can contain a recent post. The heading timestamp still decides liveness.
-  // The unbounded verdict-key lookup needs only original rotation archives.
   if (cutoff > 0) {
     for (const file of files) {
       if (!file.startsWith(`${stem}-recovered-`) || !file.endsWith('.md')) continue;
@@ -256,11 +254,9 @@ export async function liveBoardArchives(board, cutoff, { covered = false } = {})
 /** Known names come from existing sources only: report and lane-folder names on the report
  * surfaces above, plan brief names, board senders (the board posted to and the archive), and
  * CHARTER leads. Action routing uses recent authorship or the active roster. */
-async function inspectNames(board, headings, entries, actions, attributionLane) {
+async function inspectNames(board, headings, entries, actions) {
   const exactNames = new Set(entries.map(item => liveNameKey(actionAddressee(item) ? item.base : item.raw)));
   const actionNames = new Set(actions.map(item => liveNameKey(item.base)));
-  const attributionKey = attributionLane && liveNameKey(attributionLane);
-  if (attributionKey) actionNames.add(attributionKey);
   const known = new Set();
   const suggestions = new Set();
   const ended = new Map();
@@ -332,7 +328,7 @@ async function inspectNames(board, headings, entries, actions, attributionLane) 
   let covered = false;
   const files = async function* () {
     yield board;
-    const recent = missingLive.size || ended.has(attributionKey)
+    const recent = missingLive.size
       ? await liveBoardArchives(board, cutoff, { covered }) : [];
     yield* recent.sort().reverse();
     // An outdated roster entry can otherwise revive a lane after its final post rotates.
@@ -365,12 +361,8 @@ async function inspectNames(board, headings, entries, actions, attributionLane) 
         const key = liveNameKey(parsed.sender);
         if (file === board && when < cutoff) covered = true;
         // The writer prepends publications, including ones whose heading is backdated.
-        if (file !== ARCHIVED_BOARD_PATH && when <= now
-          && (actionNames.has(key) || (attributionLane && when >= cutoff))) {
-          if (!latest.has(key)) {
-            latest.set(key, { parsed, file });
-            if (key === attributionKey) recordBoardEnd(key, parsed, file);
-          }
+        if (file !== ARCHIVED_BOARD_PATH && when <= now && actionNames.has(key)) {
+          if (!latest.has(key)) latest.set(key, { parsed, file });
           if (!boardOwners.has(key)) {
             const owner = parsed.entries.map(item => item.role ? item.base : item.raw)
               .find(name => orchestrators.has(liveNameKey(name)) || /\borch(?:estrator)?\b/iu.test(name));
@@ -413,34 +405,18 @@ async function inspectNames(board, headings, entries, actions, attributionLane) 
     const key = liveNameKey(lane);
     return orchByLane.get(key) ?? boardOwners.get(key) ?? programOrchestrator(key);
   };
-  const attributionRecipient = async lane => {
-    for (const candidate of [successor(lane), orchestratorFor(lane), DEFAULT_ORCHESTRATOR]) {
-      if (!candidate) continue;
-      const key = liveNameKey(candidate);
-      if (!live.has(key)) continue;
-      for (const file of surfaces.reports) {
-        if (liveNameKey(path.basename(file, '.md')) === key) await readEndedReport(file, key, true);
-      }
-      if (!ended.has(key)) return candidate;
-    }
-  };
-  return { isKnown: (name) => known.has(nameKey(name)), suggestions, ended, successor, orchestratorFor, live, attributionRecipient };
+  return { isKnown: (name) => known.has(nameKey(name)), suggestions, ended, successor, orchestratorFor, live };
 }
-
-const rollingVerdictKey = text => /^<!-- rolling-verdict:[a-f0-9]{64} -->\s*$/mu.exec(text)?.[0].trim();
 
 function validateEntry(entry) {
   // OWNER-RULINGS: Usage economy and board conventions (2026-10-31).
   // History is deliberately not validated or rewritten.
   const headings = entry.toString('utf8').match(/^### [^\r\n]*/gm) ?? [];
   for (const heading of headings) {
-    const match = /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — (.+?) → (.+?) — (CLAIM|ASK|URGENT|RULING|HOLD|LIFTED|INFO) — .+$/.exec(heading);
+    const match = /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — (.+?) → (.+?) — (CLAIM|ASK|URGENT|RULING|HOLD|LIFTED) — .+$/.exec(heading);
     if (!match) throw new Error('Use a board heading: ### YYYY-MM-DD HH:MM UTC — SENDER → ADDRESSEE — CLAIM|ASK|URGENT|RULING|HOLD|LIFTED — subject');
-    const [, sender, addressees, type] = match;
+    const [, , addressees, type] = match;
     if (addressees.includes(';')) throw new Error('Separate board recipients with commas.');
-    if (type === 'INFO' && (sender !== 'P03-COMMIT-CHECKS' || /\(act\)/iu.test(addressees))) {
-      throw new Error('INFO is reserved for rolling check verdicts without action addressees.');
-    }
     const entries = addresseeEntries(addressees);
     const broadcast = isBoardBroadcast({ entries, kind: type });
     // An informational copy on an ordinary lane post does not broadcast.
@@ -465,22 +441,11 @@ async function screenEntry(board, entry) {
   const headings = readBoardHeadings(text);
   const entriesToScreen = headings.flatMap(parsed => parsed.entries);
   const actions = entriesToScreen.filter(actionAddressee);
-  const [notice] = headings;
-  const [recipient] = entriesToScreen;
-  const generatedRed = notice?.sender === 'P03-COMMIT-CHECKS' && notice.kind === 'URGENT'
-    && /^Rolling generated outputs RED at [a-f0-9]{11}$/u.test(notice.subject);
-  const attributionLane = headings.length === 1 && entriesToScreen.length === 1 && !recipient.role
-    && rollingVerdictKey(text) && (
-      generatedRed || (notice.sender === 'ROLLING-VERIFIER-1208' && notice.kind === 'ASK' && /^Please fix forward [a-f0-9]{11}$/u.test(notice.subject))
-      || (notice.sender === 'P03-COMMIT-CHECKS' && notice.kind === 'URGENT' && /^(?:new type errors from [a-f0-9]{11}|\d+ new type error\(s\) at [a-f0-9]{11}|Your commit calls code that is not on v0\.3: .+)$/u.test(notice.subject))
-      || (notice.sender === 'ROLLING-VERIFIER-1208' && notice.kind === 'CLAIM' && /^Rolling new diagnostics for \S+ at [a-f0-9]{11}$/u.test(notice.subject))
-    ) ? recipient.raw : undefined;
   let names;
   try {
-    names = await inspectNames(board, headings, entriesToScreen, actions, attributionLane);
+    names = await inspectNames(board, headings, entriesToScreen, actions);
   } catch (error) {
     if (actions.length) throw new Error(`Cannot verify (act) addressees against the board and active roster: ${error.message}`, { cause: error });
-    if (attributionLane) throw error;
     console.error(`Warning: could not inspect lane names and reports (${error.code ?? error.name}); name and ended-lane checks skipped.`);
   }
   for (const parsed of headings) {
@@ -508,21 +473,6 @@ async function screenEntry(board, entry) {
         const suggestions = closest.length ? ` Closest live names: ${closest.join(', ')}.` : '';
         if (endedEntries.includes(item)) throw new Error(`${describe(item)}.${suggestions}`);
         throw new Error(`Refusing (act) for ${item.base}: no board post in the last 24 hours and no active-leads roster entry.${suggestions}`);
-      }
-      if (attributionLane) {
-        const live = names.live.get(liveNameKey(attributionLane));
-        let owner = endedEntries.length || (generatedRed && !live)
-          ? await names.attributionRecipient(attributionLane) : live;
-        // This failure holds up everybody's generated files. The lane comes from a recent commit,
-        // so a quiet board is no reason to drop the notice.
-        if (generatedRed) owner ??= endedEntries.length ? DEFAULT_ORCHESTRATOR : attributionLane;
-        if (owner) {
-          text = text.replace(heading, () => heading.replace(` → ${parsed.to} — `, () => ` → ${owner} (act) — `));
-          if (endedEntries.length) {
-            text = text.replace(`\n- ${attributionLane}: fix forward`, () => `\n- ${owner}: route the fix forward from ${attributionLane}`);
-          }
-          continue;
-        }
       }
       if (endedEntries.length && endedEntries.length === entries.length) {
         throw new Error(`Refusing a post whose addressees have all ended: ${endedEntries.map(describe).join('; ')}. Address the successor or route to a live owner.`);
@@ -657,59 +607,6 @@ async function exists(file) {
   try { await fs.stat(file); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
 }
 
-function singleCommitLane(values) {
-  if (values.length !== 1) return undefined;
-  const lane = values[0].trim();
-  return lane && !/[,→—\p{Cc}\p{Zl}\p{Zp}]/u.test(lane) ? lane : undefined;
-}
-
-export function commitMessageLane(git, message) {
-  const values = [];
-  for (const trailer of git(['interpret-trailers', '--parse'], { input: message }).split('\n')) {
-    const match = /^Lane:(.*)$/iu.exec(trailer);
-    if (match) values.push(match[1]);
-  }
-  return singleCommitLane(values);
-}
-
-const trailerFormat = key => `%(trailers:key=${key},valueonly,unfold,separator=%x00)`;
-const laneFormat = trailerFormat('Lane');
-
-export function commitLane(git, commit) {
-  const values = git(['show', '-s', '--format=' + laneFormat, commit]);
-  return singleCommitLane(values.split('\0'));
-}
-
-function commitTrailer(git, commit, key) {
-  const values = git(['show', '-s', '--format=' + trailerFormat(key), commit]).split('\0');
-  return values.length === 1 ? values[0].trim() || undefined : undefined;
-}
-
-export const commitSecurityReview = (git, commit) => commitTrailer(git, commit, 'Security-Review');
-export const commitMigrationConsolidation = (git, commit) => commitTrailer(git, commit, 'Migration-Consolidation');
-
-export function commitLanesSince(git, base, head, inputs = []) {
-  const range = base ? [base + '..' + head] : ['-1', head];
-  const rows = git(['--literal-pathspecs', 'log', '--first-parent', '--format=%H%x09' + laneFormat, ...range, '--', ...inputs]);
-  return rows.trimEnd().split('\n').filter(Boolean).map(row => {
-    const [commit, ...values] = row.split('\t');
-    return { commit, lane: singleCommitLane(values.join('\t').split('\0')) };
-  });
-}
-
-// Already-running report drainers spawn this writer for every publication.
-function routeCommitReport(entry, repo) {
-  const report = entry.toString('utf8');
-  const heading = /^(### 20\d{2}-\d{2}-\d{2} \d{2}:\d{2} UTC — P03-COMMIT-CHECKS → )P03 ORCH( — URGENT — (?:Broad post-commit checks failed for|new type errors from) ([a-f0-9]{11})\r?\n)/u.exec(report);
-  if (!heading) return entry;
-  const action = /^- P03 ORCH: route to [^\r\n]+? for a fix forward(?=[.:])/u.exec(report.slice(heading[0].length));
-  if (!action) return entry;
-  const lane = commitLane(args => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }), heading[3]);
-  if (!lane) return entry;
-  const body = report.slice(heading[0].length + action[0].length);
-  return Buffer.from(`${heading[1]}${lane}${heading[2]}- ${lane}: fix forward${body}`);
-}
-
 /** Post raw entry bytes; optional rotation archives older posts under the same lock. */
 export async function postBoardEntry(board, entryFile, { rotateBefore, repo = repoRoot,
   oncePerUtcDay = false, slots = false, dailyRotation } = {}) {
@@ -723,7 +620,7 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
   const isCanonicalBoard = boardPath === await fs.realpath(canonicalBoard).catch(() => canonicalBoard);
   if (slots && path.basename(boardPath) !== 'SLOTS.md') throw new Error('--slots requires a SLOTS.md destination');
   const coordinationBoard = slots ? path.join(path.dirname(boardPath), 'BOARD.md') : board;
-  const entry = await screenEntry(coordinationBoard, slots ? original : routeCommitReport(original, repo));
+  const entry = await screenEntry(coordinationBoard, original);
   let cutoff;
   if (rotateBefore !== undefined) {
     const normalized = /^\d{4}-\d{2}-\d{2}$/.test(rotateBefore)
@@ -735,7 +632,6 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
       throw new Error('Rotation cutoff must be a valid YYYY-MM-DD date or UTC ISO timestamp');
     }
   }
-  // Already-running compiler controllers ship only this module to read commit lanes.
   const { boardWriterLockPath } = await import('./boardPublication.mjs');
   const { acquireLock } = await import('./fileLock.mjs');
   const lockPath = boardWriterLockPath(boardPath);
@@ -745,15 +641,8 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
     const read = await readBoardUnderLock(boardPath);
     const { current } = read;
     const text = entry.toString('utf8');
-    const verdictKey = rollingVerdictKey(text);
-    if (verdictKey && ['P03-COMMIT-CHECKS', 'ROLLING-VERIFIER-1208'].includes(parseBoardHeading(text.split('\n')[0])?.sender)) {
-      if (current.includes(verdictKey)) return;
-      for (const archive of await liveBoardArchives(boardPath, 0)) {
-        if ((await fs.readFile(archive)).includes(verdictKey)) return;
-      }
-    }
     if (oncePerUtcDay) {
-      const [post, ...others] = readBoardHeadings(entry.toString('utf8'));
+      const [post, ...others] = readBoardHeadings(text);
       if (!post || others.length) throw new Error('A daily board post must have exactly one heading');
       const day = post.heading.slice(4, 14);
       if (readBoardHeadings(current.toString('utf8')).some(previous =>

@@ -1341,8 +1341,8 @@ for (const [outcome, title] of [
       const unit = `happier-test-reload-${randomBytes(8).toString('hex')}.service`;
       const env = Object.fromEntries(Object.entries(process.env)
         .filter(([name]) => ['HOME', 'USERPROFILE'].includes(name) || name.startsWith('HAPPIER_STACK_')));
-      const result = await runCommandCapture(fileURLToPath(new URL('../bin/hstack-run-stack-unit', import.meta.url)), [
-        '--user', '--quiet', '--pipe', '--wait', '--collect',
+      const result = await runCommandCapture('systemd-run', [
+        '--user', '--slice=happier-jobs.slice', '--expand-environment=no', '--quiet', '--pipe', '--wait', '--collect',
         `--unit=${unit}`, '--property=ExitType=main', '--property=KillMode=control-group',
         '--', process.execPath, '--conditions=happier-source',
         '--import', new URL('../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href,
@@ -1805,7 +1805,6 @@ test('inspectExistingStartLikeRuntime treats --expo-tailscale as a mobile reques
 
   assert.equal(result.wantsMobile, true);
 });
-
 
 test('repo-dev restart owns borrowed Expo lifecycle when the server is external', { timeout: 30000 }, async t => {
   const input = await createRestartPreflightFixture(t, 'dev.mjs', 'repo-dev-a1cc5e0671');

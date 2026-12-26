@@ -6,7 +6,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createTempFixture } from '../../../apps/stack/scripts/testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from '../../../apps/stack/scripts/testkit/core/env_scope.mjs';
-import { installWorkspaceAdmissionProcessFixture } from '../../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { installWorkspaceBuildProcessFixture } from '../../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
 import { preparePerfSourceDependencies } from './validate-perf.mjs';
 
 test('already-installed performance sources derive the selected embedded policy before building driver dependencies', async t => {
@@ -59,11 +59,7 @@ await writeFile(join(output, 'index.js'), 'export const ready = ' + policy.inclu
   await writeFile(join(driver, 'driver.mjs'), 'export { ready } from "@happier-dev/protocol";\n');
   await symlink(protocol, join(root, 'node_modules/@happier-dev/protocol'), process.platform === 'win32' ? 'junction' : 'dir');
 
-  // Redirect only process launch/OS admission. Dependency traversal, the real
-  // package build, output validation and staged publication remain canonical.
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
-  // Give the isolated worker enough memory independently of the AUTO host's load.
-  await native.setMemoryObservation?.({ availableMemoryKiB: 70 * 1024 ** 2, totalMemoryKiB: 70 * 1024 ** 2 });
+  const native = await installWorkspaceBuildProcessFixture(t, root);
   const removedRunnerKeys = Object.fromEntries(Object.keys(process.env)
     .filter(key => !Object.hasOwn(native.env, key)).map(key => [key, null]));
   withPatchedProcessEnv(t, { ...removedRunnerKeys, ...native.env,

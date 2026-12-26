@@ -538,7 +538,7 @@ export async function assertSourceBundleWriteBudget(path, env, stackName = env.H
       const { config } = await loadDevTargetExecutionConfig({ stackName, env });
       if (resolveDevTargetExecutionPolicy(config).commands.mode !== 'local') controllerFloor = resolveSourceBundleRequiredFreeBytes({ need });
     }
-    const configuredFloor = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
+    const configuredFloor = Number(env.HAPPIER_WORKER_DISK_FLOOR_BYTES ?? 0);
     budget = await inspectWorkerDiskBudget({ commandClass: 'source-bundle', cacheBaseDir: path,
       minimumFreeBytes: Math.max(controllerFloor, configuredFloor) });
     if (controller) assertControllerDiskFloor(path, budget.filesystems[0]);

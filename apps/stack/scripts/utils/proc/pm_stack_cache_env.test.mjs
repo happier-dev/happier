@@ -17,7 +17,7 @@ import {
   inspectSourceDevSharedDepsForSourceDev,
 } from '../../../../cli/scripts/buildSharedDeps.mjs';
 import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
-import { installWorkspaceAdmissionProcessFixture } from '../../testkit/core/native_admission_fixture.mjs';
+import { installWorkspaceBuildProcessFixture } from '../../testkit/core/build_lock_fixture.mjs';
 import { resolvePackageManagerCachePaths } from './package_manager_cache.mjs';
 
 test.beforeEach(async t => {
@@ -441,7 +441,6 @@ async function writeNpmArgDumpStub({ binDir, outputPath }) {
   await chmod(npmPath, 0o755);
   await writeFile(outputPath, '', 'utf-8');
 }
-
 
 function fakeAtomicCliDistBuildLines(writeOutputLines, beforeCompilationLines = null) {
   const captureSource = `(async()=>{const {readHappyCliRuntimeInputFreshness}=await import(${JSON.stringify(CLI_RUNTIME_INPUTS_MODULE_URL)});const {fingerprint}=await readHappyCliRuntimeInputFreshness(process.cwd());process.stdout.write(fingerprint);})().catch(error=>{console.error(error);process.exitCode=1});`;
@@ -2044,7 +2043,6 @@ test('ensureDepsInstalled falls back to npm in binary mode when pnpm is unavaila
   assert.match(out, /install/);
 });
 
-
 test('ensureDepsInstalled preserves a Windows-style Path key while preparing pnpm', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hs-pm-pnpm-windows-path-'));
   t.after(async () => {
@@ -2303,7 +2301,7 @@ test('ensureCliBuilt force-refreshes deps once when pkgroll entrypoint is a shel
     HAPPIER_STACK_CLI_BUILD_MODE: 'always',
     HAPPIER_STACK_ENV_FILE: null,
   });
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
+  const native = await installWorkspaceBuildProcessFixture(t, root);
 
   await ensureCliBuilt(cliDir, { buildCli: true, quiet: true, env: native.env });
 
@@ -2862,7 +2860,7 @@ test('ensureCliBuilt refreshes shared workspace deps before trusting a cached cl
     HAPPIER_STACK_ENV_FILE: null,
     HAPPIER_TEST_CLI_DIST_MANIFEST_MODULE: CLI_DIST_BUILD_MANIFEST_MODULE_PATH,
   });
-  const native = await installWorkspaceAdmissionProcessFixture(t, root);
+  const native = await installWorkspaceBuildProcessFixture(t, root);
 
   const result = await ensureCliBuilt(cliDir, { buildCli: true, quiet: true, env: native.env, platform: 'darwin' });
 

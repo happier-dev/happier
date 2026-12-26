@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import { ensureCliBuilt, syncSharedDepsForSourceDev } from './utils/proc/pm.mjs';
 import { writeCliDistBuildManifest } from './utils/cli/cliDistIntegrity.mjs';
-import { installWorkspaceAdmissionProcessFixture } from './testkit/core/native_admission_fixture.mjs';
+import { installWorkspaceBuildProcessFixture } from './testkit/core/build_lock_fixture.mjs';
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(scriptsDir, '..', '..', '..');
@@ -257,7 +257,7 @@ async function createCliBuildFixture(t, { existingCliDist = false } = {}) {
     HAPPIER_STACK_ENV_FILE: null,
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
   });
-  const { env } = await installWorkspaceAdmissionProcessFixture(t, root);
+  const { env } = await installWorkspaceBuildProcessFixture(t, root);
   return { cliDir, eventsPath, env };
 }
 

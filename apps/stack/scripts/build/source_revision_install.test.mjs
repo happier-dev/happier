@@ -64,7 +64,6 @@ test('a source revision reuses a published installation, and fetches its base ag
     await assert.rejects(resolveRevisionDependencyRoot(options), /base requested/);
   });
 
-
 const workspaceDirs = [join('apps', 'docs')];
 
 test('install accounting yields by directory and counts only the last removed link to shared data', async t => {
@@ -144,7 +143,7 @@ test('frozen installs keep held dependency trees outside replica source and rest
   }
 });
 
-test('a completed basis install reclaims obsolete installs while preserving readers and the newest two', async t => {
+test('a completed install reclaims obsolete installs while preserving readers and the newest two', async t => {
   const { fixture, repoDir, env } = await createWorkspace(t);
   env.HAPPIER_STACK_STORAGE_DIR = fixture.path('stacks');
   const treesRoot = join(env.HAPPIER_STACK_STORAGE_DIR, 'source-revision-trees');
@@ -159,16 +158,9 @@ test('a completed basis install reclaims obsolete installs while preserving read
   }
   await mkdir(`${old[1]}.refs`);
   await writeFile(join(`${old[1]}.refs`, 'reader.json'), JSON.stringify({ pid: process.pid }));
-  const { withBasisDependencyInstall } = await import('../utils/dev_targets/basis_dependency_install.mjs');
-  let installed;
-  assert.equal(await withBasisDependencyInstall({ repoDir, workspaceDirs, env }, async dir => {
-    installed = dir;
-    assert.equal(existsSync(installed), true, 'publication pins the installation before the consumer mounts it');
-    return 'consumed';
-  }), 'consumed');
+  const { dir: installed } = await prepareRevisionInstall({ baseDir: repoDir, treesRoot, workspaceDirs, env });
   assert.equal(existsSync(old[0]), false, 'successful installation triggers existing keep-two retention');
   for (const dir of [old[1], old[2], installed]) assert.equal(existsSync(dir), true, dir);
-  assert.deepEqual(await readdir(`${installed}.refs`), [], 'finite consumer pins are released');
 });
 
 test('worker revision install publication retains only the two newest unreferenced generations', async t => {
@@ -553,7 +545,6 @@ test('a broken retained dependency prevents publication of the revision install'
   assert.equal(existsSync(join(treesRoot, 'installs', installIdentity, '.happier-revision-tree.json')), false);
 });
 
-
 test('shared maintenance reclaims revision installs and bases with dry-run parity and live build pins',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await createTempFixture(t, { prefix: 'hstack-revision-retention-' });
@@ -622,7 +613,6 @@ test('shared maintenance reclaims revision installs and bases with dry-run parit
     });
   });
 
-
 test('maintenance retires an abandoned install staging directory but keeps a locked builder',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await createTempFixture(t, { prefix: 'hstack-abandoned-install-' });
@@ -673,7 +663,6 @@ test('queued revision consumption pins an existing install until the consumer re
   await sweepUnreferencedInstalls({ treesRoot, keep: new Set() });
   assert.equal(existsSync(first.dir), false, 'settled consumers do not keep old installs pinned');
 });
-
 
 test('successful publication retains the newest two unmounted revision installations', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-publication-install-retention-' });

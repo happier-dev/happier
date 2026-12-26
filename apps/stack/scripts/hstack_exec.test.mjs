@@ -44,6 +44,7 @@ function checkout(t) {
   execFileSync('git', ['config', 'happier.workerConfig', join(base, 'workers.json')], { cwd: repo });
   mkdirSync(join(base, 'bin'));
   writeFileSync(join(base, 'bin/ssh'), `#!/bin/bash
+printf '%s\\n' "$*" >>${join(base, 'ssh-args')}
 while [ $# -gt 0 ]; do case "$1" in -F|-o|-l) shift 2 ;; -*) shift ;; *) break ;; esac; done
 echo "$1" >>${join(base, 'asked')}
 shift; export HOME="${worker}" PATH="${join(base, 'worker-bin')}:$PATH"; cd; bash -c "$*"; status=$?
@@ -57,7 +58,7 @@ case "$*" in *MemAvailable*|*memory.max*) echo 64 ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
   mkdirSync(join(base, 'worker-bin'));
   writeFileSync(join(base, 'worker-bin/hostname'), '#!/bin/sh\necho worker\n', { mode: 0o755 });
-  const { CI, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, HAPPIER_HSTACK_EXECUTION, ...env } = process.env;
+  const { CI, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, ...env } = process.env;
   env.PATH = `${join(base, 'bin')}:${env.PATH}`;
   const args = [join(repo, 'apps/stack/bin/hstack-exec')];
   return {
@@ -93,6 +94,16 @@ test('runs the command here, in its folder, with its variables and exit code', t
   assert.equal(plain.status, 7);
   assert.equal(run('--cwd=packages/b', '--script=greet', 'x', 'y').stdout.trim(), 'x,y');
   assert.equal(run('--').status, 64);
+});
+
+test('unknown launcher options report the replacement command syntax in one line', () => {
+  const result = spawnSync(launcher, ['--class=retired'], { encoding: 'utf8' });
+  assert.equal(result.status, 64);
+  assert.equal(result.stdout, '');
+  const lines = result.stderr.trim().split('\n');
+  assert.equal(lines.length, 1, result.stderr);
+  assert.match(lines[0], /unknown option --class=retired/);
+  assert.match(lines[0], /--target=NAME.*--large.*--base=COMMIT.*after --/);
 });
 
 test('with --repo a command keeps its folder inside that checkout, and starts at its top from elsewhere', t => {
@@ -240,7 +251,16 @@ test('a run stops when the folder of an earlier one cannot be removed', { skip: 
 });
 
 test('a lost connection is not reported as the result of the command', { skip }, t => {
-  const { run } = checkout(t);
+  const { run, base } = checkout(t);
+  const completed = run('--target=w', '--', 'printf', 'completed');
+  assert.equal(completed.stdout, 'completed', completed.stderr);
+  const sessions = readFileSync(join(base, 'ssh-args'), 'utf8').split('\n')
+    .filter(args => args.includes('ServerAliveCountMax='));
+  assert.ok(sessions.length > 0);
+  for (const args of sessions) {
+    assert.match(args, /-o ControlPath=none /);
+    assert.match(args, /-o ServerAliveInterval=[1-9]\d* -o ServerAliveCountMax=[1-9]\d* /);
+  }
   assert.notEqual(run('--target=w', '--', 'sh', '-c', 'exit 255').status, 75);
   const result = run('--target=w', '--', 'sh', '-c', 'touch "$HOME/lost"');
   assert.equal(result.status, 75, result.stderr);
@@ -890,7 +910,7 @@ test('runs with an installed copy do not wait for the installation of another ru
   write('packages/c/package.json', manifest);
   write('gone.txt', 'later ');
   const other = spawnSync('timeout', ['30', ...[join(base, 'repo/apps/stack/bin/hstack-exec'), ...show, 'a.test.js']],
-    { cwd: join(base, 'repo'), env: { ...process.env, CI: '', HSTACK_RUNNING: '', HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_HSTACK_EXECUTION: '', PATH: `${join(base, 'bin')}:${process.env.PATH}` }, encoding: 'utf8' });
+    { cwd: join(base, 'repo'), env: { ...process.env, CI: '', HSTACK_RUNNING: '', HAPPIER_DEV_TARGET_EXECUTION: '', PATH: `${join(base, 'bin')}:${process.env.PATH}` }, encoding: 'utf8' });
   rmSync(join(base, 'hold'));
   await ended;
   assert.equal(other.stdout, 'later committed\n', other.stderr);

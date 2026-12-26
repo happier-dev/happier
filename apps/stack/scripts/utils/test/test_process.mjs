@@ -33,10 +33,10 @@ export async function runNodeTestFiles(testFiles, {
   env = process.env,
   serial = false,
   stdio = 'inherit',
-  admission,
+  placement,
 } = {}) {
   const payload = { command: process.execPath, args: buildNodeTestArgs(testFiles, { serial }) };
-  const invocation = admission ? resolveWorkspaceBuildInvocation({ ...payload, env }) : { ...payload, env };
+  const invocation = placement ? resolveWorkspaceBuildInvocation({ ...payload, env }) : { ...payload, env };
   return await runManagedChildCommand({
     command: invocation.command, args: invocation.args,
     // Remain in the test lane's group so remote custody can also cover abrupt
@@ -53,8 +53,7 @@ export async function runStackTestFiles(testFiles, { env, ...options } = {}) {
     env: root ? { ...env, TMPDIR: root, TMP: root, TEMP: root } : env,
     serial: true,
     // Both complete Stack suites execute real server/daemon source bundles.
-    // Reserve their existing source-bundle resource contract before the reader;
-    // nested source builders can then reuse it even under contention.
-    admission: true,
+    // Let the launcher place the suite once, including its nested builds.
+    placement: true,
   });
 }

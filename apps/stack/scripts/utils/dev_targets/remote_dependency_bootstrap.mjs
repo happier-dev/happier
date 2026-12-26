@@ -2,7 +2,6 @@ import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -21,10 +20,6 @@ export const REMOTE_INITIAL_DEPENDENCY_INSTALL_ARGS = [
   '--ignore-scripts',
   '--frozen-lockfile',
 ];
-
-// Bytes written by the nl3 Yarn predecessor preparation on 2026-12-20
-// (happier-jobs-624913-7029154.scope, 11:58:16–11:59:16 UTC).
-const measuredPredecessorDependencyWriteBytes = 7_198_633_984;
 
 function resolveInitialInstallEnv(env) {
   const resolved = {

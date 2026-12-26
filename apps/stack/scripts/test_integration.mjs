@@ -36,7 +36,6 @@ async function main() {
       const res = await runStackTestFiles(files, {
         cwd: packageRoot,
         env: testEnv,
-        admission: { repoDir: monorepoRoot || packageRoot },
       });
       const code = res.ok ? res.code ?? resolveSignalExitCode(res.signal) : 1;
       if (code !== 0) {

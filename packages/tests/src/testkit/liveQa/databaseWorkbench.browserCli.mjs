@@ -1,8 +1,7 @@
 /**
  * Capture Configure on an origin-backed DBW QA bed.
  *
- * ./apps/stack/bin/hstack-exec --allow-target --target=WORKER \
- *   --heavyweight-admission --class=playwright-ui --machine=worker -- \
+ * ./apps/stack/bin/hstack-exec --target=WORKER -- \
  *   env HAPPIER_STACK_STORAGE_DIR=/worker/seat-stack-state \
  *   TSX_TSCONFIG_PATH=apps/cli/tsconfig.runtime.json node \
  *   --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \

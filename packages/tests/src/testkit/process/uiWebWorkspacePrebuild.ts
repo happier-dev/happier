@@ -81,7 +81,7 @@ export async function ensureUiWebWorkspacePrebuild(params: {
       timeoutMs: null,
       // The launcher's placement/admission progress belongs on the caller's console:
       // otherwise a queued nested publisher looks like a hung test.
-      echoStderrLine: (line) => line.startsWith('[preferred-execution] '),
+      echoStderrLine: (line) => line.startsWith('[hstack-exec] '),
     });
     const inventoryPath = await readFile(inventoryPathResult, 'utf8');
     await appendFile(

@@ -91,7 +91,7 @@ test('an admitted source producer rechecks disk space before allocating a runtim
       import childProcess from 'node:child_process';
       import { syncBuiltinESMExports } from 'node:module';
       if (process.argv[1] === ${JSON.stringify(native.runtimePath)}) {
-        process.env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES = '1024';
+        process.env.HAPPIER_WORKER_DISK_FLOOR_BYTES = '1024';
         const spawnSync = childProcess.spawnSync;
         childProcess.spawnSync = (command, args, options) => command === 'df'
           ? { status: 0, stdout: 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 100 100 0 100% /\\n' }

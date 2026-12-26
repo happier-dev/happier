@@ -470,9 +470,8 @@ expires, and a stall shorter than about three minutes does not end it. A worker
 that stops answering (powered off, rebooted or cut off) ends the command with
 exit 255 and `target unreachable (keepalive)` within about 3.5 minutes; a worker
 that reboots and comes back ends it at the next probe. The command is not
-replayed: automatic placement skips that worker for the unavailable TTL, so
-a rerun or a waiting coalesced follower goes elsewhere. A real connection loss
-still cancels the owned worker and fails preparation before readiness.
+replayed. A real connection loss still cancels the owned worker and fails
+preparation before readiness.
 Synchronization and short probes retain their own keepalive policies. Refresh
 an older enrolled target with its existing `add --host` command, or refresh the
 shared config with the normal synchronization-service setup.
@@ -598,18 +597,6 @@ The repo-local wrapper selects that checkout's Stack automatically.
 
 ## Choose where work runs
 
-In current 0.3 development, compilation-class requests prefer the worker that
-most recently completed the same project scope when it has immediate capacity. A
-busy worker falls back to the normal pool choice. Identical in-flight requests
-share one check only after each caller synchronizes and the worker verifies
-matching source, configuration, compiler, options and installed declarations.
-Each caller receives the full output and exit status, including failures;
-canceling a follower does not cancel the leader. Later requests run the compiler
-again and reuse its existing worker-local incremental state. Input equality
-includes authored generator inputs and installed declarations; the worker may
-reuse dependency-file digests with unchanged filesystem identity, never a
-completed compiler result. Unsupported external project scopes run independently.
-
 Placement settings are supported by the stack-scoped target configuration. Managed Lima ownership
 and per-target capacity use its current version 3 shape. Use the command owner instead of editing
 JSON:
@@ -618,8 +605,8 @@ JSON:
 # Keep the server and daemon local, but run Expo/Metro on the Mac target.
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set expo mac
 
-# Route common commands across the least-loaded healthy targets.
-node ./apps/stack/scripts/repo_local.mjs dev-targets placement set commands auto --targets=mac,mac-worker-b --fallback=local
+# Let commands choose the freest of these targets.
+node ./apps/stack/scripts/repo_local.mjs dev-targets placement set commands auto --targets=linux-worker-a,linux-worker-b
 
 # Optional capabilities; keep the server local until its persistence is target-ready.
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set daemon mac
@@ -662,8 +649,8 @@ confirms the prior runtime is absent; a missing exit status alone is not confirm
 Retained local server data always requires the
 explicit data handoff, even when that consumer has an explicit QA policy.
 `commands` additionally accepts
-`auto`, optionally with `--targets`, `--include-local`, `--fallback=local|error`,
-`--load-probe-ttl-ms`, and `--unavailable-probe-ttl-ms`. The available surfaces are:
+`auto`, optionally with `--targets`. A target file that still has other settings for `commands` loads;
+they have no effect. The available surfaces are:
 
 | Surface | What moves to the target | What stays local |
 |---|---|---|
@@ -692,31 +679,26 @@ A Linux x64 computer can build Linux ARM64 daemon support with npm, Python, make
 separately from host build tools and cross-builds the terminal's `node-pty` addon. Other daemon
 cross-target pairs require a matching native computer.
 
-In current 0.3 development, Linux `dev-targets status NAME` consumes the broker's cached
-available, reserved and queued memory with active/waiting counts. Queued commands block on
-sockets and can be observed through that status.
-Status does not resample holder process trees on an admission cadence. These diagnostics do not
-stop admitted work or impose an admission deadline.
+In current 0.3 development, `dev-targets status` also shows each worker's free disk space and the
+result of its last clean-up.
 
 Current development source ties routed POSIX commands to the controller's lifetime. Linux controller
 disconnect or exit terminates the command's process group, including its descendants; interactive
 commands retain their terminal input. Recovery uses the existing execution IDs and PID records to
 cancel positively identified abandoned commands, rather than killing unrelated SSH connections or
 matching jobs by name. Linux recovery checks process start identities before delayed cancellation.
-Heavyweight reservations end when the broker's peer connection to the client listener closes. Native macOS cleanup is
+Native macOS cleanup is
 incomplete for descendants that ignore termination: without a strong process-incarnation witness,
 delayed forced cancellation is skipped rather than risking a reused process ID.
 
 A synchronized target does not have to participate in automatic command
 execution. For example, a `macos-worker` target can remain configured as the
 Mutagen mirror and macOS service-placement endpoint while the automatic pool
-uses only Linux workers plus local fallback:
+uses only Linux workers:
 
 ```bash
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set commands auto \
-  --targets=linux-vm-a,linux-vm-b \
-  --include-local \
-  --fallback=local
+  --targets=linux-vm-a,linux-vm-b
 ```
 
 An exact `dev-targets exec macos-worker` remains available when a command genuinely
@@ -923,9 +905,7 @@ an unreachable target reports `browser_cleanup_unconfirmed:<target>` and allows 
 without claiming the browser was retired. A reachable target reporting browser cleanup failure
 still leaves stop incomplete.
 An unavailable selected host or unusable pool fails closed: QA never launches a controller-local
-browser as fallback. Service memory reserves
-live daemon/browser trees through the same observer as server/Expo; validation can use spare memory
-while heavier classes retain their measured admission envelopes. No user Agent credentials are
+browser as fallback. No user Agent credentials are
 copied by provisioning; the paired daemon materializes its Account's connected services.
 This is development-source behavior, not certification of every target or a released availability
 claim.
@@ -1058,11 +1038,6 @@ machine identity or general settings.
 
 The TUI adds and reports:
 
-- an `execution fabric` pane with cached load/capacity bars, active command reservations, memory
-  headroom, PSI when the target exposes it, sample age, last-hour delegation, and the retained
-  dispatch spread. It reads the scheduler's existing cache and bounded rotating
-  `dev-target-command-load-native/provenance.jsonl` history; opening the TUI does not add another
-  remote probe or telemetry writer;
 - a `mutagen sync` pane for synchronization output and status;
 - one `remote <name>` pane per target for dependency, build, daemon, and reconnect output;
 - service placement plus each remote target's `starting`, `running`, or `retrying` status. Remote

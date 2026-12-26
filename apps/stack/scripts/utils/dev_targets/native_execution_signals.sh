@@ -56,6 +56,6 @@ native_execution_signal() {
   fi
   # A lost dispatcher can close stderr before TERM grace finishes. In
   # particular, an EPIPE in macOS Bash's builtin printer can end its shell.
-  (printf '[preferred-execution] custody_signal {"at":"%s",%s,"syscall_result":%s}\n'     "$native_signal_at" "$native_signal_fields" "$native_signal_result" >&2) || true
+  (printf '[hstack-exec] custody_signal {"at":"%s",%s,"syscall_result":%s}\n'     "$native_signal_at" "$native_signal_fields" "$native_signal_result" >&2) || true
   return 0
 }

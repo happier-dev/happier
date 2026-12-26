@@ -4,25 +4,6 @@ import { readFileSync } from 'node:fs';
 const userRun = ['--user', '--quiet', '--expand-environment=no'];
 const readOwnCgroup = () => /^0::(.*)$/mu.exec(readFileSync('/proc/self/cgroup', 'utf8'))?.[1] ?? '';
 
-/** Prepare a service started by the user manager when the caller belongs to
- * its per-user slice, including logind SSH sessions beside the user manager. */
-export function resolveReleasedUserService(command, args, { cwd, unsetEnvironment }) {
-  if (process.platform !== 'linux') return null;
-  const uid = process.getuid();
-  let cgroup;
-  try { cgroup = readOwnCgroup(); } catch { return null; }
-  if (!cgroup.startsWith(`/user.slice/user-${uid}.slice/`)) return null;
-
-  // A scope preserves the caller's ancestry. Custody can still cancel a
-  // released child by PID, so the manager itself must start this service.
-  const env = { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${uid}` };
-  const path = env.PATH === undefined ? [] : ['--setenv=PATH'];
-  return { args: [...userRun, '--collect', '--no-ask-password', '--service-type=notify',
-    '--property=NotifyAccess=all', '--property=TimeoutStartSec=infinity',
-    `--property=UnsetEnvironment=${unsetEnvironment.join(' ')}`, `--working-directory=${cwd}`,
-    ...path, '--', command, ...args], env };
-}
-
 // A transient user service reaps its entire cgroup on main-process exit.
 // Only callers releasing an independent child should select this spawn.
 export function resolveReleasedSpawn() {

@@ -5,7 +5,7 @@ export function readyDevTargetSyncResult(sessionName = 'happier-linux', { native
     name: sessionName, paused: false, status: 'watching', successfulCycles: 3,
     alpha: { connected: true, scanned: true }, beta: { connected: true, scanned: true },
   };
-  // The JavaScript and native admission owners request different Mutagen templates.
+  // The JavaScript and shell sync checks use different Mutagen templates.
   const out = native ? [
     session.name, 'Watching', session.paused,
     session.alpha.connected, Number(session.alpha.scanned), '0/0', '0/0',

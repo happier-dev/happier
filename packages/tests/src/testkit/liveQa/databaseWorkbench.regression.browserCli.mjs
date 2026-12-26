@@ -1,7 +1,7 @@
 /**
  * F16 on an origin-backed QA bed with a matching prepared daemon and local Docker.
  *
- * ./apps/stack/bin/hstack-exec --local --heavyweight-admission --class=playwright-ui -- node \
+ * ./apps/stack/bin/hstack-exec -- node \
  *   --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
  *   packages/tests/src/testkit/liveQa/databaseWorkbench.regression.browserCli.mjs \
  *   --bed-url=https://APP --home-url=https://HOME --loaded-sha=OBSERVED_SHA --daemon-stack=/absolute/daemon-stack \

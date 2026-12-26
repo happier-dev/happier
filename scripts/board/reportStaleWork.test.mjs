@@ -30,7 +30,7 @@ test('reports only old unclaimed dirty work and publishes once per UTC day', asy
   await put('apps/ui/public/screenshot.webp', 'website asset', old);
   await put('tracked-cache.ts', 'changed but now ignored', old);
   await put('.gitignore', '/ignored.log\n/tracked-cache.ts\n/.project/tmp/stale-work/\n', recent);
-  await put('.happier-stack/cache/p03-commit-gate/item.json', 'tool cache', old);
+  await put('.happier-stack/cache/p03-build-tool/item.json', 'tool cache', old);
   await put('src/changed.tsx', 'claimed', old);
   await put('old file.txt', 'untracked', old);
   await put('recent.ts', 'recent', recent);
@@ -50,7 +50,7 @@ test('reports only old unclaimed dirty work and publishes once per UTC day', asy
   assert.doesNotMatch(content, /\(act\)/);
   assert.match(content, /apps\/ui.*2 paths.*oldest 24h/u);
   assert.match(content, /apps\/ui\/src\/old\.tsx/u);
-  assert.doesNotMatch(content, /screenshot\.webp|tracked-cache|p03-commit-gate/u);
+  assert.doesNotMatch(content, /screenshot\.webp|tracked-cache|p03-build-tool/u);
   assert.equal(await fs.readFile(path.join(repo, 'src/changed.ts'), 'utf8'), 'changed');
   assert.equal((await fs.stat(path.join(repo, 'src/changed.ts'))).mtime.toISOString(), old.toISOString());
 

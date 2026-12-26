@@ -9,7 +9,7 @@ import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { MODAL_PLUGIN } from '../manifest.js';
 import { invokeScopedModalRole } from './scopedSdk.js';
 import { MODAL_ACCOUNT_PURPOSE, MODAL_ENV_KEYS } from './connectedAccount.js';
-import { installWorkspaceAdmissionProcessFixture } from '../../../../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { installWorkspaceBuildProcessFixture } from '../../../../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
 
 const workerBoundary = vi.hoisted(() => ({ env: {} as Record<string, string>, terminated: false, entry: '',
   reply: undefined as unknown,
@@ -149,7 +149,7 @@ describe('Modal scoped SDK construction', () => {
 
 // Reuse the workspace-preparation owner's integration budget: this exercises real
 // preparation/compiler processes (scripts/workspaces/ensureWorkspacePackagesBuilt.test.mjs).
-it('prepares the native worker once and reuses unchanged shared preparation', async ({ onTestFinished }) => {
+it('prepares the native worker once and reuses unchanged shared preparation', async () => {
   const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
   const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
   const fixtureRoot = mkdtempSync(join(tmpdir(), 'happier-modal-unit-prepare-'));
@@ -159,9 +159,7 @@ it('prepares the native worker once and reuses unchanged shared preparation', as
     writeFileSync(path, content);
   };
   try {
-    // The dummy compiler must use a fixture host's OS resource observations,
-    // keeping shared real-worker capacity separate from this preparation proof.
-    const native = await installWorkspaceAdmissionProcessFixture({ after: onTestFinished }, fixtureRoot);
+    const native = await installWorkspaceBuildProcessFixture(undefined, fixtureRoot);
     write(join(fixtureRoot, 'package.json'), JSON.stringify({ private: true }));
     write(join(fixtureRoot, 'pnpm-workspace.yaml'), 'packages:\n  - "apps/*"\n  - "packages/plugins/*"\n');
     for (const app of ['cli', 'ui', 'server']) {

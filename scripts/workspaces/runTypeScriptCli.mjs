@@ -15,7 +15,6 @@ import { ensureWorkspacePackagesBuiltForComponents } from './ensureWorkspacePack
 import { planWorkspaceSourceTypecheckProjects, publishRoutedDeclarations, publishWorkspaceSourceTypecheckProjects, withFiniteTypecheckProjectInputs } from './workspaceSourceTypecheck.mjs';
 import { createTypecheckDiagnosticRun, createTypecheckInputObservation, isCompleteTypecheckDiagnosticResult, typecheckDiagnosticFailureIdentifier, typecheckFailureDetail, typecheckPartitionFailure, typecheckUnavailableStatus } from './typecheckDiagnostics.mjs';
 import {
-  assertTypeScriptCompilationAllowed,
   resolveTypeScriptCliInvocation,
   shouldRouteTypeScriptCliThroughHstack,
   typecheckCompilerOptions,
@@ -31,7 +30,7 @@ const projectBatchPath = args.length === 2 && args[0] === projectBatchWorkerArg 
 const executorArgs = [];
 if (args[0] === '--local') {
   executorArgs.push(args.shift());
-  while (args[0] === '--allow-local-compilation' || args[0]?.startsWith('--local-reason=')) {
+  while (args[0]?.startsWith('--local-reason=')) {
     executorArgs.push(args.shift());
   }
 }
@@ -47,7 +46,6 @@ for (let index = 0; index < args.length; index += 1) {
   index -= 1;
 }
 
-assertTypeScriptCompilationAllowed(args, process.env);
 
 function compilerProjects(args) {
   const projects = [];

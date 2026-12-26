@@ -7,17 +7,6 @@ import { redactFailureDiagnostic, runCaptureResult } from '../proc/proc.mjs';
 const preparationCode = 'HSTACK_CLI_NATIVE_CUSTODY_PREPARATION_FAILED';
 const stalePreparationExitCode = 3;
 
-export function resolveCliNativeCustodyOptions({
-  componentRelativeDir, validationKind, requiredTools = '', preparationScope,
-}) {
-  if (validationKind !== 'source-test' || !requiredTools.split(/[\s,]+/u).includes('go')) return null;
-  const component = componentRelativeDir?.replaceAll('\\', '/');
-  if (component === 'apps/cli' || (component === 'packages/tests' && ['host-native', 'session-targets'].includes(preparationScope))) {
-    return { sessionTargets: preparationScope !== 'host-native' };
-  }
-  return null;
-}
-
 /** @typedef {'dependency-refresh' | 'source-load' | 'rust-toolchain' | 'native-staging' | 'native-readiness' | 'go-build' | 'cargo-build' | 'post-build' | 'source-runtime'} PreparationStep */
 /** @typedef {{ phase: 'native-custody-preparation' | 'native-custody-publication', step: PreparationStep, exitCode: number | null, signal: string | null, errorLines: string[] }} PreparationCause */
 
@@ -26,11 +15,11 @@ function preparationFailure(error, step, env) {
   const phase = code === 'EWORKSPACEBUNDLELOCKBUSY'
     ? 'native-custody-publication' : 'native-custody-preparation';
   // This is a diagnostic preview, never raw process output or an error bag.
-  // Skip admission chatter so the first compiler errors survive a queued build.
+  // Keep the first compiler errors by excluding launcher progress messages.
   const errorLines = redactFailureDiagnostic([
     error?.message ?? String(error ?? ''), error?.stderr, error?.stdout,
   ].filter(Boolean).join('\n'), env).split(/\r?\n/u)
-    .filter(line => line.trim() && !line.startsWith('[preferred-execution]')).slice(0, 8);
+    .filter(line => line.trim() && !line.startsWith('[hstack-exec]')).slice(0, 8);
   /** @type {PreparationCause} */
   const cause = { phase, step, exitCode: typeof error?.exitCode === 'number' ? error.exitCode : null,
     signal: typeof error?.signal === 'string' ? error.signal : null, errorLines };

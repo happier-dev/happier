@@ -2,11 +2,9 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { verifyPackageExportTargets } from './verifyExports.mjs';
 import { resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
-import { resolveRemoteCommandPolicy } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { resolveWorkspaceTypeScriptCompilerArgs } from '../workspaceChildBuildEnv.mjs';
 import { createDistTypeScriptProjectConfig } from '../../../scripts/workspaces/distTypeScriptProjectConfig.mjs';
 
@@ -72,10 +70,6 @@ export function resolveTypeScriptBuildInvocation({
         readFileSyncImpl,
         env,
         platform,
-        admissionClass: resolveRemoteCommandPolicy([
-            processExecPath,
-            fileURLToPath(new URL('./build.mjs', import.meta.url)),
-        ], { cwd: relative(repoRoot, packageDir).replaceAll('\\', '/') }).heavyClass,
     });
 
     return {

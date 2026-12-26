@@ -2,7 +2,6 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { resolveStackEnvPath } from '../paths/paths.mjs';
-import { HEAVYWEIGHT_COMMAND_RESOURCES } from './command_resources.mjs';
 import {
   normalizeManagedLimaArchitecture,
   resolveManagedLimaProfile,
@@ -132,15 +131,6 @@ function normalizeManagedRuntime(raw, { name, platform }) {
   };
 }
 
-export function normalizeTargetAutoResourceClasses(autoResourceClasses, name) {
-  if (autoResourceClasses !== undefined && (!Array.isArray(autoResourceClasses)
-    || autoResourceClasses.some(resourceClass => typeof resourceClass !== 'string'
-      || !Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, resourceClass)))) {
-    throw new Error(`[dev-targets] target ${name}: autoResourceClasses must list known admission resource classes`);
-  }
-  return autoResourceClasses;
-}
-
 function normalizeTarget(raw, index, version) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error(`[dev-targets] target ${index + 1} must be an object`);
@@ -203,22 +193,11 @@ function normalizeTarget(raw, index, version) {
   if (raw.watchPrimarySource !== undefined && typeof raw.watchPrimarySource !== 'boolean') {
     throw new Error(`[dev-targets] target ${name}: watchPrimarySource must be a boolean`);
   }
-  if (raw.focusedPrimary !== undefined && typeof raw.focusedPrimary !== 'boolean') {
-    throw new Error(`[dev-targets] target ${name}: focusedPrimary must be a boolean`);
-  }
-  if (raw.focusedSlots !== undefined && (!Number.isSafeInteger(raw.focusedSlots) || raw.focusedSlots < 1)) {
-    throw new Error(`[dev-targets] target ${name}: focusedSlots must be a positive integer`);
-  }
   // hstack-exec reads these: how many large and small runs may be on this worker at once.
   for (const key of ['places', 'smallPlaces']) {
     if (raw[key] !== undefined && (!Number.isSafeInteger(raw[key]) || raw[key] < 0)) {
       throw new Error(`[dev-targets] target ${name}: ${key} must be a non-negative integer`);
     }
-  }
-  const autoResourceClasses = normalizeTargetAutoResourceClasses(raw.autoResourceClasses, name);
-  const autoHostMemoryFloorKiB = raw.autoHostMemoryFloorKiB;
-  if (autoHostMemoryFloorKiB !== undefined && (!Number.isSafeInteger(autoHostMemoryFloorKiB) || autoHostMemoryFloorKiB < 0)) {
-    throw new Error(`[dev-targets] target ${name}: autoHostMemoryFloorKiB must be a non-negative integer`);
   }
   const hostDiskFloorBytes = raw.hostDiskFloorBytes;
   if (hostDiskFloorBytes !== undefined && (!Number.isSafeInteger(hostDiskFloorBytes) || hostDiskFloorBytes < 0)) {
@@ -243,24 +222,17 @@ function normalizeTarget(raw, index, version) {
     ...(limaInstance ? { limaInstance, limaHome } : {}),
     ...(managedRuntime ? { managedRuntime } : {}),
     repoDir,
-    ...(raw.executorRepoDir ? { executorRepoDir: requireNonEmptyString(raw.executorRepoDir, `target ${name} executorRepoDir`) } : {}),
     cliHomeDir,
     ...(remotePath.length ? { remotePath } : {}),
     ...(raw.watchPrimarySource === true ? { watchPrimarySource: true } : {}),
-    ...(raw.focusedPrimary ? { focusedPrimary: true } : {}),
-    ...(raw.focusedSlots ? { focusedSlots: raw.focusedSlots } : {}),
     ...(raw.places !== undefined ? { places: raw.places } : {}),
     ...(raw.smallPlaces !== undefined ? { smallPlaces: raw.smallPlaces } : {}),
-    ...(autoResourceClasses !== undefined ? { autoResourceClasses } : {}),
-    ...(autoHostMemoryFloorKiB !== undefined ? { autoHostMemoryFloorKiB } : {}),
     ...(hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),
     remoteServerPort,
   };
 }
 
 const LOCAL_PLACEMENT = Object.freeze({ mode: 'local' });
-export const DEFAULT_LOAD_PROBE_TTL_MS = 15_000;
-const DEFAULT_UNAVAILABLE_PROBE_TTL_MS = 120_000;
 
 function normalizePlacement(
   raw,
@@ -331,25 +303,8 @@ function normalizeOrderedQaPlacement(raw, { targetNames }) {
   return { mode: 'prefer-target', targets, fallback: 'local' };
 }
 
-function normalizeDurationMs(raw, fallback, label) {
-  if (raw == null || String(raw).trim() === '') return fallback;
-  const value = Number(raw);
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new Error(`[dev-targets] ${label} must be a positive safe integer`);
-  }
-  return value;
-}
-
-function automaticCommandExecution(targets, overrides = {}) {
-  return {
-    mode: 'auto',
-    targets: overrides.targets ?? targets.map((target) => target.name),
-    includeLocal: overrides.includeLocal === true,
-    fallback: overrides.fallback ?? 'local',
-    loadProbeTtlMs: overrides.loadProbeTtlMs ?? DEFAULT_LOAD_PROBE_TTL_MS,
-    unavailableProbeTtlMs:
-      overrides.unavailableProbeTtlMs ?? DEFAULT_UNAVAILABLE_PROBE_TTL_MS,
-  };
+function automaticCommandExecution(targets) {
+  return { mode: 'auto', targets: targets.map((target) => target.name) };
 }
 
 function normalizeCommandExecution(raw, { targets, targetNames }) {
@@ -383,25 +338,7 @@ function normalizeCommandExecution(raw, { targets, targetNames }) {
         }
         return result;
       })();
-  const fallback = String(raw.fallback ?? 'local').trim().toLowerCase();
-  if (fallback !== 'local' && fallback !== 'error') {
-    throw new Error('[dev-targets] commandExecution fallback must be "local" or "error"');
-  }
-  return automaticCommandExecution(targets, {
-    targets: selectedTargets,
-    includeLocal: raw.includeLocal === true,
-    fallback,
-    loadProbeTtlMs: normalizeDurationMs(
-      raw.loadProbeTtlMs,
-      DEFAULT_LOAD_PROBE_TTL_MS,
-      'commandExecution loadProbeTtlMs',
-    ),
-    unavailableProbeTtlMs: normalizeDurationMs(
-      raw.unavailableProbeTtlMs,
-      DEFAULT_UNAVAILABLE_PROBE_TTL_MS,
-      'commandExecution unavailableProbeTtlMs',
-    ),
-  });
+  return { mode: 'auto', targets: selectedTargets };
 }
 
 function normalizePlacedConfig(raw, targets) {
@@ -416,7 +353,7 @@ function normalizePlacedConfig(raw, targets) {
   const runtimePlacement = {
     ...(runtimePlacementRaw?.qa ? {
       qa: runtimePlacementRaw.qa.mode === 'auto'
-        ? normalizeCommandExecution({ ...runtimePlacementRaw.qa, includeLocal: false }, { targets, targetNames })
+        ? normalizeCommandExecution(runtimePlacementRaw.qa, { targets, targetNames })
         : normalizeOrderedQaPlacement(runtimePlacementRaw.qa, { targetNames }),
     } : {}),
     server: {
@@ -452,9 +389,6 @@ export function parseDevTargetsConfig(raw) {
     throw new Error('[dev-targets] targets must be an array');
   }
   const targets = raw.targets.map((target, index) => normalizeTarget(target, index, raw.version));
-  if (targets.filter(target => target.focusedPrimary).length > 1) {
-    throw new Error('[dev-targets] only one target can be the focused primary');
-  }
   const seen = new Set();
   for (const target of targets) {
     if (seen.has(target.name)) {
