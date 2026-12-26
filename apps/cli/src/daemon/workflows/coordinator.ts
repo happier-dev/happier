@@ -3248,7 +3248,10 @@ async function executeActionBlock(
     ? { output: row.execution.output, ...(row.execution.awaitedRuns ? { awaitedRuns: row.execution.awaitedRuns } : {}),
       ...(row.execution.awaitedOperations ? { awaitedOperations: row.execution.awaitedOperations } : {}),
       ...(row.execution.awaitedWorkflows ? { awaitedWorkflows: row.execution.awaitedWorkflows } : {}) } : undefined;
-  if (row.lifecycle !== 'pending' && !setupConsentHold && !completionState && !approvalHold) {
+  // Settling a Review round twice changes nothing: a finished round is returned as it is.
+  const settlesRoundAgain = row.lifecycle === 'admitting' && row.execution?.kind === 'action'
+    && row.execution.actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1 && row.execution.output === undefined;
+  if (row.lifecycle !== 'pending' && !setupConsentHold && !completionState && !approvalHold && !settlesRoundAgain) {
     if (row.lifecycle === 'admitting' && row.execution?.kind === 'action' && row.execution.actionId === actionId
       && !frozen.actionContract.completion && isWorkflowInlineAccountReadWithoutResult(row.execution)) {
       // Losing the read's result leaves a failed leaf. Resume may offer an
@@ -3309,7 +3312,7 @@ async function executeActionBlock(
       }
     }
   };
-  if (row.lifecycle === 'pending' || setupConsentHold) {
+  if (row.lifecycle === 'pending' || setupConsentHold || settlesRoundAgain) {
     const needsMetricSeriesRange = Object.values(leaf.input).some(binding =>
       listWorkflowActionFieldReferencesV1(binding).some(reference => reference.kind === 'metric_series_range'));
     const metricSeriesAnchorMs = needsMetricSeriesRange
@@ -3321,10 +3324,10 @@ async function executeActionBlock(
       ...(metricSeriesAnchorMs === undefined ? {} : { metricSeriesAnchorMs,
         // The alert that reads this series decides how far back it must reach, exactly as Backtest does.
         metricSeriesSeasonalities: listWorkflowMetricSeriesSeasonalities(workflowDefinitionInvocationBlocksV1(context.authoredDefinition), leaf.id) }) };
-    // Only this producer's explicit no-effect consent hold permits re-admission.
+    // Only this producer's explicit no-effect consent hold, or a repeatable round end, permits re-admission.
     // Preserve the original invocation's input and accepted Machine; no retry
     // attempt, reviewer decision or freshly resolved binding can change them.
-    const heldInput = setupConsentHold && row.execution?.kind === 'action' ? row.execution.input : undefined;
+    const heldInput = (setupConsentHold || settlesRoundAgain) && row.execution?.kind === 'action' ? row.execution.input : undefined;
     let input: Record<string, WorkflowJsonValue> = { ...(heldInput ?? frozen.actionInput) };
     const schema = frozen.actionContract.inputSchema;
     // A start whose Preset completed the input at admission keeps that input; only what was still open resolves now.
