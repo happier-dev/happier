@@ -8,7 +8,10 @@ const open = { policy: 'additive-open/drop' } as const;
 const text = defineProtocolString({ minLength: 1, pattern: '\\S' });
 // Upstash's persisted, writable workspace; the prepared binary path is
 // carried independently from the runtime guest's credential home.
-export const UPSTASH_BOX_PREPARATION_HOME = '/workspace/home';
+export const UPSTASH_BOX_PREPARATION_GUEST = {
+  target: { os: 'linux', arch: 'arm64' }, remoteHomeDir: '/workspace/home',
+} as const;
+const upstashBoxUname = 'Linux\naarch64\n';
 export const UpstashBoxPreparationInputSchema = createManagedMachinePresetPreparationBuildInputV1Schema(UpstashBoxLaunchSchema);
 export const UpstashBoxPreparationOperationSchema = defineProtocolObject({ managedId: text, launch: UpstashBoxLaunchSchema,
   sourceBoxId: text.optional(), snapshotId: text.optional() }, closed);
@@ -88,7 +91,7 @@ export function createUpstashBoxPreparationClient(request: typeof fetch, signal?
       while (state?.status === 'creating') { await waitForObservation(); state = await source(operation); }
       if (!state || !['idle', 'running'].includes(state.status)) throw new NativeError('upstash_box_build_source_unavailable');
       const guest = await exec(operation, ['sh', '-c', 'uname -s; uname -m; printf "%s\\n" "$HOME"']);
-      if (!guest.startsWith('Linux\nx86_64\n')) throw new NativeError('upstash_box_guest_unsupported');
+      if (!guest.startsWith(upstashBoxUname)) throw new NativeError('upstash_box_guest_unsupported');
       const directory = '/tmp/.happier-preparation-' + encodeURIComponent(input.operationId);
       await exec(operation, ['mkdir', '-p', directory]);
       for (const file of definition.cli.files) {

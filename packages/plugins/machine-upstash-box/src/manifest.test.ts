@@ -25,6 +25,9 @@ it.each(['network', 'credential'] as const)('settles Check as typed unavailable 
     const options = MachineProvisionerOptionsResultV1Schema.parse(await kit.invokeAction('options', {}, { surface: 'plugin' }));
     expect(options.code).toBeUndefined();
     expect(options.dimensions.size.map(size => size.id)).toEqual(['small', 'medium', 'large']);
+    expect(options.dimensions.image).toContainEqual(expect.objectContaining({ id: 'node', nativeFacts: {
+      preparationGuest: { target: { os: 'linux', arch: 'arm64' }, remoteHomeDir: '/workspace/home' },
+    } }));
     expect(JSON.stringify({ check, options })).not.toContain('private-');
   } finally { await kit.dispose(); }
 });

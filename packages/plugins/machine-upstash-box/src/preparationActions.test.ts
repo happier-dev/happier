@@ -16,6 +16,7 @@ const input = { operationId: 'build-one', input: { launch: { provider, schemaVer
 function vendor() {
   const home = mkdtempSync(join(tmpdir(), 'upstash-prepare-'));
   const bin = join(home, 'bin'); mkdirSync(bin);
+  writeFileSync(join(bin, 'uname'), '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo aarch64;; *) exit 1;; esac\n', { mode: 0o755 });
   // Native OS boundary: Upstash runs as boxuser with passwordless sudo.
   writeFileSync(join(bin, 'id'), '#!/bin/sh\nif [ "$1" = -u ]; then printf "%s\\n" "${FIXTURE_UID:-1002}"; else /usr/bin/id "$@"; fi\n', { mode: 0o755 });
   writeFileSync(join(bin, 'sudo'), '#!/bin/sh\n[ "$1" = -n ] || exit 1\nshift\n[ "$1" != -- ] || shift\nexport FIXTURE_UID=0\nexec "$@"\n', { mode: 0o755 });

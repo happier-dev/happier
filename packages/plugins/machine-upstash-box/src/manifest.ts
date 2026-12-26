@@ -10,7 +10,7 @@ import {
 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { ACCOUNT_ID, ACCOUNT_PURPOSE, ORIGINS, connectedAccountRuntime, connectedAccountPortableRuntime, nativeFetch } from './account.js';
 import { createUpstashBoxNativeClient } from './machine/nativeClient.js';
-import { createUpstashBoxPreparationClient, UPSTASH_BOX_PREPARATION_HOME, UpstashBoxPreparationInputSchema, UpstashBoxPreparedArtifactSchema, UpstashBoxPreparationOperationSchema, PREPARATION_SCHEMAS } from './machine/preparation.js';
+import { createUpstashBoxPreparationClient, UPSTASH_BOX_PREPARATION_GUEST, UpstashBoxPreparationInputSchema, UpstashBoxPreparedArtifactSchema, UpstashBoxPreparationOperationSchema, PREPARATION_SCHEMAS } from './machine/preparation.js';
 import { BILLING, CONTRIBUTION, UpstashBoxLaunchSchema, UpstashBoxOptionsSchema, UpstashBoxResourceSchema, UpstashBoxOperationSchema, ROLE_SCHEMAS, RECONCILIATION } from './machine/schemas.js';
 
 export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
@@ -96,7 +96,7 @@ export const PLUGIN = definePlugin({
         return { base: { launch: { runtime: 'node', size: 'small' }, guestPlatform: 'linux', retention },
           dimensions: { size: ['small', 'medium', 'large'].map(size => ({ id: size, title: size, assignments: [{ path: 'size', value: size }] })),
             image: [{ id: 'node', title: 'Node.js', guestPlatform: 'linux', assignments: [], nativeFacts: {
-              preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: UPSTASH_BOX_PREPARATION_HOME },
+              preparationGuest: UPSTASH_BOX_PREPARATION_GUEST,
             } }], location: [], network: [], duration: [] } };
       } },
     acquire: { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.acquire', fallback: 'Create Upstash Box sandbox' }, confirmation, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
