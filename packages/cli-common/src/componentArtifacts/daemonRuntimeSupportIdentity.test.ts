@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { resolveInstalledRuntimePackage } from '../../workspaceRuntimeDependencies.mjs';
 
@@ -356,7 +356,9 @@ async function installCanonicalProjectionGenerator(root: string): Promise<string
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     await writeFixtureFile(manifestPath, JSON.stringify({ ...manifest, type: 'module' }));
   }
-  // Only the private input root is supplied here; projection logic stays real.
+  // Only the private input root is supplied here; projection logic stays real. The loader finds a
+  // package's import aliases from its start file, and this one lies outside the repository.
+  vi.stubEnv('TSX_TSCONFIG_PATH', join(sourceRoot, 'apps/cli/tsconfig.runtime.json'));
   await writeFixtureFile(join(root, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts'),
     `import { main } from ${JSON.stringify(pathToFileURL(join(sourceRoot, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts')).href)};
 await main(['--root', ${JSON.stringify(root)}, ...process.argv.slice(2)]);`);
@@ -568,6 +570,7 @@ export const readLazy = () => import('./lazy');
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await Promise.all(
       tempDirs.splice(0).map(async (path) => {
         await rm(path, { recursive: true, force: true });
@@ -1641,6 +1644,8 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
     }));
     await writeFixtureFile(join(root, 'packages/plugins/codex/src/manifest.ts'),
       'export const PLUGIN_MANIFEST = { schemaVersion: 2, id: "happier.codex" };');
+    // A plugin is required because the CLI imports it while it loads.
+    await writeFixtureFile(join(root, 'apps/cli/src/codexHost.ts'), "import '@happier-dev/plugins-codex';\n");
     let nativeCompilations = 0;
     await expect(buildCliBinaryArtifactPayload({
       repoRoot: root,
